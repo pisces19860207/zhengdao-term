@@ -88,8 +88,10 @@ class ProotLaunchRulesTest {
     // 「工作区」「证道」目录），插值错一位都会被抓到。
 
     @Test
-    fun `env表_16项与改前逐字节一致_路径含空格与中文`() {
-        // 改前：val env = mutableListOf( ... )，样本值代入后的 16 项
+    fun `env表_15项与改前逐字节一致_路径含空格与中文`() {
+        // 改前：val env = mutableListOf( ... )，样本值代入后的 15 项
+        // （2026-12-08：删 UV_PYTHON=/usr/bin/python3——Hermes 要 Python 3.14，
+        //   钉系统 3.13 会让 uv sync 直接失败；不钉后由 uv 按 requires-python 解析）
         val expected = listOf(
             "PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             "HOME=/root",
@@ -98,7 +100,6 @@ class ProotLaunchRulesTest {
             "TZ=Asia/Shanghai",
             "PROOT_TMP_DIR=/data/user/0/com.example.zhengdao/files/proot tmp",
             "UV_LINK_MODE=copy",
-            "UV_PYTHON=/usr/bin/python3",
             "LD_LIBRARY_PATH=/data/user/0/com.example.zhengdao/files/rt:/data/app/~~a1b2c3/lib/arm64",
             "PROOT_LOADER=/data/app/~~a1b2c3/lib/arm/libproot-loader.so",
             "BUN_FEATURE_FLAG_DISABLE_IPV6=1",

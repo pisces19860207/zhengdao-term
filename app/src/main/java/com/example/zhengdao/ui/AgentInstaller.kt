@@ -183,16 +183,19 @@ object AgentInstaller {
             // TMPDIR 指向 home（uv 缓存与目标同侧，避免跨挂载点；WorkBuddy 建议）。
             // TMPDIR 不带 UV_ 前缀，hermes pm 的 UV_* 剥离不影响它（未实测·推断）
             append("mkdir -p /root/tmp; export TMPDIR=/root/tmp; ")
+            // 2026-12-08：hermes 的 pm 自己设 UV_PYTHON=sys.executable 且
+            // UV_PYTHON_DOWNLOADS=never；系统 python3=3.13 时对项目要求 3.14 必失败。
+            // 这条前缀把 uv 装好的 3.14 做成只在本条安装命令里生效的 python3 shim。
+            if (agent.id == "hermes") append(hermesPy314Prefix())
             // ⚠️ hermes 的 uv 包装器（2026-10-05 官方 install.sh 源码核实）：
-            // 它把 pinned uv 0.12.3 自装到 ~/.hermes/tools/uv-0.12.3-<target>/uv，
+            // 它把 pinned uv 自装到 ~/.hermes/tools/uv-<ver>-<target>/uv，
             // 且 ensure_uv 注释明写 "never a uv already on PATH"——系统 PATH 上的 uv
             // （包括此前的包装尝试）根本不会被调用；脚本还全局 UV_NO_CONFIG=1、pm 剥离
             // UV_* 环境变量。唯一可靠的注入点是它自己的二进制：真实 uv 挪为 uv.real，
-            // 原路径放包装器（exec 前补回 UV_LINK_MODE=copy，pm 剥环境变量剥不到二进制内部）。
-            // ensure_uv 见路径已有可执行文件就跳过下载 → 预置包装器即接管；
-            // 包装器首跑自带 pinned 工件下载 + SHA256 校验（URL/哈希与 install.sh 同源）。
-            // hermes 将来升 pin 版本号时：预置路径失效、新版本目录由 ensure_uv 正常下载
-            // 裸奔一次（该轮安装可能仍报硬链接），重装一轮即被巡检的 swap 循环接管——已知降级。
+            // 原路径放 shim（exec 前补回 UV_LINK_MODE=copy，pm 剥环境变量剥不到二进制内部）。
+            // **不钉版本**（2026-12-08 改）：不再预置某个固定 uv 目录；每次安装/启动都扫
+            // 所有 uv-* 目录做包装（EnvSelfHeal.ensureHermesUvWrappers），hermes 升到
+            // 0.13.5 / Python 3.14 都无需改代码。
             //
             // 🔧 2026-10-07 改：这一整段（挪真身 + 写包装器 + chmod）从**命令里**搬到
             //    **宿主侧落盘**（见 prepareHermesUvWrapperOnHost）。原因：包装器是 1.5KB
@@ -202,12 +205,11 @@ object AgentInstaller {
             append(installCmd)
             append("; __zd_rc=\$?; ")
             if (agent.id == "hermes") {
-                // 2026-10-23（用户「UV 怎么总是追新版」）：官方每升一次 UV_PIN_VERSION
-                //（这次 0.12.3 → 0.13.5），宿主预置的固定目录就失效 ⇒ ensure_uv 会重新
-                // 下载一个新的 uv-<ver> 目录，裸奔一次就撞硬链接（uv sync exited 2）。
-                // 自动修复：安装失败时把新目录里的 ELF 挪成 uv.real，原路径放一个只做
-                // `export UV_LINK_MODE=copy` 的通用包装器（不是 1.5KB base64，不会刷屏），
-                // 然后**自动重跑一遍**——用户不必再手动点第二次安装。
+                // 2026-10-23 / 2026-12-08（用户「UV 怎么总是追新版」）：官方每升一次
+                // UV pin（0.12.3 → 0.13.5），宿主预置目录就失效 ⇒ ensure_uv 重新下载
+                // 新目录，裸奔一次就撞硬链接（uv sync exited 2）。现在不再预置固定版本，
+                // 但保留这道兜底：安装失败时扫所有 uv-* 目录，把 ELF 挪成 uv.real、写
+                // 通用 shim（export UV_LINK_MODE=copy），然后**自动重跑一遍**。
                 append("if [ \$__zd_rc -ne 0 ]; then ")
                 append("for d in /root/.hermes/tools/uv-*-linux-arm64; do ")
                 append("[ -x \"\$d/uv\" ] && [ ! -e \"\$d/uv.real\" ] || continue; ")
@@ -241,6 +243,32 @@ object AgentInstaller {
     }
 
     /**
+     * hermes 安装命令的前缀：给 pm 找一个 3.14 解释器（**只在本条命令生效**）。
+     *
+     * 背景（2026-12-08 真机）：Hermes v0.23.6 的 `pm/environment.py` 自己设
+     * `UV_PYTHON=sys.executable` + `UV_PYTHON_DOWNLOADS=never`，而系统 `python3`
+     * 是 Debian 13.7 自带的 3.13.5 ⇒ 对 `requires-python ==3.14.*` 必然失败，
+     * 且 `unset UV_PYTHON` / `UV_PYTHON=3.14` 都会被它覆盖。
+     * 做法：优先用 uv 已装好的 3.14；没有就 `uv python install 3.14` 一次；然后
+     * 在 `~/.hermes/tools/.py314bin` 放一个 `python3 -> python3.14` 的 shim 并只
+     * 把该目录前置到 PATH。**不动 /usr/bin/python3**（apt 依赖它），也不影响其它会话。
+     */
+    internal fun hermesPy314Prefix(): String = buildString {
+        fun find() = "for d in /root/.local/share/uv/python/cpython-3.14-*/bin; do " +
+            "[ -x \"\$d/python3.14\" ] && PY314=\"\$d\" && break; done; "
+        append("PY314=\"\"; ")
+        append(find())
+        append("if [ -z \"\$PY314\" ]; then uv python install 3.14 >/dev/null 2>&1 || true; ")
+        append(find())
+        append("fi; ")
+        append("if [ -n \"\$PY314\" ]; then ")
+        append("mkdir -p /root/.hermes/tools/.py314bin; ")
+        append("ln -sf \"\$PY314/python3.14\" /root/.hermes/tools/.py314bin/python3; ")
+        append("export PATH=/root/.hermes/tools/.py314bin:\$PATH; ")
+        append("fi; ")
+    }
+
+    /**
      * hermes 的 uv 包装器：**宿主侧直接落盘**，不走终端。
      *
      * 为什么（2026-10-07，真机截图驱动）：包装器本身是 1.5KB 的 base64，原先在命令里
@@ -260,7 +288,7 @@ object AgentInstaller {
         // 白查了一轮；改成说得清的中文。
         val outcome = runCatching {
             com.example.zhengdao.terminal.EnvSelfHeal
-                .ensureHermesUvWrappers(File(ctx.filesDir, "home"), ensurePinnedDir = true)
+                .ensureHermesUvWrappers(File(ctx.filesDir, "home"))
         }
         val text = outcome.fold(
             onSuccess = { changed -> if (changed) "已写入/更新" else "已是最新（本次无需改动）" },

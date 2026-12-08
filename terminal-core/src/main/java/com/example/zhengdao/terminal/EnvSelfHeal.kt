@@ -13,8 +13,8 @@ import java.io.File
  * 单一来源：ProotLauncher 每次启动会话前调用（兜底历史坏状态），首页状态卡的
  * 「环境体检 → 修复」按钮按需调用同一批函数（P7 定向自愈）——两处共享同一实现，
  * 修复语义与启动自愈永不漂移。全部幂等：已是目标状态时不写文件、返回 false。
- * （包装器 base64 常量留在 ProotLauncher 原位——AgentInstaller 与本处共用，
- * 不搬运大体积常量，防转写事故。）
+ * （包装器脚本常量在本对象内，AgentInstaller 与本处共用；2026-12-08 起是纯 shim，
+ * 不再内嵌任何固定 uv 版本/URL/哈希。）
  */
 object EnvSelfHeal {
 
@@ -260,31 +260,22 @@ object EnvSelfHeal {
         false
     }
 
-    /** hermes uv 包装器接管（坑 #1，update 韧性）：hermes update 若拉到新的 pinned
-     * uv 版本会新开 tools/uv-<ver> 目录、放下真实二进制——裸奔一次就硬链接失败。
-     * 统一巡检：ELF 真身挪为 uv.real、原路径放包装器（幂等）。返回是否有修补动作。
+    /** hermes 自带 uv 的包装器（**不钉版本**，2026-12-08 改）。
      *
-     * @param ensurePinnedDir 额外保证 pinned 目录（uv-0.12.3-linux-arm64）里已有可执行的
-     *   包装器。安装路径需要它：hermes 的 install.sh 里 `ensure_uv` **只要看路径上已有
-     *   可执行文件就跳过下载**，预置包装器即接管；而启动巡检只处理"已经存在的 uv-* 目录"，
-     *   不会替安装器把目录先建出来。
+     * 为什么必须包：hermes 的 pm 会剥掉 `UV_*` 环境变量、install.sh 还会全局
+     * `UV_NO_CONFIG=1` ⇒ `/etc/uv/uv.toml` 与启动环境变量都可能被它躲过；唯一可靠
+     * 注入点是它自己的二进制：真身挪成 `uv.real`，原路径放 shim，shim 在 exec 前
+     * export `UV_LINK_MODE=copy`（proot 无硬链接，见坑 #4）。
      *
-     *   ⚠️ 为什么必须在**宿主侧**写而不是往终端里 `echo <base64> | base64 -d`
-     *   （2026-10-07 改）：那段 base64 有 1.5KB，bash 会把整行回显出来 —— 真机实测
-     *   点击「安装」后**整整一屏全是 base64 乱码**，用户看不到任何安装进度（这正是他报的
-     *   "hermes 安装有问题"）。宿主侧写文件走的是同一个 bind（filesDir/home ⇄ /root），
-     *   结果完全一样，但终端里只留下可读的输出。
+     * 2026-12-08 真机教训：此前这里钉死 `uv-0.12.3-linux-arm64`，hermes 升到 uv 0.13.5
+     * 后新目录不被接管 ⇒ `hermes pm install` 报 `failed to hardlink ... Operation not
+     * permitted`。现在改成扫描所有 `uv-*` 目录，shim 不再内嵌任何固定版本/URL/哈希。
+     * 宿主侧写文件走的是同一个 bind（filesDir/home ⇄ /root），终端里只留可读输出
+     * （2026-10-07 的教训：base64 内联会被 bash 回显满屏）。
      */
-    fun ensureHermesUvWrappers(homeDir: File, ensurePinnedDir: Boolean = false): Boolean = try {
+    fun ensureHermesUvWrappers(homeDir: File): Boolean = try {
         IssueCenter.resolve("selfheal-uv-wrapper")
-        val tools = File(homeDir, ".hermes/tools")
-        val dirs = (tools.listFiles { f -> f.isDirectory && f.name.startsWith("uv-") }
-            ?: emptyArray()).toMutableList()
-        if (ensurePinnedDir) {
-            val pinned = File(tools, PINNED_HERMES_UV_DIR)
-            if (pinned.mkdirs()) RunLog.log("hermes 预置 uv 目录：${pinned.name}")
-            if (dirs.none { it.name == pinned.name }) dirs.add(pinned)
-        }
+        val dirs = hermesUvDirs(File(homeDir, ".hermes/tools"))
         var changed = false
         for (d in dirs) {
             if (!d.isDirectory) continue
@@ -292,11 +283,7 @@ object EnvSelfHeal {
             val real = File(d, "uv.real")
             if (isElf(uv) && !real.isFile) uv.renameTo(real)
             if (!uv.isFile || isElf(uv)) {
-                uv.writeBytes(
-                    android.util.Base64.decode(
-                        ProotLauncher.HERMES_UV_WRAPPER_B64, android.util.Base64.DEFAULT
-                    )
-                )
+                uv.writeText(HERMES_UV_WRAPPER_SCRIPT)
                 android.system.Os.chmod(uv.absolutePath, 493)
                 changed = true
                 RunLog.log("hermes 内嵌 uv 已包装（${d.name}，link-mode=copy 强制）")
@@ -317,12 +304,32 @@ object EnvSelfHeal {
     }
 
     /**
-     * hermes install.sh 里 `ensure_uv` 钉死的 uv 版本目录名。
-     * ⚠️ 与 [ProotLauncher.HERMES_UV_WRAPPER_B64] 的 URL/哈希同批固化：hermes 将来升
-     * pin 版本时这个名字会失效（新目录由 ensure_uv 自己下载），属已知降级——
-     * 见 ProotLauncher 里那段较长的说明。
+     * 找出待包装的 uv 目录（纯 File 逻辑，JVM 可测）：名字以 `uv-` 开头且下面有 `uv` 文件。
+     * **刻意不按版本号过滤**——hermes 升 pin（0.12.3 → 0.13.5 → …）后必须继续命中。
      */
-    const val PINNED_HERMES_UV_DIR = "uv-0.12.3-linux-arm64"
+    internal fun hermesUvDirs(tools: File): List<File> =
+        (tools.listFiles { f -> f.isDirectory && f.name.startsWith("uv-") } ?: emptyArray())
+            .filter { File(it, "uv").isFile }
+            .sortedBy { it.name }
+
+    /**
+     * 包装器脚本（纯 shim，不下载、不钉版本）：只做两件事——export copy 模式、
+     * exec 旁边的 `uv.real`。`uv.real` 缺失时退回系统 uv（/usr/local/bin/uv），
+     * 让 hermes 自己下载新 uv 的那一轮也能跑起来。
+     */
+    val HERMES_UV_WRAPPER_SCRIPT: String = listOf(
+        "#!/bin/sh",
+        "# zhengdao: proot 无硬链接；hermes pm 会剥 UV_* 环境变量，只能在这里注入",
+        "export UV_LINK_MODE=copy",
+        "export TMPDIR=\"\${TMPDIR:-/root/tmp}\"",
+        "R=\"\$(dirname \"\$0\")/uv.real\"",
+        "if [ ! -x \"\$R\" ]; then",
+        "  if [ -x /usr/local/bin/uv ]; then exec /usr/local/bin/uv \"\$@\"; fi",
+        "  echo \"[zhengdao] uv wrapper: uv.real missing\" >&2",
+        "  exit 127",
+        "fi",
+        "exec \"\$R\" \"\$@\"",
+    ).joinToString("\n") + "\n"
 
     /** ELF 魔数判定（\x7FELF）：区分真实 uv 二进制与我们的 shell 包装器。 */
     private fun isElf(f: File): Boolean {

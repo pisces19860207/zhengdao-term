@@ -71,8 +71,12 @@ object ProotLaunchRules {
         // 默认的 seccomp 加速模式反而是本机唯一稳定的工作模式（2026-10-04 实测矩阵）。
         // 防硬链接报错双保险（实测坑 #4）：proot --link2symlink 之外，uv 也强制 copy 模式
         "UV_LINK_MODE=copy",
-        // 明确告知 uv 系统解释器位置（Debian 13.7 自带 Python 3.13，不做版本管理）
-        "UV_PYTHON=/usr/bin/python3",
+        // ⚠️ 刻意**不设** UV_PYTHON（2026-12-08 真机改）：
+        //    原先钉 /usr/bin/python3，Hermes 升到 Python 3.14 后 uv 被强制用系统 3.13，
+        //    直接报 "interpreter resolved to Python 3.13.5, which is incompatible with
+        //    the project's Python requirement: ==3.14.*"，hermes pm install 全挂。
+        //    不设时 uv 按项目的 requires-python 解析，必要时自己下载用户态 Python
+        //    （python-build-standalone，proot 里可跑，Hermes 本来就这么用）。
         // Termux proot 的依赖库与 loader 定位（第⑳刀 jniLibs 化）：
         // libtalloc.so.2 在运行期目录（复制改名，bionic 按 DT_NEEDED 文件名精确查找）；
         // libandroid-shmem.so 文件名恰与 DT_NEEDED 一致，留在 nativeLibraryDir 直接命中
