@@ -4,6 +4,7 @@ package com.example.zhengdao.terminal
 
 import android.content.Context
 import com.example.zhengdao.core.RunLog
+import com.example.zhengdao.core.PathGuard
 import java.io.File
 import com.example.zhengdao.core.ZhengdaoDirs
 
@@ -442,16 +443,29 @@ esac
      */
     fun cleanAgentCaches(ctx: Context): Long {
         val roots = runCatching { listOf(ctx.filesDir, ZhengdaoDirs.cacheRoot(ctx), ZhengdaoDirs.root(ctx)) }
-            .getOrDefault(listOf(ctx.filesDir))
+            .getOrElse { t ->
+                // 三个根里任何一个抛异常就静默只剩 filesDir ⇒ 公共区那几项会被跳过（少删不会多删），
+                // 但日志里一个字都没有，与本文件自己强调的"失败必须可见"（见 measureOrZero）不一致。
+                RunLog.log(
+                    "Agent 包缓存清理：白名单根解析失败，本次只按 filesDir 判定（公共区跳过）：" +
+                        "${t.javaClass.simpleName}: ${t.message}"
+                )
+                listOf(ctx.filesDir)
+            }
         var freed = 0L
         var count = 0
         agentCacheTargetsFor(ctx).forEach { (_, dir) ->
-            // 双保险：目标必须在白名单根之下（配置/映射写错也不至于删到系统路径）
-            val ap = runCatching { dir.canonicalPath }.getOrNull() ?: return@forEach
+            // 双保险：目标必须在白名单根**之下**（配置/映射写错也不至于删到系统路径）。
+            // 判据统一到 [PathGuard.isStrictlyInside]：本项目已把「字符串前缀判越界」定为禁止写法
+            // （见 PathGuard 类注释与 E-085），且这里要的是"严格在根之下"——isInside(root, root)
+            // 会返回 true，把 filesDir 自己当成可删目标。
             val ok = roots.any { r ->
-                runCatching { ap.startsWith(r.canonicalPath + File.separator) }.getOrDefault(false)
+                runCatching { PathGuard.isStrictlyInside(r, dir) }.getOrDefault(false)
             }
-            if (!ok) return@forEach
+            if (!ok) {
+                RunLog.log("拒绝清理白名单根之外的目标：${dir.path}")
+                return@forEach
+            }
             // 2026-10-11（用户原话：「清理 agent 缓存包的时候有点卡，反应有点慢」，m01163）：
             // 改成**一边删一边统计**。旧实现先 `fileLengths` 量一遍、再 `deleteTree` 删一遍
             // —— 两遍完整遍历，而 npm 的 `_cacache`／uv 缓存动辄几万个小文件，十几万次

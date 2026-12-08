@@ -30,6 +30,14 @@ object ProotLaunchRules {
     private const val MAIN_TMUX_SESSION = "zhengdao"
 
     /**
+     * 内存上限的合理上界（MB）= 1 TB 虚拟地址空间。
+     *
+     * 超过它的值几乎必然是填错/脏数据：夹到这里而不是原样透传，
+     * 既避免 `MB×1024` 在 Int 里溢出，也避免 `ulimit -v` 收到一个必然失败的数字。
+     */
+    const val MEM_LIMIT_MAX_MB = 1024 * 1024
+
+    /**
      * proot 启动的环境变量表（原 `buildLaunchPlanLocked` `:452`–`:499` 的等值搬移）。
      *
      * 输入全是调用点已经拿到的值：时区名（[tzNameFor] 的选择结果）与四个目录路径
@@ -163,9 +171,17 @@ object ProotLaunchRules {
      *
      * ⚠️ M2 骨架结论（2026-10-04）：虚拟地址空间≠物理内存，Node/V8 真实负载下
      * 虚拟占用远超物理，硬限可能"正常用也崩"——因此默认关闭。
+     *
+     * ⚠️ 2026-12-08 修溢出：原来是 `memLimitMb * 1024`（Int 乘 Int），
+     * 填 ≥ 2097152 MB 时 `2097152 * 1024` 溢出成**负数**，`ulimit -v -2147483648`
+     * 直接报错、整条启动命令挂掉。现在先夹上界、再用 Long 乘。
      */
     fun memLimitPrefix(memLimitMb: Int): String =
-        if (memLimitMb > 0) "ulimit -v ${memLimitMb * 1024}; " else ""
+        if (memLimitMb > 0) {
+            "ulimit -v ${memLimitMb.coerceAtMost(MEM_LIMIT_MAX_MB).toLong() * 1024L}; "
+        } else {
+            ""
+        }
 
     /**
      * guest 收尾命令（原 `:593`–`:628` 的等值搬移）：proot 选项必须全部在前

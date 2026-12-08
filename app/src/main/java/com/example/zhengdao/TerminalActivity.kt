@@ -1828,8 +1828,16 @@ class TerminalActivity : ComponentActivity(), com.termux.view.TerminalViewClient
      * 它是**同一台手机上的记忆**，用来兜住"签名索引 / 本地边车 / 线上都拿不到校验值"这一档：
      * 以前这一档是「跳过校验照装」，现在至少要能对上"上次装过的那个包"才放行。
      */
+    /**
+     * 「本机上次装成的那个包」的 sha256。
+     *
+     * ⚠️ 2026-12-08：原来这里只读标记（`rootfs/.zhengdao-rootfs-ok` 里的 `archive-sha256=`），
+     * 而标记就住在 `rootfs/` 里面 ⇒ 环境被清掉时它必然一起没，`remembered` 永远是 null，
+     * 「重装时兜底」这条路结构性不可达。改走 [RootfsMarker.rememberedArchiveSha]：
+     * 先查标记，再查 rootfs **外面**的那份副本（安装成功时写入）。
+     */
     private fun rememberedArchiveSha(ctx: android.content.Context): String? =
-        com.example.zhengdao.rootfs.RootfsMarker.installedArchiveSha256(File(ctx.filesDir, "rootfs"))
+        com.example.zhengdao.rootfs.RootfsMarker.rememberedArchiveSha(ctx.filesDir)
 
     /** 从本地归档安装：已在缓存则直接用，否则拷入 → 校验 → 解压 → 切 Debian。压缩包保留。 */
     private fun startInstallFromFile(local: File) {
@@ -1851,10 +1859,17 @@ class TerminalActivity : ComponentActivity(), com.termux.view.TerminalViewClient
                 // 校验值只认「签名索引 / 本地同名 .sha256 / 本机上次装成的那个包」三者
                 //（见 IndexTrust.gateForLocal）。267 起**不再**退到线上 $url.sha256 —— 那份与包同源，
                 // 能改包的人也能顺手改它，退过去等于把验签白做（这是 267 之前的真实后门）。
-                val sidecar = File(local.parentFile, local.name + ".sha256")
-                val sidecarText = if (sidecar.isFile) {
-                    runCatching { sidecar.readText() }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-                } else null
+                //
+                // 2026-12-08 修 (C)：边车必须挨着**真正被校验的那个文件**（archive，可能是缓存副本），
+                // 原来只看 local.parentFile —— 两边不同目录时会拿到一份和被校验文件无关的边车。
+                // 先找 archive 旁边，没有再退回 local 旁边（原位置仍然认，老用户不受影响）。
+                val sidecar = listOf(
+                    File(archive.parentFile, archive.name + ".sha256"),
+                    File(local.parentFile, local.name + ".sha256"),
+                ).firstOrNull { it.isFile }
+                val sidecarText = sidecar?.let { f ->
+                    runCatching { f.readText() }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+                }
                 val localGate = com.example.zhengdao.rootfs.IndexTrust.gateForLocal(
                     result = RootfsIndexFetcher.fetch(),
                     localName = archive.name,
@@ -1870,20 +1885,43 @@ class TerminalActivity : ComponentActivity(), com.termux.view.TerminalViewClient
                 }
                 val allow = localGate as com.example.zhengdao.rootfs.InstallGate.Allow
                 val idx = allow.index
-                val expectedSha = allow.sha256
                 allow.note?.let {
                     RunLog.log("本地包安装：$it")
                     installStatus(it)
                 }
-                RootfsDownloader.verifySha256(archive, expectedSha)
-                installStatus("SHA256 校验通过（来源：${allow.source}）")
-                if (allow.fromSignedIndex && sidecarText != null &&
+                // 2026-12-08 修 (B)：主选校验值不过时，逐个试备选（索引 → 边车 → 上次装成的包）。
+                // 原来只试主选：索引取不到时"过期边车"会赢过 remembered，而它错了没有任何自愈
+                // ⇒ 每次打开 App 都卡在同一处，表现为「反复安装环境、永远进不了 Debian」。
+                // ⚠️ 备选与主选同属本地/签名来源，这一步**不放宽**信任边界——
+                //    仍然必须有一个候选值与包的实际 sha256 精确相等。
+                val candidates = listOf(allow.sha256 to allow.source) + allow.alternates
+                val verified = candidates.firstOrNull { (sha, _) ->
+                    runCatching { RootfsDownloader.verifySha256(archive, sha) }.isSuccess
+                }
+                if (verified == null) {
+                    val tried = candidates.joinToString("、") { it.second }
+                    installFailed(
+                        "安装包校验失败：试过「$tried」共 ${candidates.size} 个校验值，" +
+                            "没有一个与这个包对得上。包可能被替换过，或旁边的 .sha256 是旧包的。" +
+                            "请重新下载安装包后重试。"
+                    )
+                    return@Thread
+                }
+                val expectedSha = verified.first
+                if (verified.second != allow.source) {
+                    RunLog.log("本地包安装：主选（${allow.source}）校验不过，改用「${verified.second}」通过")
+                }
+                installStatus("SHA256 校验通过（来源：${verified.second}）")
+                // 自愈：只要**最终胜出的是索引值**、而边车与它不一致，就把边车就地改写成索引值。
+                // 2026-12-08：判据从 `allow.fromSignedIndex`（只看主选）放宽到"胜出者是索引"——
+                // 否则「索引是备选、边车是主选且错了」这一档永远不会自愈，下一次启动照旧卡住。
+                val sidecarFile = sidecar
+                if (verified.second == "索引" && sidecarFile != null && sidecarText != null &&
                     !sidecarText.equals(expectedSha, ignoreCase = true)
                 ) {
-                    // 自愈：把过期边车改写成索引值，别让同一个坑下次再踩（写失败不影响安装）
-                    runCatching { sidecar.writeText("$expectedSha\n") }
-                        .onSuccess { RunLog.log("已把 ${sidecar.name} 重写为索引校验值") }
-                        .onFailure { RunLog.log("重写 ${sidecar.name} 失败（忽略）：${it.message}") }
+                    runCatching { sidecarFile.writeText("$expectedSha\n") }
+                        .onSuccess { RunLog.log("已把 ${sidecarFile.name} 重写为索引校验值") }
+                        .onFailure { RunLog.log("重写 ${sidecarFile.name} 失败（忽略）：${it.message}") }
                 }
                 installStatus("开始解压（约需几分钟，请勿离开）")
                 // 首装也顺手记下 env（协议 §5）：本机装的是哪个"内容版本"，下次更新才可能走增量。

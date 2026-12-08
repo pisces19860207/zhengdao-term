@@ -27,6 +27,12 @@ sealed interface InstallGate {
         val source: String,
         val note: String? = null,
         val fromSignedIndex: Boolean = false,
+        /**
+         * 备选校验值（`(sha256, 来源)`，按优先级）。主选校验失败时调用方应逐个再试，
+         * 全部失败才判安装失败（2026-12-08：修"过期边车把安装永久卡死"）。
+         * 与主选同属本地/签名来源，不引入远端可注入的值。
+         */
+        val alternates: List<Pair<String, String>> = emptyList(),
     ) : InstallGate
 
     /** @param title 一句话结论（用户第一眼看到的） @param hint 怎么办 */
@@ -157,6 +163,8 @@ object IndexTrust {
             source = choice.source,
             note = note,
             fromSignedIndex = result is FetchResult.Ok && choice.source == "索引",
+            alternates = choice.alternates.map { (s, src) -> s.trim().lowercase() to src }
+                .filter { SHA256_HEX.matches(it.first) },
         )
     }
 }

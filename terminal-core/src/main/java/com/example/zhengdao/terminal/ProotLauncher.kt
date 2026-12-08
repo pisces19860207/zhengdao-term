@@ -20,15 +20,16 @@ import com.example.zhengdao.rootfs.RootfsInstaller
 object ProotLauncher {
 
     /**
-     * 默认 RootFS 下载地址。`latest` 是滚动 Release，指向**最后一次发布**的产物；
-     * 这条地址能不能长期有效，取决于 rootfs 的发布链还在不在跑（见下）。
+     * 默认 RootFS 下载地址（**本仓** `zhengdao-term` 的 Release `rootfs-13.7-2026.10.28`）。
      *
-     * 地址里的 `zhengdao`（证道主仓）与 [com.example.zhengdao.rootfs.RootfsIndexFetcher.URL] 是同一口径：
-     * 包是主仓 2026-10-23 挂上 `latest` 的，**至今仍可下载**（本批实测 200 MB 那件还在）⇒ 不是漏改的旧路径。
-     * ⚠️ 但发布端已于 2026-10-28 断开：主仓 `d698ea03` 让「要不要重建 RootFS」恒 `false`，`c331db18` 又删掉
-     * `build.yml` 里构建／签名／`gh release upload latest` 那 8 步；构建脚本 `rootfs/build-rootfs.sh` 现在只在
-     * 本仓，本仓 `ci.yml` 没有一步跑它 ⇒ 这是**存量包**，不会有更新。要改指本仓 Releases 属功能变更
-     * （发布链得先重建），第二百六十批只登记现状、未动 URL。
+     * ⚠️ 2026-12-08 更正注释：这段注释原本写的是"地址里的 `zhengdao`（证道主仓）…未动 URL"，
+     * 但常量**早已改指本仓**（与 [com.example.zhengdao.rootfs.RootfsIndexFetcher.URL] 同口径），
+     * 注释与实物不一致、会把下一个人引到"还没改指"的错误结论上。
+     *
+     * 仍然成立的部分：包是 2026-10-23 挂上主仓 `latest` 的**存量包**；发布端已于 2026-10-28 断开
+     * （主仓 `d698ea03` 让「要不要重建 RootFS」恒 `false`，`c331db18` 又删掉 `build.yml` 里
+     * 构建／签名／`gh release upload latest` 那 8 步）；构建脚本 `rootfs/build-rootfs.sh` 现在只在本仓，
+     * 而本仓 `ci.yml` 没有一步跑它 ⇒ 这个包**不会有更新**。
      */
     const val DEFAULT_ROOTFS_URL =
         "https://github.com/pisces19860207/zhengdao-term/releases/download/rootfs-13.7-2026.10.28/debian-13.7-base-arm64.tar.zst"

@@ -138,15 +138,43 @@ class GitAccelTest {
     fun `clone 失败且目标目录非空时停止换源（不覆盖已有内容）`() {
         val sh = GitAccel.wrapperScript()
         assertTrue(sh.contains("""[ "${'$'}CMD" = clone ]"""))
-        assertTrue(sh.contains("""ls -A "${'$'}d""""))
+        assertTrue(sh.contains("""ls -A "${'$'}DEST""""))
         assertTrue(sh.contains("不再换源"))
+    }
+
+    @Test
+    fun `clone 目标目录取仓库地址末段而不是子命令名`() {
+        val sh = GitAccel.wrapperScript()
+        // 旧写法从 CMD（clone 分支里恒为字面量 clone）取末段 ⇒ 目标目录永远是 "clone"
+        assertFalse("不该再用 CMD 推目录", sh.contains("{CMD##"))
+        assertTrue(sh.contains("""DEST="${'$'}{REPO##*/}""""))
+        assertTrue(sh.contains("""DEST="${'$'}{DEST%.git}""""))
+    }
+
+    @Test
+    fun `clone 的带值选项会被跳过，不把值当成仓库地址`() {
+        val sh = GitAccel.wrapperScript()
+        for (opt in listOf("--branch", "--depth", "--origin", "--upload-pack", "--jobs", "--filter", "--reference")) {
+            assertTrue("缺少带值选项 $opt", sh.contains(opt))
+        }
+    }
+
+    @Test
+    fun `目标目录判定整串加引号，不再对参数做词分割`() {
+        val sh = GitAccel.wrapperScript()
+        // 旧写法 `for d in $EXTRA` 会按空白拆开并触发路径展开
+        assertFalse("不该再有未加引号的逐个遍历", sh.contains("for d in "))
+        assertTrue(sh.contains("""[ -d "${'$'}DEST" ]"""))
     }
 
     @Test
     fun `子命令取第一个非选项参数，选项的值不会把子命令认错`() {
         // `git clone --branch main URL` 的 CMD 必须是 clone（全局选项按 git 规矩排在子命令前）
         val sh = GitAccel.wrapperScript()
-        assertTrue(sh.contains("""if [ -z "${'$'}CMD" ]; then CMD="${'$'}arg"; else EXTRA="${'$'}EXTRA ${'$'}arg"; fi"""))
+        assertTrue(sh.contains("""if [ -z "${'$'}CMD" ]; then CMD="${'$'}arg""""))
+        // 位置参数按出现顺序分别落到 REPO / DEST，不再拼成一个未加引号的 EXTRA
+        assertTrue(sh.contains("""elif [ -z "${'$'}REPO" ]; then REPO="${'$'}arg""""))
+        assertTrue(sh.contains("""elif [ -z "${'$'}DEST" ]; then DEST="${'$'}arg""""))
     }
 
     // ── 落盘 ───────────────────────────────────────────────────────────────────

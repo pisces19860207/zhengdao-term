@@ -162,6 +162,11 @@ object GitAccel {
      * `/usr/local/bin/git` 包装器正文。
      *
      * ⚠️ 正文里的 `§` 是 shell 美元号的占位符（Kotlin 会拿 `$` 当字符串模板），落盘前替换成 `$`。
+     *
+     * ⚠️ 2026-12-08 修 clone 目标目录推导：旧写法从**子命令名**取末段（`CMD` 在 clone 分支里恒等于
+     * 字面量 `clone`），于是目标目录永远是 "clone"，"失败后目标目录非空就不再换源"那段保护
+     * 对**隐式目录名**完全失效。现在按位置参数分别记 `REPO` / `DEST`，没给 `<dir>` 时从
+     * `REPO` 末段推（去掉 `.git`），并把逐个遍历未加引号的 `$EXTRA` 换成单个加引号的 `$DEST`。
      */
     fun wrapperScript(): String {
         val mirrors = GithubMirror.GIT_CHAIN.joinToString(" ")
@@ -190,20 +195,30 @@ object GitAccel {
         |
         |if [ -n "§{ZZ_NO_GIT_WRAPPER:-}" ]; then exec "§REAL" "§@"; fi
         |
-        |# 找子命令：跳过全局选项，以及会吃掉下一个参数的选项（-C <path> / -c <k=v> / --git-dir <p>）。
+        |# 找子命令与 clone 的位置参数：跳过全局选项，以及会吃掉下一个参数的选项
+        |# （-C <path> / -c <k=v> / --git-dir <p>，外加 clone 自己那一票带值选项）。
         |# ⚠️ 子命令是**第一个非选项参数**——全局选项按 git 的规矩都排在子命令之前，所以
         |#    `git clone --branch main URL` 里的 `main` 不会把子命令认错（那时 CMD 已是 clone）。
+        |# ⚠️ clone 的带值选项（--branch/--depth/-o/-u/-j/--filter…）必须单独跳过，
+        |#    否则 `git clone --branch main URL` 的 `main` 会被当成仓库地址、URL 被当成目标目录。
         |CMD=""
-        |EXTRA=""
+        |REPO=""
+        |DEST=""
         |SKIP=0
         |for arg in "§@"; do
         |  if [ "§SKIP" = 1 ]; then SKIP=0; continue; fi
         |  case "§arg" in
         |    -C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config) SKIP=1; continue ;;
+        |    -b|--branch|--depth|--separate-git-dir|--reference|--reference-if-able) SKIP=1; continue ;;
+        |    -o|--origin|-u|--upload-pack|--template|-j|--jobs|--filter) SKIP=1; continue ;;
+        |    --shallow-since|--shallow-exclude|--server-option|--bundle-uri|--revision) SKIP=1; continue ;;
         |    --*=*|-C?*) continue ;;
         |    -*) continue ;;
         |  esac
-        |  if [ -z "§CMD" ]; then CMD="§arg"; else EXTRA="§EXTRA §arg"; fi
+        |  if [ -z "§CMD" ]; then CMD="§arg"
+        |  elif [ -z "§REPO" ]; then REPO="§arg"
+        |  elif [ -z "§DEST" ]; then DEST="§arg"
+        |  fi
         |done
         |
         |case "§CMD" in
@@ -217,13 +232,10 @@ object GitAccel {
         |fi
         |
         |# clone 的目标目录（`git clone <repo> [<dir>]`）：只用于"失败后还要不要继续换源"的判断。
-        |if [ "§CMD" = clone ]; then
-        |  if [ -z "§EXTRA" ]; then
-        |    DIR="§{CMD##*/}"
-        |    EXTRA="§{DIR%.git}"
-        |  fi
-        |else
-        |  EXTRA=""
+        |# 显式给了 <dir> 就用它；没给就取仓库地址的末段并去掉 .git。
+        |if [ "§CMD" = clone ] && [ -z "§DEST" ]; then
+        |  DEST="§{REPO##*/}"
+        |  DEST="§{DEST%.git}"
         |fi
         |
         |MIRRORS="$mirrors"
@@ -253,14 +265,12 @@ object GitAccel {
         |  CODE=§?
         |  if [ "§CODE" = 0 ]; then exit 0; fi
         |  zz_log "fail(§CODE) §{src}"
-        |  if [ "§CMD" = clone ] && [ -n "§EXTRA" ]; then
-        |    for d in §EXTRA; do
-        |      if [ -d "§d" ] && [ -n "§(ls -A "§d" 2>/dev/null)" ]; then
-        |        echo "zz-git: clone 失败，且 §d 已存在且非空 —— 不再换源（避免动到已有内容）。" >&2
-        |        echo "        清掉它或换目标目录后重试；ZZ_GIT_DIRECT=1 可只走直连。" >&2
-        |        exit "§CODE"
-        |      fi
-        |    done
+        |  if [ "§CMD" = clone ] && [ -n "§DEST" ]; then
+        |    if [ -d "§DEST" ] && [ -n "§(ls -A "§DEST" 2>/dev/null)" ]; then
+        |      echo "zz-git: clone 失败，且 §DEST 已存在且非空 —— 不再换源（避免动到已有内容）。" >&2
+        |      echo "        清掉它或换目标目录后重试；ZZ_GIT_DIRECT=1 可只走直连。" >&2
+        |      exit "§CODE"
+        |    fi
         |  fi
         |done
         |

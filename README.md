@@ -43,7 +43,8 @@
 3. 下载完成后进入终端；`apt update`、`apt install` 按需装包。
 4. 需要第三方 Agent 时，在安装卡里点安装，装好才有。
 
-环境包支持断点续传与差分更新；网络抖动不用从头下。
+环境包支持**断点续传**；网络抖动不用从头下。
+（**差分/增量更新目前没有接线**：`RootfsDelta` 整条链在生产路径上零调用点，见下方说明。）
 
 > **环境包从哪来**（2026-10-28 起，第二百六十批改订二的裁定）：**主仓 Releases 里的 rootfs 资产自 2026-10-28 起
 > 冻结，不再更新；新环境包见 [zhengdao-term Releases](https://github.com/pisces19860207/zhengdao-term/releases)。**
@@ -53,8 +54,9 @@
 > （2026-10-28T03:28:50Z 发布，7 件；`debian-13.7-base-arm64.tar.zst` 200,223,802 B，与主仓**同一个 sha256** `8d2f32e5…3683`，
 > 是同一份字节搬过来的，不是重建的），但还差两步才接得上：
 > ① 本仓这版**没有** `rootfs-index.json.sig`，而代码是「索引没签名就整份拒用」（`RootfsIndex.kt:148` 拼 `.sig`、`:195-197` 缺签即弃）；
-> ② 本仓那份 `rootfs-index.json`（469 B，与主仓逐字节相同）里的 `url` 与 `manifestUrl` **仍指向主仓**，
-> `terminal-core/src/main/java/com/example/zhengdao/rootfs/RootfsIndex.kt:133` 那个代码常量也还没改指（B-T7 红线，本批未动字面量）。
+> ② 本仓那份 `rootfs-index.json`（469 B，与主仓逐字节相同）里的 `url` 与 `manifestUrl` **仍指向主仓**；
+> （2026-12-08 复核：`terminal-core/src/main/java/com/example/zhengdao/rootfs/RootfsIndex.kt:133` 的代码常量
+> **已经**改指本仓 `zhengdao-term/releases/download/rootfs-13.7-2026.10.28/rootfs-index.json`，这一条已不再是缺口。）
 > ⇒ 所以「差分更新」到今天**仍未发生**；逐条缺口与验签读数在 [`PROVENANCE.md`](PROVENANCE.md) §8.4，别读成「已经解决」。
 
 ## 权限（为什么需要，照实说）
@@ -101,15 +103,15 @@
 官方包的构建口径（写在这里是为了可复现与可审计；**许可仍以 `LICENSE` 为准**——它不授权自行构建后再分发）：
 
 - JDK 21、Gradle 9.6（wrapper 自带，无需另装）、AGP 9.4.0、Kotlin 2.2.10
-- `compileSdk` / `minSdk` / `targetSdk` = 36；ABI 只打 `arm64-v8a`
+- `compileSdk` = 37（只有它抬到 37）、`minSdk` / `targetSdk` = 36；ABI 只打 `arm64-v8a`
 - `applicationId` = `com.example.zhengdao.term`（与证道主仓 `com.example.zhengdao` 不同，可并存安装）
 
 ```bash
 ./gradlew :app:assembleDebug      # 产物：app/build/outputs/apk/debug/app-debug.apk
 ```
 
-本仓是**两个模块**：`:app`（壳与终端页）＋ `:terminal-core`（PTY / rootfs / proot，2026-10-27 第四刀整模块迁入）。
-共享层（主仓的 `:core` / `:native-core`）**不建成本仓模块**，以随仓 `libs/*.aar` 复用，
+本仓是**四个模块**：`:app`（壳与终端页）＋ `:terminal-core`（PTY / rootfs / proot，2026-10-27 第四刀整模块迁入）
+＋ `:core` ＋ `:native-core`（共享层，2026-10-28 整模块搬进本仓，**不是**随仓 `libs/*.aar`——仓里也没有 `libs/` 目录）。
 所以克隆本仓直接能编 —— 不需要 `mavenLocal()`，也不要求主仓先发布一次。
 
 ## 致谢
@@ -124,4 +126,4 @@
 
 ---
 
-**English (short)**: Zhengdao Terminal is a standalone Android terminal app split out of [Zhengdao](https://github.com/pisces19860207/zhengdao): a real PTY, a Debian 13.7 rootfs and PRoot, no root, no Termux, no Shizuku. Zhengdao itself keeps only the agent harness (Baopu) and the browser (Xuanlan). Requires Android 16+ on arm64. The terminal is **not a security sandbox** — run only commands you trust. Migration is complete (fourth cut, 2026-10-27): the terminal core and the terminal screen both live in this repo, as two modules (`:app` + `:terminal-core`). Installable builds will appear under Releases.
+**English (short)**: Zhengdao Terminal is a standalone Android terminal app split out of [Zhengdao](https://github.com/pisces19860207/zhengdao): a real PTY, a Debian 13.7 rootfs and PRoot, no root, no Termux, no Shizuku. Zhengdao itself keeps only the agent harness (Baopu) and the browser (Xuanlan). Requires Android 16+ on arm64. The terminal is **not a security sandbox** — run only commands you trust. Migration is complete (fourth cut, 2026-10-27): the terminal core and the terminal screen both live in this repo, as four modules (`:app` + `:terminal-core` + `:core` + `:native-core`). Installable builds will appear under Releases.

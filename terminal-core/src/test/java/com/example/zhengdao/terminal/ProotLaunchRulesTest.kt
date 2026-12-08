@@ -406,6 +406,42 @@ class ProotLaunchRulesTest {
         assertEquals("ulimit -v 10240; ", ProotLaunchRules.memLimitPrefix(10))
     }
 
+    /** 从 `ulimit -v <KB>; ` 里把 KB 数抠出来（用于"是不是正数"的断言）。 */
+    private fun ulimitKb(prefix: String): Long =
+        prefix.removePrefix("ulimit -v ").removeSuffix("; ").toLong()
+
+    @Test
+    fun `memLimitPrefix_超大的值不再溢出成负数`() {
+        // 旧实现是 Int 乘 Int：2097152 * 1024 溢出成 -2147483648 ⇒ ulimit 直接报错。
+        val out = ProotLaunchRules.memLimitPrefix(2_097_152)
+        assertTrue("ulimit 的 KB 数必须是正数", ulimitKb(out) > 0L)
+        assertEquals(
+            "ulimit -v ${ProotLaunchRules.MEM_LIMIT_MAX_MB.toLong() * 1024L}; ",
+            out,
+        )
+    }
+
+    @Test
+    fun `memLimitPrefix_恰好在上界内按原值换算`() {
+        // 上界本身（1 TB 虚拟空间）不被夹
+        assertEquals(
+            "ulimit -v ${ProotLaunchRules.MEM_LIMIT_MAX_MB.toLong() * 1024L}; ",
+            ProotLaunchRules.memLimitPrefix(ProotLaunchRules.MEM_LIMIT_MAX_MB),
+        )
+        // 上界减 1 也不被夹
+        assertEquals(
+            "ulimit -v ${(ProotLaunchRules.MEM_LIMIT_MAX_MB - 1).toLong() * 1024L}; ",
+            ProotLaunchRules.memLimitPrefix(ProotLaunchRules.MEM_LIMIT_MAX_MB - 1),
+        )
+    }
+
+    @Test
+    fun `memLimitPrefix_Int最大值也不会产出负数`() {
+        val out = ProotLaunchRules.memLimitPrefix(Int.MAX_VALUE)
+        assertTrue("ulimit 的 KB 数必须是正数", ulimitKb(out) > 0L)
+        assertTrue(out.startsWith("ulimit -v "))
+    }
+
     @Test
     fun `guestCommandArgs_主会话先kill-server再attach_orphan_server可恢复`() {
         assertEquals(

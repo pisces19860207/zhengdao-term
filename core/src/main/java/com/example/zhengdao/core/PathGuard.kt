@@ -43,6 +43,26 @@ object PathGuard {
     }
 
     /**
+     * [target] 是否**严格**落在 [root] 之内（在 [root] 之下，且**不是** [root] 自己）。
+     *
+     * 与 [isInside] 只差一条：`isInside(root, root)` 是 **true**（一个路径是它自己的前缀）。
+     * 对"只读判定"无所谓，但对**整棵删盘**的判定是致命的——
+     * `CacheCleaner.cleanAgentCaches` 的白名单根是 `filesDir` / 公共缓存根 / 公共根，
+     * 把其中任何一个当成"在白名单内"删掉都是灾难。
+     *
+     * 凡是要动盘（delete / deleteRecursively / walkFileTree 删）的越界判定都该用这个。
+     */
+    fun isStrictlyInside(root: File, target: File): Boolean {
+        val rootPath = runCatching { root.canonicalFile.toPath() }
+            .getOrElse { root.absoluteFile.toPath() }
+            .normalize()
+        val targetPath = runCatching { target.canonicalFile.toPath() }
+            .getOrElse { target.absoluteFile.toPath() }
+            .normalize()
+        return targetPath != rootPath && targetPath.startsWith(rootPath)
+    }
+
+    /**
      * 软链 [linkName] 是否落在 [root] 内？（tar 语义：绝对路径按根解释、相对路径按链接所在目录解释）
      *
      * 只做**词法**归一（不 canonicalize）：链接目标通常还不存在（同一份包里的后续成员），

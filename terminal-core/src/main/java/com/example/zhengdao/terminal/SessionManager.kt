@@ -189,8 +189,10 @@ object SessionManager {
         session = s
         startedAtMs = System.currentTimeMillis()
         isFallback = p.isFallback
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit { putLong("started_at", startedAtMs) }
+        // 2026-12-08：删掉了这里的 `putLong("started_at", …)`。
+        // 那份 pref **只写不读**（全仓没有任何 getLong("started_at")），是纯死状态；
+        // 而且不能"补一个读回来"——App 进程被杀时 proot 子进程一起死，会话根本不存在，
+        // 读回来只会在通知里显示一段"已运行 N 分钟"的假信息。进程内的 [startedAtMs] 才是真源。
         // #10：日志**排在**前台服务之前——startForegroundService 抛异常时，
         // 「会话启动」这条必须已经落盘（以前它排在后面，抛了就什么都没有）。
         RunLog.log(
@@ -239,8 +241,6 @@ object SessionManager {
         session = null
         startedAtMs = 0L
         isFallback = false
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit { remove("started_at") }
         s.finishIfRunning()
         SessionService.stop(context)
         RunLog.log("会话已停止" + if (clearAgent) "（并清空当前 Agent 记录）" else "")
@@ -273,8 +273,6 @@ object SessionManager {
                 // **不会触发**（进程直接消失），所以"杀 App 再开还是它"仍然成立。
                 setCurrentAgent(null)
                 appContext?.let {
-                    it.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                        .edit { remove("started_at") }
                     SessionService.stop(it)
                 }
                 RunLog.log("会话退出 code=$code")

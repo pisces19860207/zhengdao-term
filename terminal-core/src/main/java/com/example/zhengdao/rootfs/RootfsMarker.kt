@@ -26,6 +26,26 @@ object RootfsMarker {
     const val NAME = ".zhengdao-rootfs-ok"
 
     /**
+     * 「本机上次装成的那个包的 sha256」的**根外副本**文件名（`<filesDir>/` 下，不在 rootfs 里）。
+     *
+     * ## 为什么需要它（2026-12-08，真机「打开 App 就反复装环境、进不了 Debian」）
+     *
+     * [installedArchiveSha256] 读的是 `rootfs/` **里面**的 `archive-sha256=` 行。于是它有一个
+     * 结构性死角：
+     * - `rootfs/` 还在 ⇒ 标记还在 ⇒ `promptInstallOnce` 判定"已装"，**根本不会走到安装**；
+     * - `rootfs/` 没了（唯一需要重装的场景）⇒ 标记跟着没了 ⇒ `remembered` **必为 null**。
+     *
+     * 也就是说：作为"重装时兜底的校验值"，标记里的那份**永远取不到**。而自动重装这条路上
+     * 一旦拿不到任何校验值，`IndexTrust.gateForLocal` 就 `Deny` ⇒ 标记写不出来 ⇒ 下次启动
+     * 再来一遍 ⇒ 表现为「每次打开 App 都重新装一遍，永远进不去 Debian」。
+     *
+     * 这个文件把同一条记忆存到 rootfs **外面**，让兜底在"环境没了"时仍然可用。
+     * 它只是"上次装成的包的 sha256"这一个值，不参与任何信任判断（信任锚仍是
+     * 「实际校验通过的 sha256 == 索引 sha256」，见 [RootfsInstaller.envForMarker]）。
+     */
+    const val LAST_ARCHIVE_NAME = ".zhengdao-last-archive-sha256"
+
+    /**
      * 标记内容（字段都可缺省——旧安装只有 distro 一行）。
      *
      * [archiveSha256] 是 2026-10-08 新增的第 4 个字段：**当初装出这份环境时，那个全量包的 sha256**。
@@ -153,4 +173,39 @@ object RootfsMarker {
      */
     fun installedArchiveSha256(rootfsDir: File): String? =
         read(rootfsDir)?.archiveSha256?.trim()?.lowercase()?.takeIf { SHA_RE.matches(it) }
+
+    // ── 根外副本：上次装成的包的 sha256（见 [LAST_ARCHIVE_NAME] 的注释） ──
+
+    /** 根外副本的落点：`<filesDir>/.zhengdao-last-archive-sha256`。 */
+    fun lastArchiveFile(filesDir: File): File = File(filesDir, LAST_ARCHIVE_NAME)
+
+    /**
+     * 写根外副本。**失败不抛**——它是兜底记忆，写不进去只意味着"下次重装少一条校验值"，
+     * 绝不能把一次已经成功的安装判成失败。
+     *
+     * @param sha256 本次装进环境的那个包的 sha256；形态不对就什么都不写（宁可没有，不可记错）。
+     */
+    fun writeLastArchiveSha(filesDir: File, sha256: String?): Boolean {
+        val v = sha256?.trim()?.lowercase()?.takeIf { SHA_RE.matches(it) } ?: return false
+        return runCatching { lastArchiveFile(filesDir).writeText("$v\n") }.isSuccess
+    }
+
+    /**
+     * 读根外副本；文件缺失/读不动/形态不对一律 null（调用方据此退回"没有校验值"）。
+     * 与 [installedArchiveSha256] 同一口径：**宁可少一条，不可拿一个假 sha 做同源推断**。
+     */
+    fun readLastArchiveSha(filesDir: File): String? = runCatching {
+        val f = lastArchiveFile(filesDir)
+        if (!f.isFile) return null
+        f.readText().trim().lowercase().takeIf { SHA_RE.matches(it) }
+    }.getOrNull()
+
+    /**
+     * 「上次装成的包」的 sha256，**两个落点都查**：
+     * 先标记（rootfs 内，随环境一起在），再根外副本（环境被清掉后仍在）。
+     *
+     * 自动重装路径请用这个，别直接用 [installedArchiveSha256]——后者在"环境没了"时必为 null。
+     */
+    fun rememberedArchiveSha(filesDir: File): String? =
+        installedArchiveSha256(File(filesDir, "rootfs")) ?: readLastArchiveSha(filesDir)
 }

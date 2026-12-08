@@ -470,6 +470,14 @@ object RootfsInstaller {
                 }
             }
             trace.log(true)
+            // 根外副本（2026-12-08）：把"本次装的是哪个包"记到 rootfs **外面**，这样将来环境被清掉、
+            // 需要重装时，`remembered` 这条兜底校验值仍然拿得到（标记本身住在 rootfs 里，环境一没它就没）。
+            // 写失败不影响安装成功与否——它只是少一条兜底记忆。
+            rootfsDir.parentFile?.let { filesDir ->
+                if (!RootfsMarker.writeLastArchiveSha(filesDir, shaForMarker)) {
+                    Log.w(TAG, "根外副本未写入（不影响安装，只是下次重装少一条兜底校验值）")
+                }
+            }
             Log.i(TAG, "RootFS 安装完成（Rust 路径）：${rootfsDir.path}")
         } catch (t: Throwable) {
             // ④ 失败路径必须清干净：半截 tmp 树既白占 1–2GB，又会被下次启动的 [cleanupPartial]

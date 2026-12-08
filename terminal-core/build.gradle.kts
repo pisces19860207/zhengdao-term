@@ -9,7 +9,7 @@
 //   · rust/CoreNative          JNI 桥（sha256 / 解压 / 验签），rootfs 与抱朴两条链共用
 //   · terminal/ime/ImeProbe    输入法探针的纯逻辑（页面仍在 :app，第三刀随 :app-term）
 //
-// 依赖方向（硬门禁）：:app → :terminal-core → zhengdao-core(AAR)；本模块**不许** import
+// 依赖方向（硬门禁）：:app → :terminal-core → :core / :native-core；本模块**不许** import
 // `com.example.zhengdao.baopu.**` / `com.example.zhengdao.ui.**` / `com.example.zhengdao.R`
 // / `com.example.zhengdao.MainActivity`（门禁 `:terminal-core:testDebugUnitTest` 的
 // `TerminalCoreBoundaryGateTest`）。
@@ -31,6 +31,14 @@ android {
     defaultConfig {
         // 与 :app 同一条线（minSdk 36 / targetSdk 36）。库模块的 minSdk 只是「消费方不得低于」。
         minSdk = 36
+
+        // 2026-12-08：与 :app 的 `abiFilters += "arm64-v8a"` 对齐。
+        // 本模块是唯一编 C/C++ 的模块（externalNativeBuild），不设的话 CMake 会把
+        // armeabi-v7a / x86 / x86_64 也编一遍 —— 交付 APK 里一个字节都用不上，
+        // 却让 NDK 警告刷 4 倍、构建时间白涨一截。
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
     }
 
     testOptions {
@@ -57,7 +65,8 @@ android {
 
 dependencies {
     // 单向：:terminal-core → :core（RunLog / ZhengdaoDirs / AppPrefs / TimeFormats / kb / notify）
-    // 2026-10-27：改为**随仓携带的 AAR**（libs/），CI 不再依赖 mavenLocal 或另一仓库的发布
+    // 2026-10-28 起共享层已整模块搬进本仓（settings.gradle.kts 里 include(":core") / ":native-core"），
+    // 不再是"随仓 libs/*.aar"——那段注释是第四刀之前的说法，已作废。
     api(project(":core"))
     // Rust 核（rootfs 的 sha256/解压/验签）由 :native-core 提供，与 :app 共用同一份 .so
     api(project(":native-core"))

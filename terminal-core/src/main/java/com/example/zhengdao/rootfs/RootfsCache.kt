@@ -189,11 +189,17 @@ object RootfsCache {
      * @param source 人类可读的来源（"索引" / "本地 .sha256" / "上次装过的包" / "无"；
      *   "线上 .sha256" 属 267 之前的历史路径，生产已不再产生）
      * @param staleSidecar 本地 `.sha256` 伴生文件与索引不一致（校验通过后要把它重写成索引值）
+     * @param alternates **备选校验值**（`(sha, 来源)`，按优先级排好、去重）。2026-12-08 新增：
+     *   主选值校验失败时，调用方应逐个试这些备选，而不是直接判失败。
+     *   起因是 E-053 那类"过期边车"在**索引取不到**时会赢过 remembered，而它错了没有任何自愈
+     *   ⇒ 每次启动都卡在同一处、表现为「反复安装环境」。⚠️ 备选与主选同属**本地/签名**来源，
+     *   不引入任何远端可注入的值，因此不放松信任边界。
      */
     data class ShaChoice(
         val sha: String?,
         val source: String,
         val staleSidecar: Boolean = false,
+        val alternates: List<Pair<String, String>> = emptyList(),
     )
 
     /**
@@ -239,21 +245,30 @@ object RootfsCache {
         val idxSha = indexSha?.trim()?.takeIf { it.isNotEmpty() }
         val side = sidecar?.trim()?.takeIf { it.isNotEmpty() }
         val online = onlineSha?.trim()?.takeIf { it.isNotEmpty() }
+        val remembered = rememberedSha?.trim()?.takeIf { it.isNotEmpty() }
         val indexName = indexUrl?.substringAfterLast('/')?.substringBefore('?')
         val sameAsIndex = idxSha != null && indexName != null && indexName == localName &&
             (localSize <= 0L || indexSize <= 0L || localSize == indexSize)
-        if (sameAsIndex) {
-            return ShaChoice(
-                sha = idxSha,
-                source = "索引",
-                staleSidecar = side != null && !side.equals(idxSha, ignoreCase = true),
-            )
-        }
-        if (side != null) return ShaChoice(side, "本地 .sha256")
-        if (online != null) return ShaChoice(online, "线上 .sha256")
-        val remembered = rememberedSha?.trim()?.takeIf { it.isNotEmpty() }
-        if (remembered != null) return ShaChoice(remembered, "上次装过的包")
-        return ShaChoice(null, "无")
+
+        // 2026-12-08：把四个来源按**固定优先级**排成一条候选链，主选取第一个、其余进 alternates。
+        // 优先级与改动前完全一致（索引 → 边车 → 线上 → remembered），所以"主选是谁"没有任何变化；
+        // 变的只是"主选校验不过时还有没有第二次机会"。
+        val ordered = buildList {
+            if (sameAsIndex) add(idxSha!! to "索引")
+            if (side != null) add(side to "本地 .sha256")
+            if (online != null) add(online to "线上 .sha256")
+            if (remembered != null) add(remembered to "上次装过的包")
+        }.distinctBy { it.first.lowercase() }
+
+        val primary = ordered.firstOrNull()
+            ?: return ShaChoice(null, "无")
+        return ShaChoice(
+            sha = primary.first,
+            source = primary.second,
+            // staleSidecar 的语义不变：本地包就是索引那个包、但边车与索引不一致 ⇒ 校验通过后重写它
+            staleSidecar = sameAsIndex && side != null && !side.equals(idxSha, ignoreCase = true),
+            alternates = ordered.drop(1),
+        )
     }
 
     /**

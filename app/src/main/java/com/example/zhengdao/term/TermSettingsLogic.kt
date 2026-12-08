@@ -83,6 +83,8 @@ object TermSettingsLogic {
     fun aptSourcesWithMirror(original: String, mirror: String): String {
         val m = mirror.trim().trimEnd('/')
         if (m.isEmpty()) return original
+        // 镜像值会直接写进 sources.list：含换行就能注入新的 `deb` 行（指向攻击者控制的源）。
+        if (!isSingleLineValue(m)) return original
         return original.lineSequence().joinToString("\n") { raw ->
             val commentAt = raw.indexOf('#')
             val code = if (commentAt >= 0) raw.substring(0, commentAt) else raw
@@ -149,11 +151,34 @@ object TermSettingsLogic {
             // APT_CONFIG 是 apt 官方认的环境变量：指到 home 层的配置，不动 rootfs 里任何文件。
             lines += "export APT_CONFIG=\"\$HOME/.zhengdao/apt.conf\""
         }
-        if (pip.isNotEmpty()) {
-            lines += "export PIP_INDEX_URL=\"$pip\""
+        if (pip.isNotEmpty() && isSingleLineValue(pip)) {
+            // ⚠️ 这里以前是 `"export PIP_INDEX_URL=\"$pip\""`：用户输入被**原样**拼进一行 shell，
+            // 而这一行会进 `~/.profile` 的托管块、每个 tmux pane 都是 login shell 会读它
+            // ⇒ 填 `https://x"; curl …|sh; #` 就在每次开终端时执行（自己打自己，但同时
+            // 也会让含引号/美元符的**合法**值直接写坏 .profile）。现在一律走单引号字面量。
+            lines += "export PIP_INDEX_URL=${shellSingleQuote(pip)}"
         }
         return lines.joinToString("\n")
     }
+
+    /**
+     * 单引号包裹的 shell 字面量。
+     *
+     * 单引号内 `$` / `` ` `` / `"` / `\` 全部按**字面量**处理，所以再脏的输入也只会变成
+     * 一个"值"、不会变成"命令"。值里若本身含单引号，按 POSIX 的 `'\''` 写法拼接
+     * （先关引号、用反斜杠转义一个引号、再开引号）。
+     */
+    fun shellSingleQuote(value: String): String =
+        "'" + value.replace("'", "'\\''") + "'"
+
+    /**
+     * 值能否安全地写进**按行管理**的文本（`~/.profile` 托管块 / `sources.list`）。
+     *
+     * 含换行或控制字符的值必须拒掉：托管块是按行识别 BEGIN/END 的，一个多行值里只要
+     * 有一行恰好等于结束标记，整块就再也删不掉了；`sources.list` 同理会被注入新的 `deb` 行。
+     */
+    fun isSingleLineValue(value: String): Boolean =
+        value.isNotEmpty() && value.none { it == '\n' || it == '\r' || it.code < 0x20 || it.code == 0x7F }
 }
 
 /** 重装/修复环境的判定结果（负例②：没有二次确认就不能进 [Proceed]）。 */
@@ -271,9 +296,14 @@ object CachePlan {
         return ca == cb
     }
 
-    fun isInside(parent: File, child: File): Boolean {
-        val p = canonical(parent) ?: return false
-        val c = canonical(child) ?: return false
-        return c.startsWith(p + File.separator)
-    }
+    /**
+     * [child] 是否在 [parent] 之下。
+     *
+     * 判据统一到 [com.example.zhengdao.core.PathGuard.isInside]（按**路径组件**比较）。
+     * 本项目已把「字符串前缀判越界」定为禁止写法（见 PathGuard 类注释与 E-085）：
+     * 同前缀兄弟目录（`…/rootfs-evil`）就是裸前缀比较放过去的口子。
+     * 注意 `isInside(p, p)` 为 true（路径是它自己的前缀），调用点都另外用 [samePath] 单独判等。
+     */
+    fun isInside(parent: File, child: File): Boolean =
+        com.example.zhengdao.core.PathGuard.isInside(parent, child)
 }

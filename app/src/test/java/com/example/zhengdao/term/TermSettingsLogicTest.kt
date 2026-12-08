@@ -93,8 +93,64 @@ class TermSettingsLogicTest {
     @Test
     fun `只填 pip 时只导出 PIP_INDEX_URL`() {
         val body = TermSettingsLogic.envBody("", "https://mirror.example/pypi")
-        assertTrue(body.contains("export PIP_INDEX_URL=\"https://mirror.example/pypi\""))
+        assertTrue(body.contains("export PIP_INDEX_URL='https://mirror.example/pypi'"))
         assertFalse(body.contains("APT_CONFIG"))
+    }
+
+    // ── 镜像值不许变成命令（2026-12-08 修注入）────────────────────────────
+
+    @Test
+    fun `pip 值里的引号与美元符不会变成命令`() {
+        // 旧实现是 `export PIP_INDEX_URL="$pip"`：这一串会被 .profile 当成三条命令执行。
+        val evil = "https://x\"; touch /tmp/pwned; #"
+        val body = TermSettingsLogic.envBody("", evil)
+        assertEquals("export PIP_INDEX_URL=${TermSettingsLogic.shellSingleQuote(evil)}", body)
+        // 值必须整体落在单引号里：`;` / `#` 只是值的一部分，不再是命令分隔符
+        val prefix = "export PIP_INDEX_URL="
+        assertTrue(body.startsWith(prefix + "'"))
+        assertTrue(body.endsWith("'"))
+        assertEquals(evil, body.removePrefix(prefix).removeSurrounding("'"))
+    }
+
+    @Test
+    fun `值里的反引号与美元括号不会展开`() {
+        val evil = "https://x/\$(id)/`id`"
+        val body = TermSettingsLogic.envBody("", evil)
+        assertEquals("export PIP_INDEX_URL='https://x/\$(id)/`id`'", body)
+    }
+
+    @Test
+    fun `值里的单引号按 POSIX 写法转义`() {
+        assertEquals("'a'\\''b'", TermSettingsLogic.shellSingleQuote("a'b"))
+        // 拼出来的整串再被 shell 解析一次，必须还原成原值
+        val quoted = TermSettingsLogic.shellSingleQuote("it's")
+        assertEquals("'it'\\''s'", quoted)
+    }
+
+    @Test
+    fun `含换行或控制字符的值一律判为不安全`() {
+        assertFalse(TermSettingsLogic.isSingleLineValue("https://x\nrm -rf /"))
+        assertFalse(TermSettingsLogic.isSingleLineValue("https://x\r\n"))
+        assertFalse(TermSettingsLogic.isSingleLineValue("https://x\u0000"))
+        assertFalse(TermSettingsLogic.isSingleLineValue("https://x\u007f"))
+        assertFalse(TermSettingsLogic.isSingleLineValue(""))
+        assertTrue(TermSettingsLogic.isSingleLineValue("https://mirror.example/pypi"))
+    }
+
+    @Test
+    fun `含换行的 pip 值不生成任何导出行`() {
+        val body = TermSettingsLogic.envBody("", "https://x\nrm -rf /")
+        assertEquals("", body)
+    }
+
+    @Test
+    fun `含换行的 apt 镜像不会注入新的 deb 行`() {
+        val original = "deb http://deb.debian.org/debian trixie main\n"
+        val out = TermSettingsLogic.aptSourcesWithMirror(
+            original,
+            "http://evil/\ndeb http://evil/ backdoor main",
+        )
+        assertEquals("含换行的镜像必须原样退回", original, out)
     }
 
     @Test

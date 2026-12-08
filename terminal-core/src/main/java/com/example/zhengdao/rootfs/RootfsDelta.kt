@@ -15,6 +15,15 @@ import java.nio.file.StandardCopyOption
 /**
  * 环境包**增量**更新（协议 §6）。
  *
+ * ⚠️ **2026-12-08 复核：本对象目前是死代码——生产路径上没有任何调用点。**
+ * 全仓只有测试（`InstallFallbackRefusedTest` 读本文件源码做门禁）与注释引用它；
+ * `TerminalActivity` 的两条安装路径（`startInstall` / `startInstallFromFile`）都只走全量包。
+ * 也就是说 README 里"差分更新"那句**尚未实现**，别读成已接线。要接线需同时补：
+ *   ① 索引里 `patches` 的选取与下载（`RootfsCache.deltaFor` / `cleanupDelta` 已就位）；
+ *   ② `RootfsInstaller` 侧的"增量失败 ⇒ 回退全量"编排；
+ *   ③ 端到端单测。
+ * 保留本文件是为了不丢这套已验证过的算法，不是"已经生效的功能"。
+ *
  * 端侧算法（顺序即安全性）：
  * 1. **前置校验**：本地标记 `env` 必须等于补丁基线，否则 [BaseMismatch]（**动任何文件之前**）；
  * 2. `rootfs` 整树克隆到 `rootfs.tmp`（同内容文件优先硬链接，省时省空间）；

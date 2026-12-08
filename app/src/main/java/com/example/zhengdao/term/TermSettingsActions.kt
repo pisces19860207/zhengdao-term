@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.edit
+import com.example.zhengdao.core.RunLog
 import com.example.zhengdao.core.ZhengdaoDirs
 import com.example.zhengdao.rootfs.RootfsCache
 import com.example.zhengdao.rootfs.RootfsInstaller
@@ -228,6 +229,16 @@ object TermSettingsActions {
     fun saveMirrorOverride(ctx: Context, aptMirror: String, pipIndex: String): Boolean {
         val apt = aptMirror.trim()
         val pip = pipIndex.trim()
+        // 含换行/控制字符的值一律拒写：`.profile` 托管块按行识别 BEGIN/END、`sources.list`
+        // 会被注入新的 deb 行。envBody 那层已经会静默丢掉这种值，这里再挡一道并留痕，
+        // 免得用户以为"填进去了"其实没有。
+        if ((pip.isNotEmpty() && !TermSettingsLogic.isSingleLineValue(pip)) ||
+            (apt.isNotEmpty() && !TermSettingsLogic.isSingleLineValue(apt))
+        ) {
+            // 诊断日志按门禁要求用 ASCII（设置页源码的字面量里不许有中文，见 TermSettingsGateTest）
+            RunLog.log("mirror override rejected: value contains newline or control char (nothing written)")
+            return false
+        }
         prefs(ctx).edit {
             putString(KEY_APT_MIRROR, apt)
             putString(KEY_PIP_INDEX, pip)
