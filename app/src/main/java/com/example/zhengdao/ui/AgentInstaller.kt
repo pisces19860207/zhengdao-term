@@ -177,6 +177,54 @@ object AgentInstaller {
         val launch = agent.launchCmd.substringBefore(' ')
         // hermes：包装器在**注入命令之前**由宿主侧落盘（不在命令里拼 base64，见下）
         if (agent.id == "hermes") prepareHermesUvWrapperOnHost(ctx)
+        // hermes 且安装脚本已本地化 ⇒ **按阶段跑**（每阶段前重新包 uv）；脚本本地化失败
+        // （退回官方 curl|bash）时手里没有可 --stage 的本地脚本，仍走整轮一把梭。
+        val ladderScript = installCmd.takeIf {
+            agent.id == "hermes" && it.startsWith("bash ${ZhengdaoDirs.GUEST_PRIVATE_SCRIPTS_DIR}/")
+        }?.removePrefix("bash ")?.trim()
+        val body = if (ladderScript != null) {
+            hermesStageLadder(
+                script = ladderScript,
+                wrap = "${ZhengdaoDirs.GUEST_PRIVATE_SCRIPTS_DIR}/$HERMES_UV_WRAP_NAME",
+            )
+        } else {
+            buildString {
+                // ⚠️ hermes 的 uv 包装器（2026-10-05 官方 install.sh 源码核实）：
+                // 它把 pinned uv 自装到 ~/.hermes/tools/uv-<ver>-<target>/uv，
+                // 且 ensure_uv 注释明写 "never a uv already on PATH"——系统 PATH 上的 uv
+                // （包括此前的包装尝试）根本不会被调用；脚本还全局 UV_NO_CONFIG=1、pm 剥离
+                // UV_* 环境变量。唯一可靠的注入点是它自己的二进制：真实 uv 挪为 uv.real，
+                // 原路径放 shim（exec 前补回 UV_LINK_MODE=copy，pm 剥环境变量剥不到二进制内部）。
+                // **不钉版本**（2026-12-08 改）：不再预置某个固定 uv 目录；每次安装/启动都扫
+                // 所有 uv-* 目录做包装（EnvSelfHeal.ensureHermesUvWrappers），hermes 升到
+                // 0.13.5 / Python 3.14 都无需改代码。
+                //
+                // 🔧 2026-10-07 改：这一整段（挪真身 + 写包装器 + chmod）从**命令里**搬到
+                //    **宿主侧落盘**（见 prepareHermesUvWrapperOnHost）。原因：包装器是 1.5KB
+                //    的 base64，`echo … | base64 -d` 会被 bash 整行回显——真机实测点「安装」后
+                //    整整一屏全是 base64 乱码，用户完全看不到安装进度。宿主侧写的是同一个文件
+                //    （filesDir/home ⇄ guest /root 是同一个 bind），结果一样，终端里只剩可读输出。
+                append(installCmd)
+                append("; __zd_rc=\$?; ")
+                if (agent.id == "hermes") {
+                    // 2026-10-23 / 2026-12-08（用户「UV 怎么总是追新版」）：官方每升一次
+                    // UV pin（0.12.3 → 0.13.5），宿主预置目录就失效 ⇒ ensure_uv 重新下载
+                    // 新目录，裸奔一次就撞硬链接（uv sync exited 2）。现在不再预置固定版本，
+                    // 但保留这道兜底：安装失败时扫所有 uv-* 目录，把 ELF 挪成 uv.real、写
+                    // 通用 shim（export UV_LINK_MODE=copy），然后**自动重跑一遍**。
+                    append("if [ \$__zd_rc -ne 0 ]; then ")
+                    append("for d in /root/.hermes/tools/uv-*-linux-arm64; do ")
+                    append("[ -x \"\$d/uv\" ] && [ ! -e \"\$d/uv.real\" ] || continue; ")
+                    append("mv \"\$d/uv\" \"\$d/uv.real\"; ")
+                    append("printf '#!/bin/sh\\nexport UV_LINK_MODE=copy\\nexec \"\$(dirname \"\$0\")/uv.real\" \"\$@\"\\n' > \"\$d/uv\"; ")
+                    append("chmod 755 \"\$d/uv\"; echo \"[证道] 新 pinned uv 已套 copy 包装器：\$d\"; ")
+                    append("done; ")
+                    append("echo \"[证道] 首次安装失败，uv 已修复，自动重跑一次…\"; ")
+                    append(installCmd)
+                    append("; __zd_rc=\$?; fi; ")
+                }
+            }
+        }
         return buildString {
             append(AgentInstallPrep.staleLockCleanup())
             append("export UV_LINK_MODE=copy; ")
@@ -187,40 +235,7 @@ object AgentInstaller {
             // UV_PYTHON_DOWNLOADS=never；系统 python3=3.13 时对项目要求 3.14 必失败。
             // 这条前缀把 uv 装好的 3.14 做成只在本条安装命令里生效的 python3 shim。
             if (agent.id == "hermes") append(hermesPy314Prefix())
-            // ⚠️ hermes 的 uv 包装器（2026-10-05 官方 install.sh 源码核实）：
-            // 它把 pinned uv 自装到 ~/.hermes/tools/uv-<ver>-<target>/uv，
-            // 且 ensure_uv 注释明写 "never a uv already on PATH"——系统 PATH 上的 uv
-            // （包括此前的包装尝试）根本不会被调用；脚本还全局 UV_NO_CONFIG=1、pm 剥离
-            // UV_* 环境变量。唯一可靠的注入点是它自己的二进制：真实 uv 挪为 uv.real，
-            // 原路径放 shim（exec 前补回 UV_LINK_MODE=copy，pm 剥环境变量剥不到二进制内部）。
-            // **不钉版本**（2026-12-08 改）：不再预置某个固定 uv 目录；每次安装/启动都扫
-            // 所有 uv-* 目录做包装（EnvSelfHeal.ensureHermesUvWrappers），hermes 升到
-            // 0.13.5 / Python 3.14 都无需改代码。
-            //
-            // 🔧 2026-10-07 改：这一整段（挪真身 + 写包装器 + chmod）从**命令里**搬到
-            //    **宿主侧落盘**（见 prepareHermesUvWrapperOnHost）。原因：包装器是 1.5KB
-            //    的 base64，`echo … | base64 -d` 会被 bash 整行回显——真机实测点「安装」后
-            //    整整一屏全是 base64 乱码，用户完全看不到安装进度。宿主侧写的是同一个文件
-            //    （filesDir/home ⇄ guest /root 是同一个 bind），结果一样，终端里只剩可读输出。
-            append(installCmd)
-            append("; __zd_rc=\$?; ")
-            if (agent.id == "hermes") {
-                // 2026-10-23 / 2026-12-08（用户「UV 怎么总是追新版」）：官方每升一次
-                // UV pin（0.12.3 → 0.13.5），宿主预置目录就失效 ⇒ ensure_uv 重新下载
-                // 新目录，裸奔一次就撞硬链接（uv sync exited 2）。现在不再预置固定版本，
-                // 但保留这道兜底：安装失败时扫所有 uv-* 目录，把 ELF 挪成 uv.real、写
-                // 通用 shim（export UV_LINK_MODE=copy），然后**自动重跑一遍**。
-                append("if [ \$__zd_rc -ne 0 ]; then ")
-                append("for d in /root/.hermes/tools/uv-*-linux-arm64; do ")
-                append("[ -x \"\$d/uv\" ] && [ ! -e \"\$d/uv.real\" ] || continue; ")
-                append("mv \"\$d/uv\" \"\$d/uv.real\"; ")
-                append("printf '#!/bin/sh\\nexport UV_LINK_MODE=copy\\nexec \"\$(dirname \"\$0\")/uv.real\" \"\$@\"\\n' > \"\$d/uv\"; ")
-                append("chmod 755 \"\$d/uv\"; echo \"[证道] 新 pinned uv 已套 copy 包装器：\$d\"; ")
-                append("done; ")
-                append("echo \"[证道] 首次安装失败，uv 已修复，自动重跑一次…\"; ")
-                append(installCmd)
-                append("; __zd_rc=\$?; fi; ")
-            }
+            append(body)
             // 安装结局**必须落在文件上**，否则 App 只能靠固定 TTL 猜 —— 而 hermes 官方
             // 安装器要 clone 1.1GB 仓库再建 Python 环境，真机实测远超 15 分钟：安装还在
             // 正常跑，卡片已经翻成「上次安装未完成」，用户看到一条假警报（2026-10-07 报）。
@@ -268,6 +283,74 @@ object AgentInstaller {
         append("fi; ")
     }
 
+    /** guest 侧「阶段前重新包 uv」脚本的文件名（宿主侧落盘到私有脚本目录）。 */
+    internal const val HERMES_UV_WRAP_NAME = "hermes-uv-wrap.sh"
+
+    /**
+     * hermes 安装的**阶段梯子**（纯函数，JVM 可测）：逐阶段跑官方 install.sh，
+     * **每个阶段前都重新包一次 uv**，某阶段失败则重包后重试该阶段一次。
+     *
+     * 为什么不能整轮一把梭（2026-12-08 真机）：hermes 的 pm 会按 `pm/lock.json` 的
+     * 哈希校验 store 里的 uv，shim（几十字节）对不上就**把真二进制重新下载回来**，
+     * 于是"安装前包一次"在后续阶段（实测是 products）又裸奔 ⇒
+     * `uv sync exited 2: failed to hardlink … Operation not permitted`。
+     * 阶段前重包是确定性的，整轮重跑则是把已经装好的 python-deps 再来一遍。
+     *
+     * 跳过的两个阶段：
+     * - `setup` / `gateway`：proot 里没有服务管理器，gateway 注定失败并把退出码顶成 1
+     *   （E-057），`--non-interactive` 下 setup 本来也要用户输入。
+     * - `repository`：**仅当**盘上源码树可用而对象库已坏时跳过（见 [__zd_broken]）。
+     */
+    internal fun hermesStageLadder(script: String, wrap: String): String = buildString {
+        append("__zd_wrap() { bash \"$wrap\"; }; ")
+        // 对象库坏 = HEAD 解析不出来，或 pack 里有**悬空软链**（proot --link2symlink 把
+        // git 的硬链接降级成指向临时 clone 目录的软链，install.sh 把目录 mv 走后就悬空）。
+        append("__zd_broken() { R=/root/.hermes/hermes-agent; [ -d \"\$R\" ] || return 1; ")
+        append("[ -f \"\$R/pm/lock.json\" ] || return 1; ")
+        append("git -C \"\$R\" rev-parse --verify HEAD >/dev/null 2>&1 || return 0; ")
+        append("for f in \"\$R\"/.git/objects/pack/pack-*.pack; do ")
+        append("[ -L \"\$f\" ] || continue; [ -e \"\$f\" ] && continue; return 0; done; return 1; }; ")
+        append("__zd_stage() { s=\"\$1\"; ")
+        append("if [ \"\$s\" = repository ] && __zd_broken; then ")
+        append("echo \"[证道] 仓库对象库已损坏（proot 把硬链接降级成了悬空软链），跳过 repository 阶段、沿用盘上源码树；hermes update 暂时不可用\"; return 0; fi; ")
+        append("__zd_wrap; ")
+        append("bash \"$script\" --stage \"\$s\" --non-interactive --no-gateway-service; rc=\$?; ")
+        append("if [ \$rc -ne 0 ]; then ")
+        append("echo \"[证道] 阶段 \$s 失败（rc=\$rc），重新包 uv 后重试一次…\"; ")
+        append("__zd_wrap; ")
+        append("bash \"$script\" --stage \"\$s\" --non-interactive --no-gateway-service; rc=\$?; fi; ")
+        append("return \$rc; }; ")
+        append("__zd_rc=0; ")
+        append("for s in prerequisites repository venv python-deps config products complete; do ")
+        append("__zd_stage \"\$s\" || { __zd_rc=\$?; echo \"[证道] 阶段 \$s 失败，停止安装\"; break; }; ")
+        append("done; ")
+    }
+
+    /**
+     * guest 侧「重新包 uv」脚本（纯函数，JVM 可测）：扫 `/root/.hermes/tools/uv-*`，
+     * 把仍是 ELF 的真二进制挪成 `uv.real`、原路径写 [EnvSelfHeal.HERMES_UV_WRAPPER_SCRIPT]。
+     *
+     * 与宿主侧的 [EnvSelfHeal.ensureHermesUvWrappers] 是同一件事的两处入口：宿主侧在
+     * 启动巡检与安装前跑，**这一份在每个阶段前由 guest 自己跑**（pm 会在阶段中途把
+     * shim 覆盖回真二进制，宿主侧来不及）。内容用 heredoc 内联同一个 shim，避免两处漂移。
+     */
+    internal fun hermesUvWrapScript(): String = buildString {
+        append("#!/bin/sh\n")
+        append("# zhengdao: 阶段前重新包 hermes 自带的 uv（pm 会按 pm/lock.json 的哈希把 shim 覆盖回真二进制）\n")
+        append("for d in /root/.hermes/tools/uv-*; do\n")
+        append("  [ -d \"\$d\" ] || continue\n")
+        append("  [ -x \"\$d/uv\" ] || continue\n")
+        append("  magic=\"\$(head -c 4 \"\$d/uv\" 2>/dev/null | od -An -tx1 | tr -d ' \\n')\"\n")
+        append("  [ \"\$magic\" = 7f454c46 ] || continue\n")
+        append("  mv -f \"\$d/uv\" \"\$d/uv.real\" || continue\n")
+        append("  cat > \"\$d/uv\" <<'ZD_UV_SHIM'\n")
+        append(com.example.zhengdao.terminal.EnvSelfHeal.HERMES_UV_WRAPPER_SCRIPT)
+        append("ZD_UV_SHIM\n")
+        append("  chmod 755 \"\$d/uv\"\n")
+        append("  echo \"[证道] uv 已重新包装：\$d\"\n")
+        append("done\n")
+    }
+
     /**
      * hermes 的 uv 包装器：**宿主侧直接落盘**，不走终端。
      *
@@ -295,5 +378,22 @@ object AgentInstaller {
             onFailure = { e -> "预置失败：${e.message ?: e::class.java.simpleName}" },
         )
         com.example.zhengdao.core.RunLog.log("hermes uv 包装器宿主侧预置：$text")
+        // 阶段前重包脚本同样宿主侧落盘（同一个私有脚本目录，guest 路径 = GUEST_PRIVATE_SCRIPTS_DIR）。
+        runCatching {
+            val dir = ZhengdaoDirs.hostPrivateScriptsDir(ctx)
+            if (!dir.isDirectory && !dir.mkdirs()) throw IllegalStateException("私有脚本目录建不出来：$dir")
+            val dst = File(dir, HERMES_UV_WRAP_NAME)
+            val tmp = File(dir, "$HERMES_UV_WRAP_NAME.part")
+            tmp.writeText(hermesUvWrapScript())
+            if (!tmp.renameTo(dst)) {
+                tmp.copyTo(dst, overwrite = true)
+                tmp.delete()
+            }
+            com.example.zhengdao.core.RunLog.log("hermes 阶段前重包脚本已落盘：${dst.name}")
+        }.onFailure {
+            com.example.zhengdao.core.RunLog.log(
+                "hermes 阶段前重包脚本落盘失败：${it.message ?: it::class.java.simpleName}（阶段中途 uv 可能裸奔）"
+            )
+        }
     }
 }
