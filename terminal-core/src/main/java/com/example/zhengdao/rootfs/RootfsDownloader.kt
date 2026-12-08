@@ -38,6 +38,16 @@ object RootfsDownloader {
     private const val RETRY_MAX_DELAY_MS = 8_000L
 
     /**
+     * [fetchBytes] 允许读进内存的最大字节数（2026-12-08）。
+     *
+     * 这条路只服务"小文件"：环境索引（实测 469 B）、agents 清单（几 KB）、
+     * `.sig` 签名边车（88 字符 base64）、`.sha256` 边车（~65 字符）。
+     * 4 MB 对它们是几百到上万倍的余量，而对"代理推一个 GB 级响应体把 App 撑爆"
+     * 是一道硬墙。真正的大文件走 [download]（流式落盘 + sha256），不受这个上限约束。
+     */
+    private const val MAX_SMALL_FILE_BYTES = 4L * 1024 * 1024
+
+    /**
      * 第 [retryIndex] 次重试前要睡多久（0 起算；纯函数，JVM 单测钉住）。
      *
      * 为什么必须有（台账 issue #17 P2-14）：原实现同一 URL 失败后**立即**重试，
@@ -270,14 +280,60 @@ object RootfsDownloader {
     /**
      * 抓取小文件为**原始字节**（验签必须走这条：任何一次解码/裁剪都会破坏签名覆盖范围）。
      * 任何失败都返回 null，由调用方决定降级策略。
+     *
+     * ⚠️ 2026-12-08：**读入内存有上限**（[MAX_SMALL_FILE_BYTES]）。
+     *
+     * 改前是裸的 `resp.body?.bytes()`——把响应体**整包**读进堆里，而这条路的输入全是
+     * 网络另一端给的。索引 / 清单 / 签名边车确实只有几百字节到几 KB，但**源是不可信的**：
+     * `withMirrorFallback` 会把索引请求也送到 ghfast.top / gh-proxy.com 这类第三方代理，
+     * 一个"Content-Length 谎报成 1KB、实际 chunked 推 2GB"的响应就能在**验签之前**
+     * 把 App 撑到 OOM——而验签恰恰是唯一能拦住坏内容的那道关，它排在读完之后。
+     * 所以先按 Content-Length 粗筛，再做**带上限的流式读**（不看响应头诚实与否）。
      */
     fun fetchBytes(url: String): ByteArray? = try {
         sharedClient.newCall(Request.Builder().url(url).build()).execute().use { resp ->
-            if (!resp.isSuccessful) null else resp.body?.bytes()?.takeIf { it.isNotEmpty() }
+            if (!resp.isSuccessful) {
+                null
+            } else {
+                val body = resp.body
+                when {
+                    body == null -> null
+                    body.contentLength() > MAX_SMALL_FILE_BYTES -> {
+                        Log.w(TAG, "小文件响应过大（Content-Length=${body.contentLength()}），拒绝读入内存：$url")
+                        null
+                    }
+                    else -> readBounded(body, MAX_SMALL_FILE_BYTES, url)
+                }
+            }
         }
     } catch (t: Throwable) {
         Log.w(TAG, "抓取字节失败：$url", t)
         null
+    }
+
+    /**
+     * 带上限地把响应体读成字节数组；超过 [limit] 立即放弃并返回 null（不读完、不留在内存里）。
+     *
+     * 上限按"流式累计"判，而不是信 Content-Length——响应头可以撒谎（chunked 编码下
+     * Content-Length 本来就是 -1），只有边读边数才真的挡得住。
+     */
+    private fun readBounded(body: okhttp3.ResponseBody, limit: Long, url: String): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        body.byteStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > limit) {
+                    Log.w(TAG, "小文件响应超过上限 ${limit}B（已读 $total），丢弃：$url")
+                    return null
+                }
+                out.write(buf, 0, n)
+            }
+        }
+        return out.toByteArray().takeIf { it.isNotEmpty() }
     }
 
     /**

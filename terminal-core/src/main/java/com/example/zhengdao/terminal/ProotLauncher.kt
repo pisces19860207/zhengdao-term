@@ -628,15 +628,6 @@ object ProotLauncher {
         "IyEvYmluL2Jhc2gKIyB6aGVuZ2RhbyBpbmplY3Rpb24gbGF5ZXI6IGhlcm1lcyBwbSBzdHJpcHMgVVZfKiBlbnYgdmFycyBhbmQgaWdub3JlcyB1diBjb25maWcKIyBmaWxlcyAoVVZfTk9fQ09ORklHPTEpIC0tIHdyYXBwaW5nIGl0cyBvd24gcGlubmVkIHV2IGJpbmFyeSBpcyB0aGUgb25seQojIHJlbGlhYmxlIGluamVjdGlvbiBwb2ludC4gVGhlIHJlYWwgYmluYXJ5IGxpdmVzIG5leHQgdG8gdGhpcyBhcyB1di5yZWFsLgpEPSIkKGNkICIkKGRpcm5hbWUgIiQwIikiICYmIHB3ZCkiClI9IiREL3V2LnJlYWwiCmlmIFsgISAteCAiJFIiIF07IHRoZW4KICBUPSIkKG1rdGVtcCAtZCAyPi9kZXYvbnVsbCB8fCBlY2hvIC90bXAvLnpkdXYuJCQpIgogIG1rZGlyIC1wICIkVCIKICBmb3IgVSBpbiBcCiAgICBodHRwczovL2dpdGh1Yi5jb20vYXN0cmFsLXNoL3V2L3JlbGVhc2VzL2Rvd25sb2FkLzAuMTIuMy91di1hYXJjaDY0LXVua25vd24tbGludXgtZ251LnRhci5neiBcCiAgICBodHRwczovL2hlcm1lcy1hc3NldHMubm91c3Jlc2VhcmNoLmNvbS91cHN0cmVhbS9zaGEyNTYvYmI2NmNiNTJlN2IxODIzYWVkMTE4MzYzMGQ4ZDhlNWM5NTg4NDBkNTg0YTRjNTVlYzEwYTRjZmMxNjhkY2NhMiA7IGRvCiAgICBjdXJsIC1Mc1NmICIkVSIgLW8gIiRUL3V2LnRneiIgJiYgYnJlYWsKICBkb25lCiAgaWYgWyAtZiAiJFQvdXYudGd6IiBdICYmIFsgIiQoc2hhMjU2c3VtICIkVC91di50Z3oiIDI+L2Rldi9udWxsIHwgY3V0IC1kJyAnIC1mMSkiID0gImJiNjZjYjUyZTdiMTgyM2FlZDExODM2MzBkOGQ4ZTVjOTU4ODQwZDU4NGE0YzU1ZWMxMGE0Y2ZjMTY4ZGNjYTIiIF07IHRoZW4KICAgIHRhciAteHpmICIkVC91di50Z3oiIC1DICIkVCIgMj4vZGV2L251bGwKICAgIEY9IiQoZmluZCAiJFQiIC1uYW1lIHV2IC10eXBlIGYgMj4vZGV2L251bGwgfCBoZWFkIC1uMSkiCiAgICBbIC1uICIkRiIgXSAmJiBtdiAiJEYiICIkUiIgJiYgY2htb2QgMDc1NSAiJFIiCiAgZmkKICBybSAtcmYgIiRUIgpmaQppZiBbICEgLXggIiRSIiBdOyB0aGVuCiAgZWNobyAiW3poZW5nZGFvXSB1diB3cmFwcGVyOiBwaW5uZWQgdXYgdW5hdmFpbGFibGUsIGZhbGxpbmcgYmFjayB0byBzeXN0ZW0gdXYiID4mMgogIFsgLXggL3Vzci9sb2NhbC9iaW4vdXYgXSAmJiBleGVjIC91c3IvbG9jYWwvYmluL3V2ICIkQCIKICBleGl0IDEyNwpmaQpleHBvcnQgVVZfTElOS19NT0RFPWNvcHkKZXhwb3J0IFRNUERJUj0iJHtUTVBESVI6LS9yb290L3RtcH0iCmV4ZWMgIiRSIiAiJEAiCg=="
 
     /**
-     * **要挂到公共区**的包缓存清单（`kind to /root/<rel>`）。纯函数，可单测。
-     *
-     * ⚠️ uv **刻意不在表里**（2026-10-09，E-056）：uv 缓存必须在私有 f2fs 上 ——
-     * 共享存储在 guest 里是 FUSE，实测既建不了软链（`ln -s` ⇒ EACCES，uv 要在
-     * `wheels-v6/…` 建软链指向 `archive-v0/<hash>`）又拿不到文件锁（`flock` ⇒ ENOSYS，
-     * uv 要锁 `sdists-v9/editable/<hash>/.lock`）。两条都直接让 `uv sync` 退出 1，
-     * hermes 的依赖就装不上。npm / pip 的缓存里没有软链、也不 flock，可以照挂。
-     */
-    /**
      * 计算需要往 `~/.tmux.conf` 追加的内容（纯函数；返回空串 = 什么都不用加）。
      *
      * 三条设置各自独立判重（用 `(?m)` 行首锚点），**不覆盖用户自有配置** —— 用户已经写过
@@ -725,6 +716,15 @@ object ProotLauncher {
         }
     }
 
+    /**
+     * **要挂到公共区**的包缓存清单（`kind to /root/<rel>`）。纯函数，可单测。
+     *
+     * ⚠️ uv **刻意不在表里**（2026-10-09，E-056）：uv 缓存必须在私有 f2fs 上 ——
+     * 共享存储在 guest 里是 FUSE，实测既建不了软链（`ln -s` ⇒ EACCES，uv 要在
+     * `wheels-v6/…` 建软链指向 `archive-v0/<hash>`）又拿不到文件锁（`flock` ⇒ ENOSYS，
+     * uv 要锁 `sdists-v9/editable/<hash>/.lock`）。两条都直接让 `uv sync` 退出 1，
+     * hermes 的依赖就装不上。npm / pip 的缓存里没有软链、也不 flock，可以照挂。
+     */
     fun sharedCacheBindings(): List<Pair<String, String>> = listOf(
         "npm" to ".npm",
         "pip" to ".cache/pip",

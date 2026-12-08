@@ -1713,7 +1713,17 @@ class TerminalActivity : ComponentActivity(), com.termux.view.TerminalViewClient
      */
     private fun installFailed(t: Throwable) {
         RunLog.log("安装失败（原文）：${t.javaClass.simpleName}: ${t.message}")
-        installFailed("安装失败：${HumanizeError.title(t, resources)}（重进 App 可再试）")
+        // ⚠️ 2026-12-08：文案末尾的「（重进 App 可再试）」**删掉了**——它是「反复安装」的一环。
+        //
+        // [promptInstallOnce] 的自动安装在每次冷启动都会跑一次（门槛只有"标记文件在不在"），
+        // 所以对**持久性**失败（空间不足 / 包损坏 / 索引取不到），"重进 App 可再试"等于在
+        // 指导用户去做那个必然再失败的动作——用户照做 → 又装一遍 → 又失败，正好是
+        // 「打开 APP 后反复安装 debian 环境、进不了 debian」的观感。
+        // 原来那句只对"网络抖了一下"这类一次性失败成立，可它在所有异常上一视同仁。
+        //
+        // 现在改成指向**真正能查原因的地方**（设置 → 运行日志，本轮新增的那一节），
+        // 与本文件另外两处失败 Toast（:715 / :732）的口径一致。
+        installFailed("安装失败：${HumanizeError.title(t, resources)}（详情见 设置 → 运行日志）")
     }
 
     /**
@@ -1776,10 +1786,17 @@ class TerminalActivity : ComponentActivity(), com.termux.view.TerminalViewClient
         if (!claimInstallSlot()) return
         val appContext = applicationContext
         Thread {
-            com.example.zhengdao.ui.InstallFlow.start(
-                this.applicationContext, "从本地文件安装环境", fromLocal = true
-            )
             try {
+                // ⚠️ 2026-12-08：InstallFlow.start 必须在 try **里面**。
+                //
+                // 原来它在 try 之前，而 `installing.set(false)` 只写在 finally 里 ⇒
+                // 一旦 start 抛异常，线程直接死掉、finally 不执行，`installing` 永久停在 true。
+                // 之后每一次安装都被 claimInstallSlot 挡下并提示「已有安装/更新任务在跑，
+                // 等它结束后再试」——而实际上**什么都没在跑**，用户只能杀掉 App。
+                // 三条安装线程（SAF / 本地包 / 联网）都有这个洞。
+                com.example.zhengdao.ui.InstallFlow.start(
+                    this.applicationContext, "从本地文件安装环境", fromLocal = true
+                )
                 installStatus("从本地文件安装…")
                 val archive = File(com.example.zhengdao.rootfs.RootfsCache.dir(appContext), "debian-13.7-base-arm64.tar.zst")
                 // N-2（审计第 2 期）：原先是「先 delete 最终名，再把所选文件直拷进最终名」——
@@ -1844,10 +1861,12 @@ class TerminalActivity : ComponentActivity(), com.termux.view.TerminalViewClient
         if (!claimInstallSlot()) return
         val appContext = applicationContext
         Thread {
-            com.example.zhengdao.ui.InstallFlow.start(
-                appContext, "使用本地缓存包安装（不联网下载）", fromLocal = true
-            )
             try {
+                // ⚠️ 2026-12-08：同 installFromSafUri —— start 必须在 try 里，否则
+                // 它抛异常时 finally 不会执行，`installing` 永久卡 true（见该处注释）。
+                com.example.zhengdao.ui.InstallFlow.start(
+                    appContext, "使用本地缓存包安装（不联网下载）", fromLocal = true
+                )
                 val cacheCopy = File(com.example.zhengdao.rootfs.RootfsCache.dir(appContext), local.name)
                 val archive = if (local.canonicalPath == cacheCopy.canonicalPath) local else run {
                     if (!cacheCopy.isFile || cacheCopy.length() != local.length()) {
@@ -1950,10 +1969,12 @@ class TerminalActivity : ComponentActivity(), com.termux.view.TerminalViewClient
         if (!claimInstallSlot()) return
         val appContext = applicationContext
         Thread {
-            com.example.zhengdao.ui.InstallFlow.start(
-                appContext, "联网下载运行环境包", fromLocal = false
-            )
             try {
+                // ⚠️ 2026-12-08：同 installFromSafUri —— start 必须在 try 里，否则
+                // 它抛异常时 finally 不会执行，`installing` 永久卡 true（见该处注释）。
+                com.example.zhengdao.ui.InstallFlow.start(
+                    appContext, "联网下载运行环境包", fromLocal = false
+                )
                 installStatus("开始下载运行环境（断点续传）…")
                 val archive = com.example.zhengdao.rootfs.RootfsCache.archiveFor(appContext, url)
                 // 267：联网安装的唯一准入 = **验签通过**的索引（见 IndexTrust.gateForDownload）。

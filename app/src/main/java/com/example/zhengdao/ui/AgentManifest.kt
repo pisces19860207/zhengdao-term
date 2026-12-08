@@ -29,6 +29,23 @@ object AgentManifest {
     private const val TTL_MS = 6 * 60 * 60 * 1000L
 
     /**
+     * agent id 白名单（2026-12-08）。
+     *
+     * id 会被拼进**正则**（[parse] 的块锚点）、**shell 命令**（`install-<id>.rc`）与
+     * **文件路径**（[AgentRepository.rcFile]），所以它必须是"没有任何元字符的标识符"，
+     * 而不是"随便一个非空字符串"。见 [parse] 里的说明。
+     */
+    private val SAFE_ID = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+    /**
+     * npm 包名白名单（2026-12-08）。
+     *
+     * 它被直接拼进宿主路径（[installedVersion] 的 `rootfs/usr/lib/node_modules/<pkg>/package.json`），
+     * 必须拒绝 `..`、绝对路径与分隔符逃逸。
+     */
+    private val SAFE_NPM_PACKAGE = Regex("@?[A-Za-z0-9][A-Za-z0-9._/-]{0,127}")
+
+    /**
      * 固化在 APK 里的 Ed25519 公钥（32 字节 raw，base64）。
      * 私钥在发布者本地（仓库外 ~/.zhengdao-keys/），签发流程见 tools/sign-agents-manifest.py。
      * 断言：非占位符、长度必须 32 字节（骨架红线：构建期可断言，这里运行时兜底断言）。
@@ -74,7 +91,20 @@ object AgentManifest {
             // 真实清单 2.1×），而"缓存 Regex 对象"一档完全不快（Pattern.compile 不是成本大头）。
             // ⚠ 花括号必须转义：部分设备 regex 引擎（如 MagicOS/ICU）拒绝字符类内的裸 `}`，
             // 桌面 JVM 容忍——单测发现不了，真机上 parse 会整体抛 PatternSyntaxException。
-            val block = Regex("\"id\"\\s*:\\s*\"$id\"[^\\}]*\\}").find(text)?.value ?: ""
+            // ⚠️ 2026-12-08：id 先过白名单，**再**拿去拼正则。
+            //
+            // 原来直接拿 id 拼 `Regex("…\"$id\"…")`——id 是从清单文本里抓出来的**数据**，不是常量。
+            // 只要它含正则元字符（`(`、`*`、`\`…）就会：
+            //   ① 抛 PatternSyntaxException ⇒ cached() 的 try/catch 吞掉 ⇒ **整份清单静默回退出厂版**
+            //      （一条坏 id 让全部 agent 卡片一起失效，用户还看不到任何原因）；
+            //   ② 或改成"匹配到别的块"，把 A 的字段安到 B 头上。
+            // 清单虽然验签（信任锚是签名密钥），但签名密钥被误用/泄露时这一层不该再放大后果。
+            //
+            // 白名单同时顺带堵住另外两处把 id 当**可执行/路径片段**用的地方：
+            // AgentInstaller.buildCommand 的 `install-<id>.rc`（拼进 shell 命令）与
+            // AgentRepository.rcFile（同一条路径的宿主侧 File）。
+            if (!SAFE_ID.matches(id)) return@mapNotNull null
+            val block = Regex("\"id\"\\s*:\\s*\"${Regex.escape(id)}\"[^\\}]*\\}").find(text)?.value ?: ""
             // 取不到块 ⇒ 六个字段一律空串，与搬移前"每次 str 各自找不到块"逐字等价。
             fun str(key: String): String =
                 if (block.isEmpty()) ""
@@ -88,7 +118,7 @@ object AgentManifest {
                 desc = str("desc"),
                 launchCmd = str("launchCmd").ifBlank { id },
                 installCmd = install,
-                npmPackage = str("npmPackage").ifBlank { null },
+                npmPackage = str("npmPackage").takeIf { it.isNotBlank() && SAFE_NPM_PACKAGE.matches(it) && !it.contains("..") },
                 uninstallCmd = str("uninstall").ifBlank { null },
             )
         }

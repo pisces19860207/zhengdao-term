@@ -280,11 +280,29 @@ object KnowledgeBase {
         val dstAbs = dstRaw.absolutePath.trimEnd('/')
         // 源就是目标 / 目标在源里面 ⇒ 什么都不做（否则会自己复制自己）
         if (srcAbs == dstAbs || dstAbs.startsWith("$srcAbs/")) return@runCatching 0
-        val srcFiles = srcRaw.walkTopDown()
-            .filter { it.isFile && !isSymlink(it) }
-            .sortedBy { it.absolutePath }
-            .take(MAX_SCAN)
-            .toList()
+        // ⚠️ 2026-12-08：不能用 `walkTopDown()` —— 它**会下钻软链目录**。
+        //
+        // FileTreeWalk 靠 `listFiles()` 枚举，而软链目录的 `isDirectory` 为真（跟随链接），
+        // 于是 `原始/a -> /sdcard/DCIM` 这种软链会把**目录外**的文件一起拷进当前知识库。
+        // 原先的 `.filter { it.isFile && !isSymlink(it) }` 只能挡住"把软链本身当文件复制"，
+        // 挡不住"已经跟进软链目录里去了"——与本函数 KDoc 承诺的「软链跳过（不跟随、
+        // 也不复制链接本身）」正好相反。后果：换工作区时可能把整份相册/下载目录灌进
+        // `原始/`，且用户以为只是搬了自己的资料。
+        //
+        // 改成与 [scanRawFull] 同一套写法：**先判软链、再决定是否下钻**。
+        val srcFiles = ArrayList<File>()
+        run {
+            val stack = java.util.ArrayDeque<File>()
+            stack.push(srcRaw)
+            while (stack.isNotEmpty() && srcFiles.size < MAX_SCAN) {
+                val kids = stack.pop().listFiles() ?: continue
+                for (k in kids) {
+                    if (isSymlink(k)) continue            // 软链：不跟随、不复制
+                    if (k.isDirectory) stack.push(k) else if (k.isFile) srcFiles.add(k)
+                }
+            }
+        }
+        srcFiles.sortBy { it.absolutePath }
         var copied = 0
         var failed = 0
         var firstFail: String? = null
