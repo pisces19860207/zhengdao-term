@@ -73,6 +73,16 @@ android {
         jniLibs {
             useLegacyPackaging = true
         }
+        resources {
+            // 2026-12-08：zstd-jni 的 jar 里带着它给**桌面 JVM** 用的 JNI 库
+            // （win/amd64|win/x86|win/aarch64 的 .dll、darwin/x86_64|darwin/aarch64 的 .dylib），
+            // 合并时会被原样塞进 APK 根目录——实测 5 个文件共 4.58 MB。
+            //
+            // 它们在 Android 上**永远加载不了**：System.loadLibrary 只在 lib/<abi>/ 里找，
+            // 而 Android 真正用的是 lib/arm64-v8a/libzstd-jni-*.so（那个必须留）。
+            // R8 与 shrinkResources 也收不掉它们——它们不在 res/ 下，是 jar 资源。
+            excludes += listOf("win/**", "darwin/**")
+        }
     }
 
     compileOptions {
