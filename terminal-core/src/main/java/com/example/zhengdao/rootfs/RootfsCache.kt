@@ -229,8 +229,10 @@ object RootfsCache {
      *     那样**直接跳过校验照装**（fail-open）。
      *
      * @param localSize 本地包字节数；`<= 0` = 未知（下载路径在文件还没落盘时就是这样）
-     * @param rememberedSha 上次安装成功时记下的包 sha256（[com.example.zhengdao.rootfs.RootfsMarker.installedArchiveSha256]）；
-     *   优先级最低，只在前三个来源都拿不到时兜底
+     * @param rememberedSha 上次安装成功时记下的包 sha256（[com.example.zhengdao.rootfs.RootfsMarker.rememberedArchiveSha]）；
+     *   优先级最低。⚠️ 2026-12-08 起它**不再只是"前三个都拿不到时才兜底"**——
+     *   四个来源现在排成一条候选链（见 [ShaChoice.alternates]），主选校验不过时调用方会逐个试到它。
+     *   起因是"索引取不到 + 边车过期"这一档会永久卡死安装（边车错了又没有任何自愈）。
      */
     fun pickExpectedSha(
         localName: String,

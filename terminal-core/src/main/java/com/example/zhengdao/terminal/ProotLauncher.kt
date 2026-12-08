@@ -262,10 +262,11 @@ object ProotLauncher {
         val wsShared = Workspace.isShared(context)
 
         // .ignore（v1.2 阶段 2.2）：让 Agent 的 grep / 搜索类工具跳过大目录。
-        // ⚠️ 官方 opencode.json **没有** `.ignore` 这个配置项（已核对 opencode.ai/docs/config），
-        //    "让搜索跳过大目录"只能靠**在工作区根放 .ignore 文件**（opencode 的搜索工具
-        //    尊重 .ignore / .gitignore）。因此这里由 App 代放一次。
+        // ⚠️ 没有哪个 agent 的官方配置里有"让搜索跳过大目录"这一项，能生效的只有**工作区根的
+        //    .ignore 文件**（主流 agent 的搜索工具都尊重 .ignore / .gitignore）。因此由 App 代放一次。
         // 幂等：用户自己的 .ignore 一个字都不改（只在本来没有时才生成）。
+        // 2026-12-08：删掉原先的 `opencode/` 一行——那是抱朴/OpenCode 的安装包缓存目录，
+        // 该产品已随主仓切割迁走，本仓不再产生这个目录。
         runCatching {
             val ignore = File(wsHost, ".ignore")
             if (!ignore.isFile) {
@@ -274,15 +275,12 @@ object ProotLauncher {
                         "dist/\n" +
                         "build/\n" +
                         ".git/\n" +
-                        // App 自己的 OpenCode 安装包缓存就落在工作区里（实测 68.6 MB），
-                        // 对 Agent 是纯噪音，必须跳过
-                        "opencode/\n" +
                         "*.log\n"
                 )
-                RunLog.log("工作区 .ignore 已生成（跳过 opencode/ 等大目录）")
+                RunLog.log("工作区 .ignore 已生成（跳过 node_modules/ 等大目录）")
             }
         }.onFailure {
-            // 失败必须可见：静默吞掉会让"搜索没跳过 opencode/"变成查不出来的玄学问题
+            // 失败必须可见：静默吞掉会让"搜索没跳过 node_modules/"变成查不出来的玄学问题
             RunLog.log("工作区 .ignore 生成失败: ${it.message}（路径 $wsHost）")
         }
 
@@ -590,9 +588,10 @@ object ProotLauncher {
                 }
             }
             File(rootfsDir, "tmp").mkdirs()
-            // 横幅文案（v1.2 改写）：原先那条「两个 opencode、不必卸载任何一个」的说明已作废——
-            // 终端里的 npm 版 opencode 随 v1.2 主线一卸载了。现在 App 里只有抱朴 Tab 那一份
-            // OpenCode，这里改为直接告诉用户它在哪，避免"我终端里的 opencode 怎么没了"。
+            // 横幅文案：只留**仍然成立**的提示。
+            // 2026-12-08 删除原来那行「OpenCode 在『抱朴』Tab 里（App 内置版，开箱即用）」——
+            // 抱朴/OpenCode 已随主仓切割整体迁走，本 App 里既没有那个 Tab 也没有内置版，
+            // 这行是每次开会话都对着用户说的一句假话。
             //
             // 2026-10-08 追加：安装结论横幅。App 侧是原生 TerminalView，**不能往里注入文本**
             //（写入 pty 会被当成用户输入），所以「环境已从本地缓存装好、本次没联网下载」这类
@@ -608,7 +607,6 @@ object ProotLauncher {
             File(rootfsDir, "tmp/.zhengdao-banner-pending").writeText(
                 "[提示] 不要执行 apt upgrade（可能损坏环境）；优先用 pip / npm 装依赖\n" +
                     "[网络] 安装失败时：检查代理 App 的「分应用代理」是否已勾选证道\n" +
-                    "[提示] OpenCode 在「抱朴」Tab 里（App 内置版，开箱即用）\n" +
                     if (installNotice.isNotBlank()) "[环境] $installNotice\n" else ""
             )
         } // 写不进去不阻断启动（横幅只是提示）

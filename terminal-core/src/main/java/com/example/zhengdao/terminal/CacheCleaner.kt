@@ -410,19 +410,21 @@ esac
         "装工具时下载的文件缓存（npm）" to File(publicCacheRoot, "npm"),
         "装工具时下载的文件缓存（uv）" to File(publicCacheRoot, "uv"),
         "装工具时下载的文件缓存（pip）" to File(publicCacheRoot, "pip"),
-        // 抱朴的安装包下载缓存：v2.0.7 起落在 App 私有 files/oc/pkg（删了下次安装会重下）
-        "OpenCode 安装包（删了下次重新下载）" to File(filesDir, "oc/pkg"),
-        // 旧位置（公共区 Download/证道/opencode，v2.0.6 及以前）：本该由 BaopuPreset（2026-10-16 已删）的
-        // 一次性搬家收掉；万一用户装完后一直没进过抱朴，点这个按钮也能把公共区清干净。
-        "OpenCode 安装包（旧版残留）" to File(publicRoot, "opencode"),
+        // ⚠️ 2026-12-08：下面三项是**抱朴/OpenCode 的遗留残留**，本 App 已不再产生它们
+        //（该产品随主仓切割整体迁走）。之所以**保留清理入口**而不是直接删掉：老设备上
+        // 实测还留着几十 MB（安装包缓存实测 68.6 MB），删掉这三项用户就再也没有任何办法
+        // 把它们清掉。所以只把标签改成"遗留残留"，让用户看得出这是历史包袱、删了不会重下。
+        "遗留残留：OpenCode 安装包缓存（不会再产生，可放心删）" to File(filesDir, "oc/pkg"),
+        // 旧位置（公共区 Download/证道/opencode，v2.0.6 及以前）的残留
+        "遗留残留：OpenCode 安装包 · 旧版位置（不会再产生，可放心删）" to File(publicRoot, "opencode"),
         // 私有 home：没启动过终端、或只用私有模式时，缓存落在这里
         "装工具时下载的文件缓存（npm · 私有目录）" to File(filesDir, "home/.npm/_cacache"),
         "装工具时下载的文件缓存（uv · 私有目录）" to File(filesDir, "home/.cache/uv"),
         "装工具时下载的文件缓存（pip · 私有目录）" to File(filesDir, "home/.cache/pip"),
         // hermes 把 uv 缓存重定位到这儿（真机 253 MB 的大头）
         "hermes 运行留下的缓存" to File(filesDir, "home/.hermes/cache"),
-        // 抱朴（App 内置 OpenCode）自己的 XDG cache
-        "抱朴对话运行缓存" to File(filesDir, "oc/xdg/cache"),
+        // 遗留残留：抱朴（App 内置 OpenCode）自己的 XDG cache，本 App 已不再产生
+        "遗留残留：抱朴对话运行缓存（不会再产生，可放心删）" to File(filesDir, "oc/xdg/cache"),
     )
 
     private fun agentCacheTargetsFor(ctx: Context): List<Pair<String, File>> = runCatching {

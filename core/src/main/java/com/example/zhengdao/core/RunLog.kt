@@ -413,6 +413,20 @@ object RunLog {
 
     fun file(): File? = appContext?.let { File(dir(it), NAME) }?.takeIf { it.isFile }
 
+    /**
+     * 当前运行日志文件（**显式传 Context**，不依赖 [init] 是否已跑过）。
+     *
+     * 与 [file] 的区别：[file] 读内部 `appContext`，而 `appContext` 只在 [init] 里赋值——
+     * [init] 又只由 `TerminalActivity.onCreate` 调用。于是**从没开过终端、直接从入口页进设置**
+     * 的用户，[file] 恒为 null。
+     *
+     * 2026-12-08 加这个就是因为设置页「运行日志」预览踩了这个坑：预览走 `file()` 会恒空，
+     * 而导出走 `exportEntries(ctx)` 却正常——同一节里两个功能一个有一个没有。
+     * 调用方要"不依赖 init"就该用这个。
+     */
+    fun currentFile(context: Context): File? =
+        File(dir(context), NAME).takeIf { it.isFile }
+
     fun prevFile(): File? = appContext?.let { File(dir(it), PREV_NAME) }?.takeIf { it.isFile }
 
     /** 日志目录的真实路径（设置页展示用：告诉用户"东西在哪"，而不是让他去猜）。 */

@@ -2,6 +2,7 @@
 package com.example.zhengdao.term
 
 import android.content.Context
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.edit
@@ -310,5 +311,74 @@ object TermSettingsActions {
                 )
             }
         }.apply { isDaemon = true; name = "zd-term-settings" }.start()
+    }
+
+    // ── 运行日志（2026-12-08）──────────────────────────────────────────
+    //
+    // ## 为什么加这一节
+    //
+    // 日志自 N-4 A 案起恒落在**私有** `filesDir/logs`（为了隐私从 `Download/证道/logs` 挪回来），
+    // 于是用户自己打不开。而终端页两处失败 Toast 又直接写着"详情见 设置 → 运行日志"——
+    // 指向一个当时**并不存在**的地方。结果是：任何启动/安装失败，用户都拿不到任何线索。
+    //
+    // [RunLog] 的 `exportEntries` / `dirPath` / `file` 早已写好却**全仓零调用**，
+    // 其 KDoc 里承诺的 `SettingsHelpActivity` 也从未存在。这里把那条断掉的线接上：
+    // 预览走 [loadLogTail]，完整内容经 SAF 走 [exportLogs]，两者都过 [RunLog.redact]。
+
+    /** 预览行数上限：设置页只回答"最近发生了什么"，完整内容走导出。 */
+    const val LOG_TAIL_LINES = 200
+
+    /** 日志目录的真实路径（界面展示用：告诉用户东西在哪，而不是让他去猜）。 */
+    fun logDirPath(ctx: Context): String = RunLog.dirPath(ctx)
+
+    /** 最近 [LOG_TAIL_LINES] 行（已脱敏）。文件不存在/读不动一律回空串，绝不抛。 */
+    fun loadLogTail(ctx: Context, onDone: (String) -> Unit) {
+        val app = ctx.applicationContext
+        io({ readLogTail(app) }, onDone, { onDone("") })
+    }
+
+    /** 读最近 N 行并脱敏（后台线程调用；纯读，不改任何文件）。 */
+    fun readLogTail(ctx: Context, lines: Int = LOG_TAIL_LINES): String = runCatching {
+        // ⚠️ 必须用 currentFile(ctx) 而不是 file()：`file()` 读 RunLog 内部的 appContext，
+        // 而 RunLog.init 只由 TerminalActivity.onCreate 调用 ⇒ 从没开过终端就进设置页时
+        // file() 恒为 null，预览会永远是空的（导出走 exportEntries(ctx) 却正常）。
+        val f = RunLog.currentFile(ctx) ?: return ""
+        val all = f.readLines()
+        val tail = if (all.size > lines) all.takeLast(lines) else all
+        val filesDirPath = ctx.filesDir.absolutePath
+        tail.joinToString("\n") { RunLog.redact(it, filesDirPath) }
+    }.getOrDefault("")
+
+    /**
+     * 把全部日志（本次运行 + 历史归档 + 错误汇总 + 旧版遗留）写进 SAF 选定的位置。
+     *
+     * ⚠️ 逐行过 [RunLog.redact]：私有路径与口令类字段在**离开 App 之前**就替换掉，
+     * 导出的文件可以直接贴给别人看。
+     */
+    fun exportLogs(ctx: Context, uri: Uri, onDone: (ok: Boolean, error: String?) -> Unit) {
+        val app = ctx.applicationContext
+        io(
+            block = {
+                val filesDirPath = app.filesDir.absolutePath
+                val entries = RunLog.exportEntries(app)
+                val out = app.contentResolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("openOutputStream returned null")
+                out.use { stream ->
+                    stream.bufferedWriter().use { w ->
+                        entries.forEach { (label, file) ->
+                            w.write("===== $label =====\n")
+                            runCatching { file.readLines() }.getOrDefault(emptyList()).forEach { line ->
+                                w.write(RunLog.redact(line, filesDirPath))
+                                w.write("\n")
+                            }
+                            w.write("\n")
+                        }
+                    }
+                }
+                entries.size
+            },
+            onOk = { onDone(true, null) },
+            onErr = { onDone(false, it) },
+        )
     }
 }

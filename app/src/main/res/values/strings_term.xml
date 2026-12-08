@@ -143,4 +143,15 @@
     <string name="err_no_write">没有写入权限</string>
     <string name="err_ssl_fail">安全连接失败（请检查网络）</string>
     <string name="err_unknown_type">未知类型</string>
+
+    <!-- ── 运行日志（2026-12-08）── -->
+    <string name="term_settings_section_log">运行日志</string>
+    <string name="term_settings_log_desc">启动或安装失败时，这里的记录是定位问题的唯一线索。日志存在 App 私有目录，你自己打不开，所以下面给了预览和导出。</string>
+    <string name="term_settings_log_path">日志目录</string>
+    <string name="term_settings_log_refresh">刷新</string>
+    <string name="term_settings_log_export">导出到文件</string>
+    <string name="term_settings_log_tail_lines">以下是最近 %1$d 行（已自动脱敏）。完整内容请导出。</string>
+    <string name="term_settings_log_empty">还没有日志</string>
+    <string name="term_settings_log_exported">日志已导出</string>
+    <string name="term_settings_log_export_error">导出失败（%1$s）</string>
 </resources>

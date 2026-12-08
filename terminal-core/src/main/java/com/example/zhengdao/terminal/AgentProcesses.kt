@@ -27,7 +27,7 @@ object AgentProcesses {
         // 构建链
         "git", "cargo", "make", "gcc", "clang", "cc1",
         // agent 本体（它们在跑 = 任务在跑，通常会连带装依赖）
-        "hermes", "opencode", "python", "python3", "node",
+        "hermes", "python", "python3", "node",
     )
 
     /** 词边界比较：`uv.real` / `apt-get` / `python3.14` 命中，`uvicorn` 不命中。 */

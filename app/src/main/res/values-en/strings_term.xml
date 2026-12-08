@@ -147,4 +147,15 @@
     <string name="err_no_write">No write permission</string>
     <string name="err_ssl_fail">Secure connection failed (check the network)</string>
     <string name="err_unknown_type">unknown type</string>
+
+    <!-- ── Run log (2026-12-08) ── -->
+    <string name="term_settings_section_log">Run log</string>
+    <string name="term_settings_log_desc">When startup or install fails, this is the only clue. The log lives in the app private directory, which you cannot open yourself, so a preview and an export are provided below.</string>
+    <string name="term_settings_log_path">Log directory</string>
+    <string name="term_settings_log_refresh">Refresh</string>
+    <string name="term_settings_log_export">Export to file</string>
+    <string name="term_settings_log_tail_lines">Showing the last %1$d lines (already redacted). Export for the full log.</string>
+    <string name="term_settings_log_empty">No log yet</string>
+    <string name="term_settings_log_exported">Log exported</string>
+    <string name="term_settings_log_export_error">Export failed (%1$s)</string>
 </resources>

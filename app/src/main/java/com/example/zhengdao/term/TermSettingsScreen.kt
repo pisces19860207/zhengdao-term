@@ -3,6 +3,8 @@ package com.example.zhengdao.term
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -74,8 +76,26 @@ internal fun TermSettingsScreen(onBack: () -> Unit) {
     var cacheBytes by remember { mutableLongStateOf(-1L) }
     var envBusy by remember { mutableStateOf(false) }
     var cacheBusy by remember { mutableStateOf(false) }
+    var logBusy by remember { mutableStateOf(false) }
+    var logTail by remember { mutableStateOf("") }
+    val logDir = remember { TermSettingsActions.logDirPath(context) }
     var notice by remember { mutableStateOf<Notice?>(null) }
     var dialog by remember { mutableStateOf<DialogState>(DialogState.None) }
+
+    // 导出走 SAF：日志在私有目录，用户自己打不开；让他选一个自己看得见的位置。
+    // 内容在写出前已逐行过 RunLog.redact（私有路径与口令类字段被替换）。
+    val logExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        logBusy = true
+        notice = null
+        TermSettingsActions.exportLogs(context, uri) { ok, err ->
+            logBusy = false
+            notice = if (ok) Notice(R.string.term_settings_log_exported)
+            else Notice(R.string.term_settings_log_export_error, err.orEmpty())
+        }
+    }
 
     val overridePair = remember { TermSettingsActions.mirrorOverride(context) }
     var aptInput by remember { mutableStateOf(overridePair.first) }
@@ -92,6 +112,7 @@ internal fun TermSettingsScreen(onBack: () -> Unit) {
     LaunchedEffect(Unit) {
         refreshEnv()
         refreshCache()
+        TermSettingsActions.loadLogTail(context) { logTail = it }
     }
 
     val runningText = stringResource(R.string.term_settings_reinstall_running)
@@ -328,6 +349,52 @@ internal fun TermSettingsScreen(onBack: () -> Unit) {
             ) {
                 Text(stringResource(R.string.term_settings_mirror_reset))
             }
+        }
+
+        SectionDivider()
+        SectionTitle(stringResource(R.string.term_settings_section_log))
+        Hint(stringResource(R.string.term_settings_log_desc))
+        InfoRow(
+            label = stringResource(R.string.term_settings_log_path),
+            value = logDir,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OptionButton(
+                text = stringResource(R.string.term_settings_log_refresh),
+                selected = false,
+                enabled = !logBusy,
+                onClick = {
+                    logBusy = true
+                    TermSettingsActions.loadLogTail(context) {
+                        logTail = it
+                        logBusy = false
+                    }
+                },
+            )
+            OptionButton(
+                text = stringResource(R.string.term_settings_log_export),
+                selected = false,
+                enabled = !logBusy,
+                onClick = { logExportLauncher.launch("zhengdao-log.txt") },
+            )
+        }
+        Hint(
+            stringResource(
+                R.string.term_settings_log_tail_lines,
+                TermSettingsActions.LOG_TAIL_LINES,
+            )
+        )
+        if (logTail.isBlank()) {
+            Hint(stringResource(R.string.term_settings_log_empty))
+        } else {
+            Text(
+                text = logTail,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                textAlign = TextAlign.Start,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
 
         SectionDivider()

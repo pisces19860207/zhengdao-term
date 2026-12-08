@@ -7,7 +7,9 @@
   于是按 lint 的结论**删掉 :app 那份**，这里就是唯一真源：一条文案只在一个地方改。
 
   搬来的清单：text_selection_more（终端长按菜单）、hermes_*（HermesEnv）、resmon_*（ResMonitor）。
-  留在 :app 的：copy_text / paste_text（抱朴的复制按钮还在用）。
+  留在 :app 的：copy_text / paste_text（由 :app 的 activity_main.xml 与本模块的
+  TextSelectionCursorController 两处引用；2026-12-08 更正：原注释说"抱朴的复制按钮还在用"，
+  那是抱朴迁出前的情况，现在这两条的引用方是终端自己的长按选区菜单）。
 -->
 <resources>
     <!-- 终端长按菜单（com.termux.textselection.TextSelectionCursorController） -->
@@ -28,9 +30,9 @@
     <string name="hermes_ok">依赖环境记录有效</string>
 
     <!-- ── 资源占用体检（ResMonitor）── -->
-    <string name="resmon_idle">抱朴与终端均未运行，无进程可采样</string>
+    <string name="resmon_idle">终端未运行，无进程可采样</string>
     <plurals name="resmon_rss_over">
-        <item quantity="other">⚠ 内存 %1$d MB 超阈值 %2$d MB（%3$d 个进程）——关掉不用的会话，或重启抱朴</item>
+        <item quantity="other">⚠ 内存 %1$d MB 超阈值 %2$d MB（%3$d 个进程）——关掉不用的会话</item>
     </plurals>
     <string name="resmon_cpu_over">⚠ CPU %1$s%% 超阈值 %2$d%%——检查插件与会话规模</string>
     <plurals name="resmon_normal">

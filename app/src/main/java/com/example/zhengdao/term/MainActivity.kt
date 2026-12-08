@@ -41,7 +41,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.DisposableEffect
 import com.example.zhengdao.TerminalActivity
 import com.example.zhengdao.core.EnvironmentScope
-import com.example.zhengdao.rootfs.RootfsMarker
+import com.example.zhengdao.ui.AppState
 
 /**
  * 证道终端的**真入口**（第二百四十八批：终端从主仓搬进来之后）。
@@ -50,7 +50,9 @@ import com.example.zhengdao.rootfs.RootfsMarker
  * 1. **授权**：`MANAGE_EXTERNAL_STORAGE`（所有文件访问）—— proot 里的进程就是本 App 的 UID，
  *    没有它终端只能在私有目录里打转。这条**不能由 App 自己申请**，必须跳系统设置让用户单独开
  *    （与 Termux 同款，见 README「权限」）。
- * 2. **装环境**：rootfs 是否已装，用 `RootfsMarker.installedEnv()` 判定（终端页写的那份标记）。
+ * 2. **装环境**：rootfs 是否已装，用 `AppState.rootfsInstalled()` 判定（标记文件在即可）。
+ *    ⚠️ 2026-12-08 修正：原先用 `RootfsMarker.installedEnv()`，那要求标记里必须有合法 `env=` 行，
+ *    而 `env=` 在多条安装路径上故意不写 ⇒ 装好了也显示"未安装"。
  * 3. **打开终端**：进 [TerminalActivity]；环境没装时它自己会拉起下载/安装引导（那条流程
  *    是随终端一起从主仓搬来的，本页不重复实现一份）。
  *
@@ -112,14 +114,21 @@ private fun EntryScreen(
     // remember 是必须的（lint: UnrememberedMutableState）：没有它，每次重组都会新建状态、
     // 把 ON_RESUME 里刷出来的授权结果冲掉。
     var granted by remember { mutableStateOf(EnvironmentScope.hasAllFilesAccess(context)) }
-    var installed by remember { mutableStateOf(RootfsMarker.installedEnv(context) != null) }
+    // ⚠️ 2026-12-08：这里原先是 `RootfsMarker.installedEnv(context) != null`——**判据错了**。
+    // `installedEnv` 只认标记里的 `env=` 行，而 `env=` 在多条安装路径上是**故意不写**的
+    // （`RootfsInstaller.envForMarker`：索引取不到 / 索引 sha ≠ 实际校验 sha ⇒ 宁可少写一次）。
+    // 于是"离线用本地包装完"的用户回到入口页，第 2、3 步仍显示未完成、主按钮写着"安装"，
+    // 而环境其实已经装好、终端也能进——用户只会以为没装成功。
+    // 全仓三套"已装"判据里，入口页该用最宽的那套（标记文件在即可），与
+    // `AppState.rootfsInstalled` / `promptInstallOnce` / `ProotLaunchRules.rootfsReady` 对齐。
+    var installed by remember { mutableStateOf(AppState.rootfsInstalled(context)) }
 
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 granted = EnvironmentScope.hasAllFilesAccess(context)
-                installed = RootfsMarker.installedEnv(context) != null
+                installed = AppState.rootfsInstalled(context)
             }
         }
         owner.lifecycle.addObserver(obs)

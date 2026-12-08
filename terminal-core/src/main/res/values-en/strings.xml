@@ -23,10 +23,10 @@
     <string name="hermes_ok">Dependency environment record is valid</string>
 
     <!-- ── Resource usage health (ResMonitor) ── -->
-    <string name="resmon_idle">Neither Baopu nor the terminal is running — nothing to sample</string>
+    <string name="resmon_idle">The terminal is not running — nothing to sample</string>
     <plurals name="resmon_rss_over">
-        <item quantity="one">⚠ Memory %1$d MB over the %2$d MB threshold (%3$d processes) — close unused sessions or restart Baopu</item>
-        <item quantity="other">⚠ Memory %1$d MB over the %2$d MB threshold (%3$d processes) — close unused sessions or restart Baopu</item>
+        <item quantity="one">⚠ Memory %1$d MB over the %2$d MB threshold (%3$d process) — close unused sessions</item>
+        <item quantity="other">⚠ Memory %1$d MB over the %2$d MB threshold (%3$d processes) — close unused sessions</item>
     </plurals>
     <string name="resmon_cpu_over">⚠ CPU %1$s%% over the %2$d%% threshold — check plugins and session count</string>
     <plurals name="resmon_normal">
