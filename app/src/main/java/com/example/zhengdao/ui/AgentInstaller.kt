@@ -262,7 +262,7 @@ object AgentInstaller {
             }
             append("if [ \$__zd_rc -eq 0 ]; then ")
             append("echo \"[证道] 安装完成，正在启动 $launch（首次启动需初始化，请稍候）…\"; $launch; ")
-            append("else echo \"[证道] 安装失败（退出码 \$__zd_rc）。原因就在上面几行；修好后回怡然点「安装」重试。\"; fi")
+            append("else echo \"[证道] 安装失败（退出码 \$__zd_rc）。原因就在上面几行；修好后回终端首页点「安装」重试。\"; fi")
         }
     }
 

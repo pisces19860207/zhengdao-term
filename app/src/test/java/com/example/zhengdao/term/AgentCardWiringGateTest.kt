@@ -80,6 +80,16 @@ class AgentCardWiringGateTest {
     }
 
     @Test
+    fun `安装失败提示指向终端首页的安装卡`() {
+        val installer = read("src/main/java/com/example/zhengdao/ui/AgentInstaller.kt")
+        assertTrue(
+            "安装失败提示应指引回终端首页点「安装」重试（怡然已不存在）",
+            installer.contains("修好后回终端首页点「安装」重试"),
+        )
+        assertFalse("安装失败提示里不许再出现「回怡然点」", installer.contains("回怡然点"))
+    }
+
+    @Test
     fun `Agent 安装卡中英文案键成对存在`() {
         val zh = readRes("src/main/res/values/strings.xml")
         val en = readRes("src/main/res/values-en/strings.xml")
