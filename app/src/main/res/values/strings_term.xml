@@ -152,6 +152,8 @@
     <string name="term_settings_log_export">导出到文件</string>
     <string name="term_settings_log_tail_lines">以下是最近 %1$d 行（已自动脱敏）。完整内容请导出。</string>
     <string name="term_settings_log_empty">还没有日志</string>
+    <string name="term_settings_log_toggle_expand">查看运行日志（点击展开）</string>
+    <string name="term_settings_log_toggle_collapse">收起运行日志（点击收起）</string>
     <string name="term_settings_log_exported">日志已导出</string>
     <string name="term_settings_log_export_error">导出失败（%1$s）</string>
 </resources>

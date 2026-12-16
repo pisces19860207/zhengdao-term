@@ -145,6 +145,28 @@ class TermSettingsGateTest {
         }
     }
 
+    @Test
+    fun `运行日志默认收起_展开后在定高框内滚动且用白色正文`() {
+        val screen = read("src/main/java/com/example/zhengdao/term/TermSettingsScreen.kt")
+        assertTrue(
+            "运行日志必须有展开/收起状态且默认收起（否则页面越拉越长）",
+            screen.contains("var logExpanded by remember { mutableStateOf(false) }"),
+        )
+        assertTrue(
+            "点击标题行切换展开 / 收起",
+            screen.contains("clickable { logExpanded = !logExpanded }"),
+        )
+        assertTrue(
+            "展开后的日志必须在定高框内上下滚动",
+            Regex("height\\(\\d+\\.dp\\)[\\s\\S]{0,120}verticalScroll").containsMatchIn(screen),
+        )
+        assertTrue(
+            "日志正文与页面其它正文统一成同一种白色（onBackground）",
+            Regex("text = logTail[\\s\\S]{0,400}color = MaterialTheme\\.colorScheme\\.onBackground")
+                .containsMatchIn(screen),
+        )
+    }
+
     // ── 负例⑤：只调公开入口，不另写一套安装/解压 ────────────────────────
 
     @Test
