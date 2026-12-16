@@ -17,4 +17,24 @@
     <string name="entry_action_install">Open terminal and install</string>
     <string name="entry_action_open">Open terminal</string>
     <string name="entry_hint">Download and install run inside the terminal page, with visible progress; leaving mid-way does not restart from zero (resumable).</string>
+
+    <!-- Agent cards -->
+    <string name="entry_action_agents">Agent cards</string>
+    <string name="agent_cards_title">Agent cards</string>
+    <string name="agent_cards_back">Back</string>
+    <string name="agent_cards_env_hint">Finish step 2 on the entry screen first: install the Debian environment</string>
+    <string name="agent_cards_footer">Install commands run in the terminal, so progress and errors are visible there; if an install fails, tap retry.</string>
+    <string name="agent_status_not_installed">Not installed</string>
+    <string name="agent_status_installing">Installing…</string>
+    <string name="agent_status_installed">Installed</string>
+    <string name="agent_status_failed">Last install failed</string>
+    <string name="agent_action_install">Install</string>
+    <string name="agent_action_retry">Retry install</string>
+    <string name="agent_action_progress">View progress</string>
+    <string name="agent_action_launch">Launch</string>
+    <string name="agent_action_install_env">Install environment</string>
+    <string name="agent_action_unavailable">Unavailable</string>
+    <string name="agent_action_preparing">Preparing install command…</string>
+    <string name="agent_size_suffix">Uses %1$s</string>
+    <string name="agent_version_label">Version %1$s</string>
 </resources>

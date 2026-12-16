@@ -43,6 +43,8 @@ object AgentInstaller {
         "claude-code" to "https://claude.ai/install.sh",
         "hermes" to "https://hermes-agent.nousresearch.com/install.sh",
         "antigravity" to "https://antigravity.google/cli/install.sh",
+        // 2026-12-16：Codex 官方 standalone 安装器（npm 的 @openai/codex 是旧版，不再考虑）。
+        "codex" to "https://chatgpt.com/codex/install.sh",
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -53,7 +55,14 @@ object AgentInstaller {
      */
     fun prepareInstall(ctx: Context, agent: AppState.AgentInfo, onReady: (String) -> Unit) {
         Thread {
-            val cmd = installCommand(ctx, agent)
+            // 组装命令失败也必须回调（否则卡片停在「准备中」不动）；兜底是原始 installCmd。
+            val cmd = runCatching { installCommand(ctx, agent) }.getOrElse { e ->
+                com.example.zhengdao.core.RunLog.log(
+                    "AgentInstaller: ${agent.id} 组装安装命令失败（${e.message ?: e::class.java.simpleName}），退回原始命令"
+                )
+                runCatching { buildCommand(ctx, agent, agent.installCmd ?: "") }
+                    .getOrElse { agent.installCmd ?: "" }
+            }
             mainHandler.post { onReady(cmd) }
         }.apply { isDaemon = true; name = "zd-agent-install" }.start()
     }

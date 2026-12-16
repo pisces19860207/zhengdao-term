@@ -1,0 +1,97 @@
+// 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
+package com.example.zhengdao.term
+
+import com.example.zhengdao.SrcRoots
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+/**
+ * Agent 安装卡的**接线门禁**（2026-12-16）。
+ *
+ * 背景：0.1.8 里 `AgentInstaller.prepareInstall` 在全仓没有一个调用点，release 构建的 R8
+ * 把整个 `AgentInstaller` 当死代码剪掉了；用户点 Hermes 卡片实际注入的是 `AppState`
+ * 里的裸 `curl | bash`，所以按阶段安装 + 每阶段重包 uv 的修复从未生效。
+ * 这些断言把「卡片 → AgentInstaller → TerminalActivity」这条线钉死。
+ */
+class AgentCardWiringGateTest {
+
+    private fun read(rel: String): String = SrcRoots.find(rel).readText()
+
+    private fun readRes(relFromApp: String): String {
+        val candidates = listOf(File(relFromApp), File("app/$relFromApp"), File("..", relFromApp))
+        return candidates.firstOrNull { it.isFile }
+            ?.readText()
+            ?: error("找不到资源文件 $relFromApp（试过：${candidates.joinToString { it.path }}）")
+    }
+
+    @Test
+    fun `入口页能进入 Agent 安装卡`() {
+        val main = read("src/main/java/com/example/zhengdao/term/MainActivity.kt")
+        assertTrue("入口页必须渲染 AgentCardsScreen", main.contains("AgentCardsScreen("))
+        assertTrue("必须把入口回调接上", main.contains("onOpenAgents"))
+        assertTrue("Agent 安装卡不能做成第二个 Activity", !main.contains("AgentCardsActivity"))
+    }
+
+    @Test
+    fun `卡片安装走 AgentInstaller_不是裸命令`() {
+        val screen = read("src/main/java/com/example/zhengdao/term/AgentCardsScreen.kt")
+        assertTrue("安装必须调用 AgentInstaller.prepareInstall", screen.contains("AgentInstaller.prepareInstall("))
+        assertTrue("状态必须来自 AgentRepository.stateOf", screen.contains("AgentRepository.stateOf("))
+        assertTrue("数据必须来自 AppState.agents", screen.contains("AppState.agents("))
+        assertTrue("失败原因必须可见", screen.contains("AgentRepository.failureReason("))
+        assertTrue("启动/安装必须带 autocmd 进终端", screen.contains("putExtra(\"autocmd\""))
+        assertTrue("必须带 agent_id 进终端", screen.contains("putExtra(\"agent_id\""))
+        assertFalse("卡片的安装命令不得是代码里写死的裸 curl", screen.contains("curl -fsSL"))
+    }
+
+    @Test
+    fun `AgentInstaller_prepareInstall_在界面里有真实调用点`() {
+        // 扫 app 主源码：除 AgentInstaller 自己外，至少有一处调用 prepareInstall。
+        val roots = listOf(File("src/main/java"), File("app/src/main/java")).filter { it.isDirectory }
+        assertTrue("找不到 app 主源码根", roots.isNotEmpty())
+        val callers = roots.flatMap { root ->
+            root.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
+        }.filter { it.name != "AgentInstaller.kt" }
+            .filter { it.readText().contains("AgentInstaller.prepareInstall(") }
+            .map { it.name }
+        assertTrue(
+            "没有任何界面调用 AgentInstaller.prepareInstall：release 包 R8 会把整类剪掉，" +
+                "安装卡又会退回裸命令（0.1.8 的真实事故）",
+            callers.isNotEmpty(),
+        )
+    }
+
+    @Test
+    fun `Agent 安装命令不使用 npm_都走官方最新安装方式`() {
+        val appState = read("src/main/java/com/example/zhengdao/ui/AppState.kt")
+        assertFalse("Agent 安装命令不许再用 npm（npm 包是旧版本）：见 AppState.kt", appState.contains("npm i -g"))
+        assertTrue(
+            "Codex 必须走官方 standalone 安装器",
+            appState.contains("https://chatgpt.com/codex/install.sh"),
+        )
+        val installer = read("src/main/java/com/example/zhengdao/ui/AgentInstaller.kt")
+        assertTrue(
+            "Codex 安装脚本应纳入本地化通道（SCRIPT_URLS）",
+            installer.contains("\"codex\" to \"https://chatgpt.com/codex/install.sh\""),
+        )
+    }
+
+    @Test
+    fun `Agent 安装卡中英文案键成对存在`() {
+        val zh = readRes("src/main/res/values/strings.xml")
+        val en = readRes("src/main/res/values-en/strings.xml")
+        fun keys(s: String) = Regex("<string name=\"([a-z0-9_]+)\"")
+            .findAll(s).map { it.groupValues[1] }.filter { it.startsWith("agent_") || it == "entry_action_agents" }.toSet()
+        val zhKeys = keys(zh)
+        val enKeys = keys(en)
+        assertTrue("中文 Agent 文案缺失", zhKeys.size >= 10)
+        assertEquals("values 与 values-en 的 Agent 文案键必须一致", zhKeys, enKeys)
+        val screen = read("src/main/java/com/example/zhengdao/term/AgentCardsScreen.kt")
+        val referenced = Regex("R\\.string\\.([a-z0-9_]+)").findAll(screen).map { it.groupValues[1] }.toSet()
+        val orphans = (zhKeys - "entry_action_agents").filter { it !in referenced }
+        assertTrue("这些 Agent 文案定义了但卡片界面没引用：$orphans", orphans.isEmpty())
+    }
+}

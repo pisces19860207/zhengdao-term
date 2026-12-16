@@ -21,4 +21,24 @@
     <string name="entry_action_install">打开终端并安装环境</string>
     <string name="entry_action_open">打开终端</string>
     <string name="entry_hint">装环境与下载都在终端页里进行，进度可见；中途退出不会白下（支持断点续传）。</string>
+
+    <!-- Agent 安装卡 -->
+    <string name="entry_action_agents">Agent 安装卡</string>
+    <string name="agent_cards_title">Agent 安装卡</string>
+    <string name="agent_cards_back">返回</string>
+    <string name="agent_cards_env_hint">先完成入口页第 2 步：安装 Debian 环境</string>
+    <string name="agent_cards_footer">安装命令在终端里执行，进度与报错都在终端可见；失败可再点一次重试。</string>
+    <string name="agent_status_not_installed">未安装</string>
+    <string name="agent_status_installing">安装中…</string>
+    <string name="agent_status_installed">已安装</string>
+    <string name="agent_status_failed">上次安装失败</string>
+    <string name="agent_action_install">安装</string>
+    <string name="agent_action_retry">重试安装</string>
+    <string name="agent_action_progress">看进度</string>
+    <string name="agent_action_launch">启动</string>
+    <string name="agent_action_install_env">去装环境</string>
+    <string name="agent_action_unavailable">暂不可用</string>
+    <string name="agent_action_preparing">正在准备安装命令…</string>
+    <string name="agent_size_suffix">占用 %1$s</string>
+    <string name="agent_version_label">版本 %1$s</string>
 </resources>

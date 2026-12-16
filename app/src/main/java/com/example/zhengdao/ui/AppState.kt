@@ -181,13 +181,12 @@ object AppState {
             )
         }
         val byId = factory.associateBy { it.id }.toMutableMap()
-        // npm 包名解析：manifest 声明优先，其次内置映射（npm 安装路径的版本可探测）
+        // npm 包名解析：manifest 声明优先，其次内置映射（npm 安装路径的版本可探测）。
+        // 2026-12-16：Codex 改用官方 standalone 安装器（~/.local/bin/codex），不再走 npm
+        // （npm 包是旧版本），内置映射里去掉 codex；claude-code 的版本提示保留。
         val npmFor: (String) -> String? = { id ->
             manifest?.firstOrNull { it.id == id }?.npmPackage
-                ?: mapOf(
-                    "claude-code" to "@anthropic-ai/claude-code",
-                    "codex" to "@openai/codex",
-                )[id]
+                ?: mapOf("claude-code" to "@anthropic-ai/claude-code")[id]
         }
         // manifest 卡片合并：按 id 覆盖内置（安装命令免发版更新），未知 id 追加
         manifest?.forEach { m ->
@@ -276,17 +275,19 @@ object AppState {
                 // （/proc/sys/kernel/overflowuid 读不到）⇒ Codex 的 pid-managed app-server
                 // 子进程秒退。它是**顶层**标志，写在 exec 后面会报 unexpected argument。
                 launchCmd = "codex --no-daemon",
-                // npm 全局安装（与 opencode 同类）：不下载脚本、不预置任何配置，装完走官方登录；
+                // 2026-12-16：官方 standalone 安装器（最新方式；npm 的 @openai/codex 是旧版，
+                // 不再考虑）。装到 ~/.local/bin/codex，不预置任何配置，装完走官方登录；
                 // 想换基底（DeepSeek 等）由用户自己在 guest 里配 —— 卡不做这件事。
-                installCmd = "npm i -g @openai/codex",
+                installCmd = "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
                 installed = rootfsInstalled && firstExisting(
                     ctx, listOf(
                         "rootfs/usr/bin/codex", "rootfs/usr/local/bin/codex", "home/.local/bin/codex",
                     )
                 ),
-                // 卸载只删程序，配置 ~/.codex 保留（与 claude-code / hermes 同一口径）
-                uninstallCmd = "npm uninstall -g @openai/codex 2>/dev/null; " +
-                    "rm -rf /root/.local/bin/codex /usr/lib/node_modules/@openai/codex 2>/dev/null; " +
+                // 卸载只删程序，配置 ~/.codex 保留（与 claude-code / hermes 同一口径）；
+                // standalone 安装器的程序本体在 ~/.codex/packages/standalone 与 ~/.local/bin/codex。
+                uninstallCmd = "rm -f /root/.local/bin/codex 2>/dev/null; " +
+                    "rm -rf /root/.codex/packages/standalone 2>/dev/null; " +
                     "echo '[卸载] Codex CLI 已删除（配置 ~/.codex 保留）'",
             ),
         )

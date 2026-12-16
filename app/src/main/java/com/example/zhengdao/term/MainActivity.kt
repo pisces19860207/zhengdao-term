@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,16 +71,19 @@ class MainActivity : ComponentActivity() {
         setContent {
             TermTheme {
                 var showSettings by remember { mutableStateOf(false) }
-                // 返回键先给设置页（它是同一 Activity 里的一屏），再谈退出。
+                var showAgents by remember { mutableStateOf(false) }
+                // 返回键先给设置页 / Agent 安装卡（同一 Activity 里的一屏），再谈退出。
                 if (showSettings) BackHandler { showSettings = false }
+                if (showAgents) BackHandler { showAgents = false }
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    if (showSettings) {
-                        TermSettingsScreen(onBack = { showSettings = false })
-                    } else {
-                        EntryScreen(
+                    when {
+                        showSettings -> TermSettingsScreen(onBack = { showSettings = false })
+                        showAgents -> AgentCardsScreen(onBack = { showAgents = false })
+                        else -> EntryScreen(
                             onGrant = ::openAllFilesAccessSettings,
                             onOpenTerminal = { startActivity(Intent(this, TerminalActivity::class.java)) },
                             onOpenSettings = { showSettings = true },
+                            onOpenAgents = { showAgents = true },
                         )
                     }
                 }
@@ -109,6 +113,7 @@ private fun EntryScreen(
     onGrant: () -> Unit,
     onOpenTerminal: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenAgents: () -> Unit,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     // remember 是必须的（lint: UnrememberedMutableState）：没有它，每次重组都会新建状态、
@@ -182,6 +187,15 @@ private fun EntryScreen(
                 else if (!installed) stringResource(R.string.entry_action_install)
                 else stringResource(R.string.entry_action_open),
             )
+        }
+
+        OutlinedButton(
+            onClick = onOpenAgents,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp),
+        ) {
+            Text(stringResource(R.string.entry_action_agents))
         }
 
         Text(
