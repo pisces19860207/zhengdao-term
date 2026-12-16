@@ -23,7 +23,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -250,19 +250,41 @@ private fun StepRow(index: Int, label: String, done: Boolean) {
     }
 }
 
-/** 暗底 + 绿光标，与图标（`#0E1114` 底 / `#6BE675` 前景）同一色系。 */
+/**
+ * 壳页浅色主题：与主仓证道同一套「纸墨黛青」（2026-12-16 用户要求统一成白色）。
+ *
+ * 背景用纸白 `#F7F4ED`（不是纯白刺眼，主仓同款 `Paper`），卡片/日志框用纯白 `CardSurface`，
+ * 正文墨黑 `Ink1`，次要文字次墨 `Ink2`，强调色黛青 `DaiQing`；终端页仍是自己的深色终端配色，
+ * 不受这里影响（TerminalActivity 用独立主题）。
+ */
 @Composable
 private fun TermTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = Color(0xFF6BE675),
-            onPrimary = Color(0xFF06210B),
-            background = Color(0xFF0E1114),
-            onBackground = Color(0xFFE6EDF3),
-            surface = Color(0xFF0E1114),
-            onSurface = Color(0xFFE6EDF3),
-            onSurfaceVariant = Color(0xFF9BA7B4),
-            outlineVariant = Color(0xFF2A3138),
+        colorScheme = lightColorScheme(
+            primary = Color(0xFF2C5F54),
+            onPrimary = Color.White,
+            primaryContainer = Color(0xFFE3EDE7),
+            onPrimaryContainer = Color(0xFF2C5F54),
+            secondary = Color(0xFF57544C),
+            onSecondary = Color.White,
+            secondaryContainer = Color(0xFFEDE8DC),
+            onSecondaryContainer = Color(0xFF1F1E1B),
+            tertiary = Color(0xFF856018),
+            onTertiary = Color.White,
+            tertiaryContainer = Color(0xFFEDE8DC),
+            onTertiaryContainer = Color(0xFF856018),
+            error = Color(0xFFA8402B),
+            onError = Color.White,
+            errorContainer = Color(0xFFF7E5E0),
+            onErrorContainer = Color(0xFFA8402B),
+            background = Color(0xFFF7F4ED),
+            onBackground = Color(0xFF1F1E1B),
+            surface = Color(0xFFFFFFFF),
+            onSurface = Color(0xFF1F1E1B),
+            surfaceVariant = Color(0xFFEDE8DC),
+            onSurfaceVariant = Color(0xFF57544C),
+            outline = Color(0xFF8A857A),
+            outlineVariant = Color(0xFFDCD7C9),
         ),
         content = content,
     )

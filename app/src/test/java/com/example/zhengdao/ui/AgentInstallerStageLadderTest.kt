@@ -71,8 +71,25 @@ class AgentInstallerStageLadderTest {
         assertTrue("只认悬空的（-L 且 ! -e）", ladder.contains("[ -L \"\$f\" ] || continue; [ -e \"\$f\" ] && continue; return 0;"))
         assertTrue("HEAD 解析不出来也算坏", ladder.contains("rev-parse --verify HEAD"))
         assertTrue("盘上源码树不可用时不许跳过", ladder.contains("[ -f \"\$R/pm/lock.json\" ] || return 1; "))
-        assertTrue("只在 repository 阶段生效", ladder.contains("if [ \"\$s\" = repository ] && __zd_broken; then"))
+        assertTrue("只在 repository 阶段生效", ladder.contains("if [ \"\$s\" = repository ]; then "))
+        assertTrue("跳过必须同时要求源码树完整", ladder.contains("if __zd_broken && __zd_tree_ok; then "))
         assertTrue("跳过要看得见", ladder.contains("跳过 repository 阶段"))
+    }
+
+    @Test
+    fun `工作树缺文件时先修复_缺锁文件不许继续`() {
+        assertTrue("要有源码树完整性判据", ladder.contains("__zd_tree_ok() {"))
+        assertTrue("pm/uv.lock 缺失必须算不完整（pm/runtime.py 必读）",
+            ladder.contains("[ -f \"\$R/pm/uv.lock\" ]"))
+        assertTrue("uv.lock 缺失必须算不完整", ladder.contains("[ -f \"\$R/uv.lock\" ]"))
+        assertTrue("缺文件时从 git 补回", ladder.contains("__zd_repair() {"))
+        assertTrue("只补工作树被删的跟踪文件", ladder.contains("git -C \"\$R\" ls-files -d -z"))
+        assertTrue("补回后 checkout", ladder.contains("| xargs -0 -r git -C \"\$R\" checkout --; }; "))
+        assertTrue("repository 阶段前先修一次", ladder.contains("if [ \"\$s\" = repository ]; then __zd_repair; "))
+        assertTrue("repository 跑完再修一次并复核",
+            ladder.contains("if [ \"\$s\" = repository ] && [ \$rc -eq 0 ]; then __zd_repair; "))
+        assertTrue("修不好要明确停住而不是到 python-deps 才 FileNotFoundError",
+            ladder.contains("仓库工作树不完整（缺 pm/uv.lock 或 uv.lock），请检查网络后重试\"; rc=1;"))
     }
 
     @Test

@@ -312,6 +312,15 @@ object AgentInstaller {
      */
     internal fun hermesStageLadder(script: String, wrap: String): String = buildString {
         append("__zd_wrap() { bash \"$wrap\"; }; ")
+        // 源码树完整的最低判据：pm/runtime.py 算环境身份时必须读这几个文件（实测缺
+        // pm/uv.lock 直接 FileNotFoundError）。2026-12-16 真机：partial clone/checkout
+        // 中断留下 ` D pm/uv.lock / uv.lock / flake.lock` 的半截工作树。
+        append("__zd_tree_ok() { R=/root/.hermes/hermes-agent; ")
+        append("[ -f \"\$R/pm/lock.json\" ] && [ -f \"\$R/pm/uv.lock\" ] && ")
+        append("[ -f \"\$R/uv.lock\" ] && [ -f \"\$R/pyproject.toml\" ]; }; ")
+        // 从本地对象库/远端懒取补回工作树被删的跟踪文件（无输出时 xargs -r 不执行）。
+        append("__zd_repair() { R=/root/.hermes/hermes-agent; [ -d \"\$R/.git\" ] || return 1; ")
+        append("git -C \"\$R\" ls-files -d -z 2>/dev/null | xargs -0 -r git -C \"\$R\" checkout --; }; ")
         // 对象库坏 = HEAD 解析不出来，或 pack 里有**悬空软链**（proot --link2symlink 把
         // git 的硬链接降级成指向临时 clone 目录的软链，install.sh 把目录 mv 走后就悬空）。
         append("__zd_broken() { R=/root/.hermes/hermes-agent; [ -d \"\$R\" ] || return 1; ")
@@ -320,14 +329,19 @@ object AgentInstaller {
         append("for f in \"\$R\"/.git/objects/pack/pack-*.pack; do ")
         append("[ -L \"\$f\" ] || continue; [ -e \"\$f\" ] && continue; return 0; done; return 1; }; ")
         append("__zd_stage() { s=\"\$1\"; ")
-        append("if [ \"\$s\" = repository ] && __zd_broken; then ")
-        append("echo \"[证道] 仓库对象库已损坏（proot 把硬链接降级成了悬空软链），跳过 repository 阶段、沿用盘上源码树；hermes update 暂时不可用\"; return 0; fi; ")
+        append("if [ \"\$s\" = repository ]; then ")
+        append("__zd_repair; ")
+        append("if __zd_broken && __zd_tree_ok; then ")
+        append("echo \"[证道] 仓库对象库已损坏（proot 把硬链接降级成了悬空软链），跳过 repository 阶段、沿用盘上源码树；hermes update 暂时不可用\"; return 0; fi; fi; ")
         append("__zd_wrap; ")
         append("bash \"$script\" --stage \"\$s\" --non-interactive --no-gateway-service; rc=\$?; ")
         append("if [ \$rc -ne 0 ]; then ")
         append("echo \"[证道] 阶段 \$s 失败（rc=\$rc），重新包 uv 后重试一次…\"; ")
         append("__zd_wrap; ")
         append("bash \"$script\" --stage \"\$s\" --non-interactive --no-gateway-service; rc=\$?; fi; ")
+        append("if [ \"\$s\" = repository ] && [ \$rc -eq 0 ]; then ")
+        append("__zd_repair; ")
+        append("if ! __zd_tree_ok; then echo \"[证道] 仓库工作树不完整（缺 pm/uv.lock 或 uv.lock），请检查网络后重试\"; rc=1; fi; fi; ")
         append("return \$rc; }; ")
         append("__zd_rc=0; ")
         append("for s in prerequisites repository venv python-deps config products complete; do ")

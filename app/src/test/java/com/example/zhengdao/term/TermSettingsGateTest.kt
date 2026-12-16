@@ -167,6 +167,19 @@ class TermSettingsGateTest {
         )
     }
 
+    @Test
+    fun `壳页统一浅色纸白主题`() {
+        val main = read("src/main/java/com/example/zhengdao/term/MainActivity.kt")
+        assertTrue("壳页必须用 lightColorScheme", main.contains("lightColorScheme("))
+        assertFalse("壳页不许再用 darkColorScheme（用户：APP 颜色还是黑色）", main.contains("darkColorScheme("))
+        assertTrue("背景应为主仓纸白 Paper #F7F4ED", main.contains("background = Color(0xFFF7F4ED)"))
+        val colors = read("src/main/res/values/colors.xml")
+        assertTrue(
+            "windowBackground 必须同步纸白，避免启动闪黑",
+            colors.contains("<color name=\"shell_background\">#FFF7F4ED</color>"),
+        )
+    }
+
     // ── 负例⑤：只调公开入口，不另写一套安装/解压 ────────────────────────
 
     @Test

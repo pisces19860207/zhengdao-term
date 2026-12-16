@@ -2,10 +2,11 @@
 <!--
   证道终端 · 颜色
   ic_launcher_background 是图标底色（#0E1114，取自 assets/icon/README.md 的登记值）。
-  另外两个是壳页的暗底/前景，与图标同一色系（暗底 + 绿光标），避免启动闪白。
+  壳页（入口 / 设置 / Agent 卡）2026-12-16 统一成主仓纸墨浅色：纸白底 + 黛青强调；
+  图标仍保留暗底（与应用内壳页解耦），终端页配色由 Terminal 主题自行决定。
 -->
 <resources>
     <color name="ic_launcher_background">#FF0E1114</color>
-    <color name="shell_background">#FF0E1114</color>
-    <color name="shell_accent">#FF6BE675</color>
+    <color name="shell_background">#FFF7F4ED</color>
+    <color name="shell_accent">#FF2C5F54</color>
 </resources>
