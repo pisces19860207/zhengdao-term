@@ -1,20 +1,18 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 package com.example.zhengdao.zd.terminal
 
+import com.example.zhengdao.zdjni.ZdJni
+
 /**
- * Rust 终端仿真核心（rust/term → libzd_term.so）的 JNI 桥（P2）。
+ * Rust 终端仿真核心的兼容转发层（第二百五十批统一 JNI 桥）。
  *
- * JNI 导出符号：`Java_com_example_zhengdao_zd_terminal_ZdTermNative_*`。
- * 所有仿真状态常驻 Rust；本类只声明原生方法，句柄生命周期由 TerminalEmulator 的 Cleaner 管理。
+ * 真正的 JNI 声明已收敛到 `com.example.zhengdao.zdjni.ZdJni`（libzd_jni.so）；
+ * 本对象方法名/签名保持不变，内部一律转发，调用点零改动。
  */
 internal object ZdTermNative {
 
-    init {
-        System.loadLibrary("zd_term")
-    }
-
     // ── 生命周期 ──
-    external fun nativeNew(
+    fun nativeNew(
         output: TerminalOutput,
         client: TerminalSessionClient?,
         columns: Int,
@@ -23,61 +21,67 @@ internal object ZdTermNative {
         cellHeightPixels: Int,
         transcriptRows: Int,
         defaultColors: IntArray,
-    ): Long
+    ): Long = ZdJni.nativeNew(
+        output, client, columns, rows, cellWidthPixels, cellHeightPixels, transcriptRows, defaultColors,
+    )
 
-    external fun nativeDestroy(handle: Long)
+    fun nativeDestroy(handle: Long) = ZdJni.nativeDestroy(handle)
 
     // ── 状态变更 ──
-    external fun nativeAppend(handle: Long, buffer: ByteArray, length: Int)
+    fun nativeAppend(handle: Long, buffer: ByteArray, length: Int) = ZdJni.nativeAppend(handle, buffer, length)
 
-    external fun nativeResize(handle: Long, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int)
+    fun nativeResize(handle: Long, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) =
+        ZdJni.nativeResize(handle, columns, rows, cellWidthPixels, cellHeightPixels)
 
-    external fun nativeReset(handle: Long)
+    fun nativeReset(handle: Long) = ZdJni.nativeReset(handle)
 
-    external fun nativePaste(handle: Long, text: String)
+    fun nativePaste(handle: Long, text: String) = ZdJni.nativePaste(handle, text)
 
-    external fun nativeSendMouseEvent(handle: Long, mouseButton: Int, column: Int, row: Int, pressed: Boolean)
+    fun nativeSendMouseEvent(handle: Long, mouseButton: Int, column: Int, row: Int, pressed: Boolean) =
+        ZdJni.nativeSendMouseEvent(handle, mouseButton, column, row, pressed)
 
-    external fun nativeUpdateClient(handle: Long, client: TerminalSessionClient?)
+    fun nativeUpdateClient(handle: Long, client: TerminalSessionClient?) =
+        ZdJni.nativeUpdateClient(handle, client)
 
-    external fun nativeSetCursorStyle(handle: Long, style: Int)
+    fun nativeSetCursorStyle(handle: Long, style: Int) = ZdJni.nativeSetCursorStyle(handle, style)
 
     // ── 查询 ──
-    external fun nativeGetTitle(handle: Long): String?
+    fun nativeGetTitle(handle: Long): String? = ZdJni.nativeGetTitle(handle)
 
-    external fun nativeGetCursorRow(handle: Long): Int
+    fun nativeGetCursorRow(handle: Long): Int = ZdJni.nativeGetCursorRow(handle)
 
-    external fun nativeGetCursorCol(handle: Long): Int
+    fun nativeGetCursorCol(handle: Long): Int = ZdJni.nativeGetCursorCol(handle)
 
-    external fun nativeGetCursorStyle(handle: Long): Int
+    fun nativeGetCursorStyle(handle: Long): Int = ZdJni.nativeGetCursorStyle(handle)
 
-    external fun nativeIsAlternateBufferActive(handle: Long): Boolean
+    fun nativeIsAlternateBufferActive(handle: Long): Boolean = ZdJni.nativeIsAlternateBufferActive(handle)
 
-    external fun nativeIsReverseVideo(handle: Long): Boolean
+    fun nativeIsReverseVideo(handle: Long): Boolean = ZdJni.nativeIsReverseVideo(handle)
 
-    external fun nativeIsCursorEnabled(handle: Long): Boolean
+    fun nativeIsCursorEnabled(handle: Long): Boolean = ZdJni.nativeIsCursorEnabled(handle)
 
-    external fun nativeIsKeypadApplicationMode(handle: Long): Boolean
+    fun nativeIsKeypadApplicationMode(handle: Long): Boolean = ZdJni.nativeIsKeypadApplicationMode(handle)
 
-    external fun nativeIsCursorKeysApplicationMode(handle: Long): Boolean
+    fun nativeIsCursorKeysApplicationMode(handle: Long): Boolean = ZdJni.nativeIsCursorKeysApplicationMode(handle)
 
-    external fun nativeIsMouseTrackingActive(handle: Long): Boolean
+    fun nativeIsMouseTrackingActive(handle: Long): Boolean = ZdJni.nativeIsMouseTrackingActive(handle)
 
-    external fun nativeGetScrollCounter(handle: Long): Int
+    fun nativeGetScrollCounter(handle: Long): Int = ZdJni.nativeGetScrollCounter(handle)
 
-    external fun nativeClearScrollCounter(handle: Long)
+    fun nativeClearScrollCounter(handle: Long) = ZdJni.nativeClearScrollCounter(handle)
 
-    external fun nativeIsAutoScrollDisabled(handle: Long): Boolean
+    fun nativeIsAutoScrollDisabled(handle: Long): Boolean = ZdJni.nativeIsAutoScrollDisabled(handle)
 
-    external fun nativeToggleAutoScrollDisabled(handle: Long)
+    fun nativeToggleAutoScrollDisabled(handle: Long) = ZdJni.nativeToggleAutoScrollDisabled(handle)
 
-    external fun nativeGetTopRow(handle: Long): Int
+    fun nativeGetTopRow(handle: Long): Int = ZdJni.nativeGetTopRow(handle)
 
-    external fun nativeSetTopRow(handle: Long, topRow: Int)
+    fun nativeSetTopRow(handle: Long, topRow: Int) = ZdJni.nativeSetTopRow(handle, topRow)
 
-    external fun nativeGetSelectedText(handle: Long, x1: Int, y1: Int, x2: Int, y2: Int): String?
+    fun nativeGetSelectedText(handle: Long, x1: Int, y1: Int, x2: Int, y2: Int): String? =
+        ZdJni.nativeGetSelectedText(handle, x1, y1, x2, y2)
 
-    external fun nativeGetSelectedTextEx(
+    fun nativeGetSelectedTextEx(
         handle: Long,
         x1: Int,
         y1: Int,
@@ -85,29 +89,32 @@ internal object ZdTermNative {
         y2: Int,
         joinBackLines: Boolean,
         joinFullLines: Boolean,
-    ): String?
+    ): String? = ZdJni.nativeGetSelectedTextEx(handle, x1, y1, x2, y2, joinBackLines, joinFullLines)
 
-    external fun nativeGetWordAtLocation(handle: Long, x: Int, y: Int): String?
+    fun nativeGetWordAtLocation(handle: Long, x: Int, y: Int): String? =
+        ZdJni.nativeGetWordAtLocation(handle, x, y)
 
-    external fun nativeGetActiveTranscriptRows(handle: Long): Int
+    fun nativeGetActiveTranscriptRows(handle: Long): Int = ZdJni.nativeGetActiveTranscriptRows(handle)
 
-    external fun nativeGetActiveRows(handle: Long): Int
+    fun nativeGetActiveRows(handle: Long): Int = ZdJni.nativeGetActiveRows(handle)
 
-    external fun nativeGetLinkAt(handle: Long, screenRow: Int, column: Int): String?
+    fun nativeGetLinkAt(handle: Long, screenRow: Int, column: Int): String? =
+        ZdJni.nativeGetLinkAt(handle, screenRow, column)
 
     // ── 行快照（渲染 / Activity 链接扫描） ──
-    external fun nativeGetRowText(handle: Long, externalRow: Int): String?
+    fun nativeGetRowText(handle: Long, externalRow: Int): String? = ZdJni.nativeGetRowText(handle, externalRow)
 
-    external fun nativeGetRowStyles(handle: Long, externalRow: Int): LongArray?
+    fun nativeGetRowStyles(handle: Long, externalRow: Int): LongArray? = ZdJni.nativeGetRowStyles(handle, externalRow)
 
-    external fun nativeGetRowLinks(handle: Long, externalRow: Int): String?
+    fun nativeGetRowLinks(handle: Long, externalRow: Int): String? = ZdJni.nativeGetRowLinks(handle, externalRow)
 
     // ── 调色板 ──
-    external fun nativeCopyColors(handle: Long, out: IntArray)
+    fun nativeCopyColors(handle: Long, out: IntArray) = ZdJni.nativeCopyColors(handle, out)
 
-    external fun nativeSetDefaultPalette(handle: Long, palette: IntArray)
+    fun nativeSetDefaultPalette(handle: Long, palette: IntArray) = ZdJni.nativeSetDefaultPalette(handle, palette)
 
-    external fun nativeResetColorIndex(handle: Long, index: Int)
+    fun nativeResetColorIndex(handle: Long, index: Int) = ZdJni.nativeResetColorIndex(handle, index)
 
-    external fun nativeSetColorIndex(handle: Long, index: Int, color: Int)
+    fun nativeSetColorIndex(handle: Long, index: Int, color: Int) =
+        ZdJni.nativeSetColorIndex(handle, index, color)
 }

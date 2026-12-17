@@ -7,11 +7,11 @@ import org.junit.Test
 import java.io.File
 
 /**
- * P2 形态门禁：Rust 终端仿真核心（crate `zd_term` → `libzd_term.so`）已接入运行时。
+ * P2/P5 形态门禁：Rust 终端仿真核心（crate `zd_term` → 统一桥 `libzd_jni.so`）已接入运行时。
  *
  * 判据：
- * - A：`rust/term` 源码模块齐全（含 `jni_api.rs`）、包名 `zd_term`、cdylib；
- * - B：预编 `jniLibs/arm64-v8a/libzd_term.so` 存在且为 aarch64 ELF；
+ * - A：`rust/term` 源码模块齐全、包名 `zd_term`、纯 `rlib`；
+ * - B：预编 `native-core/.../libzd_jni.so` 存在且为 aarch64 ELF；
  * - C：`TerminalEmulator.java` 是原生薄包装（调 `ZdTermNative.nativeNew`，不再带旧 VT 状态机字段）；
  * - D：`TerminalBuffer`/`TerminalRow` 走行快照桥；`ZdTermNative.java` 声明了桥接方法。
  */
@@ -39,20 +39,19 @@ class ZdTermGateTest {
             "src/buffer.rs",
             "src/termcap.rs",
             "src/emulator.rs",
-            "src/jni_api.rs",
-            "src/tests.rs",
+                        "src/tests.rs",
         )
         val missing = files.filterNot { File(root, it).isFile }
         assertTrue("缺少 zd_term 源码：$missing", missing.isEmpty())
         val cargo = File(root, "Cargo.toml").readText()
         assertTrue("Cargo.toml 包名应为 zd_term", cargo.contains("name = \"zd_term\""))
-        assertTrue("应产出 cdylib", cargo.contains("\"cdylib\""))
+        assertTrue("JNI 已统一收口到 zdjni，term 应为纯 rlib", cargo.contains("\"rlib\""))
     }
 
     @Test
-    fun `门禁_libzd_term_so 存在且为 aarch64 ELF`() {
-        val so = File(repoRoot(), "terminal-core/src/main/jniLibs/arm64-v8a/libzd_term.so")
-        assertTrue("缺少预编 libzd_term.so", so.isFile && so.length() > 64 * 1024)
+    fun `门禁_libzd_jni_so 存在且为 aarch64 ELF`() {
+        val so = File(repoRoot(), "native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so")
+        assertTrue("缺少预编 libzd_jni.so", so.isFile && so.length() > 64 * 1024)
         val head = so.inputStream().use { it.readNBytes(20) }
         assertTrue("不是 ELF", head[0] == 0x7f.toByte() && head[1] == 'E'.code.toByte())
         val machine = (head[18].toInt() and 0xff) or ((head[19].toInt() and 0xff) shl 8)
@@ -73,9 +72,11 @@ class ZdTermGateTest {
     @Test
     fun `门禁_TerminalEmulator 已切到 ZdTermNative 且无旧状态机残留`() {
         val bridge = read("terminal-core/src/main/kotlin/com/example/zhengdao/zd/terminal/ZdTermNative.kt")
-        assertTrue(bridge.contains("""loadLibrary("zd_term")"""))
-        assertTrue(bridge.contains("nativeNew("))
-        assertTrue(bridge.contains("nativeGetRowText("))
+        assertTrue(bridge.contains("ZdJni.nativeNew("))
+        assertTrue(bridge.contains("ZdJni.nativeGetRowText("))
+        val jniBridge = read("native-core/src/main/kotlin/com/example/zhengdao/zdjni/ZdJni.kt")
+        assertTrue(jniBridge.contains("""loadLibrary("zd_jni")"""))
+        assertTrue(jniBridge.contains("external fun nativeGetRowText("))
 
         val emulator = read("terminal-core/src/main/kotlin/com/example/zhengdao/zd/terminal/TerminalEmulator.kt")
         assertTrue(emulator.contains("ZdTermNative.nativeNew("))

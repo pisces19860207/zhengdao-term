@@ -1,0 +1,19 @@
+[package]
+name = "zd_jni"
+version = "0.1.0"
+edition = "2021"
+description = "证道统一 JNI 桥（ZdJni）：参数转换 / 核心模块调度 / 统一错误 / 资源句柄 / 回调"
+publish = false
+
+[lib]
+name = "zd_jni"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+zhengdao_core = { path = "../core" }
+zd_term = { path = "../term" }
+zd_pty = { path = "../pty" }
+zd_probe = { path = "../probe" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.21", default-features = false }

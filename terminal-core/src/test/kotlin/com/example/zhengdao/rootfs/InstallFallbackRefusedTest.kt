@@ -22,7 +22,7 @@ import java.nio.file.Files
  * 本族测试分三层，因为三层能证的事不一样：
  * 1. **纯函数**（[RootfsInstaller.needsPreExtractVerify] / [RootfsInstaller.fallbackRefusedMessage]）
  *    —— 口径本身，任何机器都能跑，措辞逐字钉住；
- * 2. **行为** —— JVM 里 `libzhengdao_core.so` 天然加载不了，正好是 P2 的负例现场：
+ * 2. **行为** —— JVM 里 `libzd_jni.so` 天然加载不了，正好是 P2 的负例现场：
  *    证明它真的抛、真的一个条目都不落盘、真的不留半截 tmp 树；
  * 3. **源码门禁** —— 证明生产路径上再没有 `extractArchiveJava(` 这个调用点，
  *    且 `FALLBACK_REFUSED` 这个证据标记真的写在代码里（不是只写在交付报告里）。
@@ -49,7 +49,7 @@ class InstallFallbackRefusedTest {
     @Test
     fun `P2 文案：拒绝回退时必须说清「没装成」、原因、以及下一步动作`() {
         val text = RootfsInstaller.fallbackRefusedMessage(
-            why = "解包组件未加载：libzhengdao_core.so 不可用",
+            why = "解包组件未加载：libzd_jni.so 不可用",
             hint = "重装 App 后再试",
         )
         assertTrue("要带上具体原因，否则用户与排障都不知道发生了什么：$text", text.contains("解包组件未加载"))
@@ -75,7 +75,7 @@ class InstallFallbackRefusedTest {
     fun `P2 行为：Rust 不可用时 extractArchive 明确失败，且一个条目都不落盘`() {
         TestAssume.assume(
             !CoreNative.isRustAvailable(),
-            "本机 JVM 里 Rust 核心居然可用（libzhengdao_core.so 被加载了）⇒「拒绝回退」的负例前提不成立",
+            "本机 JVM 里 Rust 核心居然可用（libzd_jni.so 被加载了）⇒「拒绝回退」的负例前提不成立",
         )
         val root = Files.createTempDirectory("zd-t1-refuse").toFile()
         try {

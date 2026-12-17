@@ -1,17 +1,15 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 package com.example.zhengdao.zd.terminal
 
+import com.example.zhengdao.zdjni.ZdJni
+
 /**
- * 自研 Rust PTY JNI 桥（rust/pty → libzd_pty.so；2026-12-17 自研替换原 Termux termux.c）。
- * JNI 导出符号：`Java_com_example_zhengdao_zd_terminal_ZdPtyJni_*`（Kotlin object 实例方法）。
+ * 自研 Rust PTY 兼容转发层（第二百五十批统一 JNI 桥）。
+ * 真正的 JNI 导出符号已统一到 `Java_com_example_zhengdao_zdjni_ZdJni_*`（libzd_jni.so）。
  */
 internal object ZdPtyJni {
 
-    init {
-        System.loadLibrary("zd_pty")
-    }
-
-    external fun createSubprocess(
+    fun createSubprocess(
         cmd: String,
         cwd: String,
         args: Array<String>?,
@@ -21,13 +19,16 @@ internal object ZdPtyJni {
         columns: Int,
         cellWidth: Int,
         cellHeight: Int,
-    ): Int
+    ): Int = ZdJni.createSubprocess(
+        cmd, cwd, args, envVars, processId, rows, columns, cellWidth, cellHeight,
+    )
 
-    external fun setPtyWindowSize(fd: Int, rows: Int, cols: Int, cellWidth: Int, cellHeight: Int)
+    fun setPtyWindowSize(fd: Int, rows: Int, cols: Int, cellWidth: Int, cellHeight: Int) =
+        ZdJni.setPtyWindowSize(fd, rows, cols, cellWidth, cellHeight)
 
-    external fun setPtyUTF8Mode(fd: Int)
+    fun setPtyUTF8Mode(fd: Int) = ZdJni.setPtyUTF8Mode(fd)
 
-    external fun waitFor(processId: Int): Int
+    fun waitFor(processId: Int): Int = ZdJni.waitFor(processId)
 
-    external fun close(fileDescriptor: Int)
+    fun close(fileDescriptor: Int) = ZdJni.close(fileDescriptor)
 }

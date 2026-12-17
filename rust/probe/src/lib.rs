@@ -52,10 +52,6 @@ impl ProbeResult {
 #[cfg(unix)]
 pub mod linux;
 
-/// JNI 导出层（仅 Android 目标编译）。
-#[cfg(target_os = "android")]
-mod jni_api;
-
 #[cfg(test)]
 mod tests {
     use super::ProbeResult;

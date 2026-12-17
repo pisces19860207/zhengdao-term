@@ -7,6 +7,7 @@ import com.example.zhengdao.core.RunLog
 import java.io.File
 import com.example.zhengdao.terminal.ProotLauncher
 import com.example.zhengdao.core.PathGuard
+import com.example.zhengdao.rust.CoreNative
 
 /**
  * 安装包缓存（用户第三批；2026-10-08 与 OpenCode 包并到同一个父目录）。
@@ -77,8 +78,10 @@ object RootfsCache {
         isOurs(name) && (name.endsWith(".tar.zst") || name.endsWith(".tar.gz"))
 
     /** 压缩包文件名里提取版本号：debian-13.7-base-arm64.tar.zst → 13.7 */
-    fun versionOf(archiveName: String): String? =
-        Regex("""debian-([0-9.]+)-""").find(archiveName)?.groupValues?.get(1)
+    fun versionOf(archiveName: String): String? {
+        CoreNative.op("rootfscache.version_of", archiveName)?.let { return it.ifEmpty { null } }
+        return Regex("""debian-([0-9.]+)-""").find(archiveName)?.groupValues?.get(1)
+    }
 
     /** 当前已装 rootfs 的版本（读 etc/zhengdao-rootfs.info 的 distro=debian-X.Y）。 */
     fun currentVersion(ctx: Context): String? = try {
@@ -177,6 +180,14 @@ object RootfsCache {
      * `size <= 0` 或都不符 ⇒ null（宁可让用户下载，也不拿大小对不上的包去重装）。
      */
     fun pickLocalCandidate(preferred: File, cached: List<File>, size: Long): File? {
+        CoreNative.op(
+            "rootfscache.pick_candidate",
+            preferred.absolutePath,
+            cached.joinToString("\n") { it.absolutePath },
+            size.toString(),
+        )?.let { chosen ->
+            return if (chosen.isEmpty()) null else File(chosen)
+        }
         if (size <= 0L) return null
         if (preferred.isFile && preferred.length() == size) return preferred
         return cached.firstOrNull { it.isFile && it.length() == size }
@@ -244,6 +255,32 @@ object RootfsCache {
         onlineSha: String?,
         rememberedSha: String? = null,
     ): ShaChoice {
+        CoreNative.op(
+            "rootfscache.pick_expected_sha",
+            listOf(
+                localName,
+                localSize.toString(),
+                indexUrl ?: "",
+                indexSize.toString(),
+                indexSha ?: "",
+                sidecar ?: "",
+                onlineSha ?: "",
+                rememberedSha ?: "",
+            ).joinToString("\n"),
+        )?.let { out ->
+            val lines = out.split('\n')
+            if (lines.firstOrNull() == "NONE") return ShaChoice(null, "无")
+            val primary = lines.getOrNull(0).orEmpty()
+            val source = lines.getOrNull(1).orEmpty()
+            if (primary.isEmpty()) return ShaChoice(null, "无")
+            val stale = lines.getOrNull(2) == "1"
+            val altCount = lines.getOrNull(3)?.toIntOrNull() ?: 0
+            val alternates = lines.drop(4).take(altCount).mapNotNull { row ->
+                val tab = row.indexOf('\t')
+                if (tab <= 0) null else row.substring(0, tab) to row.substring(tab + 1)
+            }
+            return ShaChoice(primary, source, stale, alternates)
+        }
         val idxSha = indexSha?.trim()?.takeIf { it.isNotEmpty() }
         val side = sidecar?.trim()?.takeIf { it.isNotEmpty() }
         val online = onlineSha?.trim()?.takeIf { it.isNotEmpty() }

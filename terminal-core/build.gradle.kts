@@ -33,7 +33,7 @@ android {
         minSdk = 36
 
         // 与 :app 的 `abiFilters += "arm64-v8a"` 对齐：本模块 jniLibs 只带 arm64-v8a
-        // （自研 Rust 核心 `libzd_pty/probe/term/proot.so`），过滤掉其它 ABI 的原生产物。
+        // （自研 Rust 核心 `libzd_proot.so`；统一 JNI 桥 `libzd_jni.so` 由 :native-core 提供），过滤掉其它 ABI 的原生产物。
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -49,7 +49,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_11
     }
 
-    // 2026-12-17：PTY JNI 已自研 Rust 化（rust/pty → jniLibs/arm64-v8a/libzd_pty.so，
+    // 2026-12-17：PTY JNI 已自研 Rust 化（rust/pty 经 :native-core 的统一桥 libzd_jni.so 导出，
     // 预编入库、CI 不编），本模块不再有 externalNativeBuild / CMake，也不再需要 ndkVersion。
 }
 

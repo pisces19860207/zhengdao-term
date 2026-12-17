@@ -331,7 +331,7 @@ object RootfsInstaller {
             if (!com.example.zhengdao.rust.CoreNative.isRustAvailable()) {
                 throw InstallFailed(
                     refuseFallback(
-                        why = "解包组件未加载：libzhengdao_core.so 不可用",
+                        why = "解包组件未加载：libzd_jni.so 不可用",
                         hint = "重装 App 后再试",
                     ),
                 )

@@ -6,7 +6,7 @@ description = "证道终端内核能力探测（P0：no_new_privs / seccomp user
 
 [lib]
 name = "zd_probe"
-crate-type = ["rlib", "cdylib"]
+crate-type = ["rlib"]
 
 [[bin]]
 name = "zd_probe_selftest"
@@ -14,6 +14,3 @@ path = "src/bin/zd_probe_selftest.rs"
 
 [dependencies]
 libc = "0.2"
-
-[target.'cfg(target_os = "android")'.dependencies]
-jni = { version = "0.21", default-features = false }

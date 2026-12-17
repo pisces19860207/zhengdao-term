@@ -27,7 +27,7 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 | Compose（`ui` / `ui-graphics` / `material3` / BOM） | Apache-2.0 | 编译进 APK | 保留声明 | 同上 |
 | Kotlin 标准库 / Compose 编译器插件 | Apache-2.0 | 编译进 APK | 保留声明 | 同上 |
 | OkHttp | Apache-2.0 | 编译进 APK（rootfs 断点续传） | 保留声明 ＋ 其内置 Public Suffix List 的 NOTICE | `Apache-2.0.txt` ＋ `NOTICES.txt` |
-| Rust crates（`ruzstd` / `tar` / `flate2` / `sha2`(+`sha2-asm`) / `num-bigint` / `jni` / `libc` 等，版本锁定见各 `rust/*/Cargo.lock`） | MIT / Apache-2.0 | 静态编入自研 `libzhengdao_core.so` / `libzd_pty.so` / `libzd_term.so` / `libzd_probe.so` / `libzd_proot.so` | 保留版权与许可声明；不链接旧 `zstd` C 库 | 仓内 `LICENSE` / `THIRD-PARTY-LICENSES.md` 登记；分发文本见 `Apache-2.0.txt` |
+| Rust crates（`ruzstd` / `tar` / `flate2` / `sha2`(+`sha2-asm`) / `num-bigint` / `jni` / `libc` 等，版本锁定见各 `rust/*/Cargo.lock`） | MIT / Apache-2.0 | 静态编入自研 `libzd_jni.so` / `libzd_proot.so` | 保留版权与许可声明；不链接旧 `zstd` C 库 | 仓内 `LICENSE` / `THIRD-PARTY-LICENSES.md` 登记；分发文本见 `Apache-2.0.txt` |
 
 > ~~Apache Commons Compress / Lang3~~ 已于 2026-12 从 `terminal-core` 依赖移除（rootfs 解包与安装落盘改由 Rust 核心完成），不再编译进 APK。
 
@@ -38,19 +38,19 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 | 组件 | 许可 | 用法 | 义务 | 正文 |
 |---|---|---|---|---|
 | Termux `terminal-emulator` / `terminal-view` / `textselection`（v0.119.0-beta.3，Kotlin 改写版 `terminal-core/src/main/kotlin/com/example/zhengdao/zd/**`；原 `com.termux.**` Java 已删除） | Apache-2.0 | **源码衍生**，编译进 APK；迁 zd 包并改写为 Kotlin，做了接入适配 | 保留版权/NOTICE；**标注改动**（改动点在各文件头注释，汇总见 `PROVENANCE.md` §3）；**不得暗示上游为我们的修改背书** | `Apache-2.0.txt` |
-| ~~Termux 伪终端 JNI native 半边~~（2026-12-17 移除） | Apache-2.0 | 原 `termux.c` → `libtermux.so` 已删除，改由自研 `rust/pty` → `libzd_pty.so` 替换 | 不再包含该源码，无分发义务 | — |
-| Termux `terminal-emulator` 的 Rust 移植（`rust/term/**`，crate `zd_term`，P2 已接入运行时） | Apache-2.0 | **源码衍生**（Rust 重写；仿真核心经 `libzd_term.so` JNI 接管，Kotlin 侧 `TerminalEmulator`/`TerminalBuffer`/`TerminalRow` 为薄包装/只读快照） | 保留版权/NOTICE；**标注改动**（逐文件头声明衍生来源与改动）；不得暗示上游为我们的修改背书 | `Apache-2.0.txt` |
+| ~~Termux 伪终端 JNI native 半边~~（2026-12-17 移除） | Apache-2.0 | 原 `termux.c` → `libtermux.so` 已删除，改由自研 `rust/pty`（经 `libzd_jni.so` 统一导出）替换 | 不再包含该源码，无分发义务 | — |
+| Termux `terminal-emulator` 的 Rust 移植（`rust/term/**`，crate `zd_term`，P2 已接入运行时） | Apache-2.0 | **源码衍生**（Rust 重写；仿真核心经 `libzd_jni.so` JNI 接管，Kotlin 侧 `TerminalEmulator`/`TerminalBuffer`/`TerminalRow` 为薄包装/只读快照） | 保留版权/NOTICE；**标注改动**（逐文件头声明衍生来源与改动）；不得暗示上游为我们的修改背书 | `Apache-2.0.txt` |
 
 > 只有 termux-app **主应用本体**是 GPL-3.0，本项目**没有**聚合它。
 
-## 4. 在仓的第三方二进制（`terminal-core/src/main/jniLibs/arm64-v8a/`）
+## 4. 在仓的第三方二进制（`*/src/main/jniLibs/arm64-v8a/`）
 
 **无**（第三方预编译二进制为零，目录内仅第一方自研产物）。P3 起原 Termux proot 四件套（`libproot.so` / `libproot-loader.so`、`libtalloc.so`、
 `libandroid-shmem.so`，GPL-2.0-or-later / LGPL-3.0-or-later / BSD-3-Clause）已整体删除；P4 起
 `libzstd-jni-1.5.6-4.so`（BSD-2-Clause + BSD-3-Clause）也已移除，zstd 解压统一走自研 Rust 核心
 （`rust/core` 的纯 Rust `ruzstd`）。`terminal-core/src/main/jniLibs/arm64-v8a/` 现只剩自研 Rust 产物
-（`libzd_pty.so` / `libzd_probe.so` / `libzd_term.so` / `libzd_proot.so`），属第一方，见 `PROVENANCE.md` §4。
-`native-core/src/main/jniLibs/arm64-v8a/libzhengdao_core.so` 同为第一方构建产物。
+（`libzd_proot.so`）；`native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so` 为统一 JNI 桥（静态编入
+`rust/core` / `rust/term` / `rust/pty` / `rust/probe`），均属第一方，见 `PROVENANCE.md` §4。
 APK 内另有 AndroidX 传递依赖带入的 `libandroidx.graphics.path.so`（Apache-2.0，见 §2），非本仓预编。
 
 ## 5. 在仓的第三方资源
@@ -86,4 +86,4 @@ APK 内另有 AndroidX 传递依赖带入的 `libandroidx.graphics.path.so`（Ap
 - `assets/icon/**`、`app/src/main/res/**` 的图标与文案：本仓自建，属第一方。
 - `terminal-core/src/main/kotlin/com/example/zhengdao/**`：从证道主仓搬来的**第一方**代码
   （同一作者），不涉及第三方义务。
-- `:core` / `:native-core` 模块（含 `libzhengdao_core.so` 源码与构建脚本）：同一作者的第一方构件，见 `PROVENANCE.md` §2。
+- `:core` / `:native-core` 模块（含 `libzd_jni.so` 源码与构建脚本）：同一作者的第一方构件，见 `PROVENANCE.md` §2。

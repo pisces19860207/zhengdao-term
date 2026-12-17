@@ -4,7 +4,7 @@
 //! 目录占用统计纯逻辑层（v2.0 R3 新增，见 `docs/archive/证道-Rust化余地审计-2026-10-09.md` 候选 A）。
 //!
 //! 只有一个函数：[`dir_size_bytes`] —— 递归求一个目录树的**普通文件字节数总和**。
-//! 本模块**不含任何 JNI 代码**——JNI 薄层统一挂在 `crate::jni_bridge`，
+//! 本模块**不含任何 JNI 代码**——JNI 薄层统一在 `rust/zdjni`，
 //! 对应 Kotlin `com.example.zhengdao.rust.CoreNative.nativeDirSizeBytes`。
 //!
 //! ## 为什么值得下沉（且形态是对的）

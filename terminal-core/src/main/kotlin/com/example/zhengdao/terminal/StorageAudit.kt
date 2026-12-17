@@ -9,6 +9,7 @@ import com.example.zhengdao.core.ZhengdaoDirs
 import org.json.JSONObject
 import java.io.File
 import com.example.zhengdao.rootfs.RootfsCache
+import com.example.zhengdao.rust.CoreNative
 
 /**
  * 存储明细与「可选工具」清理（Issue #8 的 B / C / D）。
@@ -102,6 +103,9 @@ object StorageAudit {
      * 免得 `chromium` 之类的名字被前缀误伤成别的东西（`uvicorn` 式的教训，见 AgentProcesses）。
      */
     fun toolKind(dirName: String): ToolKind {
+        CoreNative.op("storageaudit.tool_kind", dirName)?.let { k ->
+            runCatching { ToolKind.valueOf(k) }.getOrNull()?.let { return it }
+        }
         fun hit(names: List<String>) = names.any { n ->
             dirName.equals(n, ignoreCase = true) || dirName.startsWith("$n-", ignoreCase = true)
         }
@@ -114,12 +118,15 @@ object StorageAudit {
         }
     }
 
-    private fun note(kind: ToolKind): String = when (kind) {
+    private fun note(kind: ToolKind): String {
+        CoreNative.op("storageaudit.note", kind.name)?.let { return it }
+        return when (kind) {
         ToolKind.REQUIRED -> "hermes 必需：缺了它启动自检会报错（系统层那份它不认）：不动"
         ToolKind.PINNED -> "hermes 自己装的扩展（浏览器 agent-browser + chromium／桌面自动化 cua-driver）：用户点名保留，不提供清理"
         ToolKind.OPTIONAL -> "可选：删了不会自己回来，要用时在终端跑 hermes pm install"
         ToolKind.CORE -> "核心运行时：不动"
         ToolKind.OTHER -> "未归类：不动"
+        }
     }
 
     /** hermes 工具逐项的占用（只列真的占地方的），按体积降序。 */
@@ -149,6 +156,13 @@ object StorageAudit {
      * 所以这里照它的 `entry` 判，不猜名字。
      */
     fun missingRegisteredPackages(factsJson: File): List<Pair<String, String>> {
+        CoreNative.op("storageaudit.missing_packages", factsJson.absolutePath)?.let { out ->
+            if (out.isEmpty()) return emptyList()
+            return out.split('\n').mapNotNull { row ->
+                val tab = row.indexOf('\t')
+                if (tab <= 0) null else row.substring(0, tab) to row.substring(tab + 1)
+            }.sortedBy { it.first }
+        }
         if (!factsJson.isFile) return emptyList()
         val store = factsJson.parentFile ?: return emptyList()
         val pkgs = runCatching {

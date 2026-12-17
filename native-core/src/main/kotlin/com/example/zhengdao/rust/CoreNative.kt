@@ -3,15 +3,16 @@
 package com.example.zhengdao.rust
 
 import android.util.Log
+import com.example.zhengdao.zdjni.ZdJni
 
 /**
- * Rust Core 统一 JNI 桥（v2.0 R1 收编）：
+ * Rust Core 的 Kotlin 门面（依赖方向：Kotlin 门面 → 统一桥 `com.example.zhengdao.zdjni.ZdJni`）。
  *
- * 原 `Sha256Native`（libsha256poc.so）与 `ExtractNative`（libextract.so）合并为单一
- * `libzhengdao_core.so` —— **演化，不并存**（架构文档 §2.3）。动机是收益模型铁律：
- * JNI 边界只该跨一次、`.so` 只该 load 一次；两个模块共享同一份 sha2/zstd 静态链接。
+ * 2026-12 起全部原生 JNI 出口统一收口为单一 `libzd_jni.so`（crate `rust/zdjni`）——
+ * `rust/core` / `rust/term` / `rust/pty` / `rust/probe` 均为纯 `rlib` 静态编入，
+ * Kotlin 侧只有 `ZdJni` 一个 `System.loadLibrary("zd_jni")`；本类只做参数整理与 JSON 解析。
  *
- * Rust 侧：rust/core（`sha256` 纯逻辑 + `extract` 流水线 + 共用一份 jni_bridge）。
+ * Rust 侧：`rust/zdjni/src/core_api.rs`（JNI 出口）+ `rust/core`（sha256/extract/install/kb 等纯逻辑）。
  *
  * 回退纪律（规范 #2）：本类只做桥接与可用性判定，任何失败都由调用方回退平台实现——
  * - sha256：native 不可用或返回 null → `java.security.MessageDigest`
@@ -34,14 +35,14 @@ object CoreNative {
 
     /** 一次类初始化探测；加载失败即永久标记（不反复尝试拖慢调用）。失败原因落 RunLog（不吞）。 */
     private val rustAvailable: Boolean = runCatching {
-        System.loadLibrary("zhengdao_core")
+        check(ZdJni.available) { ZdJni.loadFailure ?: "libzd_jni.so 加载失败" }
     }.onFailure { t ->
         if (logLoadFailure) {
             // runCatching 包住整条记录：JVM 单测环境里 RunLog 的 logcat 兜底路径可能未 mock，
             // 不能让「记日志」把类初始化本身炸掉；回退语义（isSuccess）不受影响。
             runCatching {
                 NativeLog.log(
-                    "CoreNative: libzhengdao_core.so 加载失败，回退平台实现 — " +
+                    "CoreNative: libzd_jni.so 加载失败，回退平台实现 — " +
                         "${t.javaClass.simpleName}: ${t.message}"
                 )
             }
@@ -58,7 +59,7 @@ object CoreNative {
         return nativeSha256Hex(data) ?: platformSha256(data)
     }
 
-    private external fun nativeSha256Hex(data: ByteArray): String?
+    private fun nativeSha256Hex(data: ByteArray): String? = ZdJni.nativeSha256Hex(data)
 
     /**
      * 对**文件**做流式 SHA-256（hex 小写）——安装路径校验 192 MB 归档用的就是它。
@@ -70,7 +71,7 @@ object CoreNative {
         return runCatching { nativeSha256File(file.absolutePath) }.getOrNull()
     }
 
-    private external fun nativeSha256File(path: String): String?
+    private fun nativeSha256File(path: String): String? = ZdJni.nativeSha256File(path)
 
     private fun platformSha256(data: ByteArray): String =
         java.security.MessageDigest.getInstance("SHA-256").digest(data)
@@ -89,11 +90,11 @@ object CoreNative {
         return runCatching { nativeVerifyEd25519(pubKey, sig, msg) }.getOrNull()
     }
 
-    private external fun nativeVerifyEd25519(
+    private fun nativeVerifyEd25519(
         pubKey: ByteArray,
         sig: ByteArray,
         msg: ByteArray,
-    ): Boolean
+    ): Boolean = ZdJni.nativeVerifyEd25519(pubKey, sig, msg)
 
     // ────────────────────────── dirsize 模块 ──────────────────────────
 
@@ -114,7 +115,7 @@ object CoreNative {
         return if (n < 0L) null else n
     }
 
-    private external fun nativeDirSizeBytes(path: String): Long
+    private fun nativeDirSizeBytes(path: String): Long = ZdJni.nativeDirSizeBytes(path)
 
     // ────────────────────────── extract 模块 ──────────────────────────
 
@@ -146,11 +147,11 @@ object CoreNative {
         expectedSha256: String?,
         skipNames: List<String> = emptyList(),
     ): Triple<Long, Long, String> {
-        check(rustAvailable) { "Rust 解压链路不可用（libzhengdao_core.so 加载失败）" }
+        check(rustAvailable) { "Rust 解压链路不可用（libzd_jni.so 加载失败）" }
         val json = if (skipNames.isEmpty()) {
             nativeExtract(archivePath, targetDir, expectedSha256)
         } else {
-            // 跳过清单以 \n 连接跨边界（见 jni_bridge.rs 的取舍说明）
+            // 跳过清单以 \n 连接跨边界（见 zdjni/src/core_api.rs 的取舍说明）
             nativeExtractSkip(archivePath, targetDir, expectedSha256, skipNames.joinToString("\n"))
         } ?: throw IllegalStateException("Rust 解压流水线无返回（JNI 层异常）")
         return parseExtractReport(json)
@@ -168,19 +169,19 @@ object CoreNative {
         return Triple(entries, bytes, sha)
     }
 
-    private external fun nativeExtract(
+    private fun nativeExtract(
         archivePath: String,
         targetDir: String,
         expectedSha256: String?,
-    ): String?
+    ): String? = ZdJni.nativeExtract(archivePath, targetDir, expectedSha256)
 
     /** 与 [nativeExtract] 同流水线，额外按 `\n` 连接的 [skipNamesJoined] 跳过成员（E-050）。 */
-    private external fun nativeExtractSkip(
+    private fun nativeExtractSkip(
         archivePath: String,
         targetDir: String,
         expectedSha256: String?,
         skipNamesJoined: String?,
-    ): String?
+    ): String? = ZdJni.nativeExtractSkip(archivePath, targetDir, expectedSha256, skipNamesJoined)
 
     // ────────────────────────── install 模块（2026-12 Rust 化） ──────────────────────────
 
@@ -207,7 +208,7 @@ object CoreNative {
         installedAt: String?,
         archiveSha256: String?,
     ) {
-        check(rustAvailable) { "Rust 环境安装链路不可用（libzhengdao_core.so 加载失败）" }
+        check(rustAvailable) { "Rust 环境安装链路不可用（libzd_jni.so 加载失败）" }
         val json = nativeWriteMarker(
             tmpDir.absolutePath,
             distro,
@@ -226,7 +227,7 @@ object CoreNative {
 
     /** 原子换树（Rust）。失败抛 IllegalStateException（message 为 Rust 原样文案）。 */
     fun swap(tmpDir: java.io.File, rootfsDir: java.io.File, deferOld: Boolean): SwapResult {
-        check(rustAvailable) { "Rust 环境安装链路不可用（libzhengdao_core.so 加载失败）" }
+        check(rustAvailable) { "Rust 环境安装链路不可用（libzd_jni.so 加载失败）" }
         val json = nativeSwap(tmpDir.absolutePath, rootfsDir.absolutePath, deferOld)
             ?: throw IllegalStateException("Rust 环境替换无返回（JNI 层异常）")
         requireOk(json)
@@ -239,7 +240,7 @@ object CoreNative {
 
     /** 启动残局清理（tmp + rootfs.old；Rust）。 */
     fun cleanupPartial(filesDir: java.io.File): CleanupResult {
-        check(rustAvailable) { "Rust 环境安装链路不可用（libzhengdao_core.so 加载失败）" }
+        check(rustAvailable) { "Rust 环境安装链路不可用（libzd_jni.so 加载失败）" }
         val json = nativeCleanupPartial(filesDir.absolutePath)
             ?: throw IllegalStateException("Rust 残局清理无返回（JNI 层异常）")
         requireOk(json)
@@ -281,13 +282,13 @@ object CoreNative {
         return jsonStringOrNull(json, "value") ?: ""
     }
 
-    private external fun nativeOp(
+    private fun nativeOp(
         op: String,
         a: String?,
         b: String?,
         c: String?,
         d: String?,
-    ): String?
+    ): String? = ZdJni.nativeOp(op, a, b, c, d)
 
     private fun jsonBool(json: String, key: String): Boolean =
         Regex("\"$key\":(true|false)").find(json)?.groupValues?.get(1) == "true"
@@ -328,19 +329,22 @@ object CoreNative {
         return out.toString()
     }
 
-    private external fun nativeWriteMarker(
+    private fun nativeWriteMarker(
         tmpDir: String,
         distro: String?,
         env: String?,
         installedAt: String?,
         archiveSha256: String?,
-    ): String?
+    ): String? = ZdJni.nativeWriteMarker(tmpDir, distro, env, installedAt, archiveSha256)
 
-    private external fun nativeWriteLastArchiveSha(filesDir: String, sha256: String?): Boolean
+    private fun nativeWriteLastArchiveSha(filesDir: String, sha256: String?): Boolean =
+        ZdJni.nativeWriteLastArchiveSha(filesDir, sha256)
 
-    private external fun nativeSwap(tmpDir: String, rootfsDir: String, deferOld: Boolean): String?
+    private fun nativeSwap(tmpDir: String, rootfsDir: String, deferOld: Boolean): String? =
+        ZdJni.nativeSwap(tmpDir, rootfsDir, deferOld)
 
-    private external fun nativeCleanupPartial(filesDir: String): String?
+    private fun nativeCleanupPartial(filesDir: String): String? = ZdJni.nativeCleanupPartial(filesDir)
 
-    private external fun nativeReadFirstMember(archivePath: String, memberName: String, maxBytes: Int): String?
+    private fun nativeReadFirstMember(archivePath: String, memberName: String, maxBytes: Int): String? =
+        ZdJni.nativeReadFirstMember(archivePath, memberName, maxBytes)
 }

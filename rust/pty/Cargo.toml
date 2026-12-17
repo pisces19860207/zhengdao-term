@@ -6,10 +6,9 @@ description = "证道终端自研 PTY JNI（Rust 实现，替换 Termux terminal
 publish = false
 
 [lib]
-# rlib：PC 上 cargo test 跑纯逻辑层（winsize 编码 / wait 状态解码）；
-# cdylib：产出 libzd_pty.so 供 App System.loadLibrary("zd_pty")。
+# 纯 Rust PTY 库：JNI 导出统一收口到 rust/zdjni（libzd_jni.so）。
 name = "zd_pty"
-crate-type = ["rlib", "cdylib"]
+crate-type = ["rlib"]
 
 [[bin]]
 name = "zd_pty_selftest"
@@ -17,6 +16,3 @@ path = "src/bin/zd_pty_selftest.rs"
 
 [dependencies]
 libc = "0.2"
-
-[target.'cfg(target_os = "android")'.dependencies]
-jni = { version = "0.21", default-features = false }

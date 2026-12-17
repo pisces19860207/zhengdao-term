@@ -10,40 +10,30 @@
 //! `JniClient` 持有 `TerminalSessionClient` 的全局引用。任何 JNI 回调失败都清掉 pending
 //! exception，绝不让异常跨 FFI 冒顶；每个导出函数都包 `catch_unwind`。
 
-use crate::emulator::{Emulator, Output, SessionClient};
-use crate::style::NUM_INDEXED_COLORS;
+use crate::jni_support::{clear_pending, jstring_from};
+use zd_term::emulator::{Emulator, Output, SessionClient};
+use zd_term::style::NUM_INDEXED_COLORS;
 use jni::objects::{GlobalRef, JByteArray, JClass, JIntArray, JObject, JString, JValue};
 use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use jni::JavaVM;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+use crate::handles::HandleTable;
+use std::sync::OnceLock;
+
 struct TerminalHandle {
     emulator: Emulator,
 }
 
+static TERMINAL_HANDLES: OnceLock<HandleTable<TerminalHandle>> = OnceLock::new();
+
+fn handles() -> &'static HandleTable<TerminalHandle> {
+    TERMINAL_HANDLES.get_or_init(HandleTable::new)
+}
+
 unsafe fn get_handle<'a>(handle: jlong) -> Option<&'a mut TerminalHandle> {
-    if handle == 0 {
-        None
-    } else {
-        Some(&mut *(handle as *mut TerminalHandle))
-    }
-}
-
-fn clear_pending(env: &mut JNIEnv) {
-    if let Ok(true) = env.exception_check() {
-        let _ = env.exception_clear();
-    }
-}
-
-fn jstring_from(env: &mut JNIEnv, s: &str) -> jstring {
-    match env.new_string(s) {
-        Ok(js) => js.into_raw(),
-        Err(_) => {
-            clear_pending(env);
-            std::ptr::null_mut()
-        }
-    }
+    handles().get_mut(handle)
 }
 
 // ───────────────────────────── Java 回调实现 ─────────────────────────────
@@ -55,14 +45,12 @@ struct JniOutput {
 
 impl Output for JniOutput {
     fn write(&mut self, data: &[u8]) {
-        let Ok(mut env) = self.vm.get_env() else {
-            return;
-        };
-        let result = (|| -> jni::errors::Result<()> {
+        let output = &self.output;
+        let _ = crate::callback::with_env(&self.vm, |env| -> jni::errors::Result<()> {
             let arr = env.byte_array_from_slice(data)?;
             let obj = JObject::from(arr);
             env.call_method(
-                self.output.as_obj(),
+                output.as_obj(),
                 "write",
                 "([BII)V",
                 &[
@@ -72,17 +60,12 @@ impl Output for JniOutput {
                 ],
             )?;
             Ok(())
-        })();
-        if result.is_err() {
-            clear_pending(&mut env);
-        }
+        });
     }
 
     fn title_changed(&mut self, old_title: Option<&str>, new_title: Option<&str>) {
-        let Ok(mut env) = self.vm.get_env() else {
-            return;
-        };
-        let result = (|| -> jni::errors::Result<()> {
+        let output = &self.output;
+        let _ = crate::callback::with_env(&self.vm, |env| -> jni::errors::Result<()> {
             let old_obj = match old_title {
                 Some(s) => JObject::from(env.new_string(s)?),
                 None => JObject::null(),
@@ -92,70 +75,51 @@ impl Output for JniOutput {
                 None => JObject::null(),
             };
             env.call_method(
-                self.output.as_obj(),
+                output.as_obj(),
                 "titleChanged",
                 "(Ljava/lang/String;Ljava/lang/String;)V",
                 &[JValue::Object(&old_obj), JValue::Object(&new_obj)],
             )?;
             Ok(())
-        })();
-        if result.is_err() {
-            clear_pending(&mut env);
-        }
+        });
     }
 
     fn copy_to_clipboard(&mut self, text: &str) {
-        let Ok(mut env) = self.vm.get_env() else {
-            return;
-        };
-        let result = (|| -> jni::errors::Result<()> {
+        let output = &self.output;
+        let _ = crate::callback::with_env(&self.vm, |env| -> jni::errors::Result<()> {
             let obj = JObject::from(env.new_string(text)?);
             env.call_method(
-                self.output.as_obj(),
+                output.as_obj(),
                 "onCopyTextToClipboard",
                 "(Ljava/lang/String;)V",
                 &[JValue::Object(&obj)],
             )?;
             Ok(())
-        })();
-        if result.is_err() {
-            clear_pending(&mut env);
-        }
+        });
     }
 
     fn paste_from_clipboard(&mut self) {
-        let Ok(mut env) = self.vm.get_env() else {
-            return;
-        };
-        let result = env.call_method(
-            self.output.as_obj(),
-            "onPasteTextFromClipboard",
-            "()V",
-            &[],
-        );
-        if result.is_err() {
-            clear_pending(&mut env);
-        }
+        let output = &self.output;
+        let _ = crate::callback::with_env(&self.vm, |env| -> jni::errors::Result<()> {
+            env.call_method(output.as_obj(), "onPasteTextFromClipboard", "()V", &[])?;
+            Ok(())
+        });
     }
 
     fn bell(&mut self) {
-        let Ok(mut env) = self.vm.get_env() else {
-            return;
-        };
-        let result = env.call_method(self.output.as_obj(), "onBell", "()V", &[]);
-        if result.is_err() {
-            clear_pending(&mut env);
-        }
+        let output = &self.output;
+        let _ = crate::callback::with_env(&self.vm, |env| -> jni::errors::Result<()> {
+            env.call_method(output.as_obj(), "onBell", "()V", &[])?;
+            Ok(())
+        });
     }
 
     fn colors_changed(&mut self) {
-        let Ok(mut env) = self.vm.get_env() else {
-            return;
-        };
-        let result = env.call_method(self.output.as_obj(), "onColorsChanged", "()V", &[]);
-        if result.is_err() {
-            clear_pending(&mut env);
-        }
+        let output = &self.output;
+        let _ = crate::callback::with_env(&self.vm, |env| -> jni::errors::Result<()> {
+            env.call_method(output.as_obj(), "onColorsChanged", "()V", &[])?;
+            Ok(())
+        });
     }
 }
 
@@ -167,8 +131,7 @@ struct JniClient {
 impl SessionClient for JniClient {
     fn cursor_style(&self) -> Option<i32> {
         let client = self.client.as_ref()?;
-        let mut env = self.vm.get_env().ok()?;
-        let result = (|| -> jni::errors::Result<Option<i32>> {
+        crate::callback::with_env(&self.vm, |env| -> jni::errors::Result<Option<i32>> {
             let value = env.call_method(
                 client.as_obj(),
                 "getTerminalCursorStyle",
@@ -181,27 +144,23 @@ impl SessionClient for JniClient {
             }
             let int_value = env.call_method(&obj, "intValue", "()I", &[])?;
             Ok(Some(int_value.i()?))
-        })();
-        clear_pending(&mut env);
-        result.ok().flatten()
+        })
+        .flatten()
     }
 
     fn cursor_state_changed(&mut self, state: bool) {
         let Some(client) = self.client.as_ref() else {
             return;
         };
-        let Ok(mut env) = self.vm.get_env() else {
-            return;
-        };
-        let result = env.call_method(
-            client.as_obj(),
-            "onTerminalCursorStateChange",
-            "(Z)V",
-            &[JValue::Bool(if state { JNI_TRUE } else { JNI_FALSE })],
-        );
-        if result.is_err() {
-            clear_pending(&mut env);
-        }
+        let _ = crate::callback::with_env(&self.vm, |env| -> jni::errors::Result<()> {
+            env.call_method(
+                client.as_obj(),
+                "onTerminalCursorStateChange",
+                "(Z)V",
+                &[JValue::Bool(if state { JNI_TRUE } else { JNI_FALSE })],
+            )?;
+            Ok(())
+        });
     }
 
     fn log_warn(&mut self, tag: &str, message: &str) {
@@ -218,10 +177,7 @@ impl JniClient {
         let Some(client) = self.client.as_ref() else {
             return;
         };
-        let Ok(mut env) = self.vm.get_env() else {
-            return;
-        };
-        let result = (|| -> jni::errors::Result<()> {
+        let _ = crate::callback::with_env(&self.vm, |env| -> jni::errors::Result<()> {
             let tag_obj = JObject::from(env.new_string(tag)?);
             let msg_obj = JObject::from(env.new_string(message)?);
             env.call_method(
@@ -231,17 +187,13 @@ impl JniClient {
                 &[JValue::Object(&tag_obj), JValue::Object(&msg_obj)],
             )?;
             Ok(())
-        })();
-        if result.is_err() {
-            clear_pending(&mut env);
-        }
+        });
     }
 }
-
 // ───────────────────────────── 生命周期 ─────────────────────────────
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeNew(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeNew(
     env: JNIEnv,
     _class: JClass,
     output: JObject,
@@ -281,7 +233,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
         if env.get_int_array_region(&default_colors, 0, &mut palette).is_ok() {
             emulator.apply_palette(&palette);
         }
-        let handle = Box::into_raw(Box::new(TerminalHandle { emulator })) as jlong;
+        let handle = handles().insert(TerminalHandle { emulator });
         Ok(handle)
     }));
     match result {
@@ -291,24 +243,20 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeDestroy(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeDestroy(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
 ) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        if handle != 0 {
-            unsafe {
-                drop(Box::from_raw(handle as *mut TerminalHandle));
-            }
-        }
+        handles().remove(handle);
     }));
 }
 
 // ───────────────────────────── 状态变更 ─────────────────────────────
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeAppend(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeAppend(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -328,7 +276,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeResize(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeResize(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -346,7 +294,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeReset(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeReset(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -359,7 +307,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativePaste(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativePaste(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -380,7 +328,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeSendMouseEvent(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeSendMouseEvent(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -398,7 +346,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeUpdateClient(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeUpdateClient(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -431,7 +379,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeSetCursorStyle(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeSetCursorStyle(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -447,7 +395,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 // ───────────────────────────── 查询 ─────────────────────────────
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetTitle(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeGetTitle(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -462,7 +410,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetCursorRow(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeGetCursorRow(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -474,7 +422,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetCursorCol(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeGetCursorCol(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -486,7 +434,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetCursorStyle(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeGetCursorStyle(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -519,36 +467,36 @@ macro_rules! bool_query {
 }
 
 bool_query!(
-    Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeIsAlternateBufferActive,
+    Java_com_example_zhengdao_zdjni_ZdJni_nativeIsAlternateBufferActive,
     is_alternate_buffer_active
 );
 bool_query!(
-    Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeIsReverseVideo,
+    Java_com_example_zhengdao_zdjni_ZdJni_nativeIsReverseVideo,
     is_reverse_video
 );
 bool_query!(
-    Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeIsCursorEnabled,
+    Java_com_example_zhengdao_zdjni_ZdJni_nativeIsCursorEnabled,
     is_cursor_enabled
 );
 bool_query!(
-    Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeIsKeypadApplicationMode,
+    Java_com_example_zhengdao_zdjni_ZdJni_nativeIsKeypadApplicationMode,
     is_keypad_application_mode
 );
 bool_query!(
-    Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeIsCursorKeysApplicationMode,
+    Java_com_example_zhengdao_zdjni_ZdJni_nativeIsCursorKeysApplicationMode,
     is_cursor_keys_application_mode
 );
 bool_query!(
-    Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeIsMouseTrackingActive,
+    Java_com_example_zhengdao_zdjni_ZdJni_nativeIsMouseTrackingActive,
     is_mouse_tracking_active
 );
 bool_query!(
-    Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeIsAutoScrollDisabled,
+    Java_com_example_zhengdao_zdjni_ZdJni_nativeIsAutoScrollDisabled,
     is_auto_scroll_disabled
 );
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetScrollCounter(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeGetScrollCounter(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -560,7 +508,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeClearScrollCounter(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeClearScrollCounter(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -573,7 +521,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeToggleAutoScrollDisabled(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeToggleAutoScrollDisabled(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -586,7 +534,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetTopRow(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeGetTopRow(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -598,7 +546,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeSetTopRow(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeSetTopRow(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -612,7 +560,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetSelectedText(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeGetSelectedText(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -631,7 +579,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetSelectedTextEx(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeGetSelectedTextEx(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -655,7 +603,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetWordAtLocation(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeGetWordAtLocation(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -672,7 +620,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetActiveTranscriptRows(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeGetActiveTranscriptRows(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -684,7 +632,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetActiveRows(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeGetActiveRows(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -696,7 +644,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetLinkAt(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeGetLinkAt(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -717,7 +665,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 // ───────────────────────────── 行快照（渲染/选区视图） ─────────────────────────────
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetRowText(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeGetRowText(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -733,7 +681,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetRowStyles(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeGetRowStyles(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -760,7 +708,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetRowLinks(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeGetRowLinks(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -783,7 +731,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 // ───────────────────────────── 调色板 ─────────────────────────────
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeCopyColors(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeCopyColors(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -800,7 +748,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeSetDefaultPalette(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeSetDefaultPalette(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -819,7 +767,7 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeResetColorIndex(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeResetColorIndex(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -836,16 +784,16 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 
 #[no_mangle]
 /// Kotlin: `WcWidth.nativeWcWidth(ucs) -> Int`（Unicode 15 wcwidth，0/1/2）。
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_WcWidth_nativeWcWidth(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeWcWidth(
     _env: JNIEnv,
     _class: JClass,
     ucs: jint,
 ) -> jint {
-    crate::wcwidth::width(ucs as u32)
+    zd_term::wcwidth::width(ucs as u32)
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeSetColorIndex(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeSetColorIndex(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,

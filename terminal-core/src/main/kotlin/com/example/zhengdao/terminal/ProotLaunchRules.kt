@@ -100,7 +100,9 @@ object ProotLaunchRules {
      * 顺序即原顺序：`--kill-on-exit` / `--link2symlink` 在前（实测坑 #4：SELinux
      * 拒绝非 root 硬链接，proot 自动降级为符号链接）。
      */
-    fun baseArgs(prootBinPath: String, rootfsPath: String, homePath: String): List<String> = listOf(
+    fun baseArgs(prootBinPath: String, rootfsPath: String, homePath: String): List<String> {
+        CoreNative.op("proot.base_args", prootBinPath, rootfsPath, homePath)?.let { return it.split('\n') }
+        return listOf(
         prootBinPath,          // 宿主侧 execve 的目标：Termux fork 的 proot（nativeLibraryDir，安装器自带执行位）
         "--kill-on-exit",      // proot 退出时清掉 guest 内的全部进程，防孤儿
         "--link2symlink",      // 硬链接失败自动降级为符号链接（实测坑 #4：SELinux 拒绝非 root 硬链接）
@@ -111,7 +113,8 @@ object ProotLaunchRules {
         "-b", "/proc",         // 绑定进程信息
         "-b", "/sys",          // 绑定系统信息
         "-b", "$homePath:/root", // 用户 home（与系统层分离）
-    )
+        )
+    }
 
     /**
      * guest 侧固定的共享存储视图 `/sdcard`（rootfs 内的挂载约定，不是宿主的
@@ -127,35 +130,48 @@ object ProotLaunchRules {
      * 手机存储直通的两个 bind（原 `:516`–`:517` 的等值搬移）：共享存储原路径 +
      * `/sdcard` 视图。仅当 [sharedStorageAllowed] 为真时由调用点追加。
      */
-    fun sharedStorageBindArgs(): List<String> = listOf(
+    fun sharedStorageBindArgs(): List<String> {
+        CoreNative.op("proot.shared_storage_bind_args")?.let { return it.split('\n') }
+        return listOf(
         "-b", "/storage/emulated/0:/storage/emulated/0",
         "-b", "$guestSdcard:$guestSdcard",
-    )
+        )
+    }
 
     /**
      * guest 内「工作区」软链的目标路径（原 `:522` 的等值搬移）：
      * 宿主绝对路径去掉 `/storage/emulated/0` 前缀、挂到 `/sdcard` 视图下。
      * 纯字符串运算；软链的刷新（delete/symlink）与失败日志留在调用点。
      */
-    fun guestSymlinkTargetFor(hostAbsolutePath: String): String =
-        guestSdcard + hostAbsolutePath.removePrefix("/storage/emulated/0")
+    fun guestSymlinkTargetFor(hostAbsolutePath: String): String {
+        CoreNative.op("proot.guest_symlink_target", hostAbsolutePath)?.let { return it }
+        return guestSdcard + hostAbsolutePath.removePrefix("/storage/emulated/0")
+    }
 
     /** 工作区 bind（原 `:538` 的等值搬移）：宿主工作区目录 → guest `/workspace`。 */
-    fun workspaceBindArg(wsHostPath: String): List<String> = listOf("-b", "$wsHostPath:/workspace")
+    fun workspaceBindArg(wsHostPath: String): List<String> {
+        CoreNative.op("proot.workspace_bind_arg", wsHostPath)?.let { return it.split('\n') }
+        return listOf("-b", "$wsHostPath:/workspace")
+    }
 
     /**
      * 公共存放区 bind（原 `:549` 的等值搬移）：`ZhengdaoDirs.root`（日志/缓存/Agent 脚本
      * 账本）单独挂一份到 guest，路径与工作区无关、两种模式都成立。
      * guest 挂载点由调用点先 `mkdirs`（proot 不保证替调用方创建落点）。
      */
-    fun storeRootBindArg(storeRootPath: String, guestRoot: String): List<String> =
-        listOf("-b", "$storeRootPath:$guestRoot")
+    fun storeRootBindArg(storeRootPath: String, guestRoot: String): List<String> {
+        CoreNative.op("proot.store_root_bind_arg", storeRootPath, guestRoot)?.let { return it.split('\n') }
+        return listOf("-b", "$storeRootPath:$guestRoot")
+    }
 
     /**
      * 设置项「运行内存上限」的原始值解析（原 `:587` 左半的等值搬移）：
      * 读不到/不是数字 ⇒ 0（默认关闭，交由软监控管内存治理）。
      */
-    fun parseMemLimitMb(raw: String?): Int = raw?.toIntOrNull() ?: 0
+    fun parseMemLimitMb(raw: String?): Int {
+        CoreNative.op("proot.parse_mem_limit_mb", raw)?.toIntOrNull()?.let { return it }
+        return raw?.toIntOrNull() ?: 0
+    }
 
     /**
      * 内存上限 → guest 命令前缀（原 `:588` 的等值搬移）：开（>0）才有
@@ -168,12 +184,14 @@ object ProotLaunchRules {
      * 填 ≥ 2097152 MB 时 `2097152 * 1024` 溢出成**负数**，`ulimit -v -2147483648`
      * 直接报错、整条启动命令挂掉。现在先夹上界、再用 Long 乘。
      */
-    fun memLimitPrefix(memLimitMb: Int): String =
-        if (memLimitMb > 0) {
+    fun memLimitPrefix(memLimitMb: Int): String {
+        CoreNative.op("proot.mem_limit_prefix", memLimitMb.toString())?.let { return it }
+        return if (memLimitMb > 0) {
             "ulimit -v ${memLimitMb.coerceAtMost(MEM_LIMIT_MAX_MB).toLong() * 1024L}; "
         } else {
             ""
         }
+    }
 
     /**
      * guest 收尾命令（原 `:593`–`:628` 的等值搬移）：proot 选项必须全部在前
@@ -189,8 +207,10 @@ object ProotLaunchRules {
      * `hasTmux` 的 File 查询留在调用点；[tmuxSession] 进命令串时的单引号包裹
      * 与原实现一致（白名单前置校验见 `ProotLauncher.isLegalSessionName`）。
      */
-    fun guestCommandArgs(tmuxSession: String, memPrefix: String, hasTmux: Boolean): List<String> =
-        if (hasTmux) {
+    fun guestCommandArgs(tmuxSession: String, memPrefix: String, hasTmux: Boolean): List<String> {
+        CoreNative.op("proot.guest_command_args", tmuxSession, memPrefix, if (hasTmux) "1" else "0")
+            ?.let { return it.split('\n') }
+        return if (hasTmux) {
             if (tmuxSession == MAIN_TMUX_SESSION) {
                 // 主会话：kill-server 兜底。⚠️ 仅主会话可 kill。
                 listOf(
@@ -211,6 +231,7 @@ object ProotLaunchRules {
             // rootfs 未带 tmux，降级为裸 bash 会话（调用点记一行日志）。
             listOf("/bin/bash", "-lc", "${memPrefix}exec /bin/bash -l")
         }
+    }
 
     /**
      * 共享存储两处门禁的合成判定（原 `:515` / `:573` 各判一次的等值合并）：
@@ -219,7 +240,11 @@ object ProotLaunchRules {
      * 两个查询（[ProotLauncher.storageGranted] 与 Workspace.isShared）都碰
      * Android/Context，留在调用点；这里只收「两个布尔 ⇒ 一个布尔」。
      */
-    fun sharedStorageAllowed(granted: Boolean, wsShared: Boolean): Boolean = granted && wsShared
+    fun sharedStorageAllowed(granted: Boolean, wsShared: Boolean): Boolean {
+        CoreNative.op("proot.shared_storage_allowed", if (granted) "1" else "0", if (wsShared) "1" else "0")
+            ?.let { return it == "1" }
+        return granted && wsShared
+    }
 
     /**
      * rootfs 就绪判定（P3 起自研引擎为单二进制，不再校验 loader）：
@@ -232,7 +257,15 @@ object ProotLaunchRules {
         prootIsFile: Boolean,
         prootExecutable: Boolean,
         markerIsFile: Boolean,
-    ): Boolean = prootIsFile && prootExecutable && markerIsFile
+    ): Boolean {
+        CoreNative.op(
+            "proot.rootfs_ready",
+            if (prootIsFile) "1" else "0",
+            if (prootExecutable) "1" else "0",
+            if (markerIsFile) "1" else "0",
+        )?.let { return it == "1" }
+        return prootIsFile && prootExecutable && markerIsFile
+    }
 
     /**
      * 回退计划（原 `:831`–`:843` 的等值搬移）：系统自带 shell。功能完整可用，
@@ -269,6 +302,8 @@ object ProotLaunchRules {
      * CST-8（= UTC+8，POSIX 偏移符号西正东负，零依赖）。zoneinfo 的文件查询
      * 留在调用点。
      */
-    fun tzNameFor(zoneinfoPresent: Boolean): String =
-        if (zoneinfoPresent) "Asia/Shanghai" else "CST-8"
+    fun tzNameFor(zoneinfoPresent: Boolean): String {
+        CoreNative.op("proot.tz_name", if (zoneinfoPresent) "1" else "0")?.let { return it }
+        return if (zoneinfoPresent) "Asia/Shanghai" else "CST-8"
+    }
 }

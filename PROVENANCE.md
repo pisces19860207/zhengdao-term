@@ -7,6 +7,8 @@ README 的「许可与第三方」一节指向这里；正文在 [`licenses/`](l
 
 > **当前状态（2026-12-17）**：终端内核、终端页与共享 `:core` / `:native-core` 源码均已在本仓；
 > 原生组件（PTY / 探测 / 仿真 / proot / rootfs 解包与安装）已全部 Rust 化并同步源码与预编 `.so`。
+> JNI 出口已统一收口为单一 `rust/zdjni` → `libzd_jni.so`（`com.example.zhengdao.zdjni.ZdJni`），
+> `rust/core` / `rust/term` / `rust/pty` / `rust/probe` 均为纯 `rlib` 静态编入，不再各自产出 `.so`。
 > 本文件按**实物**登记，不再有「将来会迁入」的条目；Debian rootfs 运行时版本仍钉 13.7，
 > 13.8 需重建并签发新的 rootfs Release 后再切换（`rootfs/build-rootfs.sh` 已更新为 13.8）。
 
@@ -20,8 +22,8 @@ README 的「许可与第三方」一节指向这里；正文在 [`licenses/`](l
 | `terminal-core/src/main/kotlin/com/example/zhengdao/rootfs/**` | 环境包下载 / 校验 / 解压 / 安装（`RootfsInstaller` 一族） | 同上 |
 | `terminal-core/src/main/res/raw/hermes_env_repair.sh` | 依赖修复脚本（本仓自写，随资源打包） | 1 个文件 |
 | `terminal-core/src/main/kotlin/com/example/zhengdao/zd/**`（其中证道自研类） | 终端引擎与视图（Kotlin）：`TerminalSizeResolver` / `TerminalA11yDelegate` / `TerminalSelectionController` / `TerminalCursorBlinker` / `TerminalGestureController` / `TerminalImeBridge` / `DisplayColumnIndex` / `ZdPtyJni` / `ZdTermNative` 为第一方；其余为 Termux 衍生（见 §3） | — |
-| `rust/pty/**` | 自研 Rust PTY JNI（crate `zd_pty` → 预编 `jniLibs/arm64-v8a/libzd_pty.so`，替换原 Termux C 版 `termux.c` / `libtermux.so`；符号名已迁到 `Java_com_example_zhengdao_zd_terminal_ZdPtyJni_*`） | 5 个 `.rs` 文件（另 `Cargo.toml` / `Cargo.lock`） |
-| `rust/probe/**` | 自研 Rust 内核能力探测（P0，crate `zd_probe` → 预编 `jniLibs/arm64-v8a/libzd_probe.so`；探 `no_new_privs` / seccomp user-notify+ADDFD / ptrace seize+syscall info） | 4 个 `.rs` 文件（另 `Cargo.toml` / `Cargo.lock`） |
+| `rust/pty/**` | 自研 Rust PTY 核心（crate `zd_pty`，纯 `rlib` 编入 `libzd_jni.so`，替换原 Termux C 版 `termux.c` / `libtermux.so`；JNI 导出统一在 `rust/zdjni/src/pty_api.rs`） | 5 个 `.rs` 文件（另 `Cargo.toml` / `Cargo.lock`） |
+| `rust/probe/**` | 自研 Rust 内核能力探测（P0，crate `zd_probe`，纯 `rlib` 编入 `libzd_jni.so`；探 `no_new_privs` / seccomp user-notify+ADDFD / ptrace seize+syscall info） | 4 个 `.rs` 文件（另 `Cargo.toml` / `Cargo.lock`） |
 | `rust/proot/**` | 自研 Clean-room Rust proot 引擎（P3，crate `zd_proot` + 可执行 → 预编 `jniLibs/arm64-v8a/libzd_proot.so`；ptrace 系统调用翻译 + 用户态 ELF loader + 路径/rootfs/bind 映射 + `-0` 伪 root + `--link2symlink`） | 6 个 `.rs` 文件（另 `Cargo.toml` / `Cargo.lock`） |
 | `terminal-core/build.gradle.kts`、`app/build.gradle.kts`、`gradle/**` | 工程配置 | — |
 | `README.md`、`LICENSE`、`PROVENANCE.md`、`THIRD-PARTY-LICENSES.md`、`licenses/` | 文档与许可证正文 | — |
@@ -36,8 +38,9 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 
 | 路径 | 内容 | 规模 |
 |---|---|---|
-| `rust/core/**` | 自研 Rust 核心（crate `zhengdao_core` → 预编 `native-core/src/main/jniLibs/arm64-v8a/libzhengdao_core.so`；sha256 / ed25519 验签 / tar+gzip+zstd（纯 Rust `ruzstd`）解包 / rootfs 安装标记、目录换位与清理 / 环境自愈、缓存清理、链接策略与 /proc 采样 / 资料库（知识库）索引、检索与摘要纯逻辑） | 源码 + `Cargo.lock` |
-| `rust/term/**` | 自研 Rust 终端仿真核心（crate `zd_term` → 预编 `libzd_term.so`；Termux terminal-emulator 的 Rust 衍生，见 §3） | 源码 + `Cargo.lock` |
+| `rust/core/**` | 自研 Rust 核心（crate `zhengdao_core`，纯 `rlib` 编入 `libzd_jni.so`；sha256 / ed25519 验签 / tar+gzip+zstd（纯 Rust `ruzstd`）解包 / rootfs 安装标记、目录换位与清理 / 环境自愈、缓存清理、链接策略与 /proc 采样 / 资料库（知识库）索引、检索与摘要 / proot 启动规则、Git 加速、rootfs 缓存与存储审计纯逻辑） | 源码 + `Cargo.lock` |
+| `rust/term/**` | 自研 Rust 终端仿真核心（crate `zd_term`，纯 `rlib` 编入 `libzd_jni.so`；Termux terminal-emulator 的 Rust 衍生，见 §3） | 源码 + `Cargo.lock` |
+| `rust/zdjni/**` | 统一 JNI 桥（crate `zd_jni` → 预编 `native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so`；`Java_com_example_zhengdao_zdjni_ZdJni_*` 单一出口，参数转换、统一调度/错误 JSON、句柄表与回调线程管理） | 源码 + `Cargo.lock` |
 | `:core` / `:native-core` 模块源码 | 第一方共享模块（`core/`、`native-core/`，含 `CoreNative` JNI 桥、`RunLog`/`PathGuard` 等） | 源码 |
 
 > 早期随仓的 `libs/zhengdao-core-2.2.1.aar` / `libs/zhengdao-native-2.2.1.aar` 已在迁移完成时移除，
@@ -48,8 +51,8 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 | 组件 | 版本 | 路径 | 许可 | 改动 |
 |---|---|---|---|---|
 | Termux `terminal-emulator` / `terminal-view` / `textselection` | v0.119.0-beta.3 | `terminal-core/src/main/kotlin/com/example/zhengdao/zd/**`（Kotlin 改写；原 `com.termux.**` Java 文件 2026-12-17 已全部删除） | **Apache-2.0** | 迁到 `com.example.zhengdao.zd.**` 包并由 Java 改写为 Kotlin；保留本项目全部补丁与视图/IME/选区行为（见各文件头注释与 PROVENANCE.md §3）。**未**聚合 termux-app 主应用本体（那是 GPL-3.0） |
-| ~~Termux 伪终端 JNI 的 native 半边~~（已移除） | 同上 | 原 `terminal-core/src/main/cpp/termux/termux.c` → `libtermux.so`，**2026-12-17 删除** | Apache-2.0 | 由自研 Rust 实现 `rust/pty`（`libzd_pty.so`）逐条对齐行为后替换；不再包含该 Apache-2.0 源码，CMake 构建同步移除 |
-| Termux `terminal-emulator` 的 Rust 移植（crate `zd_term`，`rust/term/**`，P2 已接入） | v0.119.0-beta.3 | `rust/term/src/**`；预编 `jniLibs/arm64-v8a/libzd_term.so`；Kotlin 侧 `zd/terminal/TerminalEmulator.kt` 为 JNI 薄包装、`TerminalBuffer.kt`/`TerminalRow.kt` 为只读行快照视图（原 Java 文件已删） | **Apache-2.0**（衍生，逐文件头已声明） | 用 Rust 重写 `TerminalEmulator` / `TerminalBuffer` / `TerminalRow` / `TextStyle` / `TerminalColors` / `TerminalColorScheme` / `WcWidth` / DCS `+q` 的 termcap 应答；保留本项目全部补丁（DECSLRM+BS 光标钳制、行复用清换行/链接、IL 清自动换行、DCS/OSC 超限整条丢弃、OSC 8 超链接规则、OSC 52 上限）；`WcWidth` 区间表由 `WcWidth.java` 自动转写；仿真/缓冲状态机旧 Kotlin 单测已迁为 `rust/term` 的 `cargo test` 契约测试；JNI 符号前缀迁到 `Java_com_example_zhengdao_zd_terminal_ZdTermNative_*` |
+| ~~Termux 伪终端 JNI 的 native 半边~~（已移除） | 同上 | 原 `terminal-core/src/main/cpp/termux/termux.c` → `libtermux.so`，**2026-12-17 删除** | Apache-2.0 | 由自研 Rust 实现 `rust/pty`（经 `libzd_jni.so` 统一导出）逐条对齐行为后替换；不再包含该 Apache-2.0 源码，CMake 构建同步移除 |
+| Termux `terminal-emulator` 的 Rust 移植（crate `zd_term`，`rust/term/**`，P2 已接入） | v0.119.0-beta.3 | `rust/term/src/**`；经统一桥 `libzd_jni.so` 接入；Kotlin 侧 `zd/terminal/TerminalEmulator.kt` 为 JNI 薄包装、`TerminalBuffer.kt`/`TerminalRow.kt` 为只读行快照视图（原 Java 文件已删） | **Apache-2.0**（衍生，逐文件头已声明） | 用 Rust 重写 `TerminalEmulator` / `TerminalBuffer` / `TerminalRow` / `TextStyle` / `TerminalColors` / `TerminalColorScheme` / `WcWidth` / DCS `+q` 的 termcap 应答；保留本项目全部补丁（DECSLRM+BS 光标钳制、行复用清换行/链接、IL 清自动换行、DCS/OSC 超限整条丢弃、OSC 8 超链接规则、OSC 52 上限）；`WcWidth` 区间表由 `WcWidth.java` 自动转写；仿真/缓冲状态机旧 Kotlin 单测已迁为 `rust/term` 的 `cargo test` 契约测试；JNI 符号统一为 `Java_com_example_zhengdao_zdjni_ZdJni_*` |
 
 > ⚠️ 许可证更正（2026-10 记）：这两个库曾在本项目早期被误标为 GPL-3.0。
 > 按上游 `termux-app/LICENSE.md` 的 Exceptions 一节，`terminal-emulator` 与 `terminal-view`
@@ -63,11 +66,8 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 
 | 文件 | 模块/来源 | 字节 | SHA256（小写） |
 |---|---|---|---|
-| `terminal-core/.../libzd_pty.so` | `rust/pty` | 543128 | `230d5f1e14fba17859f340850fd4df7e5138cf01d10595ea327e257acdb51420` |
-| `terminal-core/.../libzd_probe.so` | `rust/probe` | 474104 | `9f07aac9d064990ad348009ff2cb9a9cbb12cb54599f26615a930d0485874cee` |
-| `terminal-core/.../libzd_term.so` | `rust/term` | 817272 | `53d5b063878ac804d4ee4eab7790dff120df005210727f3f5fd30395590600a6` |
 | `terminal-core/.../libzd_proot.so` | `rust/proot` | 653696 | `ff0825baababc5428ebadb329eea4e4830f07b5281aa0acd4e99ad9bf128288a` |
-| `native-core/.../libzhengdao_core.so` | `rust/core` | 1631400 | `fb2b31dc05f98d84c41b00403083b3a41acbc04ded16680bdb2d608023013a88` |
+| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/term` + `rust/pty` + `rust/probe`） | 2023176 | `b47905b3bee16c717f4a92695d404dd250fd97ef2d84527f56966376d1866db0` |
 
 > **P3/P4（2026-12-17）**：原 Termux proot 四件套（GPL-2.0/LGPL-3.0/BSD-3）与 `libzstd-jni` 已整体删除。
 > `rust/core` 的 zstd 解码改为纯 Rust `ruzstd`（不再有 zstd crate / 静态 C libzstd）；

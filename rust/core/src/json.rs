@@ -9,7 +9,7 @@
 //! 真正的错误原因反而丢了。
 //!
 //! 分层理由（同 lib.rs 的纪律）：纯逻辑、不碰 JNI ⇒ **PC 上 `cargo test` 直接验**；
-//! JNI 薄层（jni_bridge）只负责调用。
+//! JNI 薄层（rust/zdjni）只负责调用。
 
 /// JSON 字符串值转义：只动必须动的字符，其余（含中文）原样。
 pub fn json_escape(s: &str) -> String {

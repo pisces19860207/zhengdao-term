@@ -3,7 +3,7 @@
 //
 // 本文件只做一件事：按 proot 官方文档记载的通用参数，组装启动命令与环境变量。
 // 所有参数均为 proot 上游（proot-me/proot）文档公开的选项，语义见行内注释；
-// 进程创建与 IO 由自研 Rust PTY JNI（zd_pty → libzd_pty.so，2026-12-17 替换原 libtermux.so）完成
+// 进程创建与 IO 由自研 Rust PTY JNI（zd_pty → 经统一桥 libzd_jni.so 导出，2026-12-17 替换原 libtermux.so）完成
 // （v3.9：自研 Pty.kt / pty.c 已随终端渲染层切换而退役删除，历史实现保留在 git 中）。
 package com.example.zhengdao.terminal
 

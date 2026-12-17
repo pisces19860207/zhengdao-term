@@ -20,25 +20,16 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$AR"
 export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
 
 cd "$ROOT"
-for crate in core pty probe term proot; do
+for crate in zdjni proot; do
   echo "== build rust/$crate =="
   (cd "rust/$crate" && cargo build --release --locked --target aarch64-linux-android)
 done
 
-install -m 0644 rust/core/target/aarch64-linux-android/release/libzhengdao_core.so \
-  native-core/src/main/jniLibs/arm64-v8a/libzhengdao_core.so
-install -m 0644 rust/pty/target/aarch64-linux-android/release/libzd_pty.so \
-  terminal-core/src/main/jniLibs/arm64-v8a/libzd_pty.so
-install -m 0644 rust/probe/target/aarch64-linux-android/release/libzd_probe.so \
-  terminal-core/src/main/jniLibs/arm64-v8a/libzd_probe.so
-install -m 0644 rust/term/target/aarch64-linux-android/release/libzd_term.so \
-  terminal-core/src/main/jniLibs/arm64-v8a/libzd_term.so
+install -m 0644 rust/zdjni/target/aarch64-linux-android/release/libzd_jni.so \
+  native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so
 install -m 0644 rust/proot/target/aarch64-linux-android/release/zd_proot \
   terminal-core/src/main/jniLibs/arm64-v8a/libzd_proot.so
 
 sha256sum \
-  native-core/src/main/jniLibs/arm64-v8a/libzhengdao_core.so \
-  terminal-core/src/main/jniLibs/arm64-v8a/libzd_pty.so \
-  terminal-core/src/main/jniLibs/arm64-v8a/libzd_probe.so \
-  terminal-core/src/main/jniLibs/arm64-v8a/libzd_term.so \
+  native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so \
   terminal-core/src/main/jniLibs/arm64-v8a/libzd_proot.so

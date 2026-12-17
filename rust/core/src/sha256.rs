@@ -5,7 +5,7 @@
 //!
 //! 只做三件事：一次性摘要 [`sha256_hex`]、大文件流式 [`Sha256Stream`]、
 //! 文件流式摘要 [`sha256_file_hex`]（安装路径校验 192 MB 归档用的就是最后这条）。
-//! 本模块**不含任何 JNI 代码**——JNI 薄层统一挂在 `crate::jni_bridge`，
+//! 本模块**不含任何 JNI 代码**——JNI 薄层统一在 `rust/zdjni`，
 //! 对应 Kotlin `com.example.zhengdao.rust.CoreNative.nativeSha256Hex` / `nativeSha256File`。
 
 use sha2::{Digest, Sha256};

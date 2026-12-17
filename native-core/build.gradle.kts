@@ -1,6 +1,6 @@
 // 第二百四十一批修正（2026-10-27 蓝总管验收后补的）：`:native-core` —— 证道与终端**共用**的 Rust 核
 //
-// 为什么单独成模块（而不是留在 :terminal-core）：`libzhengdao_core.so` 干的活里有一半跟终端无关——
+// 为什么单独成模块（而不是留在 :terminal-core）：统一桥 `libzd_jni.so` 干的活里有一半跟终端无关——
 //   · `CoreNative.verifyEd25519`    Agent 清单**签名校验**（`ui/AgentManifest` 用；安全功能）
 //   · `CoreNative.dirSizeBytes`     目录体积（`ui/SystemInfoProvider` 用；存储占用读数）
 //   · `CoreNative.isRustAvailable`  能力探测（`ui/EnvHealth` 用）
@@ -8,7 +8,7 @@
 // ⇒ 若它留在 `:terminal-core`，主 APP 就会"为了校验签名而依赖终端模块"，第四刀拆终端时必断。
 //
 // 依赖方向（硬门禁）：:app → :native-core ← :terminal-core；本模块**不依赖**任何别的业务模块。
-// 本模块只有 `jniLibs/`（人工构建入库的 .so）与 `CoreNative.kt`（JNI 声明），**不编 C/C++**
+// 本模块只有 `jniLibs/`（人工构建入库的 .so）与统一 JNI 声明 `zdjni/ZdJni.kt`（`CoreNative.kt` 为薄门面），**不编 C/C++**
 // （16KB 对齐与导出符号由 `tools/check-native-so.py` 门禁，路径已同步改到本模块）。
 plugins {
     alias(libs.plugins.android.library)
@@ -50,7 +50,7 @@ dependencies {
 
 
 // ── 第二百四十八批（终端解耦第四刀）：把 :native-core 发布成 Maven 产物 ────────────────
-// 与 :core 同一套坐标口径；AAR 里必须带 jniLibs/arm64-v8a/libzhengdao_core.so
+// 与 :core 同一套坐标口径；AAR 里必须带 jniLibs/arm64-v8a/libzd_jni.so
 // （新仓靠它验签/解压/目录体积，缺了 .so 新仓装完就起不来）。
 publishing {
     publications {
@@ -64,7 +64,7 @@ publishing {
             pom {
                 packaging = "aar"
                 name.set("zhengdao-native")
-                description.set("证道 / 证道终端共用的 Rust 核 JNI 桥（含 libzhengdao_core.so）")
+                description.set("证道 / 证道终端共用的 Rust 核统一 JNI 桥（含 libzd_jni.so）")
                 // 第二百四十九批：本模块不再依赖 :core，POM 里也不应再写 zhengdao-core 依赖。
                 // （消费方 :core 会反向依赖本模块。）
             }

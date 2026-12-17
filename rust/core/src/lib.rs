@@ -2,14 +2,14 @@
 //
 //! 证道 Rust Core（v2.0 R1，架构文档 §2.3「演化，不并存」）。
 //!
-//! 把原先两个各自成 crate 的模块收编为**单一 cdylib** `libzhengdao_core.so`：
+//! 把核心模块收编为单一 `zhengdao_core` 纯逻辑 rlib（JNI 出口统一在 `rust/zdjni` → `libzd_jni.so`）：
 //! 一次 `System.loadLibrary("zhengdao_core")`、共享 sha2/zstd 依赖、多模块注册，
 //! 取代此前 `libsha256poc.so` + `libextract.so` 两个 .so 并存的形态。
 //!
 //! 分层（R2 已固化的纪律，收编后不变）：
 //! - 纯逻辑层：[`sha256`]（原 sha256poc）、[`extract`]（原 extract）、[`dirsize`]（R3 新增）
 //!   ——不碰 JNI，PC 上 `cargo test` 即可验证；
-//! - JNI 薄层：[`jni_bridge`]（仅 android 目标编译）——错误一律转成 JSON 或 null，
+//! - JNI 薄层已迁至 `rust/zdjni`（`core_api.rs`）；错误统一为 `ZdError` JSON，
 //!   **绝不 panic 跨 FFI**。
 //!
 //! Kotlin 对应物：`com.example.zhengdao.rust.CoreNative`（旧 `Sha256Native` /
@@ -19,14 +19,15 @@
 pub mod dirsize;
 pub mod ed25519;
 pub mod extract;
+pub mod gitaccel;
 pub mod install;
 pub mod json;
 pub mod kb;
 pub mod ops;
+pub mod prootrules;
+pub mod rootfscache;
 pub mod sha256;
-
-#[cfg(target_os = "android")]
-mod jni_bridge;
+pub mod storageaudit;
 
 #[cfg(test)]
 #[path = "tests.rs"]

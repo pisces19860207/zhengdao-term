@@ -7,13 +7,13 @@ import org.junit.Test
 import java.io.File
 
 /**
- * P1 形态门禁：PTY JNI 已由自研 Rust（`rust/pty` → `libzd_pty.so`）接管。
+ * P1/P5 形态门禁：PTY JNI 已由自研 Rust（`rust/pty` → 统一桥 `libzd_jni.so`）接管。
  *
  * 钉住四件事，防回潮：
- * - A：`com.example.zhengdao.zd.terminal.JNI` 只加载 `zd_pty`，不再出现 `loadLibrary("termux")`；
+ * - A：统一桥 `ZdJni` 只加载 `zd_jni`，不再出现 `loadLibrary("termux")` / `loadLibrary("zd_pty")`；
  * - B：`:terminal-core` 不再有 CMake / `externalNativeBuild` / `ndkVersion`，`src/main/cpp` 已删；
- * - C：`jniLibs/arm64-v8a/libzd_pty.so` 存在且是 aarch64 ELF，`libtermux.so` 不存在；
- * - D：`rust/pty/src` 五个源码文件齐全，JNI 源里 5 个 `Java_com_termux_terminal_JNI_*` 符号逐字保留
+ * - C：`native-core/.../libzd_jni.so` 存在且是 aarch64 ELF，`libtermux.so` 不存在；
+ * - D：`rust/pty/src` 五个源码文件齐全，统一桥 `rust/zdjni/src/pty_api.rs` 导出 5 个 `ZdJni_*` 符号
  *      （drop-in 契约：P4 迁包前 Kotlin 侧方法声明不改）。
  */
 class ZdPtyGateTest {
@@ -39,7 +39,7 @@ class ZdPtyGateTest {
     /** 判据 A：JNI.java 必须加载 zd_pty 且不再加载 termux。 */
     internal fun jniLoadsZdPtyOnly(src: String): Boolean {
         val s = stripped(src)
-        return s.contains("""loadLibrary("zd_pty")""") && !s.contains("""loadLibrary("termux")""")
+        return s.contains("""loadLibrary("zd_jni")""") && !s.contains("""loadLibrary("termux")""") && !s.contains("""loadLibrary("zd_pty")""")
     }
 
     /** 判据 B：构建脚本里不得再有 native 构建残留。 */
@@ -51,9 +51,11 @@ class ZdPtyGateTest {
     // ── 正例（打真源码/真产物） ──
 
     @Test
-    fun `门禁_JNI 只加载自研 zd_pty`() {
-        val src = read("src/main/kotlin/com/example/zhengdao/zd/terminal/ZdPtyJni.kt")
+    fun `门禁_JNI 只加载统一桥 zd_jni`() {
+        val src = File(repoRoot(), "native-core/src/main/kotlin/com/example/zhengdao/zdjni/ZdJni.kt").readText()
         assertTrue(jniLoadsZdPtyOnly(src))
+        val pty = read("src/main/kotlin/com/example/zhengdao/zd/terminal/ZdPtyJni.kt")
+        assertTrue("ZdPtyJni 应转发到 ZdJni", pty.contains("ZdJni.createSubprocess("))
     }
 
     @Test
@@ -74,9 +76,9 @@ class ZdPtyGateTest {
     }
 
     @Test
-    fun `门禁_libzd_pty_so 存在且为 aarch64 ELF`() {
-        val so = File(moduleRoot(), "src/main/jniLibs/arm64-v8a/libzd_pty.so")
-        assertTrue("缺少预编的 libzd_pty.so", so.isFile && so.length() > 64 * 1024)
+    fun `门禁_libzd_jni_so 存在且为 aarch64 ELF`() {
+        val so = File(repoRoot(), "native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so")
+        assertTrue("缺少预编的 libzd_jni.so", so.isFile && so.length() > 64 * 1024)
         val head = so.inputStream().use { it.readNBytes(20) }
         assertTrue("不是 ELF：魔数不符", head[0] == 0x7f.toByte() && head[1] == 'E'.code.toByte() &&
             head[2] == 'L'.code.toByte() && head[3] == 'F'.code.toByte())
@@ -93,22 +95,21 @@ class ZdPtyGateTest {
             "src/lib.rs",
             "src/winsize.rs",
             "src/pty.rs",
-            "src/jni_api.rs",
-            "src/bin/zd_pty_selftest.rs",
+                        "src/bin/zd_pty_selftest.rs",
         )
         val missing = files.filterNot { File(root, it).isFile }
         assertTrue("缺少 Rust 源码：$missing", missing.isEmpty())
         assertTrue("Cargo.toml 包名应为 zd_pty", File(root, "Cargo.toml").readText().contains("name = \"zd_pty\""))
-        val jni = File(root, "src/jni_api.rs").readText()
+        val jni = File(repoRoot(), "rust/zdjni/src/pty_api.rs").readText()
         val symbols = listOf(
-            "Java_com_example_zhengdao_zd_terminal_ZdPtyJni_createSubprocess",
-            "Java_com_example_zhengdao_zd_terminal_ZdPtyJni_setPtyWindowSize",
-            "Java_com_example_zhengdao_zd_terminal_ZdPtyJni_setPtyUTF8Mode",
-            "Java_com_example_zhengdao_zd_terminal_ZdPtyJni_waitFor",
-            "Java_com_example_zhengdao_zd_terminal_ZdPtyJni_close",
+            "Java_com_example_zhengdao_zdjni_ZdJni_createSubprocess",
+            "Java_com_example_zhengdao_zdjni_ZdJni_setPtyWindowSize",
+            "Java_com_example_zhengdao_zdjni_ZdJni_setPtyUTF8Mode",
+            "Java_com_example_zhengdao_zdjni_ZdJni_waitFor",
+            "Java_com_example_zhengdao_zdjni_ZdJni_close",
         )
         val absent = symbols.filterNot { jni.contains("fn $it") }
-        assertTrue("jni_api.rs 缺少导出符号：$absent", absent.isEmpty())
+        assertTrue("zdjni/pty_api.rs 缺少导出符号：$absent", absent.isEmpty())
     }
 
     // ── 负例自证 ──

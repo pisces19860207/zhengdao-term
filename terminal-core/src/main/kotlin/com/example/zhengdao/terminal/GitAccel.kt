@@ -3,6 +3,7 @@
 package com.example.zhengdao.terminal
 
 import com.example.zhengdao.rootfs.GithubMirror
+import com.example.zhengdao.rust.CoreNative
 import java.io.File
 
 /**
@@ -100,6 +101,9 @@ object GitAccel {
      *    镜像段（别的 URL、别的 insteadOf）原样保留。
      */
     fun mergeConfig(existing: String?): String? {
+        CoreNative.op("gitaccel.merge_config", existing, KNOWN_MIRROR_PREFIXES.joinToString("\n"))?.let {
+            return if (it.isEmpty()) null else it
+        }
         val original = (existing ?: "").replace("\r\n", "\n")
         val kept = dropLegacyMirrorSections(dropManagedSection(original))
         val head = if (kept.isBlank()) "" else kept.trimEnd() + "\n"
@@ -170,6 +174,7 @@ object GitAccel {
      */
     fun wrapperScript(): String {
         val mirrors = GithubMirror.GIT_CHAIN.joinToString(" ")
+        CoreNative.op("gitaccel.wrapper_script", mirrors, LOG_PATH)?.let { return it }
         return """
         |#!/bin/sh
         |$WRAPPER_MARK

@@ -7,12 +7,12 @@ import org.junit.Test
 import java.io.File
 
 /**
- * P0 形态门禁：内核能力探测（`rust/probe` → `libzd_probe.so`）在位且桥接对齐。
+ * P0 形态门禁：内核能力探测（`rust/probe` → `libzd_jni.so`）在位且桥接对齐。
  *
- * - 判据 A：`ZdCapabilities.kt` 加载 `zd_probe` 并声明 `nativeProbe`；
+ * - 判据 A：`ZdCapabilities.kt` 经统一桥 `ZdJni`（加载 `zd_jni`）调用 `nativeProbe`；
  * - 判据 B：`rust/probe` 源码齐全，JNI 符号名为
  *   `Java_com_example_zhengdao_terminal_ZdCapabilities_nativeProbe`；
- * - 判据 C：`jniLibs/arm64-v8a/libzd_probe.so` 存在且是 aarch64 ELF。
+ * - 判据 C：`jniLibs/arm64-v8a/libzd_jni.so` 存在且是 aarch64 ELF。
  */
 class ZdProbeGateTest {
 
@@ -27,14 +27,17 @@ class ZdProbeGateTest {
         val kt = File(repoRoot(), "terminal-core/src/main/kotlin/com/example/zhengdao/terminal/ZdCapabilities.kt")
         assertTrue("缺少 ZdCapabilities.kt", kt.isFile)
         val src = kt.readText()
-        assertTrue("应加载 zd_probe", src.contains("""loadLibrary("zd_probe")"""))
-        assertTrue("应声明 nativeProbe", src.contains("external fun nativeProbe(): String"))
+        assertTrue("应经 ZdJni 调用 probe", src.contains("ZdJni.available") && src.contains("ZdJni.nativeProbe()"))
+        val bridge = File(repoRoot(), "native-core/src/main/kotlin/com/example/zhengdao/zdjni/ZdJni.kt")
+        assertTrue("缺少统一桥 ZdJni.kt", bridge.isFile)
+        assertTrue("统一桥应加载 zd_jni", bridge.readText().contains("""loadLibrary("zd_jni")"""))
+        assertTrue("统一桥应声明 nativeProbe", bridge.readText().contains("external fun nativeProbe(): String"))
 
-        val jni = File(repoRoot(), "rust/probe/src/jni_api.rs")
-        assertTrue("缺少 rust/probe/src/jni_api.rs", jni.isFile)
+        val jni = File(repoRoot(), "rust/zdjni/src/probe_api.rs")
+        assertTrue("缺少 rust/zdjni/src/probe_api.rs", jni.isFile)
         assertTrue(
             "JNI 导出符号名不对",
-            jni.readText().contains("Java_com_example_zhengdao_terminal_ZdCapabilities_nativeProbe")
+            jni.readText().contains("Java_com_example_zhengdao_zdjni_ZdJni_nativeProbe")
         )
     }
 
@@ -45,15 +48,14 @@ class ZdProbeGateTest {
             "Cargo.toml",
             "src/lib.rs",
             "src/linux.rs",
-            "src/jni_api.rs",
-            "src/bin/zd_probe_selftest.rs",
+                        "src/bin/zd_probe_selftest.rs",
         )
         val missing = files.filterNot { File(root, it).isFile }
         assertTrue("缺少 Rust 源码：$missing", missing.isEmpty())
         assertTrue(File(root, "Cargo.toml").readText().contains("name = \"zd_probe\""))
 
-        val so = File(repoRoot(), "terminal-core/src/main/jniLibs/arm64-v8a/libzd_probe.so")
-        assertTrue("缺少预编 libzd_probe.so", so.isFile && so.length() > 64 * 1024)
+        val so = File(repoRoot(), "native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so")
+        assertTrue("缺少预编 libzd_jni.so", so.isFile && so.length() > 64 * 1024)
         val head = so.inputStream().use { it.readNBytes(20) }
         assertTrue("不是 ELF", head[0] == 0x7f.toByte() && head[1] == 'E'.code.toByte())
         val machine = (head[18].toInt() and 0xff) or ((head[19].toInt() and 0xff) shl 8)

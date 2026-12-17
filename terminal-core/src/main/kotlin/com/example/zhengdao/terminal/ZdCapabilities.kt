@@ -1,8 +1,11 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 package com.example.zhengdao.terminal
 
+import com.example.zhengdao.zdjni.ZdJni
+
 /**
- * 内核能力探测（P0）的 Kotlin 桥：Rust crate `rust/probe` → `libzd_probe.so`。
+ * 内核能力探测（P0）的 Kotlin 桥：Rust 实现仍来自 `rust/probe`，已统一编进
+ * `libzd_jni.so`（符号 `Java_com_example_zhengdao_zdjni_ZdJni_nativeProbe`）。
  *
  * 探测在 fork 出的子进程里做（不污染本进程的 NNP / seccomp 状态），返回单行：
  * `ZD_PROBE nnp=.. seccomp_filter=.. seccomp_notif=.. seccomp_addfd=.. ptrace_seize=.. ptrace_sysinfo=.. kernel=..`
@@ -14,14 +17,10 @@ package com.example.zhengdao.terminal
  */
 object ZdCapabilities {
 
-    private val available: Boolean = runCatching { System.loadLibrary("zd_probe") }.isSuccess
-
-    /** 探测全部能力；库没加载成功或 native 抛异常都返回带 `error=` 的单行。 */
+    /** 探测全部能力；桥没加载成功或 native 抛异常都返回带 `error=` 的单行。 */
     fun probe(): String {
-        if (!available) return "ZD_PROBE error=lib_unavailable"
-        return runCatching { nativeProbe() }
+        if (!ZdJni.available) return "ZD_PROBE error=lib_unavailable"
+        return runCatching { ZdJni.nativeProbe() }
             .getOrElse { "ZD_PROBE error=${it.javaClass.simpleName}:${it.message}" }
     }
-
-    private external fun nativeProbe(): String
 }

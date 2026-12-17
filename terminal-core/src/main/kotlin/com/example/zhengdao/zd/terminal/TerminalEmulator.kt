@@ -1,5 +1,5 @@
 // 本文件原为 Termux terminal-emulator（Apache-2.0）衍生文件；2026-12-17 已改写为
-// 证道自研 Rust 终端仿真核心（rust/term → libzd_term.so）的 Kotlin JNI 薄包装。
+// 证道自研 Rust 终端仿真核心（rust/term → 经统一桥 libzd_jni.so 导出）的 Kotlin JNI 薄包装。
 // 对外 API/公开字段（mRows/mColumns/mColors/常量）保持不变；仿真状态机全部在 Rust。
 package com.example.zhengdao.zd.terminal
 
