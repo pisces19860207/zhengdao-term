@@ -69,6 +69,30 @@ class TerminalActivity : ComponentActivity(), com.example.zhengdao.zd.view.Termi
     com.example.zhengdao.zd.terminal.TerminalSessionClient {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    // SessionManager 的全局回调是单槽位：与并存的新 Compose 页来回切换时用固定实例注册、按身份清除，
+    // 并在 onResume 重新挂回，避免旧页恢复后丢失复制/粘贴/会话结束/重绘任一通道。
+    private val sessionViewUpdateCallback: () -> Unit = { scheduleScreenUpdate() }
+    private val sessionDiedCallback: (Int) -> Unit = { code -> handleSessionFinished(code) }
+    private val sessionCopyTextCallback: (String) -> Unit = { text ->
+        val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+            as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("zhengdao-term", text))
+        runOnUiThread { Toast.makeText(this, resources.getQuantityString(R.plurals.term_copied_chars, text.length, text.length), Toast.LENGTH_SHORT).show() }
+    }
+    private val sessionPasteRequestCallback: () -> Unit = {
+        runOnUiThread {
+            val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                as android.content.ClipboardManager
+            val text = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+            if (text.isNotEmpty()) pasteText(text)
+        }
+    }
+
+    private fun registerAuxSessionCallbacks() {
+        SessionManager.onSessionDied = sessionDiedCallback
+        SessionManager.onCopyText = sessionCopyTextCallback
+        SessionManager.onPasteRequest = sessionPasteRequestCallback
+    }
     private lateinit var termView: TerminalView
     private var toolbarTitle: TextView? = null
     private var ctrlButton: TextView? = null
@@ -263,26 +287,8 @@ class TerminalActivity : ComponentActivity(), com.example.zhengdao.zd.view.Termi
         // 原设计：本 Activity 实现 TerminalSessionClient 并期望被注册——但全仓无人调用
         // updateTerminalSessionClient()，会话真正注册的是 SessionManager 的匿名 client
         // ⇒ 本类的 onSessionFinished 永不触发、SessionManager.onSessionDied 无赋值点（死钩子）。
-        // 修法：走 SessionManager 已暴露的钩子通道（与 onCopyText/onPasteRequest 同模式）。
-        // ⚠️ 不替换 client：替换会连带丢掉 SessionManager 的 onTextChanged→onViewUpdate 视图刷新。
-        SessionManager.onSessionDied = { code -> handleSessionFinished(code) }
-        // 文字选择菜单的复制/粘贴落地（SessionManager 转发到本 Activity 实现）
-        SessionManager.onCopyText = { text ->
-            val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                as android.content.ClipboardManager
-            cm.setPrimaryClip(android.content.ClipData.newPlainText("zhengdao-term", text))
-            runOnUiThread { Toast.makeText(this, resources.getQuantityString(R.plurals.term_copied_chars, text.length, text.length), Toast.LENGTH_SHORT).show() }
-        }
-        SessionManager.onPasteRequest = {
-            runOnUiThread {
-                val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                    as android.content.ClipboardManager
-                val text = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-                // 🔴3（2026-10-12）：这里原来直接 `SessionManager.write(text)` 在**主线程**写 pty，
-                // 与 doPaste() 是同一个 ANR 面（文字选择菜单的"粘贴"同样能贴进任意长文本）。
-                if (text.isNotEmpty()) pasteText(text)
-            }
-        }
+        // 会话结束 / 选择菜单复制粘贴：走固定回调实例，onResume 时随页面恢复重新注册。
+        registerAuxSessionCallbacks()
         // 「更多」菜单：showContextMenu() 需要注册上下文菜单才有效
         registerForContextMenu(termView)
         // ⚠️ 两个必须（均 2026-10-05 真机实测得出）：
@@ -455,6 +461,8 @@ class TerminalActivity : ComponentActivity(), com.example.zhengdao.zd.view.Termi
     override fun onResume() {
         super.onResume()
         ensureStartedAndAttach()
+        // 从并存的 Compose 预览页切回来时，把被覆盖的辅助回调重新挂回。
+        registerAuxSessionCallbacks()
         // 网络探针：终端页可见时跑（周期性，见 startNetWatch / NetWatch）
         startNetWatch()
         // 第二十一批 D 段：接上 NetWatch.resetFailures——离开终端页（代理 App 被
@@ -591,7 +599,7 @@ class TerminalActivity : ComponentActivity(), com.example.zhengdao.zd.view.Termi
         // ⚠️ 必须挂上"引擎输出 → 视图重绘"回调：
         // 会话由 SessionManager 持有，引擎回调（onTextChanged）打到 SessionManager 的
         // client 上；视图层不接这根线，pty 照常输出但画面永不刷新（2026-10-05 实测白屏根因）。
-        SessionManager.onViewUpdate = { scheduleScreenUpdate() }
+        SessionManager.onViewUpdate = sessionViewUpdateCallback
         // 先路由（可能把旧会话整条换掉），再决定起/接
         routeSessionIfNeeded()
         if (!SessionManager.hasSession()) {
@@ -2094,15 +2102,16 @@ class TerminalActivity : ComponentActivity(), com.example.zhengdao.zd.view.Termi
     override fun onDestroy() {
         // M2：会话归 SessionManager 持有，UI 销毁不杀会话（前台服务继续保活）。
         // 但必须断开视图重绘回调，否则会持有已销毁的 View（内存泄漏 + 空刷）。
-        SessionManager.onViewUpdate = null
+        if (SessionManager.onViewUpdate === sessionViewUpdateCallback) SessionManager.onViewUpdate = null
         // 审计 🟡-4：同一批全局回调里原先只清了 onViewUpdate，另两条各自捕获本 Activity
         // （getSystemService / Toast），不清同样会把已销毁的 Activity 钉在单例上。
-        SessionManager.onCopyText = null
-        SessionManager.onPasteRequest = null
+        // 并存 Compose 页可能已接管回调：按身份只清自己注册的那一份。
+        if (SessionManager.onCopyText === sessionCopyTextCallback) SessionManager.onCopyText = null
+        if (SessionManager.onPasteRequest === sessionPasteRequestCallback) SessionManager.onPasteRequest = null
         // P2-6（第五十六批）：onSessionDied 也捕获了本 Activity（onCreate :239 赋值），
         // 不清 ⇒ SessionManager 单例钉住已销毁的 Activity —— 会话真死的时候往一个
         // 死页面发回调，轻则空刷，重则泄漏。审计 P2-6 点名的那一条。
-        SessionManager.onSessionDied = null
+        if (SessionManager.onSessionDied === sessionDiedCallback) SessionManager.onSessionDied = null
         // 🔴3（2026-10-12）：粘贴通道是本次新增的后台线程，页面没了就收掉。
         // shutdownNow 会打断正在 `wait()` 的 pty 写 —— 那笔粘贴转为失败回调，前台已无
         // Toast，但 RunLog 之外不该再有人持有本 Activity（回调里 runOnUiThread 已被销毁）。

@@ -35,6 +35,8 @@ json = { group = "org.json", name = "json", version.ref = "jsonVersion" }
 # 第二百四十八批（第四刀）：随终端内核一起进来的运行时依赖（版本与主仓一致）
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 androidx-compose-runtime = { group = "androidx.compose.runtime", name = "runtime" }
+# Compose 视图层（terminal-core 的 zd/compose 自研终端组件）
+androidx-compose-foundation = { group = "androidx.compose.foundation", name = "foundation" }
 # 入口页要跟着 ON_RESUME 刷新授权/安装状态（LocalLifecycleOwner 的官方载体）
 androidx-lifecycle-runtime-compose = { group = "androidx.lifecycle", name = "lifecycle-runtime-compose", version = "2.8.7" }
 

@@ -20,6 +20,8 @@
 // 不直接引这些资源 id，所以删副本不影响它。
 plugins {
     alias(libs.plugins.android.library)
+    // 2026-12-17：视图层 Compose 重写（zd/compose 下的 @Composable 终端组件）
+    alias(libs.plugins.kotlin.compose)
 }
 
 android {
@@ -67,11 +69,18 @@ dependencies {
     // RootfsInstaller 的进度是 Compose State（UI 在 :app，状态在这里）
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.runtime)
+    // 2026-12-17：自研 Compose 终端视图（zd/compose）——画布、手势、输入法桥都在这里，
+    // :app 只组装页面。不引 material3/icons（组件用基础 ui + foundation 自绘）。
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.foundation)
 
     // RootFS 下载：OkHttp 断点续传；tar/gzip/zstd 解包与安装落盘全在自研 Rust 核心
     // （2026-12 起 commons-compress / commons-lang3 已移除）
     implementation(libs.okhttp)
 
     testImplementation(libs.junit)
+    // 单测运行期 classpath：compose-ui 1.8.2 传递依赖的 activity-ktx 1.7.0 不在本机缓存，
+    // 用已缓存的 activity-compose 1.10.1 抬升版本（仅测试配置，不进产物）。
+    testImplementation(libs.androidx.activity.compose)
     // 门禁测试要读源码树，不需要 org.json 等运行时件
 }

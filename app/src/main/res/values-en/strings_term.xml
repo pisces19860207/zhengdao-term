@@ -136,6 +136,12 @@
     <string name="term_settings_license_title">Third-party licenses</string>
     <string name="term_settings_license_missing">The bundled license copy can\'t be read</string>
 
+    <string name="term_compose_title">Zhengdao Terminal · Compose</string>
+    <string name="term_compose_entry">Open Compose terminal (new view layer preview)</string>
+    <string name="term_compose_starting">Preparing session…</string>
+    <string name="term_compose_need_env">Install the runtime on the home screen first, then open the Compose terminal preview</string>
+    <string name="term_key_alt">ALT</string>
+
     <string name="err_connect_fail">Couldn\'t reach the server (check the network)</string>
     <string name="err_disk_full">Not enough storage space</string>
     <string name="err_file_exists">A file with the same name already exists at the destination</string>

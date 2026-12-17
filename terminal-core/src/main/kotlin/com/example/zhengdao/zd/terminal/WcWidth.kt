@@ -30,6 +30,15 @@ object WcWidth {
             val w = runCatching { com.example.zhengdao.zdjni.ZdJni.nativeWcWidth(ucs) }.getOrDefault(-1)
             if (w >= 0) return w
         }
+        return widthLocal(ucs)
+    }
+
+    /**
+     * 纯 Kotlin 区间表口径的 wcwidth：与 [width] 在无 Rust 核心时走同一条表，
+     * 供绘制/选词等逐字符热路径避免每个单元格一次 JNI 调用。
+     */
+    @JvmStatic
+    fun widthLocal(ucs: Int): Int {
         if (ucs == 0 || ucs == 0x034F ||
             (ucs in 0x200B..0x200F) || ucs == 0x2028 || ucs == 0x2029 ||
             (ucs in 0x202A..0x202E) || (ucs in 0x2060..0x2063)

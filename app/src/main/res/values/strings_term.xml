@@ -132,6 +132,12 @@
     <string name="term_settings_license_title">第三方许可证</string>
     <string name="term_settings_license_missing">随包许可证副本读不到</string>
 
+    <string name="term_compose_title">证道终端 · Compose</string>
+    <string name="term_compose_entry">打开 Compose 终端（新视图层预览）</string>
+    <string name="term_compose_starting">会话准备中…</string>
+    <string name="term_compose_need_env">请先在首页安装运行环境，再打开 Compose 终端预览</string>
+    <string name="term_key_alt">ALT</string>
+
     <string name="err_connect_fail">连不上服务器（请检查网络）</string>
     <string name="err_disk_full">存储空间不足</string>
     <string name="err_file_exists">目标位置已存在同名文件</string>

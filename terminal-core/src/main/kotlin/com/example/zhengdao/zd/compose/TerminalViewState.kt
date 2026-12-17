@@ -1,0 +1,493 @@
+// 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
+package com.example.zhengdao.zd.compose
+
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Typeface
+import android.view.KeyEvent
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.example.zhengdao.zd.terminal.TerminalEmulator
+import com.example.zhengdao.zd.terminal.TerminalSession
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Compose 终端视图的状态持有者（证道第一方代码）。
+ *
+ * 职责与旧 `TerminalView` + `TerminalSizeResolver` + `TerminalCursorBlinker` + 选区控制器的核心语义对齐：
+ * - 会话绑定与尺寸同步（视口像素 → 行列 → `TerminalSession.updateSize`）；
+ * - 输出到达时的滚动/选区跟随（`onScreenUpdated` 的 scroll counter 逻辑）；
+ * - 输入（输入法文本、码点、特殊键、快捷键条）、鼠标上报；
+ * - 选区生命周期（长按选词、拖拽扩展、手柄调整、复制）；
+ * - Compose 重绘触发（[frameVersion] 与 [topRow]/[selection] 等 State）。
+ *
+ * 所有方法都必须在主线程调用（与 `TerminalEmulator`/`TerminalSession` 的线程约束一致）。
+ */
+@Stable
+class TerminalViewState(
+    context: Context,
+    textSizePx: Int = defaultTextSizePx(context),
+    typeface: Typeface = defaultTypeface(),
+    lineHeightMultiplier: Float = 1f,
+) {
+    private val appContext: Context = context.applicationContext
+
+    var metrics: TerminalMetrics by mutableStateOf(
+        TerminalMetrics(textSizePx, typeface, lineHeightMultiplier),
+    )
+        private set
+
+    private var painter: TerminalTextPainter = TerminalTextPainter(metrics)
+
+    /** 当前度量对应的绘制器（度量变化时同步重建）。 */
+    val textPainter: TerminalTextPainter
+        get() = painter
+
+    var session: TerminalSession? by mutableStateOf(null)
+        private set
+
+    var emulator: TerminalEmulator? by mutableStateOf(null)
+        private set
+
+    /** 当前会话标题（OSC 0/2）；由输出回调刷新，供宿主顶栏直接作为 Compose State 读取。 */
+    var title: String? by mutableStateOf(null)
+        private set
+
+    private var appliedCellWidthPx: Int = -1
+    private var appliedCellHeightPx: Int = -1
+
+    /** 顶部可见外部行号（0 = 贴底，负数 = 回看回滚区）。 */
+    var topRow: Int by mutableIntStateOf(0)
+        private set
+
+    /** 重绘版本号：任何影响画面的变化都会自增，Compose 绘制阶段读它触发重绘。 */
+    var frameVersion: Long by mutableLongStateOf(0L)
+        private set
+
+    var selection: ComposeSelection? by mutableStateOf(null)
+        private set
+
+    var viewportWidthPx: Int by mutableIntStateOf(0)
+        private set
+
+    var viewportHeightPx: Int by mutableIntStateOf(0)
+        private set
+
+    /** 光标闪烁间隔（毫秒；0 = 不闪烁）。 */
+    var cursorBlinkRate: Int by mutableIntStateOf(DEFAULT_CURSOR_BLINK_RATE)
+
+    /** 粘滞修饰键（快捷键条 / 硬件键盘共用）。 */
+    var stickyCtrl: Boolean by mutableStateOf(false)
+    var stickyAlt: Boolean by mutableStateOf(false)
+    var stickyShift: Boolean by mutableStateOf(false)
+
+    /** 每次用户输入自增，交由组合项重置光标闪烁相位。 */
+    var inputTick: Int by mutableIntStateOf(0)
+        private set
+
+    /** 回调：仿真器重建（首次 spawn / 尺寸变化）后通知宿主。 */
+    var onEmulatorSet: (() -> Unit)? = null
+
+    /** 回调：选区是否处于激活态发生变化。 */
+    var onSelectionChanged: ((Boolean) -> Unit)? = null
+
+    /** 回调：已复制文本（宿主弹提示）。 */
+    var onCopied: ((String) -> Unit)? = null
+
+    /** 回调：需要提示用户（如剪贴板为空）。 */
+    var onNotice: ((String) -> Unit)? = null
+
+    /** 回调：点击命中了 OSC 8 链接；返回 true 表示宿主已处理。 */
+    var onOpenLink: ((String) -> Boolean)? = null
+
+    // ── 会话与尺寸 ──
+
+    /** 绑定会话；尺寸已知时立刻按当前度量算行列并驱动 `updateSize`。 */
+    fun attachSession(newSession: TerminalSession) {
+        if (session === newSession) return
+        clearSelectionInternal()
+        topRow = 0
+        emulator = null
+        title = null
+        appliedCellWidthPx = -1
+        appliedCellHeightPx = -1
+        session = newSession
+        applyResize()
+        title = emulator?.title ?: newSession.emulator?.title
+        bump()
+    }
+
+    fun onViewportSize(widthPx: Int, heightPx: Int) {
+        if (widthPx == viewportWidthPx && heightPx == viewportHeightPx) return
+        viewportWidthPx = widthPx
+        viewportHeightPx = heightPx
+        applyResize()
+        bump()
+    }
+
+    /** 更新字号 / 字体 / 行高倍率并重新计算行列（与设置页共用口径）。 */
+    fun updateMetrics(textSizePx: Int, typeface: Typeface, lineHeightMultiplier: Float) {
+        val next = TerminalMetrics(textSizePx, typeface, lineHeightMultiplier)
+        if (next.cellWidth == metrics.cellWidth &&
+            next.lineSpacing == metrics.lineSpacing &&
+            next.textSizePx == metrics.textSizePx &&
+            next.typeface == metrics.typeface
+        ) {
+            return
+        }
+        metrics = next
+        painter = TerminalTextPainter(next)
+        applyResize()
+        bump()
+    }
+
+    private fun applyResize() {
+        val activeSession = session ?: return
+        val width = viewportWidthPx
+        val height = viewportHeightPx
+        if (width <= 0 || height <= 0) return
+        val columns = metrics.columnsFor(width)
+        val rows = metrics.rowsFor(height)
+        val cellWidthPx = metrics.cellWidth.toInt()
+        val cellHeightPx = metrics.lineSpacing
+        val current = emulator
+        if (current != null && current.mColumns == columns && current.mRows == rows &&
+            appliedCellWidthPx == cellWidthPx && appliedCellHeightPx == cellHeightPx
+        ) return
+
+        activeSession.updateSize(columns, rows, cellWidthPx, cellHeightPx)
+        appliedCellWidthPx = cellWidthPx
+        appliedCellHeightPx = cellHeightPx
+        val nextEmulator = activeSession.emulator
+        emulator = nextEmulator
+        title = nextEmulator?.title
+        onEmulatorSet?.invoke()
+
+        var restoredTopRow = 0
+        if (nextEmulator != null) {
+            val history = nextEmulator.screen.activeTranscriptRows
+            restoredTopRow = nextEmulator.getTopRow().coerceIn(-history, 0)
+        }
+        updateTopRow(restoredTopRow)
+        clearSelectionInternal()
+    }
+
+    // ── 输出回调与滚动 ──
+
+    /** 会话输出到达：处理回滚跟随与选区/自动滚动锁定（语义对齐旧 `TerminalView.onScreenUpdated`）。 */
+    fun onScreenUpdated(skipScrollingIn: Boolean = false) {
+        val em = emulator ?: return
+        title = em.title
+        var skipScrolling = skipScrollingIn
+        val rowsInHistory = em.screen.activeTranscriptRows
+        if (topRow < -rowsInHistory) updateTopRow(-rowsInHistory)
+
+        if (selection != null || em.isAutoScrollDisabled) {
+            val rowShift = em.getScrollCounter()
+            if (-topRow + rowShift > rowsInHistory) {
+                if (selection != null) clearSelectionInternal()
+                if (em.isAutoScrollDisabled) {
+                    updateTopRow(-rowsInHistory)
+                    skipScrolling = true
+                }
+            } else {
+                skipScrolling = true
+                updateTopRow(topRow - rowShift)
+                if (rowShift != 0) {
+                    selection = selection?.shiftRows(rowShift)
+                }
+            }
+        }
+
+        if (!skipScrolling && topRow != 0) updateTopRow(0)
+        em.clearScrollCounter()
+        bump()
+    }
+
+    fun updateTopRow(row: Int) {
+        topRow = row
+        emulator?.setTopRow(row)
+        bump()
+    }
+
+    /**
+     * 按行滚动（手指拖动 / 惯性滚动 / 滚轮）：每行按当前模式走鼠标滚轮、备用屏方向键或回滚区。
+     */
+    fun scrollRows(rowsDown: Int, pointerColumn: Int = 0, pointerRow: Int = 0) {
+        if (rowsDown == 0) return
+        val up = rowsDown < 0
+        val amount = abs(rowsDown)
+        var sent = 0
+        for (i in 0 until amount) {
+            val em = emulator ?: return
+            if (em.isMouseTrackingActive) {
+                val col = pointerColumn.coerceIn(0, em.mColumns - 1)
+                val row = pointerRow.coerceIn(0, em.mRows - 1)
+                em.sendMouseEvent(
+                    if (up) TerminalEmulator.MOUSE_WHEELUP_BUTTON else TerminalEmulator.MOUSE_WHEELDOWN_BUTTON,
+                    col, row, true,
+                )
+            } else if (em.isAlternateBufferActive) {
+                handleSpecialKey(if (up) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN)
+            } else {
+                val history = em.screen.activeTranscriptRows
+                updateTopRow(min(0, max(-history, topRow + if (up) -1 else 1)))
+            }
+            sent++
+        }
+        if (sent > 0) bump()
+    }
+
+    // ── 输入 ──
+
+    /** 发送单个码点（软键盘 / 快捷键条 / 硬件组合键共用）。 */
+    fun sendCodePoint(
+        codePoint: Int,
+        controlDownFromEvent: Boolean = false,
+        altDownFromEvent: Boolean = false,
+    ) {
+        val activeSession = session ?: return
+        emulator?.setCursorBlinkState(true)
+        inputTick++
+
+        val controlDown = controlDownFromEvent || stickyCtrl
+        val altDown = altDownFromEvent || stickyAlt
+        if (stickyCtrl) stickyCtrl = false
+        if (stickyAlt) stickyAlt = false
+
+        val resolved = TerminalInputRules.resolve(codePoint, controlDown, altDown)
+        if (resolved.codePoint > -1) {
+            activeSession.writeCodePoint(resolved.prependEscape, resolved.codePoint)
+        }
+        bump()
+    }
+
+    /** 输入法提交的一段文本（逐码点按软键盘/Ctrl/Alt 规则写入）。 */
+    fun commitText(text: String) {
+        if (text.isEmpty()) return
+        val activeSession = session ?: return
+        emulator?.setCursorBlinkState(true)
+        inputTick++
+
+        val shift = stickyShift
+        for (rawCodePoint in TerminalInputRules.codePointsOf(text)) {
+            val transformed = TerminalInputRules.transformCommittedCodePoint(rawCodePoint, shift)
+            val controlDown = transformed.controlHeld || stickyCtrl
+            val altDown = stickyAlt
+            if (stickyCtrl) stickyCtrl = false
+            if (stickyAlt) stickyAlt = false
+            val resolved = TerminalInputRules.resolve(transformed.codePoint, controlDown, altDown)
+            if (resolved.codePoint > -1) {
+                activeSession.writeCodePoint(resolved.prependEscape, resolved.codePoint)
+            }
+        }
+        bump()
+    }
+
+    /** 输入法退格：发送 DEL(0x7f)。 */
+    fun sendDeleteBack() = sendCodePoint(0x7f)
+
+    /** 快捷键条：单字符走码点通道（应用粘滞修饰），多字节转义序列直接写 pty。 */
+    fun sendKeyBarInput(sequence: String) {
+        if (sequence.isEmpty()) return
+        if (sequence.length == 1) {
+            sendCodePoint(sequence[0].code)
+        } else {
+            writeRawSequence(sequence)
+        }
+    }
+
+    private fun writeRawSequence(sequence: String) {
+        val activeSession = session ?: return
+        emulator?.setCursorBlinkState(true)
+        inputTick++
+        runCatching {
+            val bytes = sequence.toByteArray(Charsets.UTF_8)
+            activeSession.write(bytes, 0, bytes.size)
+        }.onFailure { onNotice?.invoke(it.message ?: "发送失败") }
+        bump()
+    }
+
+    /** 发送特殊键的 xterm 转义序列（方向键/Home/End/PGUP/PGDN/Tab/Esc/功能键）。 */
+    fun handleSpecialKey(keyCode: Int, metaState: Int = 0): Boolean {
+        val em = emulator ?: return false
+        val sequence = TerminalKeyMap.sequenceFor(
+            keyCode, metaState,
+            em.isCursorKeysApplicationMode, em.isKeypadApplicationMode,
+        ) ?: return false
+        writeRawSequence(sequence)
+        return true
+    }
+
+    /**
+     * 硬件键盘按下事件：特殊键直接消费；带 Ctrl/Alt/Meta 的组合键在此换算发送；
+     * 其余可打印字符返回 false 交给隐藏文本字段/输入法路径。
+     */
+    fun handleHardwareKeyDown(keyCode: Int, metaState: Int, unicodeChar: Int): Boolean {
+        if (emulator == null) return false
+        if (TerminalKeyMap.isSpecialKey(keyCode)) {
+            return handleSpecialKey(keyCode, metaState)
+        }
+        val ctrl = (metaState and KeyEvent.META_CTRL_ON) != 0
+        val alt = (metaState and KeyEvent.META_ALT_ON) != 0
+        val meta = (metaState and KeyEvent.META_META_ON) != 0
+        if (!ctrl && !alt && !meta) return false
+        val shift = (metaState and KeyEvent.META_SHIFT_ON) != 0
+        var codePoint = unicodeChar
+        if (keyCode in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z) {
+            codePoint = 'a'.code + (keyCode - KeyEvent.KEYCODE_A)
+            if (shift) codePoint = Character.toUpperCase(codePoint)
+        }
+        if (codePoint <= 0) return false
+        sendCodePoint(codePoint, controlDownFromEvent = ctrl, altDownFromEvent = alt)
+        return true
+    }
+
+    // ── 鼠标上报 ──
+
+    fun sendMouseLeftClick(column: Int, row: Int) {
+        val em = emulator ?: return
+        val col = column.coerceIn(0, em.mColumns - 1)
+        val r = row.coerceIn(0, em.mRows - 1)
+        em.sendMouseEvent(TerminalEmulator.MOUSE_LEFT_BUTTON, col, r, true)
+        em.sendMouseEvent(TerminalEmulator.MOUSE_LEFT_BUTTON, col, r, false)
+    }
+
+    fun sendMouseLeftButton(column: Int, row: Int, pressed: Boolean) {
+        val em = emulator ?: return
+        val col = column.coerceIn(0, em.mColumns - 1)
+        val r = row.coerceIn(0, em.mRows - 1)
+        em.sendMouseEvent(TerminalEmulator.MOUSE_LEFT_BUTTON, col, r, pressed)
+    }
+
+    fun sendMouseDrag(column: Int, row: Int) {
+        val em = emulator ?: return
+        val col = column.coerceIn(0, em.mColumns - 1)
+        val r = row.coerceIn(0, em.mRows - 1)
+        em.sendMouseEvent(TerminalEmulator.MOUSE_LEFT_BUTTON_MOVED, col, r, true)
+    }
+
+    // ── 选区与剪贴板 ──
+
+    fun isSelectingText(): Boolean = selection != null
+
+    /** 长按选词：选中按压位置的连续非空白词（空白处退化为单格）。 */
+    fun startSelectionAt(screenColumn: Int, viewportRow: Int) {
+        val em = emulator ?: return
+        val col = screenColumn.coerceIn(0, em.mColumns - 1)
+        val externalRow = topRow + viewportRow
+        val snapshot = em.screen.getRowSnapshot(externalRow)
+        val range = TerminalCellOps.wordRangeAt(
+            snapshot.mText, snapshot.spaceUsed, col, em.mColumns,
+        )
+        selection = ComposeSelection(externalRow, range.first, externalRow, range.last)
+        notifySelectionChanged(true)
+        bump()
+    }
+
+    /** 拖拽扩展选区：焦点移到手指所在格（列闭区间，含端点）。 */
+    fun extendSelectionTo(screenColumn: Int, viewportRow: Int) {
+        val em = emulator ?: return
+        val current = selection ?: return
+        val row = (topRow + viewportRow).coerceIn(-em.screen.activeTranscriptRows, em.mRows - 1)
+        val col = screenColumn.coerceIn(0, em.mColumns - 1)
+        selection = ComposeSelection(current.anchorRow, current.anchorColumn, row, col)
+        bump()
+    }
+
+    /** 拖拽选区手柄：调整起点或终点。 */
+    fun dragSelectionEndpoint(isStart: Boolean, screenColumn: Int, viewportRow: Int) {
+        val em = emulator ?: return
+        val current = selection ?: return
+        val bounds = current.bounds()
+        val row = (topRow + viewportRow).coerceIn(-em.screen.activeTranscriptRows, em.mRows - 1)
+        val col = screenColumn.coerceIn(0, em.mColumns - 1)
+        selection = if (isStart) {
+            ComposeSelection(row, col, bounds.y2, bounds.x2)
+        } else {
+            ComposeSelection(bounds.y1, bounds.x1, row, col)
+        }
+        bump()
+    }
+
+    fun clearSelection() {
+        if (selection != null) {
+            clearSelectionInternal()
+            bump()
+        }
+    }
+
+    private fun clearSelectionInternal() {
+        if (selection != null) {
+            selection = null
+            notifySelectionChanged(false)
+        }
+    }
+
+    private fun notifySelectionChanged(selecting: Boolean) {
+        onSelectionChanged?.invoke(selecting)
+    }
+
+    fun selectedText(): String? {
+        val bounds = selection?.bounds() ?: return null
+        val em = emulator ?: return null
+        return em.screen.getSelectedText(bounds.x1, bounds.y1, bounds.x2, bounds.y2)
+    }
+
+    /** 复制当前选区到系统剪贴板；无选区/空选区返回 false。 */
+    fun copySelection(): Boolean {
+        val text = selectedText()
+        if (text.isNullOrEmpty()) return false
+        val clipboard = appContext.getSystemService(ClipboardManager::class.java)
+        clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("zhengdao-term", text))
+        onCopied?.invoke(text)
+        return true
+    }
+
+    /** 读系统剪贴板文本（粘贴入口用）。 */
+    fun readClipboardText(): String {
+        val clipboard = appContext.getSystemService(ClipboardManager::class.java) ?: return ""
+        return clipboard.primaryClip?.getItemAt(0)?.coerceToText(appContext)?.toString().orEmpty()
+    }
+
+    /** 当前可见区顶部的外部行号（顶部整屏复制用）。 */
+    fun visibleTopRow(): Int = topRow
+
+    /** 当前可见区文本（无障碍/整屏复制口径）。 */
+    fun visibleText(): String {
+        val em = emulator ?: return ""
+        return em.screen.getSelectedText(0, topRow, em.mColumns, topRow + em.mRows)
+    }
+
+    /** 点按位置的 OSC 8 链接（列相对屏幕、行相对视口，均 0 起）。 */
+    fun linkAt(screenColumn: Int, viewportRow: Int): String? {
+        val em = emulator ?: return null
+        return em.screen.getLinkAt(topRow + viewportRow, screenColumn)
+    }
+
+    /** 标题（OSC 0/2 更新）。 */
+    fun title(): String? = emulator?.title
+
+    fun bump() {
+        frameVersion++
+    }
+
+    companion object {
+        const val DEFAULT_CURSOR_BLINK_RATE = 600
+
+        @JvmStatic
+        fun defaultTextSizePx(context: Context): Int {
+            val density = context.resources.displayMetrics.density
+            return (12 * density).toInt().coerceAtLeast(1)
+        }
+
+        @JvmStatic
+        fun defaultTypeface(): Typeface = Typeface.MONOSPACE
+    }
+}

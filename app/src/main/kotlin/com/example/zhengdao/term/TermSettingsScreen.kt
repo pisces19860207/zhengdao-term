@@ -467,6 +467,14 @@ internal fun TermSettingsScreen(onBack: () -> Unit) {
             Text(stringResource(R.string.term_settings_about_license_open))
         }
         Hint(stringResource(R.string.term_settings_about_license))
+        // 2026-12-17：Compose 视图层新终端页入口（与旧 TerminalActivity 并存，供实机预览比对）
+        OutlinedButton(onClick = {
+            context.startActivity(
+                android.content.Intent(context, com.example.zhengdao.ComposeTerminalActivity::class.java),
+            )
+        }) {
+            Text(stringResource(R.string.term_compose_entry))
+        }
     }
 
     when (val d = dialog) {
