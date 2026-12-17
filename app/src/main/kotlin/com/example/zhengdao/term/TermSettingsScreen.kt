@@ -449,6 +449,7 @@ internal fun TermSettingsScreen(onBack: () -> Unit) {
 
         SectionDivider()
         SectionTitle(stringResource(R.string.term_settings_section_about))
+        Hint(stringResource(R.string.term_settings_about_summary))
         InfoRow(
             label = stringResource(R.string.term_settings_about_version),
             value = BuildConfig.VERSION_NAME,
@@ -457,6 +458,11 @@ internal fun TermSettingsScreen(onBack: () -> Unit) {
             label = stringResource(R.string.term_settings_about_app_id),
             value = BuildConfig.APPLICATION_ID,
         )
+        InfoRow(
+            label = stringResource(R.string.term_settings_about_core),
+            value = stringResource(R.string.term_settings_about_core_value),
+        )
+        Hint(stringResource(R.string.about_repo_label) + " · " + stringResource(R.string.about_repo))
         TextButton(onClick = { licenseOpen = true }) {
             Text(stringResource(R.string.term_settings_about_license_open))
         }
