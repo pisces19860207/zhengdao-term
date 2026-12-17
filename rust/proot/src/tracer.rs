@@ -347,7 +347,10 @@ fn vm_read(pid: i32, addr: u64, len: usize) -> Option<Vec<u8>> {
             0usize,
         )
     };
-    if n == len as c_long {
+    if n > 0 && (n as usize) <= len {
+        // process_vm_readv 允许部分成功：字符串靠近映射末尾时只读回有效页内字节，
+        // 不能要求必须一次读满 128 字节，否则会把正常路径误判成 EFAULT。
+        buf.truncate(n as usize);
         return Some(buf);
     }
     // fallback: ptrace PEEKDATA
@@ -361,7 +364,10 @@ fn vm_read(pid: i32, addr: u64, len: usize) -> Option<Vec<u8>> {
         }
         let w = unsafe { ptraced(PTRACE_PEEKDATA, pid, word_addr as usize, 0) };
         if w == -1 && errno() != 0 {
-            return None;
+            if out.is_empty() {
+                return None;
+            }
+            return Some(out);
         }
         let bytes = w.to_ne_bytes();
         for i in 0..8 {
