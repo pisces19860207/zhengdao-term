@@ -64,12 +64,12 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 
 | 文件 | 字节 | 许可 | 用法 | SHA256（小写） |
 |---|---|---|---|---|
-| `libzstd-jni-1.5.6-4.so` | 600,064 | BSD-2-Clause（zstd-jni）＋ BSD-3-Clause（zstd 本体） | JNI 调用，解 `.zst` 环境包 | `81a68678c1aec773d665e0049d4c49c3a90701caf1636aa72427c26a3d8d599e` |
 
 > **P3（2026-12-17）**：原 Termux 官方发行 proot 四件套（`libproot.so` / `libproot-loader.so` /
 > `libtalloc.so` / `libandroid-shmem.so`，GPL-2.0/LGPL-3.0/BSD-3）已整体删除，改由本仓自研
 > Clean-room Rust 引擎 `libzd_proot.so`（`rust/proot`，第一方，预编入库、CI 不编、16KB 页对齐）
-> 替换；不再分发上述四件第三方二进制，相应 GPL/LGPL/BSD 义务随之消失。
+> 替换；**P4** 又移除了 `libzstd-jni-1.5.6-4.so`（zstd 解压统一走 `rust/core` 的 `zstd` crate）。
+> 现在 `jniLibs/arm64-v8a/` 里只剩第一方自研 Rust 产物，不再分发第三方二进制。
 > `libzd_pty.so` / `libzd_probe.so` / `libzd_term.so` / `libzd_proot.so` 均为第一方自研产物
 > （仅在此处说明位置与对齐口径：全部 `PT_LOAD.p_align >= 0x4000`，CI 硬判）。
 

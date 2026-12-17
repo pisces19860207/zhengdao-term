@@ -65,8 +65,8 @@ jobs:
           done
 
       # 16KB 页对齐：与主仓 tools/check-native-so.py 的判据 1 同一条，只是不依赖主仓脚本
-      # （两仓不共享源码/工具链）。P3 起原 Termux proot 四件套已移除，所有入库 .so
-      # （含自研 libzd_proot.so 与 libzstd-jni）一律 16KB 对齐硬判。
+      # （两仓不共享源码/工具链）。P3/P4 起第三方原生二进制已清零，所有入库 .so（均为自研 Rust
+      # 产物与 AndroidX 库）一律 16KB 对齐硬判。
       - name: 入库 .so 门禁（16KB 页对齐）
         run: |
           python3 - <<'PY'
@@ -127,12 +127,11 @@ jobs:
               exit 1
             }
           done
-          # 正文目录：licenses/ 下至少 4 份 .txt（Apache-2.0 / BSD-2-Clause / BSD-3-Clause-zstd /
-          # NOTICES；P3 已退役 proot 四件套对应的 GPL/LGPL/BSD-3 正文）。清单说"正文在 licenses/"
-          # 就必须真有——否则三件齐备也只是空话。
+          # 正文目录：licenses/ 下至少 2 份 .txt（Apache-2.0 / NOTICES；P3/P4 已退役 proot 四件套
+          # 与 zstd-jni 对应的 GPL/LGPL/BSD 正文）。清单说"正文在 licenses/"就必须真有。
           n=$(ls licenses/*.txt 2>/dev/null | wc -l | tr -d ' ')
-          if [ "$n" -lt 4 ]; then
-            echo "::error title=许可证正文缺失::licenses/ 只有 $n 份 .txt（应 ≥4），清单与正文不符"
+          if [ "$n" -lt 2 ]; then
+            echo "::error title=许可证正文缺失::licenses/ 只有 $n 份 .txt（应 ≥2），清单与正文不符"
             exit 1
           fi
           echo "  · licenses/ 正文 $n 份"

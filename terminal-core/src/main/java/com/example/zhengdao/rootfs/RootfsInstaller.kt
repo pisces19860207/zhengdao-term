@@ -18,7 +18,6 @@ import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.archivers.tar.TarConstants
 import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
-import org.apache.commons.compress.compressors.zstandard.ZstdCompressorInputStream
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -497,7 +496,7 @@ object RootfsInstaller {
      *
      * ## 为什么不再回退 Java（T1 P2，用户 2026-10-28：「原先 rust 解压超级快，回退了超级慢」）
      * 旧行为是「Rust 不可用/失败 ⇒ 悄悄落回 [extractArchiveJava]」，代价有两条：
-     *  1. **慢得像卡死**：commons-compress 逐条目走 tar + zstd-jni，与 Rust 的流水线差一个数量级，
+     *  1. **慢得像卡死**：commons-compress 逐条目走 tar，与 Rust 的流水线差一个数量级，
      *     而用户端一行解释都没有（只有 logcat 里一条 `Log.w`，release 包她也看不到）；
      *  2. **完整性跟着降级**：Java 路径**不校验 sha256**，"回退成功"＝把一次校验过的安装
      *     悄悄换成一次没校验的安装。
@@ -602,7 +601,7 @@ object RootfsInstaller {
     }
 
     /**
-     * Java 路径解包内核：支持 zstd / gzip / **纯 tar**（未知魔数按 tar 处理，见 [formatOf]）。
+     * Java 路径解包内核：支持 gzip / **纯 tar**（zstd 归档仅由 Rust 核心解压，见 [openTar]）。
      *
      * ⚠️ T1（2026-10-28）之后**生产代码不再调用它**：[extractArchive] 只走 Rust，Rust 不可用
      * 或流水线失败一律明确失败（[FALLBACK_REFUSED]）。它留在仓里的身份是 Rust 落盘语义的
@@ -668,7 +667,9 @@ object RootfsInstaller {
         val buffered = BufferedInputStream(FileInputStream(archive), 512 * 1024)
         return try {
             val decompressed: InputStream = when (formatOf(peekMagic(buffered))) {
-                Format.ZSTD -> ZstdCompressorInputStream(buffered)
+                // P4：zstd 解压只由 Rust 核心（rust/core 的 zstd crate）负责，不再内置 zstd-jni。
+                // Java 路径仅作对拍基准/补丁元数据读取（补丁是未压缩 tar），碰到 zstd 明确报错。
+                Format.ZSTD -> throw InstallFailed("zstd 压缩归档仅支持 Rust 核心解压（已移除 zstd-jni）")
                 Format.GZIP -> GzipCompressorInputStream(buffered, false)
                 Format.TAR -> buffered
             }

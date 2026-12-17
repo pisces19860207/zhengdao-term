@@ -7,7 +7,7 @@
 # 用它们会直接编译失败（即使强行绕过检查，运行时也会调到 API 36 上不存在的符号）。
 # 所以这里取"最后一个还支持 compileSdk 36"的线：core-ktx 1.16 / activity 1.10 / BOM 2025.05。
 # 等本仓整体抬到 SDK 37 时再与主仓对齐（那时是一次统一的版本升级，不是这里顺手改）。
-# **刻意不引**任何第三方库（OkHttp、commons-compress、zstd 等）—— 那是终端内核搬入（第四刀）时的事，
+# **刻意不引**任何第三方库（OkHttp、commons-compress 等）—— 那是终端内核搬入（第四刀）时的事，
 # 骨架期多引一个依赖，就等于在"还没有终端"的仓里先背一份供应链债。
 [versions]
 agp = "9.4.0"
@@ -22,7 +22,6 @@ jsonVersion = "20240303"
 okhttp = "4.12.0"
 commonsCompress = "1.26.2"
 commonsLang3 = "3.18.0"
-zstdJni = "1.5.6-4"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -39,7 +38,6 @@ json = { group = "org.json", name = "json", version.ref = "jsonVersion" }
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 commons-compress = { group = "org.apache.commons", name = "commons-compress", version.ref = "commonsCompress" }
 commons-lang3 = { group = "org.apache.commons", name = "commons-lang3", version.ref = "commonsLang3" }
-zstd-jni = { group = "com.github.luben", name = "zstd-jni", version.ref = "zstdJni" }
 androidx-compose-runtime = { group = "androidx.compose.runtime", name = "runtime" }
 # 入口页要跟着 ON_RESUME 刷新授权/安装状态（LocalLifecycleOwner 的官方载体）
 androidx-lifecycle-runtime-compose = { group = "androidx.lifecycle", name = "lifecycle-runtime-compose", version = "2.8.7" }

@@ -1,7 +1,10 @@
 # 许可证正文（licenses/）
 
-> **P3（2026-12-17）**：原 proot 四件套（GPL-2.0 / LGPL-3.0 / BSD-3）已整体移除，改为自研
-> `libzd_proot.so`，对应 `GPL-2.0.txt` / `GPL-3.0.txt` / `LGPL-3.0.txt` / `BSD-3-Clause.txt` 四份正文随之退役删除。
+> **P3/P4（2026-12-17）**：proot 四件套（GPL-2.0 / LGPL-3.0 / BSD-3）已整体移除并改为自研
+> `libzd_proot.so`；P4 起 `zstd-jni`（BSD-2-Clause / BSD-3-Clause）也已移除，zstd 改由自研 Rust
+> 核心解压。对应 `GPL-2.0.txt` / `GPL-3.0.txt` / `LGPL-3.0.txt` / `BSD-3-Clause.txt` /
+> `BSD-2-Clause.txt` / `BSD-3-Clause-zstd.txt` 六份正文随之退役删除。本目录现只保留
+> Apache-2.0 正文与 NOTICE 汇总。
 >
 > **这个目录是什么**：本仓**随分发物提供**的第三方许可证正文。凡是聚合进本 App 的组件，
 > 其许可证要求的**文本副本**放在这里，逐份可核（Apache-2.0 第 4(a) 条、GPL/LGPL 第 3 条、
@@ -15,12 +18,7 @@
 | 文件 | 许可证 | 覆盖的组件 | 字节数 | 行数 | SHA256（小写） |
 |---|---|---|---|---|---|
 | [`Apache-2.0.txt`](Apache-2.0.txt) | Apache License 2.0 | Termux `terminal-emulator` / `terminal-view`（`libtermux.so` 已于 2026-12-17 移除，PTY 改为自研 `libzd_pty.so`；仿真核心改为自研 Rust `zd_term`；视图层 Java 已改写为 Kotlin `zd.*`）；OkHttp；Apache Commons Compress / Lang3；AndroidX / Compose / Kotlin | 11,358 | 202 | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
-| [`BSD-2-Clause.txt`](BSD-2-Clause.txt) | BSD 2-Clause | zstd-jni（`libzstd-jni-1.5.6-4.so` ＋ Maven 包装） | 1,360 | 26 | `c6a6a8926f2f1732603e4b75779a5f6ce79238eb79bc36dcc5b7feb509bc6cd9` |
-| [`BSD-3-Clause-zstd.txt`](BSD-3-Clause-zstd.txt) | BSD 3-Clause | **zstd 本体**（编译进同一个 `libzstd-jni-*.so`，版权人与上一行不同） | 1,549 | 30 | `7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8` |
 | [`NOTICES.txt`](NOTICES.txt) | 第三方 NOTICE 汇总（**不是**许可证全文） | Apache Commons Compress 的 `META-INF/NOTICE.txt` ＋ OkHttp 内置 Public Suffix List 的 `publicsuffix/NOTICE` | 2,198 | 36 | `3ef191d960df2fd2f38120d9fb2da062491348a6fc6cb175d2eb6d9d8eea1ba4` |
-
-> 📌 `BSD-3-Clause.txt` 是上游 `LICENSE` 的**原文照录**：第三条里的 `{organization}` 是上游自己
-> 没填的占位符。本项目刻意**不改正文** —— 改了就不再是「逐字节可核」的那一份。
 
 ### 不放在本目录、但同样是「随附正文」的两份
 
@@ -46,7 +44,7 @@ sha256sum licenses/*.txt app/src/main/assets/fonts/OFL.txt     # 与上表逐一
 
 1. **正文尚未装配进 APK**：证道主仓用 `app/build.gradle.kts` 的 `stageLicenseAssets` 任务
    把正文拷进 `assets/licenses/`，本仓**还没做**这一步 —— 目前正文只随源码仓分发。
-   只拿到安装包、不联网的人读不到全文，这一点对 GPL/LGPL 组件是不合规的，列为下一批必办。
+   只拿到安装包、不联网的人读不到全文（Apache-2.0 要求随分发保留声明），列为下一批必办。
 2. **App 内没有「开源许可」阅读页**：主仓有 `OpenSourceLicensesActivity`，本仓壳页还没有入口。
 3. 缺口 1、2 一起做才完整（装配进包 ＋ 能读），单独做任一半都不算交付。
 

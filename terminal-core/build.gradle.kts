@@ -33,7 +33,7 @@ android {
         minSdk = 36
 
         // 与 :app 的 `abiFilters += "arm64-v8a"` 对齐：本模块 jniLibs 只带 arm64-v8a
-        // （自研 Rust 核心 `libzd_pty/probe/term/proot.so` + zstd-jni），过滤掉其它 ABI 的原生产物。
+        // （自研 Rust 核心 `libzd_pty/probe/term/proot.so`），过滤掉其它 ABI 的原生产物。
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -68,11 +68,10 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.runtime)
 
-    // RootFS 下载与解压：OkHttp 断点续传 + commons-compress 解 tar + zstd-jni 解 zstd
+    // RootFS 下载与解压：OkHttp 断点续传 + commons-compress 解 tar/gzip（zstd 由自研 Rust 核心解）
     implementation(libs.okhttp)
     implementation(libs.commons.compress)
     implementation(libs.commons.lang3)
-    implementation(libs.zstd.jni)
 
     testImplementation(libs.junit)
     // 门禁测试要读源码树，不需要 org.json 等运行时件

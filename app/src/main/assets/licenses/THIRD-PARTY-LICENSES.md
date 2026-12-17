@@ -13,9 +13,9 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 - **Apache-2.0**（Termux 终端组件、OkHttp、Commons、AndroidX/Compose/Kotlin）：
   义务是保留版权与许可声明、附带 NOTICE（若有）⇒ 由 `licenses/Apache-2.0.txt` ＋
   `licenses/NOTICES.txt` 覆盖。
-- **P3（2026-12-17）起不再分发任何 GPL/LGPL 组件**：原 Termux proot 四件套（GPL-2.0/LGPL-3.0/BSD-3）
-  已整体删除，改由本仓自研 Clean-room Rust 引擎 `libzd_proot.so`（第一方）替换。
-- **BSD 系**（zstd / zstd-jni）：保留版权与免责声明即可。
+- **P3/P4（2026-12-17）起不再分发任何 GPL/LGPL 或第三方原生二进制组件**：原 Termux proot 四件套
+  （GPL-2.0/LGPL-3.0/BSD-3）改为自研 `libzd_proot.so`；zstd-jni（BSD-2/BSD-3）也已移除，zstd 改由
+  自研 Rust 核心（`rust/core` 的 zstd crate）解压。
 
 ## 2. 构建期依赖（Maven，源码不进仓）
 
@@ -27,7 +27,6 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 | OkHttp | Apache-2.0 | 编译进 APK（rootfs 断点续传） | 保留声明 ＋ 其内置 Public Suffix List 的 NOTICE | `Apache-2.0.txt` ＋ `NOTICES.txt` |
 | Apache Commons Compress | Apache-2.0 | 编译进 APK（解 tar） | 保留声明 ＋ NOTICE | 同上 |
 | Apache Commons Lang3 | Apache-2.0 | 编译进 APK | 保留声明 | `Apache-2.0.txt` |
-| zstd-jni（Java 包装） | BSD-2-Clause | 编译进 APK | 保留版权与免责声明 | `BSD-2-Clause.txt` |
 
 版本以 `gradle/libs.versions.toml` 为准（**单一真源**，本文件不重复版本号，免得两处漂移）。
 
@@ -43,17 +42,11 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 
 ## 4. 在仓的第三方二进制（`terminal-core/src/main/jniLibs/arm64-v8a/`）
 
-| 组件 | 许可 | 用法 | 义务 | 正文 |
-|---|---|---|---|---|
-| zstd 本体（编译进 `libzstd-jni-1.5.6-4.so`） | BSD-3-Clause | 预编二进制 | 保留版权与免责声明；不得用作者名义背书 | `BSD-3-Clause-zstd.txt` |
-| zstd-jni 的 native 半边（同一个 `.so`） | BSD-2-Clause | 预编二进制 | 保留版权与免责声明 | `BSD-2-Clause.txt` |
-
-> 同一个 `.so` 里有两份**版权人不同**的 BSD 文本（zstd-jni 与 zstd），谁也不能替谁履行 ⇒ 两份都随附。
->
-> **P3 移除登记**：原 `libproot.so` / `libproot-loader.so`（GPL-2.0-or-later）、`libtalloc.so`
-> （LGPL-3.0-or-later）、`libandroid-shmem.so`（BSD-3-Clause）已于 2026-12-17 全部删除，
-> 换成自研 Clean-room Rust 引擎 `libzd_proot.so`（`rust/proot`，第一方，见 `PROVENANCE.md` §1/§4）。
-> 本仓不再分发 GPL/LGPL 受控组件，对应版权正文与源码获取义务一并消失。
+**无**。P3 起原 Termux proot 四件套（`libproot.so` / `libproot-loader.so`、`libtalloc.so`、
+`libandroid-shmem.so`，GPL-2.0-or-later / LGPL-3.0-or-later / BSD-3-Clause）已整体删除；P4 起
+`libzstd-jni-1.5.6-4.so`（BSD-2-Clause + BSD-3-Clause）也已移除，zstd 解压统一走自研 Rust 核心
+（`rust/core` 的 `zstd` crate）。`jniLibs/arm64-v8a/` 现只剩自研 Rust 产物
+（`libzd_pty.so` / `libzd_probe.so` / `libzd_term.so` / `libzd_proot.so`），属第一方，见 `PROVENANCE.md` §4。
 
 ## 5. 在仓的第三方资源
 
@@ -71,14 +64,14 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 
 已落地：
 
-1. 第三方正文入库 `licenses/`（4 份 ＋ 字体 `OFL.txt`），逐份记字节数 / 行数 / SHA256，见 `licenses/README.md`；
-2. ~~GPL/LGPL 组件的源码获取方式~~（P3 已移除 GPL/LGPL 组件，不再适用）；
+1. 第三方正文入库 `licenses/`（2 份 ＋ 字体 `OFL.txt`），逐份记字节数 / 行数 / SHA256，见 `licenses/README.md`；
+2. ~~GPL/LGPL 组件的源码获取方式~~（P3 已移除 GPL/LGPL 组件，不再适用）；P4 起第三方原生二进制清零。
 3. 二进制入库时记 sha256（`PROVENANCE.md` §4 表），CI 做存在性 + 16KB 页对齐检查。
 
 **尚未落地（如实登记，别当已完成）**：
 
 4. 正文**还没有装配进 APK**（主仓用 `stageLicenseAssets` 把 `licenses/` 拷进 `assets/licenses/`，
-   本仓未做）⇒ 只拿到安装包的人读不到 Apache/BSD 正文，属应改进的合规缺口（已无 GPL/LGPL 强义务）；
+   本仓未做）⇒ 只拿到安装包的人读不到 Apache-2.0 正文，属应改进的合规缺口（已无 GPL/LGPL 强义务）；
 5. App 内**没有**「开源许可」阅读页（主仓有 `OpenSourceLicensesActivity`）。
 
 > 4、5、6 一起做才算合规闭环，列为下一批必办；本文件与 `licenses/README.md` 同步登记同一组缺口。
