@@ -236,7 +236,22 @@ jobs:
             exit 1
           fi
           echo "  · licenses/ 正文 $n 份"
-          echo "[通过] 许可证三件齐备且点名了 Termux / proot / Debian"
+          # 装配进 APK 的许可证正文必须与仓根/资产源逐字节一致（不能只查源码仓）
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          [ -s "$APK" ] || { echo "::error title=APK 缺失::$APK 不存在"; exit 1; }
+          while IFS='|' read -r asset src; do
+            unzip -p "$APK" "assets/$asset" | cmp -s - "$src" || {
+              echo "::error title=APK 许可证正文缺失或不一致::assets/$asset != $src"
+              exit 1
+            }
+            echo "  · APK assets/$asset 与 $src 一致"
+          done <<'EOF'
+licenses/THIRD-PARTY-LICENSES.md|THIRD-PARTY-LICENSES.md
+licenses/Apache-2.0.txt|licenses/Apache-2.0.txt
+licenses/NOTICES.txt|licenses/NOTICES.txt
+fonts/OFL.txt|app/src/main/assets/fonts/OFL.txt
+EOF
+          echo "[通过] 许可证三件齐备且点名了 Termux / proot / Debian；APK 内许可证正文一致"
 
       - name: 归档 APK（失败也能取）
         if: always()

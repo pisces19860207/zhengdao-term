@@ -66,8 +66,8 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 
 | 文件 | 模块/来源 | 字节 | SHA256（小写） |
 |---|---|---|---|
-| `terminal-core/.../libzd_proot.so` | `rust/proot` | 653696 | `ff0825baababc5428ebadb329eea4e4830f07b5281aa0acd4e99ad9bf128288a` |
-| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/term` + `rust/pty` + `rust/probe`） | 2113600 | `0745711fb69f8494aee1e040d321e5ff0c82c0363aa1fdfb5c794cb2b113d21f` |
+| `terminal-core/.../libzd_proot.so` | `rust/proot` | 657816 | `b0e620e61ec1af6d068689fbec99f644301a62c3ac2a1d07c5e25e2fbab3f871` |
+| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/term` + `rust/pty` + `rust/probe`） | 2114040 | `15e81e05ea1a038e52c95b265c0470eccb7631d6d4ab8f6650ceb3826a2f9cca` |
 
 > **P3/P4（2026-12-17）**：原 Termux proot 四件套（GPL-2.0/LGPL-3.0/BSD-3）与 `libzstd-jni` 已整体删除。
 > `rust/core` 的 zstd 解码改为纯 Rust `ruzstd`（不再有 zstd crate / 静态 C libzstd）；
@@ -98,8 +98,9 @@ git 历史留在主仓；原 `com.termux.**` 是上游，2026-12-17 已迁 `com.
 
 ## 8. 已知缺口（如实登记，别当已完成）
 
-1. 许可证正文**已入库** `licenses/`，但**还没装配进 APK**（主仓的 `stageLicenseAssets` 本仓未做）；
-   App 内也还没有「开源许可」阅读页。两件事要一起做才算合规闭环。
+1. ~~许可证正文还没装配进 APK、App 内没有许可证阅读页~~（已闭合：`app/src/main/assets/licenses/`
+   随包携带清单 + Apache-2.0 + `NOTICES.txt`，字体 OFL 随 `assets/fonts/`；设置页已可读取并展示全文，
+   单测与 CI 解包校验副本一致性）。
 2. ~~proot / libtalloc 的源码获取方式~~（P3 已随四件套移除而消失：现用自研 `zd_proot`）。
 3. `libzd_proot.so` 的 sha256 由 `ProotBinaries.PINNED` 钉住（启动时校验），CI 还做
    **16KB 页对齐**硬判（`.github/workflows/ci.yml` 的「入库 .so 门禁」步骤，

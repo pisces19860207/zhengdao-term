@@ -49,6 +49,19 @@ class TerminalSession(
     private var mTerminalFileDescriptor = 0
     private var mTerminalFdDup: ParcelFileDescriptor? = null
 
+    /** 启动/运行失败原因（成功时为 null），供日志与界面排查。 */
+    @Volatile
+    var startupError: String? = null
+        private set
+
+    /** 退出排空状态：只在主线程 Handler 里读写。 */
+    private var mProcessExited = false
+    private var mInputReaderDone = false
+    private var mPendingExitCode = 0
+    private var mFinishing = false
+    @Volatile
+    private var mCleanedUp = false
+
     /** 应用层用于标识会话的名字（非终端设置）。 */
     @JvmField
     var mSessionName: String? = null
@@ -78,73 +91,111 @@ class TerminalSession(
         if (mEmulator == null) {
             initializeEmulator(columns, rows, cellWidthPixels, cellHeightPixels)
         } else {
-            ZdPtyJni.setPtyWindowSize(mTerminalFileDescriptor, rows, columns, cellWidthPixels, cellHeightPixels)
+            // 进程已退出时 fd 已关闭，只重排仿真器，不再向 PTY 发 ioctl。
+            if (isRunning && mTerminalFileDescriptor > 0) {
+                ZdPtyJni.setPtyWindowSize(mTerminalFileDescriptor, rows, columns, cellWidthPixels, cellHeightPixels)
+            }
             mEmulator!!.resize(columns, rows, cellWidthPixels, cellHeightPixels)
         }
     }
 
     /** 设置仿真器尺寸并启动终端仿真（首次 spawn 子进程与读写/等待线程）。 */
     fun initializeEmulator(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {
-        val emulator = TerminalEmulator(
-            this, columns, rows, cellWidthPixels, cellHeightPixels, mTranscriptRows, mClient,
-        )
-        mEmulator = emulator
+        if (mCleanedUp) {
+            Logger.logWarn(mClient, LOG_TAG, "initializeEmulator called on a finished session")
+            return
+        }
+        var emulator: TerminalEmulator? = null
+        var terminalFd = -1
+        var pid = 0
+        try {
+            emulator = TerminalEmulator(
+                this, columns, rows, cellWidthPixels, cellHeightPixels, mTranscriptRows, mClient,
+            )
+            mEmulator = emulator
 
-        val processId = IntArray(1)
-        mTerminalFileDescriptor = ZdPtyJni.createSubprocess(
-            mShellPath, mCwd, mArgs, mEnv, processId,
-            rows, columns, cellWidthPixels, cellHeightPixels,
-        )
-        mShellPid = processId[0]
-        mClient?.setTerminalShellPid(this, mShellPid)
+            val processId = IntArray(1)
+            terminalFd = ZdPtyJni.createSubprocess(
+                mShellPath, mCwd, mArgs, mEnv, processId,
+                rows, columns, cellWidthPixels, cellHeightPixels,
+            )
+            if (terminalFd >= 0) mTerminalFileDescriptor = terminalFd
+            if (terminalFd < 0) throw IOException("createSubprocess returned fd=$terminalFd")
+            pid = processId[0]
+            if (pid <= 0) throw IOException("createSubprocess returned pid=$pid")
 
-        val dup = dupTerminalFileDescriptor(mTerminalFileDescriptor, mClient)
-        mTerminalFdDup = dup
-        val terminalFileDescriptorWrapped: FileDescriptor = dup!!.fileDescriptor
+            mShellPid = pid
+            mClient?.setTerminalShellPid(this, pid)
 
-        object : Thread("TermSessionInputReader[pid=$mShellPid]") {
-            override fun run() {
-                try {
-                    FileInputStream(terminalFileDescriptorWrapped).use { termIn ->
+            val dup = dupTerminalFileDescriptor(terminalFd, mClient)
+                ?: throw IOException("Failed to duplicate terminal file descriptor")
+            mTerminalFdDup = dup
+            val terminalFileDescriptorWrapped: FileDescriptor = dup.fileDescriptor
+
+            object : Thread("TermSessionInputReader[pid=$pid]") {
+                override fun run() {
+                    try {
+                        val termIn = FileInputStream(terminalFileDescriptorWrapped)
                         val buffer = ByteArray(4096)
                         while (true) {
                             val read = termIn.read(buffer)
-                            if (read == -1) return
-                            if (!mProcessToTerminalIOQueue.write(buffer, 0, read)) return
+                            if (read == -1) break
+                            if (!mProcessToTerminalIOQueue.write(buffer, 0, read)) break
                             mMainThreadHandler.sendEmptyMessage(MSG_NEW_INPUT)
                         }
+                    } catch (e: Exception) {
+                        // 进程退出/句柄关闭导致的读失败：正常收尾，交给主线程排空。
+                    } finally {
+                        mMainThreadHandler.sendEmptyMessage(MSG_INPUT_EOF)
                     }
-                } catch (e: Exception) {
-                    // Ignore, just shutting down.
                 }
-            }
-        }.start()
+            }.start()
 
-        object : Thread("TermSessionOutputWriter[pid=$mShellPid]") {
-            override fun run() {
-                val buffer = ByteArray(4096)
-                try {
-                    FileOutputStream(terminalFileDescriptorWrapped).use { termOut ->
+            object : Thread("TermSessionOutputWriter[pid=$pid]") {
+                override fun run() {
+                    val buffer = ByteArray(4096)
+                    try {
+                        val termOut = FileOutputStream(terminalFileDescriptorWrapped)
                         while (true) {
                             val bytesToWrite = mTerminalToProcessIOQueue.read(buffer, true)
                             if (bytesToWrite == -1) return
                             termOut.write(buffer, 0, bytesToWrite)
                         }
+                    } catch (e: IOException) {
+                        // Ignore.
                     }
-                } catch (e: IOException) {
-                    // Ignore.
                 }
-            }
-        }.start()
+            }.start()
 
-        object : Thread("TermSessionWaiter[pid=$mShellPid]") {
-            override fun run() {
-                val processExitCode = ZdPtyJni.waitFor(mShellPid)
-                mMainThreadHandler.sendMessage(
-                    mMainThreadHandler.obtainMessage(MSG_PROCESS_EXITED, processExitCode),
-                )
+            object : Thread("TermSessionWaiter[pid=$pid]") {
+                override fun run() {
+                    val processExitCode = ZdPtyJni.waitFor(pid)
+                    mMainThreadHandler.sendMessage(
+                        mMainThreadHandler.obtainMessage(MSG_PROCESS_EXITED, processExitCode),
+                    )
+                }
+            }.start()
+        } catch (e: Exception) {
+            rollbackStartup(emulator, pid, e)
+        }
+    }
+
+    /** 启动失败回滚：杀子进程、关 dup/fd/队列、销毁仿真器，不再 System.exit。 */
+    private fun rollbackStartup(emulator: TerminalEmulator?, pid: Int, cause: Exception) {
+        startupError = cause.message ?: cause.javaClass.simpleName
+        Logger.logStackTraceWithMessage(mClient, LOG_TAG, "Failed to initialize terminal session", cause)
+        mMainThreadHandler.removeCallbacksAndMessages(null)
+        if (pid > 0) {
+            try {
+                Os.kill(pid, OsConstants.SIGKILL)
+            } catch (ignored: ErrnoException) {
+                // 进程可能已经自行退出。
             }
-        }.start()
+        }
+        cleanupResources(-1)
+        emulator?.close()
+        mEmulator = null
+        mClient?.onSessionFinished(this)
     }
 
     /** 写数据到 shell 进程。 */
@@ -198,6 +249,8 @@ class TerminalSession(
     }
 
     internal fun cleanupResources(exitStatus: Int) {
+        if (mCleanedUp) return
+        mCleanedUp = true
         synchronized(this) {
             mShellPid = -1
             mShellExitStatus = exitStatus
@@ -212,7 +265,43 @@ class TerminalSession(
             }
         }
         mTerminalFdDup = null
-        ZdPtyJni.close(mTerminalFileDescriptor)
+        val fd = mTerminalFileDescriptor
+        mTerminalFileDescriptor = 0
+        if (fd > 0) ZdPtyJni.close(fd)
+    }
+
+    /** 主线程排空当前队列里所有可见输出，返回累计字节数。 */
+    private fun drainProcessOutput(): Int {
+        var total = 0
+        while (true) {
+            val n = mProcessToTerminalIOQueue.read(mMainThreadHandler.mReceiveBuffer, false)
+            if (n <= 0) break
+            mEmulator?.append(mMainThreadHandler.mReceiveBuffer, n)
+            total += n
+        }
+        return total
+    }
+
+    /** 等待“进程退出 + 读线程 EOF”两个条件都满足后再收尾，避免丢尾部输出。 */
+    internal fun maybeFinishSession() {
+        if (mCleanedUp || mFinishing) return
+        if (!mProcessExited || !mInputReaderDone) return
+        mFinishing = true
+        mMainThreadHandler.removeMessages(MSG_FORCE_FINISH)
+        val exitCode = mPendingExitCode
+        drainProcessOutput()
+        cleanupResources(exitCode)
+        var exitDescription = "\r\n[Process completed"
+        if (exitCode > 0) {
+            exitDescription += " (code $exitCode)"
+        } else if (exitCode < 0) {
+            exitDescription += " (signal ${-exitCode})"
+        }
+        exitDescription += " - press Enter]"
+        val bytesToWrite = exitDescription.toByteArray(StandardCharsets.UTF_8)
+        mEmulator?.append(bytesToWrite, bytesToWrite.size)
+        notifyScreenUpdate()
+        mClient?.onSessionFinished(this)
     }
 
     override fun titleChanged(oldTitle: String?, newTitle: String?) {
@@ -256,32 +345,41 @@ class TerminalSession(
     inner class MainThreadHandler : Handler() {
         val mReceiveBuffer = ByteArray(64 * 1024)
         override fun handleMessage(msg: Message) {
-            val bytesRead = mProcessToTerminalIOQueue.read(mReceiveBuffer, false)
-            if (bytesRead > 0) {
-                mEmulator?.append(mReceiveBuffer, bytesRead)
-                notifyScreenUpdate()
-            }
-            if (msg.what == MSG_PROCESS_EXITED) {
-                val exitCode = msg.obj as Int
-                cleanupResources(exitCode)
-                var exitDescription = "\r\n[Process completed"
-                if (exitCode > 0) {
-                    exitDescription += " (code $exitCode)"
-                } else if (exitCode < 0) {
-                    exitDescription += " (signal ${-exitCode})"
+            if (mCleanedUp) return
+            if (drainProcessOutput() > 0) notifyScreenUpdate()
+            when (msg.what) {
+                MSG_NEW_INPUT -> Unit
+                MSG_INPUT_EOF -> {
+                    mInputReaderDone = true
+                    maybeFinishSession()
                 }
-                exitDescription += " - press Enter]"
-                val bytesToWrite = exitDescription.toByteArray(StandardCharsets.UTF_8)
-                mEmulator?.append(bytesToWrite, bytesToWrite.size)
-                notifyScreenUpdate()
-                mClient?.onSessionFinished(this@TerminalSession)
+                MSG_PROCESS_EXITED -> {
+                    mProcessExited = true
+                    mPendingExitCode = msg.obj as Int
+                    if (!mInputReaderDone) {
+                        // 正常情况下读线程很快 EOF；仅当后台子进程仍占着 PTY 从端时兜底。
+                        removeMessages(MSG_FORCE_FINISH)
+                        sendEmptyMessageDelayed(MSG_FORCE_FINISH, EXIT_EOF_TIMEOUT_MS)
+                    }
+                    maybeFinishSession()
+                }
+                MSG_FORCE_FINISH -> {
+                    if (!mInputReaderDone) {
+                        Logger.logWarn(mClient, LOG_TAG, "PTY reader did not reach EOF; forcing session finish")
+                        mInputReaderDone = true
+                        maybeFinishSession()
+                    }
+                }
             }
         }
     }
 
     companion object {
         private const val MSG_NEW_INPUT = 1
+        private const val MSG_INPUT_EOF = 2
         private const val MSG_PROCESS_EXITED = 4
+        private const val MSG_FORCE_FINISH = 5
+        private const val EXIT_EOF_TIMEOUT_MS = 2_000L
         private const val LOG_TAG = "TerminalSession"
 
         private fun dupTerminalFileDescriptor(
@@ -293,7 +391,6 @@ class TerminalSession(
                 ParcelFileDescriptor.fromFd(fileDescriptor)
             } catch (e: IOException) {
                 Logger.logStackTraceWithMessage(client, LOG_TAG, "Error duplicating FileDescriptor", e)
-                System.exit(1)
                 null
             }
         }

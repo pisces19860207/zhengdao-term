@@ -72,14 +72,8 @@ APK 内另有 AndroidX 传递依赖带入的 `libandroidx.graphics.path.so`（Ap
 1. 第三方正文入库 `licenses/`（2 份 ＋ 字体 `OFL.txt`），逐份记字节数 / 行数 / SHA256，见 `licenses/README.md`；
 2. ~~GPL/LGPL 组件的源码获取方式~~（P3 已移除 GPL/LGPL 组件，不再适用）；P4 起不再随仓分发第三方预编译二进制（APK 内 AndroidX `graphics-path` 与本仓 Rust 依赖的 `sha2-asm` 汇编除外，见 §1/§2）。
 3. 二进制入库时记 sha256（`PROVENANCE.md` §4 表），CI 做存在性 + 16KB 页对齐检查。
-
-**尚未落地（如实登记，别当已完成）**：
-
-4. 正文**还没有装配进 APK**（主仓用 `stageLicenseAssets` 把 `licenses/` 拷进 `assets/licenses/`，
-   本仓未做）⇒ 只拿到安装包的人读不到 Apache-2.0 正文，属应改进的合规缺口（已无 GPL/LGPL 强义务）；
-5. App 内**没有**「开源许可」阅读页（主仓有 `OpenSourceLicensesActivity`）。
-
-> 3、4、5 一起做才算合规闭环，列为下一批必办；本文件与 `licenses/README.md` 同步登记同一组缺口。
+4. 正文已装配进 APK：`app/src/main/assets/licenses/` 随包携带 `THIRD-PARTY-LICENSES.md`、`Apache-2.0.txt`、`NOTICES.txt`，字体 `OFL.txt` 随 `assets/fonts/` 打包；单测与 CI 校验副本与仓根一致。
+5. App 内已有「查看随包许可证」阅读页（设置页入口），读取并展示清单 + Apache-2.0 + NOTICE + 字体 OFL 全文。
 
 ## 8. 不属于第三方的东西
 

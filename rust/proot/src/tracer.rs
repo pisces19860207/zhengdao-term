@@ -12,7 +12,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 use crate::elf;
-use crate::loader::{SCRATCH_SLOTS, SCRATCH_SLOT_SIZE, ZD_LOADER_MAGIC};
+use crate::loader::{SCRATCH_SIZE, SCRATCH_SLOTS, SCRATCH_SLOT_SIZE, ZD_LOADER_MAGIC};
 use crate::path::{Rootfs, EINVAL, ENOENT};
 use std::collections::HashMap;
 use std::ffi::{CString, OsStr};
@@ -453,9 +453,20 @@ fn read_u64(pid: i32, addr: u64) -> Result<u64, i32> {
 fn find_scratch(pid: i32) -> Option<u64> {
     let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).ok()?;
     for line in maps.lines() {
-        if line.contains("zd-proot-scratch") {
-            let start = line.split('-').next()?.trim();
-            return u64::from_str_radix(start, 16).ok();
+        let Some((range, rest)) = line.split_once(' ') else {
+            continue;
+        };
+        let Some((start_s, end_s)) = range.split_once('-') else {
+            continue;
+        };
+        let Ok(start) = u64::from_str_radix(start_s, 16) else {
+            continue;
+        };
+        let Ok(end) = u64::from_str_radix(end_s, 16) else {
+            continue;
+        };
+        if rest.contains("zd-proot-scratch") && end.saturating_sub(start) >= SCRATCH_SIZE as u64 {
+            return Some(start);
         }
     }
     None

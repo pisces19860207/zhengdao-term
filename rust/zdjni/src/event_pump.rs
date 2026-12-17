@@ -14,6 +14,18 @@ pub struct EventPump<E> {
     active: AtomicBool,
 }
 
+/// 派发权守卫：即使 `dispatch` panic 展开，也会把 `active` 复位，
+/// 避免事件泵永久卡在“已有派发循环”的状态。
+struct ActiveGuard<'a> {
+    active: &'a AtomicBool,
+}
+
+impl Drop for ActiveGuard<'_> {
+    fn drop(&mut self) {
+        self.active.store(false, Ordering::Release);
+    }
+}
+
 impl<E> Default for EventPump<E> {
     fn default() -> Self {
         Self::new()
@@ -63,10 +75,13 @@ impl<E> EventPump<E> {
             {
                 return;
             }
+            let guard = ActiveGuard {
+                active: &self.active,
+            };
             while let Some(event) = self.pop() {
                 dispatch(event);
             }
-            self.active.store(false, Ordering::Release);
+            drop(guard);
             if self.is_empty() {
                 return;
             }
@@ -103,6 +118,33 @@ mod tests {
             }
         });
         assert_eq!(*seen.lock().unwrap(), vec![0, 1, 2, 10, 11, 12]);
+        assert!(pump.is_empty());
+    }
+
+    #[test]
+    fn panic_in_dispatch_releases_active_and_remaining_events_still_drain() {
+        let pump: Arc<EventPump<i32>> = Arc::new(EventPump::new());
+        pump.push(1);
+        pump.push(2);
+        pump.push(3);
+
+        let seen: Arc<Mutex<Vec<i32>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_panic = seen.clone();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pump.drain(|ev| {
+                seen_panic.lock().unwrap().push(ev);
+                if ev == 1 {
+                    panic!("simulated callback panic");
+                }
+            });
+        }));
+        assert!(result.is_err(), "dispatch panic 应向上传播");
+        assert_eq!(*seen.lock().unwrap(), vec![1]);
+        assert_eq!(pump.len(), 2);
+
+        // active 必须已复位，后续派发不能因为上次 panic 永久失效。
+        pump.drain(|ev| seen.lock().unwrap().push(ev));
+        assert_eq!(*seen.lock().unwrap(), vec![1, 2, 3]);
         assert!(pump.is_empty());
     }
 

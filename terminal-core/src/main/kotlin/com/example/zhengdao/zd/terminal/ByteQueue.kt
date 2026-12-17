@@ -29,7 +29,8 @@ internal class ByteQueue(size: Int) {
                     return 0
                 }
             }
-            if (!mOpen) return -1
+            // 关闭后仍必须先排空残留数据，只有“已关闭且队列为空”才是 EOF。
+            if (mStoredBytes == 0 && !mOpen) return -1
 
             var totalRead = 0
             val bufferLength = mBuffer.size

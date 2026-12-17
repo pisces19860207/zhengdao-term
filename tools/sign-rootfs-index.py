@@ -62,7 +62,7 @@ DEFAULT_KEY = os.path.expanduser(DEFAULT_KEY_DISPLAY)
 LEGACY_KEY = os.path.expanduser("~/.zhengdao-keys/rootfs-index-signing.ed25519.key")
 #: App 内置公钥常量所在的源文件（相对仓库根）
 PUBKEY_CONST_FILE = os.path.join(
-    "terminal-core", "src", "main", "java", "com", "example", "zhengdao",
+    "terminal-core", "src", "main", "kotlin", "com", "example", "zhengdao",
     "rootfs", "RootfsIndex.kt")
 
 # ── Ed25519（RFC 8032）常量 ────────────────────────────────────────────────

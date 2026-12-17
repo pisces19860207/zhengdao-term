@@ -21,10 +21,15 @@ fn normalize_lf(data: &[u8]) -> Vec<u8> {
 }
 
 fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    let entries = fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("读取源码目录失败 {}: {e}", dir.display()));
+    let mut paths: Vec<PathBuf> = entries
+        .map(|entry| {
+            entry
+                .unwrap_or_else(|e| panic!("遍历源码目录失败 {}: {e}", dir.display()))
+                .path()
+        })
+        .collect();
     paths.sort();
     for path in paths {
         if path.is_dir() {

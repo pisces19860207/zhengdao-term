@@ -40,13 +40,13 @@ sha256sum licenses/*.txt app/src/main/assets/fonts/OFL.txt     # 与上表逐一
 `.gitattributes` 里 `* text=auto eol=lf`，所以任何平台检出后字节数一致；
 若对不上，先 `git ls-files --eol licenses` 看属性是否生效，**不要改上表的数字去迁就工作区**。
 
-## 三、已知缺口（2026-10-27 如实登记）
+## 三、装配与阅读状态
 
-1. **正文尚未装配进 APK**：证道主仓用 `app/build.gradle.kts` 的 `stageLicenseAssets` 任务
-   把正文拷进 `assets/licenses/`，本仓**还没做**这一步 —— 目前正文只随源码仓分发。
-   只拿到安装包、不联网的人读不到全文（Apache-2.0 要求随分发保留声明），列为下一批必办。
-2. **App 内没有「开源许可」阅读页**：主仓有 `OpenSourceLicensesActivity`，本仓壳页还没有入口。
-3. 缺口 1、2 一起做才完整（装配进包 ＋ 能读），单独做任一半都不算交付。
+1. 正文已装配进 APK：`app/src/main/assets/licenses/` 下随包携带 `THIRD-PARTY-LICENSES.md`、
+   `Apache-2.0.txt`、`NOTICES.txt`，字体 `OFL.txt` 随 `app/src/main/assets/fonts/` 打包；
+   单测（`TermSettingsGateTest`）与 CI 会解包 APK 核对副本与仓根一致。
+2. App 内「设置 → 查看随包许可证」阅读页会读取并展示上述完整正文。
+3. 改动本目录正文时，必须同步更新 `app/src/main/assets/licenses/` 副本与 `THIRD-PARTY-LICENSES.md`。
 
 ## 四、维护规则
 

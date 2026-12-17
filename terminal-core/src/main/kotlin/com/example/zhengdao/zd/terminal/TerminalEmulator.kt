@@ -3,6 +3,7 @@
 // 对外 API/公开字段（mRows/mColumns/mColors/常量）保持不变；仿真状态机全部在 Rust。
 package com.example.zhengdao.zd.terminal
 
+import android.os.Looper
 import java.lang.ref.Cleaner
 import java.util.concurrent.atomic.AtomicLong
 
@@ -35,6 +36,7 @@ class TerminalEmulator(
     private var cleanable: Cleaner.Cleanable? = null
 
     init {
+        requireMainThread()
         val transcript = getTerminalTranscriptRows(transcriptRows)
         val handle = ZdTermNative.nativeNew(
             session,
@@ -57,6 +59,23 @@ class TerminalEmulator(
         override fun run() {
             val h = handle.getAndSet(0)
             if (h != 0L) ZdTermNative.nativeDestroy(h)
+        }
+    }
+
+    /** 启动失败回滚时立即释放本地句柄；重复调用安全。 */
+    internal fun close() {
+        cleanable?.clean()
+        cleanable = null
+    }
+
+    /**
+     * JNI 回调由 Rust 在发起调用的线程上同步派发；强制所有会产生回调的入口在主线程执行，
+     * 保证 `TerminalSessionClient` 回调不会落到后台线程（JVM 单测中 main looper 为 null 时跳过）。
+     */
+    private fun requireMainThread() {
+        val main = Looper.getMainLooper() ?: return
+        check(Looper.myLooper() === main) {
+            "TerminalEmulator callbacks must run on the main thread (current=${Looper.myLooper()})"
         }
     }
 
@@ -105,6 +124,7 @@ class TerminalEmulator(
         get() = ZdTermNative.nativeIsAutoScrollDisabled(getNativeHandle())
 
     fun updateTerminalSessionClient(client: TerminalSessionClient?) {
+        requireMainThread()
         mClient = client
         val h = mNative.get()
         if (h != 0L) {
@@ -114,10 +134,12 @@ class TerminalEmulator(
     }
 
     fun sendMouseEvent(mouseButton: Int, column: Int, row: Int, pressed: Boolean) {
+        requireMainThread()
         ZdTermNative.nativeSendMouseEvent(getNativeHandle(), mouseButton, column, row, pressed)
     }
 
     fun resize(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {
+        requireMainThread()
         if (mRows == rows && mColumns == columns) {
             ZdTermNative.nativeResize(getNativeHandle(), columns, rows, cellWidthPixels, cellHeightPixels)
             return
@@ -130,6 +152,7 @@ class TerminalEmulator(
     }
 
     fun setCursorStyle() {
+        requireMainThread()
         val style = mClient?.getTerminalCursorStyle()
         val valid = style == TERMINAL_CURSOR_STYLE_BLOCK ||
             style == TERMINAL_CURSOR_STYLE_UNDERLINE ||
@@ -153,6 +176,7 @@ class TerminalEmulator(
     }
 
     fun append(buffer: ByteArray, length: Int) {
+        requireMainThread()
         ZdTermNative.nativeAppend(getNativeHandle(), buffer, length)
         mColors.syncFromNative()
         mScreenVersion++
@@ -175,6 +199,7 @@ class TerminalEmulator(
     }
 
     fun reset() {
+        requireMainThread()
         ZdTermNative.nativeReset(getNativeHandle())
         mColors.syncFromNative()
         mScreenVersion++
@@ -184,6 +209,7 @@ class TerminalEmulator(
         mScreen.getSelectedText(x1, y1, x2, y2)
 
     fun paste(text: String?) {
+        requireMainThread()
         if (text == null) return
         ZdTermNative.nativePaste(getNativeHandle(), text)
     }

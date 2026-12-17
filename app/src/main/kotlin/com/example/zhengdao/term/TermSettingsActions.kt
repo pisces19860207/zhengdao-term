@@ -36,8 +36,16 @@ object TermSettingsActions {
     private const val KEY_APT_MIRROR = "mirror_apt_override"
     private const val KEY_PIP_INDEX = "mirror_pip_override"
 
-    /** 随包的第三方许可证副本（与仓根 `THIRD-PARTY-LICENSES.md` 同源，门禁钉住一致性）。 */
+    /** 随包的第三方许可证清单（与仓根 `THIRD-PARTY-LICENSES.md` 同源，门禁钉住一致性）。 */
     const val LICENSE_ASSET = "licenses/THIRD-PARTY-LICENSES.md"
+
+    /** 设置页「查看随包许可证」依次展示的完整正文（清单 + Apache-2.0 + NOTICE + 字体 OFL）。 */
+    private val LICENSE_ASSETS = listOf(
+        "licenses/THIRD-PARTY-LICENSES.md",
+        "licenses/Apache-2.0.txt",
+        "licenses/NOTICES.txt",
+        "fonts/OFL.txt",
+    )
 
     private val main = Handler(Looper.getMainLooper())
 
@@ -294,9 +302,11 @@ object TermSettingsActions {
     private fun skelProfile(ctx: Context): String? =
         readTextOrNull(File(rootfsDir(ctx), "etc/skel/.profile"))
 
-    /** 第三方许可证正文（assets 随包副本）；读不到返回 null。 */
+    /** 随包第三方许可证完整正文（清单 + 许可证文本 + NOTICE + 字体 OFL）；任一份读不到返回 null。 */
     fun licenseText(ctx: Context): String? = runCatching {
-        ctx.assets.open(LICENSE_ASSET).bufferedReader().use { it.readText() }
+        LICENSE_ASSETS.joinToString("\n\n") { asset ->
+            ctx.assets.open(asset).bufferedReader().use { it.readText() }
+        }
     }.getOrNull()
 
     // ── 线程 ────────────────────────────────────────────────────────────────

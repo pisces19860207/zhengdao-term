@@ -82,7 +82,7 @@
   - Debian rootfs 及其中的软件包（各自许可证）
   - JetBrains Maple Mono 字体（OFL-1.1）
 - 原 Termux proot 四件套（GPL/LGPL/BSD）与 `zstd-jni` 已删除；proot 引擎、PTY、终端仿真、rootfs 解包/落盘为本仓自研 Rust（zstd 解码用纯 Rust `ruzstd`）。
-- 完整清单见 [`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md)、来源与改动见 [`PROVENANCE.md`](PROVENANCE.md)，许可证正文在 [`licenses/`](licenses/)。当前 APK 随包装配的是第三方清单（`app/src/main/assets/licenses/THIRD-PARTY-LICENSES.md`）；正文与 App 内「开源许可」阅读页的装配状态以 `PROVENANCE.md` 的已知缺口为准。
+- 完整清单见 [`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md)、来源与改动见 [`PROVENANCE.md`](PROVENANCE.md)，许可证正文在 [`licenses/`](licenses/)。APK 已随包装配第三方清单、Apache-2.0 正文、NOTICE 与字体 OFL 全文，并可在「设置 → 查看随包许可证」内阅读。
 - 本仓第一方条款见 [`LICENSE`](LICENSE)；主仓的条款文件只覆盖主仓，不覆盖本仓。
 
 ## 构建与测试

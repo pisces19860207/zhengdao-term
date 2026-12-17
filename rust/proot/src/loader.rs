@@ -78,19 +78,56 @@ fn mmap_anon(len: usize, prot: i32) -> Result<*mut c_void, String> {
     }
 }
 
-/// 分配并命名 scratch（失败只警告，不影响运行；但 tracer 需要它才能翻译路径）。
-fn create_scratch() {
-    if let Ok(p) = mmap_anon(SCRATCH_SIZE, libc::PROT_READ | libc::PROT_WRITE) {
+/// 分配、命名并校验 scratch。tracer 依赖 `/proc/self/maps` 里的名字定位这块内存；
+/// 若 mmap / prctl / maps 校验任一失败，直接返回错误由 loader 明确退出，避免带着
+/// “看似启动成功但所有路径翻译失效”的半初始化状态继续跑。
+fn create_scratch() -> Result<u64, String> {
+    let p = mmap_anon(SCRATCH_SIZE, libc::PROT_READ | libc::PROT_WRITE)
+        .map_err(|e| format!("create scratch: {e}"))?;
+    let r = unsafe {
+        libc::prctl(
+            PR_SET_VMA,
+            PR_SET_VMA_ANON_NAME as libc::c_ulong,
+            p as libc::c_ulong,
+            SCRATCH_SIZE as libc::c_ulong,
+            SCRATCH_NAME.as_ptr() as libc::c_ulong,
+        )
+    };
+    if r != 0 {
+        let err = std::io::Error::last_os_error();
         unsafe {
-            libc::prctl(
-                PR_SET_VMA,
-                PR_SET_VMA_ANON_NAME as libc::c_ulong,
-                p as libc::c_ulong,
-                SCRATCH_SIZE as libc::c_ulong,
-                SCRATCH_NAME.as_ptr() as libc::c_ulong,
-            );
+            libc::munmap(p, SCRATCH_SIZE);
         }
+        return Err(format!(
+            "create scratch: prctl(PR_SET_VMA_ANON_NAME) failed: {err}"
+        ));
     }
+    let addr = p as u64;
+    let maps = std::fs::read_to_string("/proc/self/maps")
+        .map_err(|e| format!("create scratch: read /proc/self/maps failed: {e}"))?;
+    let visible = maps.lines().any(|line| {
+        let Some((range, rest)) = line.split_once(' ') else {
+            return false;
+        };
+        let Some((start, end)) = range.split_once('-') else {
+            return false;
+        };
+        let start_ok = u64::from_str_radix(start, 16).ok() == Some(addr);
+        let end_ok = u64::from_str_radix(end, 16)
+            .ok()
+            .map(|v| v.saturating_sub(addr) >= SCRATCH_SIZE as u64)
+            .unwrap_or(false);
+        start_ok && end_ok && rest.contains("zd-proot-scratch")
+    });
+    if !visible {
+        unsafe {
+            libc::munmap(p, SCRATCH_SIZE);
+        }
+        return Err(format!(
+            "create scratch: named mapping not visible in /proc/self/maps at {addr:#x}"
+        ));
+    }
+    Ok(addr)
 }
 
 struct Loaded {
@@ -374,7 +411,7 @@ fn loader_main(
             for l in maps.lines().take(12) { dbg(l); }
         }
     }
-    create_scratch();
+    let _scratch_addr = create_scratch()?;
 
     let exe_display = String::from_utf8_lossy(host_exe);
     let main_bytes = std::fs::read(OsStr::from_bytes(host_exe))

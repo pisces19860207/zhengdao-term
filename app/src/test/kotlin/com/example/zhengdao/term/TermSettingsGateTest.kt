@@ -62,16 +62,23 @@ class TermSettingsGateTest {
 
     @Test
     fun `随包许可证副本必须与仓根同名文件一致`() {
-        val bundled = read("src/main/assets/licenses/THIRD-PARTY-LICENSES.md")
-        val root = readRepoFile("THIRD-PARTY-LICENSES.md").readText()
         fun norm(s: String) = s.replace("\r\n", "\n").trimEnd()
-        assertTrue("随包许可证副本是空的", norm(bundled).isNotEmpty())
-        assertEquals(
-            "assets 里的许可证副本已经与仓根 THIRD-PARTY-LICENSES.md 不一致——" +
-                "改许可证时要把副本一起更新（设置页「查看随包许可证」读的是副本）",
-            norm(root),
-            norm(bundled),
+        val pairs = listOf(
+            "src/main/assets/licenses/THIRD-PARTY-LICENSES.md" to "THIRD-PARTY-LICENSES.md",
+            "src/main/assets/licenses/Apache-2.0.txt" to "licenses/Apache-2.0.txt",
+            "src/main/assets/licenses/NOTICES.txt" to "licenses/NOTICES.txt",
         )
+        for ((assetRel, rootRel) in pairs) {
+            val bundled = read(assetRel)
+            val root = readRepoFile(rootRel).readText()
+            assertTrue("随包许可证副本是空的: $assetRel", norm(bundled).isNotEmpty())
+            assertEquals(
+                "assets 里的许可证副本已经与仓根 $rootRel 不一致——" +
+                    "改许可证时要把副本一起更新（设置页「查看随包许可证」读的是副本）",
+                norm(root),
+                norm(bundled),
+            )
+        }
     }
 
     // ── 负例①：桌面图标必须仍然只有一个 ──────────────────────────────────
