@@ -91,8 +91,8 @@ expect_guest() {
 }
 
 echo "[2/4] 静态 ELF loader / 路径翻译 / shell / shebang ..."
-DIAG="$(ZD_PROOT_DEBUG=1 "$PROOT" -r "$ROOTFS" -w / /bin/busybox sh -c 'echo hello-proot' 2>&1 || true)"
-DIAG="$(printf '%s' "$DIAG" | tr '\n' '|')"
+DIAG="$(ZD_PROOT_DEBUG=1 "$PROOT" -r "$ROOTFS" -w / /bin/busybox sh -c 'echo hello-proot' 2>&1 \
+  | grep -E 'loader guest|stack sp' | tr '\n' '|' || true)"
 expect_guest "hello-proot" -w / /bin/busybox sh -c 'echo hello-proot'
 expect_guest "alpha" -w / /bin/busybox sh -c 'cat /data/target.txt'
 expect_guest "rel-content" -w /work /bin/busybox cat ./rel.txt
