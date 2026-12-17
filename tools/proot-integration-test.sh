@@ -84,6 +84,11 @@ if [ -x /bin/echo ] && command -v ldd >/dev/null 2>&1; then
 else
   DYNAMIC_OK=0
 fi
+{
+  echo "BUSYBOX=$BUSYBOX"
+  ls -l "$ROOTFS/bin/cat" "$ROOTFS/bin/busybox" 2>&1
+  readelf -l "$ROOTFS/bin/busybox" 2>&1 | grep -E 'INTERP|Type' | head -n 3 || true
+} > "$WORK/fixture_info" 2>&1
 
 run_guest() {
   # 与 App 的 ProotLaunchRules 默认参数保持一致：/dev /proc /sys 以 identity bind 透传宿主。
@@ -95,7 +100,7 @@ expect_guest() {
   local expected="$1"; shift
   local out errfile="$WORK/last_err"
   if ! out="$(run_guest "$@" 2>"$errfile")"; then
-    fail "命令退出非零：$* [stderr=$(tr '\n' '|' < "$errfile")]"
+    fail "命令退出非零：$* [stderr=$(tr '\n' '|' < "$errfile" 2>/dev/null)] [fixture=$(tr '\n' '|' < "$WORK/fixture_info" 2>/dev/null)]"
   fi
   [ "$out" = "$expected" ] || fail "输出不符（期望 [$expected]，实际 [$out]）：$*"
 }
