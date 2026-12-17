@@ -1,5 +1,8 @@
 # 许可证正文（licenses/）
 
+> **P3（2026-12-17）**：原 proot 四件套（GPL-2.0 / LGPL-3.0 / BSD-3）已整体移除，改为自研
+> `libzd_proot.so`，对应 `GPL-2.0.txt` / `GPL-3.0.txt` / `LGPL-3.0.txt` / `BSD-3-Clause.txt` 四份正文随之退役删除。
+>
 > **这个目录是什么**：本仓**随分发物提供**的第三方许可证正文。凡是聚合进本 App 的组件，
 > 其许可证要求的**文本副本**放在这里，逐份可核（Apache-2.0 第 4(a) 条、GPL/LGPL 第 3 条、
 > BSD 系 2/3-Clause 的「复现声明」要求）。Apache-2.0 第 4(d) 条要求的 **NOTICE 归属声明**
@@ -12,11 +15,7 @@
 | 文件 | 许可证 | 覆盖的组件 | 字节数 | 行数 | SHA256（小写） |
 |---|---|---|---|---|---|
 | [`Apache-2.0.txt`](Apache-2.0.txt) | Apache License 2.0 | Termux `terminal-emulator` / `terminal-view`（`libtermux.so` 已于 2026-12-17 移除，PTY 改为自研 `libzd_pty.so`；仿真核心改为自研 Rust `zd_term`；视图层 Java 已改写为 Kotlin `zd.*`）；OkHttp；Apache Commons Compress / Lang3；AndroidX / Compose / Kotlin | 11,358 | 202 | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
-| [`GPL-2.0.txt`](GPL-2.0.txt) | GNU GPL v2.0 | PRoot（`libproot.so` / `libproot-loader.so`，Termux fork 发行版） | 17,984 | 338 | `edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6` |
-| [`GPL-3.0.txt`](GPL-3.0.txt) | GNU GPL v3.0 | 满足 LGPL-3.0 第 2 条「并入 GPL-3.0」的要求（libtalloc） | 35,149 | 674 | `3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986` |
-| [`LGPL-3.0.txt`](LGPL-3.0.txt) | GNU LGPL v3.0 | libtalloc（在 proot 进程内动态加载） | 7,652 | 165 | `e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118` |
 | [`BSD-2-Clause.txt`](BSD-2-Clause.txt) | BSD 2-Clause | zstd-jni（`libzstd-jni-1.5.6-4.so` ＋ Maven 包装） | 1,360 | 26 | `c6a6a8926f2f1732603e4b75779a5f6ce79238eb79bc36dcc5b7feb509bc6cd9` |
-| [`BSD-3-Clause.txt`](BSD-3-Clause.txt) | BSD 3-Clause | libandroid-shmem（proot 进程内动态加载） | 1,529 | 28 | `0dd43abe17196b0224cb0b159819af798cd508a82a21e5870126fff4e899a7eb` |
 | [`BSD-3-Clause-zstd.txt`](BSD-3-Clause-zstd.txt) | BSD 3-Clause | **zstd 本体**（编译进同一个 `libzstd-jni-*.so`，版权人与上一行不同） | 1,549 | 30 | `7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8` |
 | [`NOTICES.txt`](NOTICES.txt) | 第三方 NOTICE 汇总（**不是**许可证全文） | Apache Commons Compress 的 `META-INF/NOTICE.txt` ＋ OkHttp 内置 Public Suffix List 的 `publicsuffix/NOTICE` | 2,198 | 36 | `3ef191d960df2fd2f38120d9fb2da062491348a6fc6cb175d2eb6d9d8eea1ba4` |
 

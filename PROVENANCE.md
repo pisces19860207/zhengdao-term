@@ -22,6 +22,7 @@ README 的「许可与第三方」一节指向这里；正文在 [`licenses/`](l
 | `terminal-core/src/main/java/com/example/zhengdao/zd/**`（其中证道自研类） | 终端引擎与视图（Kotlin）：`TerminalSizeResolver` / `TerminalA11yDelegate` / `TerminalSelectionController` / `TerminalCursorBlinker` / `TerminalGestureController` / `TerminalImeBridge` / `DisplayColumnIndex` / `ZdPtyJni` / `ZdTermNative` 为第一方；其余为 Termux 衍生（见 §3） | — |
 | `rust/pty/**` | 自研 Rust PTY JNI（crate `zd_pty` → 预编 `jniLibs/arm64-v8a/libzd_pty.so`，替换原 Termux C 版 `termux.c` / `libtermux.so`；符号名已迁到 `Java_com_example_zhengdao_zd_terminal_ZdPtyJni_*`） | 5 个 `.rs` 文件（另 `Cargo.toml` / `Cargo.lock`） |
 | `rust/probe/**` | 自研 Rust 内核能力探测（P0，crate `zd_probe` → 预编 `jniLibs/arm64-v8a/libzd_probe.so`；探 `no_new_privs` / seccomp user-notify+ADDFD / ptrace seize+syscall info） | 4 个 `.rs` 文件（另 `Cargo.toml` / `Cargo.lock`） |
+| `rust/proot/**` | 自研 Clean-room Rust proot 引擎（P3，crate `zd_proot` + 可执行 → 预编 `jniLibs/arm64-v8a/libzd_proot.so`；ptrace 系统调用翻译 + 用户态 ELF loader + 路径/rootfs/bind 映射 + `-0` 伪 root + `--link2symlink`） | 6 个 `.rs` 文件（另 `Cargo.toml` / `Cargo.lock`） |
 | `terminal-core/build.gradle.kts`、`app/build.gradle.kts`、`gradle/**` | 工程配置 | — |
 | `README.md`、`LICENSE`、`PROVENANCE.md`、`THIRD-PARTY-LICENSES.md`、`licenses/` | 文档与许可证正文 | — |
 
@@ -59,20 +60,18 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 
 ## 4. 第三方二进制（在仓，`terminal-core/src/main/jniLibs/arm64-v8a/`）
 
-预编入库，**CI 不编译**；运行时由 `ProotBinaries` 释放到应用私有目录再 `execve` / `dlopen`。
+预编入库，**CI 不编译**。
 
 | 文件 | 字节 | 许可 | 用法 | SHA256（小写） |
 |---|---|---|---|---|
-| `libproot.so` | 247,488 | GPL-2.0-or-later | 独立进程 `execve`（聚合分发，不链接第一方代码） | `1545b85b312505db6eb6908ff8b2ded0a77a3bd689c50ae85aa7c1d8445dd717` |
-| `libproot-loader.so` | 18,136 | GPL-2.0-or-later | 同上 | `cbdef0e652c2b78af25d867e1719fdebbb0915e25aae2dd35b3b5c1835f6b551` |
-| `libtalloc.so` | 33,592 | LGPL-3.0-or-later | proot 进程内动态加载（允许替换该库） | `742b438c4d09e276985a61d44164c9de207b6d8cc268f3018cb3001961bcb309` |
-| `libandroid-shmem.so` | 14,432 | BSD-3-Clause | 同上 | `84475798e07c8174dbbfaec70a827fdb02f19ffa69a589380c13e7507fd0e731` |
 | `libzstd-jni-1.5.6-4.so` | 600,064 | BSD-2-Clause（zstd-jni）＋ BSD-3-Clause（zstd 本体） | JNI 调用，解 `.zst` 环境包 | `81a68678c1aec773d665e0049d4c49c3a90701caf1636aa72427c26a3d8d599e` |
 
-> proot 四件套是**上游 4KB 构建**（被 `execve` 的独立 ELF，不受 Android 16KB 页约束），
-> 所以 CI 只对它们做存在性检查；`libzd_pty.so`（本仓自研 Rust，预编入库、CI 不编，16KB 页对齐）
-> 与 `libzhengdao_core.so`（主仓入库）必须 `PT_LOAD.p_align >= 0x4000`，CI 里硬判。
-> `libzd_pty.so` 属第一方自研产物，不是第三方二进制，仅在此处说明其位置与对齐口径。
+> **P3（2026-12-17）**：原 Termux 官方发行 proot 四件套（`libproot.so` / `libproot-loader.so` /
+> `libtalloc.so` / `libandroid-shmem.so`，GPL-2.0/LGPL-3.0/BSD-3）已整体删除，改由本仓自研
+> Clean-room Rust 引擎 `libzd_proot.so`（`rust/proot`，第一方，预编入库、CI 不编、16KB 页对齐）
+> 替换；不再分发上述四件第三方二进制，相应 GPL/LGPL/BSD 义务随之消失。
+> `libzd_pty.so` / `libzd_probe.so` / `libzd_term.so` / `libzd_proot.so` 均为第一方自研产物
+> （仅在此处说明位置与对齐口径：全部 `PT_LOAD.p_align >= 0x4000`，CI 硬判）。
 
 ## 5. 第三方资源
 
@@ -102,14 +101,10 @@ git 历史留在主仓；原 `com.termux.**` 是上游，2026-12-17 已迁 `com.
 
 1. 许可证正文**已入库** `licenses/`，但**还没装配进 APK**（主仓的 `stageLicenseAssets` 本仓未做）；
    App 内也还没有「开源许可」阅读页。两件事要一起做才算合规闭环。
-2. proot / libtalloc 的**源码获取方式**目前只写在文档里（上游仓库地址），App 的关于页还没有这句话。
-3. proot 四件套的 **sha256 基线待补**：主仓那份 `tools/check-native-so.py` 里的 `PROOT_PINNED`
-   已随终端搬离而清空（250 批改成 `{}`），本仓**还没有**对应的基线脚本（仓内没有 `tools/`）
-   —— 所以上面 §4 的 sha256 目前只是**人工登记**，CI 对四件套只查存在性、不比对哈希。
-   **待补**：在本仓落一份等价脚本，把四个 sha256 钉成机检；在它落地之前，别把"有基线"当成事实。
-   已经就位的是 **16KB 页对齐**那一条，但它不是脚本 —— 判据内嵌在
-   `.github/workflows/ci.yml` 的「入库 .so 门禁」步骤里，对会被 `loadLibrary` 的库硬判
-   `PT_LOAD.p_align >= 0x4000`（与主仓脚本的判据 1 同一条，只是各写各的）。
+2. ~~proot / libtalloc 的源码获取方式~~（P3 已随四件套移除而消失：现用自研 `zd_proot`）。
+3. `libzd_proot.so` 的 sha256 由 `ProotBinaries.PINNED` 钉住（启动时校验），CI 还做
+   **16KB 页对齐**硬判（`.github/workflows/ci.yml` 的「入库 .so 门禁」步骤，
+   `PT_LOAD.p_align >= 0x4000`）。
 
 4. **环境包的发布链现在是断的**（2026-10-28 实测，第二百六十批登记）：主仓 `d698ea03`（08:31）把「本次要不要
    重建 RootFS」改成恒 `false`，`c331db18`（09:34）又删掉主仓 `build.yml` 里构建 → Ed25519 签名 →

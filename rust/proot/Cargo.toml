@@ -1,0 +1,16 @@
+[package]
+name = "zd_proot"
+version = "0.1.0"
+edition = "2021"
+description = "证道自研 Clean-room Rust proot 引擎（P3：ptrace + 路径重写 + 用户态 ELF loader）"
+
+[lib]
+name = "zd_proot"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "zd_proot"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"

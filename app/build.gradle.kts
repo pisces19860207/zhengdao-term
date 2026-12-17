@@ -28,7 +28,7 @@ android {
 
         // README 写的是「只提供 arm64 单架构包」，这条与实物一致：交付 APK 里 8 个 .so
         // 全在 lib/arm64-v8a/ 一个目录下（2026-10-28 把 zip 逐项读出来的）。第四刀搬进来的
-        // proot 四件套没要求再动构建脚本 —— ABI 口径当初钉住之后一直是钉住的状态。
+        // 自研单二进制 libzd_proot.so（P3 替换原四件套）沿用同一 ABI 口径。
         ndk {
             abiFilters += "arm64-v8a"
         }

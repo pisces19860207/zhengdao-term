@@ -115,41 +115,19 @@ object ProotLauncher {
         val files = context.filesDir
         val rootfsDir = File(files, "rootfs")
 
-        // 第⑳刀（2026-10-15）：执行链迁移 assets → jniLibs（E-134）。四件套（proot/
-        // loader/talloc/shmem）以 lib*.so 形态打进 APK jniLibs/arm64-v8a/，安装时由系统
-        // 解压到 nativeLibraryDir（天然带执行位——W^X 规则下唯一放行 exec 的位置），
-        // 为第㉑刀抬 targetSdk 铺路。assets/proot 随本刀删除。
-        // 2026-10-04 实测定论依然有效：自编译上游 proot 缺 Android 适配（App 域内加载
-        // guest 静默退出 255），基线必须是带 Android 补丁的 Termux 官方发行二进制
-        // （聚合分发，GPL 合规；PROVENANCE.md 有登记）。2026-10-05 废弃的那版 jniLibs
-        // 方案死因是**自编译二进制**，不是打包位置——E-134 已澄清。
-        // 路径/文件名/SHA256 的单一真相源＝[ProotBinaries]（EnvHealth、SystemInfoProvider
-        // 共用，防三处各写一份漂移）。
+        // 打包位置沿用第⑳刀（jniLibs/arm64-v8a → 安装器解压到 nativeLibraryDir，带执行位）。
+        // P3（2026-12-17）：原 Termux 官方 proot 四件套已整体移除，改为本项目自研的
+        // Clean-room Rust 引擎单二进制 `libzd_proot.so`（内含 ptrace tracer 与用户态 ELF loader）。
+        // 路径/文件名/SHA256 的单一真相源＝[ProotBinaries]（防多处各写一份漂移）。
         val nativeDir = ProotBinaries.nativeLibDir(context)
         val prootBin = ProotBinaries.prootSo(context)
-        val loaderBin = ProotBinaries.loaderSo(context)
 
         // 第⑳刀升级清理：旧方案（assets 释放）的 files/termux-proot/ 整目录删除
         //（含旧四件套与旧戳文件）。幂等；失败只记日志（残留无功能影响，下次再删）。
         ProotBinaries.cleanupLegacyTermuxProot(files)
 
-        // 运行期库目录：libtalloc.so → libtalloc.so.2（bionic 按 DT_NEEDED 文件名精确
-        // 查找，jniLibs 只认 *.so 结尾；复制改名是 Termux 生态通行做法）。PinnedAssets
-        // 戳文件也落这里（nativeLibraryDir 只读，戳只能放可写处）。
-        // fail-closed：libtalloc 缺失 ⇒ proot 起不来（CANNOT LINK EXECUTABLE），
-        // 与四件套缺失同等对待——报问题并降级，绝不带病硬起。
+        // 戳记目录：nativeLibraryDir 只读，PinnedAssets 戳只能落可写处（不再需要任何运行库复制）。
         val rtDir = ProotBinaries.runtimeDir(context)
-        if (!ProotBinaries.ensureRuntimeLibs(context)) {
-            IssueCenter.report(
-                id = "proot-asset-sha",
-                title = "proot 运行库准备失败",
-                detail = "libtalloc.so.2 复制失败（$rtDir）⇒ proot 起不来 ⇒ " +
-                    "命令退回安卓自带 shell（不再是 Debian）。",
-                actionLabel = "修复环境",
-                actionId = IssueCenter.ACTION_REPAIR_ENV,
-            )
-            return ProotLaunchRules.fallbackPlan(files, context.cacheDir)
-        }
 
         // 版本固定校验（与旧方案同款戳记机制，BUG-2 / E-083）：nativeLibraryDir 由
         // 安装器写入、App 不可改，常态靠戳零重算。与旧方案的关键差别：jniLibs 里的
@@ -196,7 +174,7 @@ object ProotLauncher {
                     id = "proot-asset-sha",
                     title = "内置 proot 校验失败",
                     detail = "$name 的 SHA256 与内置清单不符（actual=${actual.take(12)}…），" +
-                        "无法确认是登记过的 Termux 官方构建；proot 起不来 ⇒ " +
+                        "无法确认为登记过的自研 zd_proot 构建；proot 起不来 ⇒ " +
                         "命令退回安卓自带 shell（不再是 Debian）。请重装 App。",
                     actionLabel = "修复环境",
                     actionId = IssueCenter.ACTION_REPAIR_ENV,
@@ -213,13 +191,13 @@ object ProotLauncher {
         }
         RunLog.log("termux-proot 版本固定校验: 跳过重算 $skippedByStamp 项 / 实算 $reverified 项")
         RunLog.log(
-            "启动决策: proot=" + prootBin.isFile + " loader=" + loaderBin.isFile +
+            "启动决策: proot=" + prootBin.isFile +
                 " marker=" + File(rootfsDir, ".zhengdao-rootfs-ok").isFile
         )
 
         val installMarker = File(rootfsDir, ".zhengdao-rootfs-ok")
         val rootfsReady = ProotLaunchRules.rootfsReady(
-            prootBin.isFile, prootBin.canExecute(), loaderBin.isFile, installMarker.isFile
+            prootBin.isFile, prootBin.canExecute(), installMarker.isFile
         )
 
         if (!rootfsReady) {
@@ -229,8 +207,8 @@ object ProotLauncher {
                 IssueCenter.report(
                     id = "proot-fallback",
                     title = "已降级到安卓自带 shell",
-                    detail = "系统层标记在，但 proot=" + prootBin.isFile + "、loader=" + loaderBin.isFile +
-                        " ⇒ 命令还能跑，但不在 Debian 里（没有 python/apt/git 那一套）。",
+                    detail = "系统层标记在，但 proot=" + prootBin.isFile +
+                        "（或不可执行） ⇒ 命令还能跑，但不在 Debian 里（没有 python/apt/git 那一套）。",
                     actionLabel = "修复环境",
                     actionId = IssueCenter.ACTION_REPAIR_ENV,
                 )
@@ -254,7 +232,6 @@ object ProotLauncher {
         // home 与系统分离（设计文档 §8）：用户数据放 App 私有目录，bind 挂到 guest 的 /root，
         // 这样「修复环境」重解压系统层时不碰用户数据
         val homeDir = File(files, "home").apply { mkdirs() }
-        val prootTmp = File(files, "proot-tmp").apply { mkdirs() }
 
         // 工作区解析（0.6 显性化）：唯一真相源 Workspace；bind/软链/人设/脚本落点共用。
         // 在所有预置块之前解析——AGENTS.md 人设的文件地图需要当前映射。
@@ -409,7 +386,7 @@ object ProotLauncher {
         // → copy 模式兜底（实现收口 EnvSelfHeal）
         runCatching { EnvSelfHeal.ensureUvConfig(rootfsDir) }
         // home 与系统分离（设计文档 §8）：用户数据放 App 私有目录，bind 挂到 guest 的 /root，
-        // 这样「修复环境」重解压系统层时不碰用户数据（homeDir/prootTmp 已在前面的
+        // 这样「修复环境」重解压系统层时不碰用户数据（homeDir 已在前面的
         // hermes 巡检块之前定义）
 
         // git 克隆加速 + 加固（2026-10-11 重做，用户：「给终端里的 git 加下速和加固一下」）。
@@ -457,13 +434,7 @@ object ProotLauncher {
         )
         // env 表拼装搬到了 ProotLaunchRules.envEntries（第七十五批）：每条字面量的
         // 出处注释随行搬运；顺序/内容与拆分前逐字节一致（对账见 ProotLaunchRulesTest）。
-        val env = ProotLaunchRules.envEntries(
-            tzName = tzName,
-            prootTmpPath = prootTmp.absolutePath,
-            rtDirPath = rtDir.absolutePath,
-            nativeDirPath = nativeDir.absolutePath,
-            loaderBinPath = loaderBin.absolutePath,
-        )
+        val env = ProotLaunchRules.envEntries(tzName = tzName)
 
         // 固定段（proot 选项）先入队，存储 bind/缓存 bind/收尾命令随后追加——
         // 顺序即原顺序（guest 命令必须收尾：bind 被追加到 bash 之后会被当成脚本

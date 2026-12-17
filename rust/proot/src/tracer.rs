@@ -1,0 +1,1688 @@
+// 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
+//! ptrace 系统调用跟踪器（仅 aarch64 Unix/Android 编译）。
+//!
+//! 只依赖 Linux UAPI：PTRACE_* / 系统调用号 / arm64 结构体布局；不含任何上游 proot 代码。
+//! 核心能力：
+//! - 路径参数翻译（openat/stat/execve/...）：guest 路径 → rootfs/bind 宿主路径（含 guest 软链解析）；
+//! - execve 重写：把 guest execve 改成 execve(自身 --zd-loader ...)，由 [`crate::loader`] 在用户态装载；
+//! - `-0` 伪 root：getuid/getgid 等返回 0、chown/setuid 等吃掉、stat 的 uid/gid 改写为 0；
+//! - `--link2symlink`：硬链失败退化成 guest 绝对路径软链；
+//! - `--kill-on-exit`：PTRACE_O_EXITKILL + 正常退出时清场。
+
+#![allow(clippy::missing_safety_doc)]
+
+use crate::elf;
+use crate::loader::{SCRATCH_SLOTS, SCRATCH_SLOT_SIZE, ZD_LOADER_MAGIC};
+use crate::path::{Rootfs, EINVAL, ENOENT};
+use std::collections::HashMap;
+use std::ffi::CString;
+use std::os::raw::{c_int, c_long, c_ulong, c_void};
+
+// ── ptrace / wait 常量 ──
+const PTRACE_TRACEME: c_int = 0;
+const PTRACE_PEEKDATA: c_int = 2;
+const PTRACE_POKEDATA: c_int = 5;
+const PTRACE_CONT: c_int = 7;
+const PTRACE_SYSCALL: c_int = 24;
+const PTRACE_SETOPTIONS: c_int = 0x4200;
+const PTRACE_GETEVENTMSG: c_int = 0x4201;
+const PTRACE_GETSIGINFO: c_int = 0x4202;
+const PTRACE_GETREGSET: c_int = 0x4204;
+const PTRACE_SETREGSET: c_int = 0x4205;
+const NT_PRSTATUS: usize = 1;
+const NT_ARM_SYSTEM_CALL: usize = 0x404;
+
+const PTRACE_O_TRACESYSGOOD: usize = 0x0000_0001;
+const PTRACE_O_TRACEFORK: usize = 0x0000_0002;
+const PTRACE_O_TRACEVFORK: usize = 0x0000_0004;
+const PTRACE_O_TRACECLONE: usize = 0x0000_0008;
+const PTRACE_O_TRACEEXEC: usize = 0x0000_0010;
+const PTRACE_O_EXITKILL: usize = 0x0010_0000;
+
+const PTRACE_EVENT_FORK: usize = 1;
+const PTRACE_EVENT_VFORK: usize = 2;
+const PTRACE_EVENT_CLONE: usize = 3;
+const PTRACE_EVENT_EXEC: usize = 4;
+
+const __WALL: c_int = 0x4000_0000;
+
+// ── arm64 syscall numbers（asm-generic/unistd.h） ──
+const NR_SETXATTR: i64 = 5;
+const NR_LSETXATTR: i64 = 6;
+const NR_GETXATTR: i64 = 8;
+const NR_LGETXATTR: i64 = 9;
+const NR_LISTXATTR: i64 = 11;
+const NR_LLISTXATTR: i64 = 12;
+const NR_REMOVEXATTR: i64 = 14;
+const NR_LREMOVEXATTR: i64 = 15;
+const NR_GETCWD: i64 = 17;
+const NR_INOTIFY_ADD_WATCH: i64 = 27;
+const NR_MKNODAT: i64 = 33;
+const NR_MKDIRAT: i64 = 34;
+const NR_UNLINKAT: i64 = 35;
+const NR_SYMLINKAT: i64 = 36;
+const NR_LINKAT: i64 = 37;
+const NR_RENAMEAT: i64 = 38;
+const NR_STATFS: i64 = 43;
+const NR_TRUNCATE: i64 = 45;
+const NR_FACCESSAT: i64 = 48;
+const NR_CHDIR: i64 = 49;
+const NR_FCHDIR: i64 = 50;
+const NR_CHROOT: i64 = 51;
+const NR_FCHMODAT: i64 = 53;
+const NR_FCHOWNAT: i64 = 54;
+const NR_FCHOWN: i64 = 55;
+const NR_OPENAT: i64 = 56;
+const NR_READLINKAT: i64 = 78;
+const NR_NEWFSTATAT: i64 = 79;
+const NR_FSTAT: i64 = 80;
+const NR_UTIMENSAT: i64 = 88;
+const NR_CAPSET: i64 = 91;
+const NR_SET_ROBUST_LIST: i64 = 99;
+const NR_SETREGID: i64 = 143;
+const NR_SETGID: i64 = 144;
+const NR_SETREUID: i64 = 145;
+const NR_SETUID: i64 = 146;
+const NR_SETRESUID: i64 = 147;
+const NR_GETRESUID: i64 = 148;
+const NR_SETRESGID: i64 = 149;
+const NR_GETRESGID: i64 = 150;
+const NR_SETGROUPS: i64 = 159;
+const NR_PRCTL: i64 = 167;
+const NR_GETPID: i64 = 172;
+const NR_GETUID: i64 = 174;
+const NR_GETEUID: i64 = 175;
+const NR_GETGID: i64 = 176;
+const NR_GETEGID: i64 = 177;
+const NR_EXECVE: i64 = 221;
+const NR_RENAMEAT2: i64 = 276;
+const NR_EXECVEAT: i64 = 281;
+const NR_STATX: i64 = 291;
+const NR_OPENAT2: i64 = 437;
+const NR_FACCESSAT2: i64 = 439;
+const NR_FCHMODAT2: i64 = 452;
+
+const SYS_PROCESS_VM_READV: c_long = 270;
+const SYS_PROCESS_VM_WRITEV: c_long = 271;
+
+const AT_FDCWD: i64 = -100;
+const AT_SYMLINK_NOFOLLOW: u64 = 0x100;
+const AT_SYMLINK_FOLLOW: u64 = 0x400;
+
+const SCRATCH_SLOT_MASK: usize = SCRATCH_SLOTS - 1;
+const OFF_PATH1: usize = 0;
+const OFF_PATH2: usize = 4096;
+const OFF_STR: usize = 8192;
+const OFF_STR_END: usize = 49152;
+const OFF_ARGV: usize = 49152;
+const OFF_SLOT_END: usize = SCRATCH_SLOT_SIZE;
+
+// stat 结构体 uid/gid 偏移（asm-generic/stat.h）
+const STAT_UID_OFF: usize = 24;
+const STATX_UID_OFF: usize = 20;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub fake_root: bool,
+    pub kill_on_exit: bool,
+    pub link2symlink: bool,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct UserPtRegs {
+    regs: [u64; 31],
+    sp: u64,
+    pc: u64,
+    pstate: u64,
+}
+
+#[derive(Clone, Debug)]
+enum Action {
+    None,
+    Override(i64),
+    Stat(u64, bool /* statx */),
+    Chdir(String),
+    Fchdir,
+    ReadlinkFix { buf: u64, bufsiz: u64 },
+    LinkFallback { dest_host: String, source_guest: String },
+}
+
+#[derive(Clone, Debug)]
+struct TaskState {
+    in_syscall: bool,
+    loader_mode: bool,
+    cwd: String,
+    exe: String,
+    scratch: Option<u64>,
+    action: Action,
+    suppress_stop: bool,
+    pending_loader: bool,
+    pending_exe: Option<String>,
+}
+
+impl TaskState {
+    fn new(cwd: &str, exe: &str, loader_mode: bool) -> Self {
+        TaskState {
+            in_syscall: false,
+            loader_mode,
+            cwd: cwd.to_string(),
+            exe: exe.to_string(),
+            scratch: None,
+            action: Action::None,
+            suppress_stop: false,
+            pending_loader: false,
+            pending_exe: None,
+        }
+    }
+}
+
+fn debug_enabled() -> bool {
+    use std::sync::OnceLock;
+    static DBG: OnceLock<bool> = OnceLock::new();
+    *DBG.get_or_init(|| std::env::var_os("ZD_PROOT_DEBUG").is_some())
+}
+
+macro_rules! trace {
+    ($($arg:tt)*) => {
+        if debug_enabled() {
+            let msg = format!($($arg)*);
+            trace_raw(&msg);
+        }
+    };
+}
+
+fn trace_raw(msg: &str) {
+    let mut v = msg.as_bytes().to_vec();
+    v.push(b'\n');
+    unsafe {
+        libc::write(2, v.as_ptr() as *const c_void, v.len());
+    }
+}
+
+fn errno() -> i32 {
+    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
+unsafe fn ptraced(req: c_int, pid: i32, addr: usize, data: usize) -> c_long {
+    libc::ptrace(
+        req,
+        pid,
+        addr as *mut c_void,
+        data as *mut c_void,
+    )
+}
+
+fn get_regs(pid: i32) -> Result<UserPtRegs, i32> {
+    let mut regs = UserPtRegs::default();
+    let mut iov = libc::iovec {
+        iov_base: &mut regs as *mut _ as *mut c_void,
+        iov_len: std::mem::size_of::<UserPtRegs>(),
+    };
+    let r = unsafe {
+        ptraced(
+            PTRACE_GETREGSET,
+            pid,
+            NT_PRSTATUS,
+            &mut iov as *mut _ as usize,
+        )
+    };
+    if r == 0 {
+        Ok(regs)
+    } else {
+        Err(errno())
+    }
+}
+
+fn set_regs(pid: i32, regs: &UserPtRegs) -> Result<(), i32> {
+    let mut copy = *regs;
+    let mut iov = libc::iovec {
+        iov_base: &mut copy as *mut _ as *mut c_void,
+        iov_len: std::mem::size_of::<UserPtRegs>(),
+    };
+    let r = unsafe {
+        ptraced(
+            PTRACE_SETREGSET,
+            pid,
+            NT_PRSTATUS,
+            &mut iov as *mut _ as usize,
+        )
+    };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(errno())
+    }
+}
+
+fn resume(pid: i32, sig: i32) {
+    unsafe {
+        ptraced(PTRACE_SYSCALL, pid, 0, sig as usize);
+    }
+}
+
+fn resume_cont(pid: i32, sig: i32) {
+    unsafe {
+        ptraced(PTRACE_CONT, pid, 0, sig as usize);
+    }
+}
+
+// ── 进程内存访问（process_vm_* 优先，失败回退 ptrace PEEK/POKE） ──
+
+fn vm_read(pid: i32, addr: u64, len: usize) -> Option<Vec<u8>> {
+    if len == 0 {
+        return Some(Vec::new());
+    }
+    let mut buf = vec![0u8; len];
+    let local = libc::iovec {
+        iov_base: buf.as_mut_ptr() as *mut c_void,
+        iov_len: len,
+    };
+    let remote = libc::iovec {
+        iov_base: addr as *mut c_void,
+        iov_len: len,
+    };
+    let n = unsafe {
+        libc::syscall(
+            SYS_PROCESS_VM_READV,
+            pid,
+            &local as *const libc::iovec,
+            1usize,
+            &remote as *const libc::iovec,
+            1usize,
+            0usize,
+        )
+    };
+    if n == len as c_long {
+        return Some(buf);
+    }
+    // fallback: ptrace PEEKDATA
+    let mut out = Vec::with_capacity(len);
+    let start = addr & !7u64;
+    let end = addr + len as u64;
+    let mut word_addr = start;
+    while word_addr < end {
+        unsafe {
+            *libc::__errno() = 0;
+        }
+        let w = unsafe { ptraced(PTRACE_PEEKDATA, pid, word_addr as usize, 0) };
+        if w == -1 && errno() != 0 {
+            return None;
+        }
+        let bytes = w.to_ne_bytes();
+        for i in 0..8 {
+            let a = word_addr + i as u64;
+            if a >= addr && a < end {
+                out.push(bytes[i]);
+            }
+        }
+        word_addr += 8;
+    }
+    Some(out)
+}
+
+fn vm_write(pid: i32, addr: u64, data: &[u8]) -> bool {
+    if data.is_empty() {
+        return true;
+    }
+    let local = libc::iovec {
+        iov_base: data.as_ptr() as *mut c_void,
+        iov_len: data.len(),
+    };
+    let remote = libc::iovec {
+        iov_base: addr as *mut c_void,
+        iov_len: data.len(),
+    };
+    let n = unsafe {
+        libc::syscall(
+            SYS_PROCESS_VM_WRITEV,
+            pid,
+            &local as *const libc::iovec,
+            1usize,
+            &remote as *const libc::iovec,
+            1usize,
+            0usize,
+        )
+    };
+    if n == data.len() as c_long {
+        return true;
+    }
+    // fallback: ptrace POKEDATA（read-modify-write）
+    let start = addr & !7u64;
+    let end = addr + data.len() as u64;
+    let mut word_addr = start;
+    let mut idx = 0usize;
+    while word_addr < end {
+        let mut word = unsafe { ptraced(PTRACE_PEEKDATA, pid, word_addr as usize, 0) };
+        if word == -1 && errno() != 0 {
+            return false;
+        }
+        let mut bytes = word.to_ne_bytes();
+        for i in 0..8 {
+            let a = word_addr + i as u64;
+            if a >= addr && a < end {
+                bytes[i] = data[idx];
+                idx += 1;
+            }
+        }
+        word = i64::from_ne_bytes(bytes);
+        let r = unsafe { ptraced(PTRACE_POKEDATA, pid, word_addr as usize, word as usize) };
+        if r != 0 {
+            return false;
+        }
+        word_addr += 8;
+    }
+    true
+}
+
+fn read_cstring(pid: i32, addr: u64) -> Result<Vec<u8>, i32> {
+    if addr == 0 {
+        return Err(14); // EFAULT
+    }
+    let mut out = Vec::new();
+    let mut off = 0u64;
+    while out.len() < 4096 {
+        let chunk = vm_read(pid, addr + off, 128).ok_or(14i32)?;
+        if chunk.is_empty() {
+            break;
+        }
+        if let Some(pos) = chunk.iter().position(|&b| b == 0) {
+            out.extend_from_slice(&chunk[..pos]);
+            return Ok(out);
+        }
+        out.extend_from_slice(&chunk);
+        off += chunk.len() as u64;
+    }
+    if out.len() >= 4096 {
+        Err(36) // ENAMETOOLONG
+    } else {
+        Ok(out)
+    }
+}
+
+fn read_u64(pid: i32, addr: u64) -> Result<u64, i32> {
+    let b = vm_read(pid, addr, 8).ok_or(14i32)?;
+    if b.len() < 8 {
+        return Err(14);
+    }
+    Ok(u64::from_le_bytes(b[..8].try_into().unwrap()))
+}
+
+fn find_scratch(pid: i32) -> Option<u64> {
+    let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).ok()?;
+    for line in maps.lines() {
+        if line.contains("zd-proot-scratch") {
+            let start = line.split('-').next()?.trim();
+            return u64::from_str_radix(start, 16).ok();
+        }
+    }
+    None
+}
+
+fn ensure_scratch(tid: i32, st: &mut TaskState) -> Option<u64> {
+    if st.scratch.is_none() {
+        st.scratch = find_scratch(tid);
+    }
+    st.scratch
+}
+
+fn slot_base(tid: i32, scratch: u64) -> u64 {
+    let slot = (tid as usize) & SCRATCH_SLOT_MASK;
+    scratch + (slot * SCRATCH_SLOT_SIZE) as u64
+}
+
+fn write_slot(pid: i32, addr: u64, data: &[u8], limit: usize) -> bool {
+    if data.len() > limit {
+        return false;
+    }
+    vm_write(pid, addr, data)
+}
+
+// ── 路径翻译 ──
+
+struct Translated {
+    scratch_addr: u64,
+    guest: String,
+}
+
+fn fd_to_guest(tid: i32, fd: i64, rootfs: &Rootfs, cwd: &str) -> Option<String> {
+    let host = std::fs::read_link(format!("/proc/{tid}/fd/{fd}"))
+        .ok()?
+        .to_string_lossy()
+        .into_owned();
+    if let Some(g) = rootfs.reverse_host(&host) {
+        Some(g)
+    } else {
+        let _ = cwd;
+        None
+    }
+}
+
+fn base_guest_for(tid: i32, dirfd: i64, raw: &str, st: &TaskState, rootfs: &Rootfs) -> Option<String> {
+    if raw.starts_with('/') {
+        return Some("/".to_string());
+    }
+    if dirfd == AT_FDCWD {
+        return Some(st.cwd.clone());
+    }
+    if dirfd < 0 {
+        return Some(st.cwd.clone());
+    }
+    fd_to_guest(tid, dirfd, rootfs, &st.cwd)
+}
+
+fn translate_path(
+    tid: i32,
+    st: &mut TaskState,
+    rootfs: &Rootfs,
+    dirfd: Option<i64>,
+    path_addr: u64,
+    follow_final: bool,
+    path_off: usize,
+) -> Result<Option<Translated>, i32> {
+    let raw = read_cstring(tid, path_addr)?;
+    let raw_str = String::from_utf8_lossy(&raw);
+    let base_guest = match dirfd {
+        Some(fd) => match base_guest_for(tid, fd, &raw_str, st, rootfs) {
+            Some(b) => b,
+            None => return Ok(None), // dirfd 指向映射外路径：让内核按原相对路径处理
+        },
+        None => {
+            if raw_str.starts_with('/') {
+                "/".to_string()
+            } else {
+                st.cwd.clone()
+            }
+        }
+    };
+    let (host, guest) = rootfs
+        .resolve(&raw_str, &base_guest, follow_final)
+        .map_err(|e| e)?;
+    let scratch = ensure_scratch(tid, st).ok_or(ENOENT)?;
+    let dst = slot_base(tid, scratch) + path_off as u64;
+    let mut bytes = host.into_bytes();
+    bytes.push(0);
+    if !write_slot(tid, dst, &bytes, 4096) {
+        return Err(36);
+    }
+    Ok(Some(Translated {
+        scratch_addr: dst,
+        guest,
+    }))
+}
+
+fn apply_path(regs: &mut UserPtRegs, arg_idx: usize, tr: &Option<Translated>) {
+    if let Some(t) = tr {
+        regs.regs[arg_idx] = t.scratch_addr;
+    }
+}
+
+fn translate_and_apply(
+    tid: i32,
+    st: &mut TaskState,
+    rootfs: &Rootfs,
+    regs: &mut UserPtRegs,
+    dirfd_arg: Option<usize>,
+    path_arg: usize,
+    follow_final: bool,
+    path_off: usize,
+) -> Result<Option<Translated>, i32> {
+    let dirfd = dirfd_arg.map(|i| regs.regs[i] as i32 as i64);
+    let addr = regs.regs[path_arg];
+    let tr = translate_path(tid, st, rootfs, dirfd, addr, follow_final, path_off)?;
+    apply_path(regs, path_arg, &tr);
+    Ok(tr)
+}
+
+fn set_syscallno(tid: i32, nr: i64) -> Result<(), i32> {
+    let mut val = nr as i32;
+    let mut iov = libc::iovec {
+        iov_base: &mut val as *mut _ as *mut c_void,
+        iov_len: 4,
+    };
+    let r = unsafe {
+        ptraced(
+            PTRACE_SETREGSET,
+            tid,
+            NT_ARM_SYSTEM_CALL,
+            &mut iov as *mut _ as usize,
+        )
+    };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(errno())
+    }
+}
+
+fn skip_syscall(tid: i32, _regs: &mut UserPtRegs, _ret: i64) -> Result<(), i32> {
+    // arm64 的当前系统调用号在内核 pt_regs.syscallno 里，改 user_pt_regs 的 x8 不生效；
+    // 必须走 NT_ARM_SYSTEM_CALL 才能把当前 syscall 换成无害的 getpid，随后在 exit 覆写 x0。
+    set_syscallno(tid, NR_GETPID)?;
+    Ok(())
+}
+
+// ── Tracer 主体 ──
+
+pub struct Tracer {
+    rootfs: Rootfs,
+    opts: Options,
+    loader_path: String,
+    tasks: HashMap<i32, TaskState>,
+    initial_pid: i32,
+}
+
+pub fn run(options: Options, rootfs: Rootfs, guest_cwd: &str, command: Vec<Vec<u8>>) -> i32 {
+    if command.is_empty() {
+        eprintln!("zd_proot: missing command");
+        return 127;
+    }
+    let loader_path = match std::fs::read_link("/proc/self/exe") {
+        Ok(p) => p.to_string_lossy().into_owned(),
+        Err(e) => {
+            eprintln!("zd_proot: read /proc/self/exe: {e}");
+            return 127;
+        }
+    };
+
+    // 解析初始 guest 命令（含 shebang / PT_INTERP）并构造 loader argv
+    let initial = match prepare_initial_exec(&rootfs, &options, &loader_path, guest_cwd, &command) {
+        Ok(v) => v,
+        Err(err) => {
+            eprintln!("zd_proot: cannot execute {}: errno {err}", String::from_utf8_lossy(&command[0]));
+            return 127;
+        }
+    };
+
+    // 构造 C 字符串（fork 前完成）
+    let mut c_argv: Vec<CString> = Vec::with_capacity(initial.loader_argv.len());
+    for a in &initial.loader_argv {
+        // 参数中不可能有 NUL；有则截断
+        let clean: Vec<u8> = a.iter().copied().filter(|&b| b != 0).collect();
+        c_argv.push(CString::new(clean).unwrap_or_else(|_| CString::new("").unwrap()));
+    }
+    let mut argv_ptrs: Vec<*const libc::c_char> = c_argv.iter().map(|c| c.as_ptr()).collect();
+    argv_ptrs.push(std::ptr::null());
+    let exe_c = CString::new(loader_path.clone()).unwrap();
+    let loader_argv0_c = CString::new(loader_path.clone()).unwrap();
+
+    // 初始 loader argv：[loader_path, --zd-loader, ...]；argv[0] 直接用 loader_path 亦可
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        eprintln!("zd_proot: fork failed: {}", std::io::Error::last_os_error());
+        return 127;
+    }
+    if pid == 0 {
+        unsafe {
+            ptraced(PTRACE_TRACEME, 0, 0, 0);
+            libc::raise(libc::SIGSTOP);
+            // 构造 argv[0]（loader_path，和 initial.loader_argv[0] 相同）；envp 用当前 environ
+            let argv0 = loader_argv0_c.as_ptr();
+            if initial.loader_argv.first().map(|v| v.as_slice()) != Some(loader_path.as_bytes()) {
+                // 理论上 prepare_exec 已把 argv[0] 设为 loader_path；兜底替换
+                // 这里直接 execve，argv[0] 用原数组
+            }
+            let _ = argv0;
+            let mut env_ptrs: Vec<*const libc::c_char> = Vec::new();
+            extern "C" {
+                static environ: *const *const libc::c_char;
+            }
+            if !environ.is_null() {
+                let mut p = environ;
+                while !(*p).is_null() {
+                    env_ptrs.push(*p);
+                    p = p.add(1);
+                }
+            }
+            env_ptrs.push(std::ptr::null());
+            libc::execve(exe_c.as_ptr(), argv_ptrs.as_ptr(), env_ptrs.as_ptr());
+            libc::_exit(127);
+        }
+    }
+
+    // 等初始 SIGSTOP
+    let mut status: c_int = 0;
+    loop {
+        let w = unsafe { libc::waitpid(pid, &mut status, __WALL) };
+        if w < 0 && errno() == libc::EINTR {
+            continue;
+        }
+        break;
+    }
+    if !libc::WIFSTOPPED(status) {
+        return 127;
+    }
+    let options_bits = PTRACE_O_TRACESYSGOOD
+        | PTRACE_O_TRACEFORK
+        | PTRACE_O_TRACEVFORK
+        | PTRACE_O_TRACECLONE
+        | PTRACE_O_TRACEEXEC
+        | PTRACE_O_EXITKILL;
+    unsafe {
+        if ptraced(PTRACE_SETOPTIONS, pid, 0, options_bits) != 0 {
+            eprintln!("zd_proot: PTRACE_SETOPTIONS failed: {}", std::io::Error::last_os_error());
+            libc::kill(pid, libc::SIGKILL);
+            return 127;
+        }
+    }
+
+    let mut tracer = Tracer {
+        rootfs,
+        opts: options,
+        loader_path,
+        tasks: HashMap::new(),
+        initial_pid: pid,
+    };
+    // 初始子进程在 loader 阶段：先直通它自己的（bootstrap loader 的）execve，直到 loader magic
+    tracer.tasks.insert(
+        pid,
+        TaskState::new(guest_cwd, &initial.guest_exe, true),
+    );
+    resume(pid, 0);
+
+    let code = tracer.event_loop();
+    code
+}
+
+impl Tracer {
+    fn event_loop(&mut self) -> i32 {
+        let mut initial_exit: Option<i32> = None;
+        loop {
+            let mut status: c_int = 0;
+            let pid = unsafe { libc::waitpid(-1, &mut status, __WALL) };
+            if pid < 0 {
+                let e = errno();
+                if e == libc::EINTR {
+                    continue;
+                }
+                if e == libc::ECHILD {
+                    break;
+                }
+                break;
+            }
+            if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
+                let code = if libc::WIFEXITED(status) {
+                    libc::WEXITSTATUS(status)
+                } else {
+                    trace!("tid={pid} killed by signal {}", libc::WTERMSIG(status));
+                    128 + libc::WTERMSIG(status)
+                };
+                trace!("tid={pid} exit code={code} exit={}", libc::WIFEXITED(status));
+                self.tasks.remove(&pid);
+                if pid == self.initial_pid {
+                    initial_exit = Some(code);
+                    if self.opts.kill_on_exit {
+                        let pids: Vec<i32> = self.tasks.keys().copied().collect();
+                        for p in pids {
+                            unsafe {
+                                libc::kill(p, libc::SIGKILL);
+                            }
+                        }
+                    }
+                }
+                if self.tasks.is_empty() {
+                    break;
+                }
+                continue;
+            }
+            if !libc::WIFSTOPPED(status) {
+                continue;
+            }
+            let sig = libc::WSTOPSIG(status);
+            let event = ((status >> 16) & 0xffff) as usize;
+
+            if sig == (libc::SIGTRAP | 0x80) {
+                let mut st = self
+                    .tasks
+                    .remove(&pid)
+                    .unwrap_or_else(|| TaskState::new("/", "/", false));
+                if !st.in_syscall {
+                    st.in_syscall = true;
+                    self.on_syscall_entry(pid, &mut st);
+                } else {
+                    st.in_syscall = false;
+                    self.on_syscall_exit(pid, &mut st);
+                }
+                self.tasks.insert(pid, st);
+                resume(pid, 0);
+                continue;
+            }
+
+            if sig == libc::SIGTRAP && event != 0 {
+                match event {
+                    PTRACE_EVENT_FORK | PTRACE_EVENT_VFORK | PTRACE_EVENT_CLONE => {
+                        let mut msg: c_ulong = 0;
+                        let r = unsafe {
+                            ptraced(
+                                PTRACE_GETEVENTMSG,
+                                pid,
+                                0,
+                                &mut msg as *mut c_ulong as usize,
+                            )
+                        };
+                        if r == 0 && msg != 0 {
+                            let new_pid = msg as i32;
+                            let parent_state = self.tasks.get(&pid).cloned();
+                            if let Some(ps) = parent_state {
+                                let mut ns = ps;
+                                ns.in_syscall = false;
+                                ns.suppress_stop = true;
+                                ns.action = Action::None;
+                                ns.pending_loader = false;
+                                ns.pending_exe = None;
+                                // fork 子进程继承 scratch 映射；copy 地址
+                                self.tasks.insert(new_pid, ns);
+                            }
+                        }
+                        resume(pid, 0);
+                    }
+                    PTRACE_EVENT_EXEC => {
+                        if let Some(st) = self.tasks.get_mut(&pid) {
+                            st.scratch = None;
+                            st.action = Action::None;
+                            if st.pending_loader {
+                                st.loader_mode = true;
+                                st.pending_loader = false;
+                            }
+                            if let Some(exe) = st.pending_exe.take() {
+                                st.exe = exe;
+                            }
+                        }
+                        resume(pid, 0);
+                    }
+                    _ => {
+                        resume(pid, 0);
+                    }
+                }
+                continue;
+            }
+
+            if sig == libc::SIGSTOP {
+                let suppress = self
+                    .tasks
+                    .get_mut(&pid)
+                    .map(|st| {
+                        if st.suppress_stop {
+                            st.suppress_stop = false;
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if suppress {
+                    resume(pid, 0);
+                } else {
+                    resume(pid, sig);
+                }
+                continue;
+            }
+
+            // seccomp TRAP（Android App 域过滤器的默认处置）会把被拦系统调用变成 SIGSYS。
+            // glibc 启动时会调 set_robust_list（app 域 seccomp 拦截），这里把它模拟成成功；
+            // 其余被拦系统调用按 ENOSYS 处理（如 rseq 在 glibc 里见到 ENOSYS 会自动关闭）。
+            if sig == libc::SIGSYS {
+                if let Ok(mut regs) = get_regs(pid) {
+                    let mut si = [0u8; 128];
+                    let r = unsafe {
+                        ptraced(PTRACE_GETSIGINFO, pid, 0, si.as_mut_ptr() as usize)
+                    };
+                    let si_code = i32::from_ne_bytes([si[8], si[9], si[10], si[11]]);
+                    if r == 0 && si_code == 1 {
+                        let nr = regs.regs[8] as i64;
+                        let ret: i64 = if nr == NR_SET_ROBUST_LIST { 0 } else { -38 };
+                        if let Some(insn) = vm_read(pid, regs.pc, 4) {
+                            if insn.len() == 4 {
+                                let word = u32::from_le_bytes([insn[0], insn[1], insn[2], insn[3]]);
+                                if word == 0xd400_0001 {
+                                    regs.pc += 4;
+                                }
+                            }
+                        }
+                        regs.regs[0] = ret as u64;
+                        if set_regs(pid, &regs).is_ok() {
+                            trace!("tid={pid} seccomp-trap nr={nr} emulated ret={ret}");
+                            resume(pid, 0);
+                            continue;
+                        }
+                    }
+                }
+            }
+            // 信号投递给 tracee
+            if (sig == libc::SIGSEGV || sig == libc::SIGBUS || sig == libc::SIGSYS || sig == libc::SIGILL) && debug_enabled() {
+                if let Ok(regs) = get_regs(pid) {
+                    let mut si = [0u8; 128];
+                    let r = unsafe {
+                        ptraced(PTRACE_GETSIGINFO, pid, 0, si.as_mut_ptr() as usize)
+                    };
+                    let si_code = i32::from_ne_bytes([si[8], si[9], si[10], si[11]]);
+                    let si_addr = u64::from_ne_bytes([
+                        si[16], si[17], si[18], si[19], si[20], si[21], si[22], si[23],
+                    ]);
+                    let map_line = std::fs::read_to_string(format!("/proc/{pid}/maps"))
+                        .ok()
+                        .and_then(|m| {
+                            m.lines()
+                                .find(|l| {
+                                    let mut it = l.split('-');
+                                    let start = it.next().and_then(|s| u64::from_str_radix(s, 16).ok());
+                                    let end = it
+                                        .next()
+                                        .and_then(|s| s.split_whitespace().next())
+                                        .and_then(|s| u64::from_str_radix(s, 16).ok());
+                                    match (start, end) {
+                                        (Some(a), Some(b)) => regs.pc >= a && regs.pc < b,
+                                        _ => false,
+                                    }
+                                })
+                                .map(|s| s.to_string())
+                        })
+                        .unwrap_or_default();
+                    trace!(
+                        "tid={pid} FAULT sig={sig} pc={:#x} sp={:#x} lr={:#x} x0={:#x} x1={:#x} x8={} r={r} si_code={si_code} si_addr={si_addr:#x} map=[{map_line}]",
+                        regs.pc, regs.sp, regs.regs[30], regs.regs[0], regs.regs[1], regs.regs[8]
+                    );
+                }
+            }
+            resume(pid, sig);
+        }
+        initial_exit.unwrap_or(127)
+    }
+
+    fn on_syscall_entry(&mut self, tid: i32, st: &mut TaskState) {
+        let mut regs = match get_regs(tid) {
+            Ok(r) => r,
+            Err(_) => return,
+        };
+        let nr = regs.regs[8] as i64;
+        trace!("tid={tid} entry nr={nr} a0={:#x} a1={:#x} a2={:#x} loader={}", regs.regs[0], regs.regs[1], regs.regs[2], st.loader_mode);
+        st.action = Action::None;
+
+        if st.loader_mode {
+            // loader 阶段：所有系统调用直通；magic prctl 切到 guest 模式
+            if nr == NR_PRCTL && regs.regs[0] == ZD_LOADER_MAGIC {
+                st.loader_mode = false;
+            }
+            // 注意：loader 自己也可能 execve? 不会。
+            return;
+        }
+
+        let opts = self.opts;
+        let fake = opts.fake_root;
+
+        // 伪 root / 忽略 syscall
+        match nr {
+            NR_GETUID | NR_GETEUID | NR_GETGID | NR_GETEGID => {
+                if fake {
+                    if skip_syscall(tid, &mut regs, 0).is_ok() {
+                        st.action = Action::Override(0);
+                    }
+                }
+                return;
+            }
+            NR_GETRESUID | NR_GETRESGID => {
+                if fake {
+                    for i in 0..3 {
+                        let p = regs.regs[i];
+                        if p != 0 {
+                            let _ = vm_write(tid, p, &[0u8; 4]);
+                        }
+                    }
+                    if skip_syscall(tid, &mut regs, 0).is_ok() {
+                        st.action = Action::Override(0);
+                    }
+                }
+                return;
+            }
+            NR_SETUID | NR_SETGID | NR_SETREUID | NR_SETREGID | NR_SETRESUID | NR_SETRESGID
+            | NR_SETGROUPS | NR_CAPSET => {
+                if fake {
+                    if skip_syscall(tid, &mut regs, 0).is_ok() {
+                        st.action = Action::Override(0);
+                    }
+                }
+                return;
+            }
+            NR_FCHOWN | NR_FCHOWNAT => {
+                if fake {
+                    if skip_syscall(tid, &mut regs, 0).is_ok() {
+                        st.action = Action::Override(0);
+                    }
+                    return;
+                }
+                if nr == NR_FCHOWNAT {
+                    let flags = regs.regs[4];
+                    let follow = (flags & AT_SYMLINK_NOFOLLOW) == 0;
+                    let dirfd = Some(0usize);
+                    let _ = translate_and_apply(tid, st, &self.rootfs, &mut regs, dirfd, 1, follow, OFF_PATH1);
+                    let _ = set_regs(tid, &regs);
+                }
+                return;
+            }
+            NR_CHROOT => {
+                if fake {
+                    if skip_syscall(tid, &mut regs, 0).is_ok() {
+                        st.action = Action::Override(0);
+                    }
+                    return;
+                }
+            }
+            NR_GETCWD => {
+                // 完全模拟：把 guest cwd 写入 tracee 缓冲区
+                let buf = regs.regs[0];
+                let size = regs.regs[1];
+                let cwd = st.cwd.clone();
+                trace!("getcwd emulate cwd={cwd} buf={buf:#x} size={size}");
+                let ret: i64 = if buf == 0 {
+                    -14 // EFAULT
+                } else if size == 0 {
+                    -EINVAL as i64
+                } else if (cwd.len() + 1) as u64 > size {
+                    -(34i64) // ERANGE
+                } else {
+                    let mut data = cwd.into_bytes();
+                    data.push(0);
+                    if vm_write(tid, buf, &data) {
+                        data.len() as i64
+                    } else {
+                        -14
+                    }
+                };
+                if skip_syscall(tid, &mut regs, ret).is_ok() {
+                    st.action = Action::Override(ret);
+                }
+                return;
+            }
+            NR_CHDIR => {
+                match translate_and_apply(tid, st, &self.rootfs, &mut regs, None, 0, true, OFF_PATH1) {
+                    Ok(Some(tr)) => {
+                        st.action = Action::Chdir(tr.guest);
+                        if set_regs(tid, &regs).is_err() {
+                            st.action = Action::None;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
+                            st.action = Action::Override(-(e as i64));
+                        }
+                    }
+                }
+                return;
+            }
+            NR_FCHDIR => {
+                st.action = Action::Fchdir;
+                return;
+            }
+            NR_EXECVE => {
+                self.handle_execve(tid, st, &mut regs, false);
+                return;
+            }
+            NR_EXECVEAT => {
+                self.handle_execve(tid, st, &mut regs, true);
+                return;
+            }
+            NR_FSTAT => {
+                if fake {
+                    st.action = Action::Stat(regs.regs[1], false);
+                }
+                return;
+            }
+            _ => {}
+        }
+
+        // 常规路径类 syscall
+        let mut translated: Option<()> = None;
+        macro_rules! one_path {
+            ($dirfd_arg:expr, $path_arg:expr, $follow:expr) => {{
+                match translate_and_apply(
+                    tid,
+                    st,
+                    &self.rootfs,
+                    &mut regs,
+                    $dirfd_arg,
+                    $path_arg,
+                    $follow,
+                    OFF_PATH1,
+                ) {
+                    Ok(tr) => {
+                        if tr.is_some() {
+                            if set_regs(tid, &regs).is_err() {
+                                return;
+                            }
+                        }
+                        translated = Some(());
+                    }
+                    Err(e) => {
+                        if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
+                            st.action = Action::Override(-(e as i64));
+                        }
+                        return;
+                    }
+                }
+            }};
+        }
+
+        match nr {
+            NR_OPENAT => {
+                let flags = regs.regs[2] as i32;
+                let follow = (flags & libc::O_NOFOLLOW) == 0;
+                one_path!(Some(0), 1, follow);
+            }
+            NR_OPENAT2 => one_path!(Some(0), 1, true),
+            NR_NEWFSTATAT => {
+                let flags = regs.regs[3];
+                let follow = (flags & AT_SYMLINK_NOFOLLOW) == 0;
+                one_path!(Some(0), 1, follow);
+                if fake {
+                    st.action = Action::Stat(regs.regs[2], false);
+                }
+            }
+            NR_STATX => {
+                let flags = regs.regs[2];
+                let follow = (flags & AT_SYMLINK_NOFOLLOW) == 0;
+                one_path!(Some(0), 1, follow);
+                if fake {
+                    st.action = Action::Stat(regs.regs[4], true);
+                }
+            }
+            NR_FACCESSAT => one_path!(Some(0), 1, true),
+            NR_FACCESSAT2 => {
+                let flags = regs.regs[3];
+                let follow = (flags & AT_SYMLINK_NOFOLLOW) == 0;
+                one_path!(Some(0), 1, follow);
+            }
+            NR_READLINKAT => {
+                let dirfd = Some(0usize);
+                let raw = match read_cstring(tid, regs.regs[1]) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
+                            st.action = Action::Override(-(e as i64));
+                        }
+                        return;
+                    }
+                };
+                let raw_str = String::from_utf8_lossy(&raw);
+                if self.handle_proc_readlink(tid, st, &raw_str, &mut regs) {
+                    return;
+                }
+                // 普通 readlink：翻译路径，exits 时把宿主绝对目标反译回 guest
+                match translate_and_apply(tid, st, &self.rootfs, &mut regs, dirfd, 1, false, OFF_PATH1) {
+                    Ok(_) => {
+                        if set_regs(tid, &regs).is_err() {
+                            return;
+                        }
+                        st.action = Action::ReadlinkFix {
+                            buf: regs.regs[2],
+                            bufsiz: regs.regs[3],
+                        };
+                    }
+                    Err(e) => {
+                        if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
+                            st.action = Action::Override(-(e as i64));
+                        }
+                    }
+                }
+            }
+            NR_UNLINKAT => one_path!(Some(0), 1, false),
+            NR_MKDIRAT => one_path!(Some(0), 1, false),
+            NR_MKNODAT => one_path!(Some(0), 1, false),
+            NR_FCHMODAT => one_path!(Some(0), 1, true),
+            NR_FCHMODAT2 => {
+                let flags = regs.regs[3];
+                let follow = (flags & AT_SYMLINK_NOFOLLOW) == 0;
+                one_path!(Some(0), 1, follow);
+            }
+            NR_UTIMENSAT => {
+                if regs.regs[1] == 0 {
+                    return;
+                }
+                let flags = regs.regs[3];
+                let follow = (flags & AT_SYMLINK_NOFOLLOW) == 0;
+                one_path!(Some(0), 1, follow);
+            }
+            NR_SYMLINKAT => {
+                // x0 = target（不翻译），x1 = newdirfd，x2 = linkpath
+                let newdirfd = Some(1usize);
+                match translate_and_apply(tid, st, &self.rootfs, &mut regs, newdirfd, 2, false, OFF_PATH1) {
+                    Ok(_) => {
+                        if set_regs(tid, &regs).is_err() {
+                            return;
+                        }
+                    }
+                    Err(e) => {
+                        if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
+                            st.action = Action::Override(-(e as i64));
+                        }
+                        return;
+                    }
+                }
+            }
+            NR_RENAMEAT => {
+                let old = translate_and_apply(tid, st, &self.rootfs, &mut regs, Some(0), 1, false, OFF_PATH1);
+                if let Err(e) = old {
+                    if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
+                        st.action = Action::Override(-(e as i64));
+                    }
+                    return;
+                }
+                match translate_and_apply(tid, st, &self.rootfs, &mut regs, Some(2), 3, false, OFF_PATH2) {
+                    Ok(_) => {
+                        if set_regs(tid, &regs).is_err() {
+                            return;
+                        }
+                    }
+                    Err(e) => {
+                        if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
+                            st.action = Action::Override(-(e as i64));
+                        }
+                    }
+                }
+            }
+            NR_RENAMEAT2 => {
+                let old = translate_and_apply(tid, st, &self.rootfs, &mut regs, Some(0), 1, false, OFF_PATH1);
+                if let Err(e) = old {
+                    if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
+                        st.action = Action::Override(-(e as i64));
+                    }
+                    return;
+                }
+                match translate_and_apply(tid, st, &self.rootfs, &mut regs, Some(2), 3, false, OFF_PATH2) {
+                    Ok(_) => {
+                        if set_regs(tid, &regs).is_err() {
+                            return;
+                        }
+                    }
+                    Err(e) => {
+                        if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
+                            st.action = Action::Override(-(e as i64));
+                        }
+                    }
+                }
+            }
+            NR_LINKAT => {
+                let flags = regs.regs[4];
+                let follow_old = (flags & AT_SYMLINK_FOLLOW) != 0;
+                let old = match translate_and_apply(
+                    tid,
+                    st,
+                    &self.rootfs,
+                    &mut regs,
+                    Some(0),
+                    1,
+                    follow_old,
+                    OFF_PATH1,
+                ) {
+                    Ok(Some(t)) => t,
+                    Ok(None) => {
+                        return;
+                    }
+                    Err(e) => {
+                        if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
+                            st.action = Action::Override(-(e as i64));
+                        }
+                        return;
+                    }
+                };
+                let new_tr = match translate_and_apply(
+                    tid,
+                    st,
+                    &self.rootfs,
+                    &mut regs,
+                    Some(2),
+                    3,
+                    false,
+                    OFF_PATH2,
+                ) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
+                            st.action = Action::Override(-(e as i64));
+                        }
+                        return;
+                    }
+                };
+                if set_regs(tid, &regs).is_err() {
+                    return;
+                }
+                if self.opts.link2symlink {
+                    if new_tr.is_some() {
+                        if let Some(sc) = st.scratch {
+                            let dst = slot_base(tid, sc) + OFF_PATH2 as u64;
+                            if let Ok(bytes) = read_cstring(tid, dst) {
+                                let dh = String::from_utf8_lossy(&bytes).into_owned();
+                                st.action = Action::LinkFallback {
+                                    dest_host: dh,
+                                    source_guest: old.guest,
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+            NR_TRUNCATE => one_path!(None, 0, true),
+            NR_STATFS => one_path!(None, 0, true),
+            NR_CHDIR => {}
+            NR_GETXATTR | NR_SETXATTR | NR_REMOVEXATTR | NR_LISTXATTR => one_path!(None, 0, true),
+            NR_LGETXATTR | NR_LSETXATTR | NR_LREMOVEXATTR | NR_LLISTXATTR => {
+                one_path!(None, 0, false)
+            }
+            NR_INOTIFY_ADD_WATCH => one_path!(None, 1, true),
+            _ => {}
+        }
+    }
+
+    fn on_syscall_exit(&mut self, tid: i32, st: &mut TaskState) {
+        let action = std::mem::replace(&mut st.action, Action::None);
+        if st.loader_mode {
+            return;
+        }
+        let mut regs = match get_regs(tid) {
+            Ok(r) => r,
+            Err(_) => return,
+        };
+        trace!("tid={tid} exit nr={} ret={:#x}", regs.regs[8] as i64, regs.regs[0] as i64);
+        match action {
+            Action::None => {}
+            Action::Override(ret) => {
+                trace!("tid={tid} override exit ret={ret}");
+                regs.regs[0] = ret as u64;
+                let _ = set_regs(tid, &regs);
+            }
+            Action::Stat(buf, is_statx) => {
+                let ret = regs.regs[0] as i64;
+                if ret == 0 && buf != 0 {
+                    if is_statx {
+                        let _ = vm_write(tid, buf + STATX_UID_OFF as u64, &[0u8; 8]);
+                    } else {
+                        let _ = vm_write(tid, buf + STAT_UID_OFF as u64, &[0u8; 8]);
+                    }
+                }
+            }
+            Action::Chdir(guest) => {
+                trace!("tid={tid} chdir exit ret={} guest={guest}", regs.regs[0] as i64);
+                if regs.regs[0] as i64 == 0 {
+                    st.cwd = guest;
+                }
+            }
+            Action::Fchdir => {
+                if regs.regs[0] as i64 == 0 {
+                    if let Ok(target) = std::fs::read_link(format!("/proc/{tid}/cwd")) {
+                        if let Some(g) = self.rootfs.reverse_host(&target.to_string_lossy()) {
+                            st.cwd = g;
+                        }
+                    }
+                }
+            }
+            Action::ReadlinkFix { buf, bufsiz } => {
+                let ret = regs.regs[0] as i64;
+                if ret > 0 && buf != 0 && ret <= 4096 {
+                    let len = ret as usize;
+                    if let Some(t) = vm_read(tid, buf, len) {
+                        if let Ok(s) = std::str::from_utf8(&t) {
+                            if s.starts_with('/') {
+                                if let Some(g) = self.rootfs.reverse_host(s) {
+                                    let mut gb = g.into_bytes();
+                                    let max = bufsiz as usize;
+                                    if gb.len() > max {
+                                        gb.truncate(max);
+                                    }
+                                    if vm_write(tid, buf, &gb) {
+                                        regs.regs[0] = gb.len() as u64;
+                                        let _ = set_regs(tid, &regs);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Action::LinkFallback {
+                dest_host,
+                source_guest,
+            } => {
+                let ret = regs.regs[0] as i64;
+                if ret < 0 && self.opts.link2symlink {
+                    let e = -ret;
+                    if matches!(e, 1 | 13 | 18 | 30 | 38 | 95) {
+                        if let (Ok(target), Ok(link)) = (
+                            CString::new(source_guest.as_bytes()),
+                            CString::new(dest_host.as_bytes()),
+                        ) {
+                            let r = unsafe { libc::symlink(target.as_ptr(), link.as_ptr()) };
+                            if r == 0 {
+                                regs.regs[0] = 0;
+                                let _ = set_regs(tid, &regs);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// readlinkat 特殊路径模拟：/proc/self/exe、/proc/self/cwd、/proc/self/root、/dev/fd?
+    fn handle_proc_readlink(
+        &mut self,
+        tid: i32,
+        st: &mut TaskState,
+        raw_path: &str,
+        regs: &mut UserPtRegs,
+    ) -> bool {
+        let norm = if raw_path.starts_with('/') {
+            crate::path::Rootfs::join_guest_path("/", raw_path)
+        } else {
+            crate::path::Rootfs::join_guest_path(&st.cwd, raw_path)
+        };
+        let target: Option<String> = if norm == "/proc/self/exe"
+            || norm == "/proc/thread-self/exe"
+            || norm == "/dev/fd/exe"
+        {
+            Some(st.exe.clone())
+        } else if norm == "/proc/self/cwd" || norm == "/proc/thread-self/cwd" {
+            Some(st.cwd.clone())
+        } else if norm == "/proc/self/root" || norm == "/proc/thread-self/root" {
+            Some("/".to_string())
+        } else if let Some(rest) = norm.strip_prefix("/proc/") {
+            if let Some(pid_part) = rest.strip_suffix("/exe") {
+                if let Ok(pid) = pid_part.parse::<i32>() {
+                    self.tasks.get(&pid).map(|t| t.exe.clone())
+                } else {
+                    None
+                }
+            } else if let Some(pid_part) = rest.strip_suffix("/cwd") {
+                if let Ok(pid) = pid_part.parse::<i32>() {
+                    self.tasks.get(&pid).map(|t| t.cwd.clone())
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(target) = target {
+            let buf = regs.regs[2];
+            let bufsiz = regs.regs[3] as usize;
+            let mut bytes = target.into_bytes();
+            if bytes.len() > bufsiz {
+                bytes.truncate(bufsiz);
+            }
+            let ret = if buf == 0 {
+                -(14i64)
+            } else if bufsiz == 0 {
+                -(22i64)
+            } else if vm_write(tid, buf, &bytes) {
+                bytes.len() as i64
+            } else {
+                -(14i64)
+            };
+            if skip_syscall(tid, regs, ret).is_ok() {
+                st.action = Action::Override(ret);
+            }
+            return true;
+        }
+        false
+    }
+
+    fn handle_execve(&mut self, tid: i32, st: &mut TaskState, regs: &mut UserPtRegs, is_execveat: bool) {
+        let (dirfd, path_addr, argv_addr, envp_addr) = if is_execveat {
+            let fd = regs.regs[0] as i32 as i64;
+            (Some(fd), regs.regs[1], regs.regs[2], regs.regs[3])
+        } else {
+            (None, regs.regs[0], regs.regs[1], regs.regs[2])
+        };
+
+        let program = match self.prepare_exec_from_tracee(tid, st, dirfd, path_addr, argv_addr) {
+            Ok(p) => p,
+            Err(e) => {
+                if skip_syscall(tid, regs, -(e as i64)).is_ok() {
+                    st.action = Action::Override(-(e as i64));
+                }
+                return;
+            }
+        };
+
+        // 写 scratch：路径 = loader_path；argv = [loader_path, --zd-loader, host_exe, host_interp, fake_root, guest_exe, guest_argv...]
+        let Some(scratch) = ensure_scratch(tid, st) else {
+            if skip_syscall(tid, regs, -(ENOENT as i64)).is_ok() {
+                st.action = Action::Override(-(ENOENT as i64));
+            }
+            return;
+        };
+        let base = slot_base(tid, scratch);
+        let mut str_cursor = OFF_STR;
+        let mut alloc_str = |bytes: &[u8]| -> Option<u64> {
+            let end = str_cursor.checked_add(bytes.len() + 1)?;
+            if end > OFF_STR_END {
+                return None;
+            }
+            let ptr = base + str_cursor as u64;
+            if !vm_write(tid, ptr, bytes) {
+                return None;
+            }
+            if !vm_write(tid, ptr + bytes.len() as u64, &[0u8]) {
+                return None;
+            }
+            str_cursor = end;
+            Some(ptr)
+        };
+
+        let fake_flag = if self.opts.fake_root { b"1".as_slice() } else { b"0".as_slice() };
+        let mut arg_ptrs: Vec<u64> = Vec::new();
+        let Some(p_loader) = alloc_str(self.loader_path.as_bytes()) else {
+            if skip_syscall(tid, regs, -(7i64)).is_ok() {
+                st.action = Action::Override(-7);
+            }
+            return;
+        };
+        arg_ptrs.push(p_loader);
+        arg_ptrs.push(alloc_str(b"--zd-loader").unwrap_or(p_loader));
+        arg_ptrs.push(alloc_str(program.host_exe.as_bytes()).unwrap_or(p_loader));
+        arg_ptrs.push(alloc_str(program.host_interp.as_deref().unwrap_or("-").as_bytes()).unwrap_or(p_loader));
+        arg_ptrs.push(alloc_str(fake_flag).unwrap_or(p_loader));
+        arg_ptrs.push(alloc_str(program.guest_exe.as_bytes()).unwrap_or(p_loader));
+        for a in &program.argv {
+            match alloc_str(a) {
+                Some(p) => arg_ptrs.push(p),
+                None => {
+                    if skip_syscall(tid, regs, -(7i64)).is_ok() {
+                        st.action = Action::Override(-7); // E2BIG
+                    }
+                    return;
+                }
+            }
+        }
+        // argv 指针数组
+        if arg_ptrs.len() * 8 + 8 > OFF_SLOT_END - OFF_ARGV {
+            if skip_syscall(tid, regs, -(7i64)).is_ok() {
+                st.action = Action::Override(-7);
+            }
+            return;
+        }
+        let mut arr_bytes = Vec::with_capacity(arg_ptrs.len() * 8 + 8);
+        for p in &arg_ptrs {
+            arr_bytes.extend_from_slice(&p.to_le_bytes());
+        }
+        arr_bytes.extend_from_slice(&0u64.to_le_bytes());
+        if !vm_write(tid, base + OFF_ARGV as u64, &arr_bytes) {
+            if skip_syscall(tid, regs, -(14i64)).is_ok() {
+                st.action = Action::Override(-14);
+            }
+            return;
+        }
+        let path_ptr = base + OFF_PATH1 as u64;
+        if !vm_write(tid, path_ptr, self.loader_path.as_bytes()) || !vm_write(tid, path_ptr + self.loader_path.len() as u64, &[0u8]) {
+            if skip_syscall(tid, regs, -(14i64)).is_ok() {
+                st.action = Action::Override(-14);
+            }
+            return;
+        }
+
+        regs.regs[8] = NR_EXECVE as u64;
+        regs.regs[0] = path_ptr;
+        regs.regs[1] = base + OFF_ARGV as u64;
+        regs.regs[2] = envp_addr;
+        if set_regs(tid, regs).is_err() {
+            return;
+        }
+        if set_syscallno(tid, NR_EXECVE).is_err() {
+            return;
+        }
+        st.pending_loader = true;
+        st.pending_exe = Some(program.guest_exe);
+        st.action = Action::None;
+    }
+
+    fn prepare_exec_from_tracee(
+        &self,
+        tid: i32,
+        st: &TaskState,
+        dirfd: Option<i64>,
+        path_addr: u64,
+        argv_addr: u64,
+    ) -> Result<ExecPlan, i32> {
+        let raw = read_cstring(tid, path_addr)?;
+        let raw_str = String::from_utf8_lossy(&raw).into_owned();
+        let base_guest = match dirfd {
+            Some(fd) => base_guest_for(tid, fd, &raw_str, st, &self.rootfs).ok_or(ENOENT)?,
+            None => {
+                if raw_str.starts_with('/') {
+                    "/".to_string()
+                } else {
+                    st.cwd.clone()
+                }
+            }
+        };
+        let (host, guest) = self.rootfs.resolve(&raw_str, &base_guest, true)?;
+        let argv = read_argv(tid, argv_addr)?;
+        prepare_exec_inner(&self.rootfs, &self.opts, &host, &guest, argv)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ExecPlan {
+    host_exe: String,
+    host_interp: Option<String>,
+    guest_exe: String,
+    argv: Vec<Vec<u8>>,
+    loader_argv: Vec<Vec<u8>>,
+}
+
+/// 初始 spawn 用：命令来自 CLI（guest 路径）。
+fn prepare_initial_exec(
+    rootfs: &Rootfs,
+    opts: &Options,
+    loader_path: &str,
+    cwd: &str,
+    command: &[Vec<u8>],
+) -> Result<ExecPlan, i32> {
+    let raw_path = String::from_utf8_lossy(&command[0]).into_owned();
+    let base = if raw_path.starts_with('/') {
+        "/".to_string()
+    } else {
+        cwd.to_string()
+    };
+    let (host, guest) = rootfs.resolve(&raw_path, &base, true)?;
+    let argv: Vec<Vec<u8>> = command.to_vec();
+    let mut plan = prepare_exec_inner(rootfs, opts, &host, &guest, argv)?;
+    plan.loader_argv = build_loader_argv(opts, loader_path, &plan);
+    Ok(plan)
+}
+
+/// 核心：解析 shebang / ELF PT_INTERP，构造 guest argv 与宿主可执行路径。
+fn prepare_exec_inner(
+    rootfs: &Rootfs,
+    opts: &Options,
+    host_exe: &str,
+    guest_exe: &str,
+    mut argv: Vec<Vec<u8>>,
+) -> Result<ExecPlan, i32> {
+    let mut host = host_exe.to_string();
+    let mut guest = guest_exe.to_string();
+    let mut shebang_depth = 0;
+    loop {
+        let bytes = std::fs::read(&host).map_err(|e| {
+            e.raw_os_error().unwrap_or(ENOENT)
+        })?;
+        if bytes.len() >= 2 && bytes[0] == b'#' && bytes[1] == b'!' {
+            shebang_depth += 1;
+            if shebang_depth > 4 {
+                return Err(8);
+            }
+            let line_end = bytes.iter().position(|&b| b == b'\n').unwrap_or(bytes.len());
+            let line = &bytes[2..line_end];
+            let line = String::from_utf8_lossy(line);
+            let line = line.trim_start();
+            let mut split = line.splitn(2, |c: char| c == ' ' || c == '\t');
+            let interp = split.next().unwrap_or("").trim().to_string();
+            let optional = split.next().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            if interp.is_empty() {
+                return Err(8);
+            }
+            let (interp_host, interp_guest) = rootfs.resolve(&interp, "/", true)?;
+            let mut new_argv: Vec<Vec<u8>> = Vec::new();
+            new_argv.push(interp_guest.clone().into_bytes());
+            if let Some(arg) = optional {
+                new_argv.push(arg.into_bytes());
+            }
+            new_argv.push(guest.clone().into_bytes());
+            for a in argv.iter().skip(1) {
+                new_argv.push(a.clone());
+            }
+            argv = new_argv;
+            host = interp_host;
+            guest = interp_guest;
+            continue;
+        }
+        // 普通 ELF
+        let info = elf::parse(&bytes).map_err(|_| 8i32)?;
+        let host_interp = match &info.interp {
+            Some(interp) => {
+                let (h, _) = rootfs.resolve(interp, "/", true)?;
+                Some(h)
+            }
+            None => None,
+        };
+        let plan = ExecPlan {
+            host_exe: host,
+            host_interp,
+            guest_exe: guest,
+            argv,
+            loader_argv: Vec::new(),
+        };
+        let _ = opts;
+        return Ok(plan);
+    }
+}
+
+fn build_loader_argv(opts: &Options, loader_path: &str, plan: &ExecPlan) -> Vec<Vec<u8>> {
+    let mut v: Vec<Vec<u8>> = Vec::new();
+    v.push(loader_path.as_bytes().to_vec());
+    v.push(b"--zd-loader".to_vec());
+    v.push(plan.host_exe.as_bytes().to_vec());
+    v.push(plan.host_interp.clone().unwrap_or_else(|| "-".to_string()).into_bytes());
+    v.push(if opts.fake_root { b"1".to_vec() } else { b"0".to_vec() });
+    v.push(plan.guest_exe.as_bytes().to_vec());
+    for a in &plan.argv {
+        v.push(a.clone());
+    }
+    v
+}
+
+fn read_argv(pid: i32, argv_addr: u64) -> Result<Vec<Vec<u8>>, i32> {
+    let mut out = Vec::new();
+    if argv_addr == 0 {
+        return Ok(out);
+    }
+    for i in 0..1024u64 {
+        let ptr = read_u64(pid, argv_addr + i * 8)?;
+        if ptr == 0 {
+            break;
+        }
+        out.push(read_cstring(pid, ptr)?);
+    }
+    Ok(out)
+}

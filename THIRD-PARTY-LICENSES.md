@@ -13,10 +13,9 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 - **Apache-2.0**（Termux 终端组件、OkHttp、Commons、AndroidX/Compose/Kotlin）：
   义务是保留版权与许可声明、附带 NOTICE（若有）⇒ 由 `licenses/Apache-2.0.txt` ＋
   `licenses/NOTICES.txt` 覆盖。
-- **GPL-2.0（proot）与 LGPL-3.0（libtalloc）** 都是**二进制**，以「独立进程 `execve` /
-  进程内 `dlopen`」方式使用 ⇒ 属**聚合分发**，**不传染**第一方代码；义务是随分发物提供
-  对应正文与源码获取方式（见 §7）。
-- **BSD 系**（libandroid-shmem / zstd / zstd-jni）：保留版权与免责声明即可。
+- **P3（2026-12-17）起不再分发任何 GPL/LGPL 组件**：原 Termux proot 四件套（GPL-2.0/LGPL-3.0/BSD-3）
+  已整体删除，改由本仓自研 Clean-room Rust 引擎 `libzd_proot.so`（第一方）替换。
+- **BSD 系**（zstd / zstd-jni）：保留版权与免责声明即可。
 
 ## 2. 构建期依赖（Maven，源码不进仓）
 
@@ -46,13 +45,15 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 
 | 组件 | 许可 | 用法 | 义务 | 正文 |
 |---|---|---|---|---|
-| PRoot（`libproot.so` / `libproot-loader.so`） | GPL-2.0-or-later | **预编二进制**，运行时释放到磁盘、以**独立进程** `execve` | 聚合分发：随分发物提供 GPL-2.0 正文 ＋ **源码获取方式**（上游仓库地址，见 §7）；**不要求**第一方代码开源 | `GPL-2.0.txt` |
-| libtalloc（`libtalloc.so`） | LGPL-3.0-or-later | 预编二进制，proot 进程内 `dlopen` | 允许用户替换该库（它不在第一方链接链上）；提供正文 ＋ 源码获取方式；LGPL-3.0 第 2 条要求并入的 GPL-3.0 正文也随附 | `LGPL-3.0.txt` ＋ `GPL-3.0.txt` |
-| libandroid-shmem（`libandroid-shmem.so`） | BSD-3-Clause | 预编二进制，proot 进程内 `dlopen` | 保留版权与免责声明；不得用作者名义背书 | `BSD-3-Clause.txt` |
-| zstd 本体（编译进 `libzstd-jni-1.5.6-4.so`） | BSD-3-Clause | 预编二进制 | 同上 | `BSD-3-Clause-zstd.txt` |
+| zstd 本体（编译进 `libzstd-jni-1.5.6-4.so`） | BSD-3-Clause | 预编二进制 | 保留版权与免责声明；不得用作者名义背书 | `BSD-3-Clause-zstd.txt` |
 | zstd-jni 的 native 半边（同一个 `.so`） | BSD-2-Clause | 预编二进制 | 保留版权与免责声明 | `BSD-2-Clause.txt` |
 
 > 同一个 `.so` 里有两份**版权人不同**的 BSD 文本（zstd-jni 与 zstd），谁也不能替谁履行 ⇒ 两份都随附。
+>
+> **P3 移除登记**：原 `libproot.so` / `libproot-loader.so`（GPL-2.0-or-later）、`libtalloc.so`
+> （LGPL-3.0-or-later）、`libandroid-shmem.so`（BSD-3-Clause）已于 2026-12-17 全部删除，
+> 换成自研 Clean-room Rust 引擎 `libzd_proot.so`（`rust/proot`，第一方，见 `PROVENANCE.md` §1/§4）。
+> 本仓不再分发 GPL/LGPL 受控组件，对应版权正文与源码获取义务一并消失。
 
 ## 5. 在仓的第三方资源
 
@@ -70,16 +71,15 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 
 已落地：
 
-1. 第三方正文入库 `licenses/`（8 份 ＋ 字体 `OFL.txt`），逐份记字节数 / 行数 / SHA256，见 `licenses/README.md`；
-2. GPL/LGPL 组件的**源码获取方式**写在 `PROVENANCE.md` §4（上游仓库 + 我们只做预编入库、未改源码）；
+1. 第三方正文入库 `licenses/`（4 份 ＋ 字体 `OFL.txt`），逐份记字节数 / 行数 / SHA256，见 `licenses/README.md`；
+2. ~~GPL/LGPL 组件的源码获取方式~~（P3 已移除 GPL/LGPL 组件，不再适用）；
 3. 二进制入库时记 sha256（`PROVENANCE.md` §4 表），CI 做存在性 + 16KB 页对齐检查。
 
 **尚未落地（如实登记，别当已完成）**：
 
 4. 正文**还没有装配进 APK**（主仓用 `stageLicenseAssets` 把 `licenses/` 拷进 `assets/licenses/`，
-   本仓未做）⇒ 只拿到安装包的人读不到全文，这对 GPL/LGPL 组件是**不合规**的；
-5. App 内**没有**「开源许可」阅读页（主仓有 `OpenSourceLicensesActivity`）；
-6. proot 的源码获取方式**只在文档里**，App 关于页还没有这句话。
+   本仓未做）⇒ 只拿到安装包的人读不到 Apache/BSD 正文，属应改进的合规缺口（已无 GPL/LGPL 强义务）；
+5. App 内**没有**「开源许可」阅读页（主仓有 `OpenSourceLicensesActivity`）。
 
 > 4、5、6 一起做才算合规闭环，列为下一批必办；本文件与 `licenses/README.md` 同步登记同一组缺口。
 

@@ -88,8 +88,9 @@ class ProotLaunchRulesTest {
     // 「工作区」「证道」目录），插值错一位都会被抓到。
 
     @Test
-    fun `env表_15项与改前逐字节一致_路径含空格与中文`() {
-        // 改前：val env = mutableListOf( ... )，样本值代入后的 15 项
+    fun `env表_12项与P3收敛后逐字节一致`() {
+        // P3：改用自研 libzd_proot.so 单二进制后，原 PROOT_TMP_DIR / LD_LIBRARY_PATH /
+        // PROOT_LOADER 三项（talloc/shmem/loader 定位用）已随四件套一并移除，余 12 项。
         // （2026-12-08：删 UV_PYTHON=/usr/bin/python3——Hermes 要 Python 3.14，
         //   钉系统 3.13 会让 uv sync 直接失败；不钉后由 uv 按 requires-python 解析）
         val expected = listOf(
@@ -98,10 +99,7 @@ class ProotLaunchRulesTest {
             "TERM=xterm-256color",
             "LANG=C.UTF-8",
             "TZ=Asia/Shanghai",
-            "PROOT_TMP_DIR=/data/user/0/com.example.zhengdao/files/proot tmp",
             "UV_LINK_MODE=copy",
-            "LD_LIBRARY_PATH=/data/user/0/com.example.zhengdao/files/rt:/data/app/~~a1b2c3/lib/arm64",
-            "PROOT_LOADER=/data/app/~~a1b2c3/lib/arm/libproot-loader.so",
             "BUN_FEATURE_FLAG_DISABLE_IPV6=1",
             "DISABLE_TELEMETRY=1",
             "DISABLE_ERROR_REPORTING=1",
@@ -109,26 +107,20 @@ class ProotLaunchRulesTest {
             "NO_PROXY=localhost,127.0.0.1,::1",
             "no_proxy=localhost,127.0.0.1,::1",
         )
-        val actual = ProotLaunchRules.envEntries(
-            tzName = "Asia/Shanghai",
-            prootTmpPath = "/data/user/0/com.example.zhengdao/files/proot tmp",
-            rtDirPath = "/data/user/0/com.example.zhengdao/files/rt",
-            nativeDirPath = "/data/app/~~a1b2c3/lib/arm64",
-            loaderBinPath = "/data/app/~~a1b2c3/lib/arm/libproot-loader.so",
-        )
+        val actual = ProotLaunchRules.envEntries(tzName = "Asia/Shanghai")
         assertEquals("env 项数变了（顺序即语义）", expected.size, actual.size)
         expected.forEachIndexed { i, want ->
-            assertEquals("env[$i] 与改前不一致", want, actual[i])
+            assertEquals("env[$i] 与期望不一致", want, actual[i])
         }
     }
 
     @Test
     fun `env表_TZ两种取值都随tzName原样流入`() {
-        val geo = ProotLaunchRules.envEntries("Asia/Shanghai", "/tmp", "/rt", "/nat", "/loader")
+        val geo = ProotLaunchRules.envEntries("Asia/Shanghai")
         assertEquals("TZ=Asia/Shanghai", geo[4])
-        val posix = ProotLaunchRules.envEntries("CST-8", "/tmp", "/rt", "/nat", "/loader")
+        val posix = ProotLaunchRules.envEntries("CST-8")
         assertEquals("zoneinfo 缺失时退到 CST-8", "TZ=CST-8", posix[4])
-        // 其余 15 项不受 tzName 影响
+        // 其余 11 项不受 tzName 影响
         assertEquals(geo - "TZ=Asia/Shanghai", posix - "TZ=CST-8")
     }
 
@@ -527,22 +519,20 @@ class ProotLaunchRulesTest {
     }
 
     @Test
-    fun `rootfsReady_四项全就绪才走Debian`() {
+    fun `rootfsReady_三项全就绪才走Debian`() {
         assertTrue(
             ProotLaunchRules.rootfsReady(
-                prootIsFile = true, prootExecutable = true,
-                loaderIsFile = true, markerIsFile = true,
+                prootIsFile = true, prootExecutable = true, markerIsFile = true,
             )
         )
     }
 
     @Test
     fun `rootfsReady_任何一项缺失都不就绪`() {
-        assertFalse(ProotLaunchRules.rootfsReady(false, true, true, true))
-        assertFalse(ProotLaunchRules.rootfsReady(true, false, true, true))
-        assertFalse("loader 缺失（jniLibs 化后必须显式指）", ProotLaunchRules.rootfsReady(true, true, false, true))
-        assertFalse("安装标记缺失＝完全没装环境", ProotLaunchRules.rootfsReady(true, true, true, false))
-        assertFalse(ProotLaunchRules.rootfsReady(false, false, false, false))
+        assertFalse(ProotLaunchRules.rootfsReady(false, true, true))
+        assertFalse(ProotLaunchRules.rootfsReady(true, false, true))
+        assertFalse("安装标记缺失＝完全没装环境", ProotLaunchRules.rootfsReady(true, true, false))
+        assertFalse(ProotLaunchRules.rootfsReady(false, false, false))
     }
 
     @Test
@@ -587,12 +577,12 @@ class ProotLaunchRulesTest {
     }
 
     @Test
-    fun `launcher_不得残留fallbackPlan私有定义_两个早返点都走helper`() {
+    fun `launcher_不得残留fallbackPlan私有定义_唯一早返点走helper`() {
         val launcher = launcherSrc()
         assertFalse("私有 fallbackPlan 定义应已删除", launcher.contains("private fun fallbackPlan"))
         assertEquals(
-            "两个早返点（运行库准备失败 :149、rootfs 未就绪 :234）都必须走 helper",
-            2,
+            "早返点（rootfs 未就绪）必须走 helper（P3 起 talloc 运行库准备早返点已随四件套移除）",
+            1,
             launcher.split("ProotLaunchRules.fallbackPlan(files, context.cacheDir)").size - 1,
         )
         val rules = rulesSrc()
@@ -631,8 +621,8 @@ class ProotLaunchRulesTest {
         for ((call, want) in expectCalls) {
             assertEquals("调用点 $call 数量不对", want, launcher.split(call).size - 1)
         }
-        // fallbackPlan 的两处在上一断言里单独核；这里核总数 15 次调用
-        val total = expectCalls.values.sum() + 2
+        // fallbackPlan 的一处在上一断言里单独核；这里核总数（expectCalls 14 处 + fallback 1 处）
+        val total = expectCalls.values.sum() + 1
         val actual = Regex("ProotLaunchRules\\.(tzNameFor|envEntries|baseArgs|sharedStorageBindArgs|sharedStorageAllowed|guestSymlinkTargetFor|workspaceBindArg|storeRootBindArg|parseMemLimitMb|memLimitPrefix|guestCommandArgs|rootfsReady|fallbackPlan)\\(")
             .findAll(launcher).count()
         assertEquals("helper 调用总数不对（另有 2 处 KDoc 提及不算调用）", total, actual)

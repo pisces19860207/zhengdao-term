@@ -38,22 +38,15 @@ object ProotLaunchRules {
     const val MEM_LIMIT_MAX_MB = 1024 * 1024
 
     /**
-     * proot 启动的环境变量表（原 `buildLaunchPlanLocked` `:452`–`:499` 的等值搬移）。
+     * 启动环境变量表（P3：自研 `libzd_proot.so` 单二进制已无 talloc/shmem/loader 依赖，
+     * 原 `PROOT_TMP_DIR` / `LD_LIBRARY_PATH` / `PROOT_LOADER` 三项随之移除）。
      *
-     * 输入全是调用点已经拿到的值：时区名（[tzNameFor] 的选择结果）与四个目录路径
-     * （[ProotBinaries] 侧给出）。返回的列表**顺序与内容**即原 env 的顺序与内容。
+     * 输入只有时区名（[tzNameFor] 的选择结果）。返回的列表顺序与内容即最终 env。
      *
      * ⚠️ 这些字面量每条背后都有出处（真机血案/官方文档），改任何一行都要先读懂注释：
-     * PATH 少了 `/root/.local/bin` ⇒ Agent 装好也 "command not found"（2026-10-07）；
-     * 显式指 jniLibs 里的 loader，否则 proot 自抽取落临时目录 EACCES 且静默失败。
+     * PATH 少了 `/root/.local/bin` ⇒ Agent 装好也 "command not found"（2026-10-07）。
      */
-    fun envEntries(
-        tzName: String,
-        prootTmpPath: String,
-        rtDirPath: String,
-        nativeDirPath: String,
-        loaderBinPath: String,
-    ): List<String> = listOf(
+    fun envEntries(tzName: String): List<String> = listOf(
         // ⚠️ /root/.local/bin 必须在 PATH 里（2026-10-07 真机血案）：Agent 安装器
         // （agy 官方脚本、claude 官方脚本、npm 全局装）一律把命令发布到 ~/.local/bin，
         // 而原先只有系统路径 ⇒ 装好的 agy/claude 敲出来是 "command not found"，
@@ -64,11 +57,6 @@ object ProotLaunchRules {
         "TERM=xterm-256color",
         "LANG=C.UTF-8",
         "TZ=$tzName",
-        // proot 自身需要：临时目录必须指向 App 可写路径（部分机型 /tmp 不可写）
-        "PROOT_TMP_DIR=$prootTmpPath",
-        // ⚠️ 不要设 PROOT_NO_SECCOMP=1：这台 Honor/安卓16 实测证明，
-        // 关闭 seccomp 加速后（纯 PTRACE_SYSCALL 模式）guest 会静默退出 255；
-        // 默认的 seccomp 加速模式反而是本机唯一稳定的工作模式（2026-10-04 实测矩阵）。
         // 防硬链接报错双保险（实测坑 #4）：proot --link2symlink 之外，uv 也强制 copy 模式
         "UV_LINK_MODE=copy",
         // ⚠️ 刻意**不设** UV_PYTHON（2026-12-08 真机改）：
@@ -77,13 +65,6 @@ object ProotLaunchRules {
         //    the project's Python requirement: ==3.14.*"，hermes pm install 全挂。
         //    不设时 uv 按项目的 requires-python 解析，必要时自己下载用户态 Python
         //    （python-build-standalone，proot 里可跑，Hermes 本来就这么用）。
-        // Termux proot 的依赖库与 loader 定位（第⑳刀 jniLibs 化）：
-        // libtalloc.so.2 在运行期目录（复制改名，bionic 按 DT_NEEDED 文件名精确查找）；
-        // libandroid-shmem.so 文件名恰与 DT_NEEDED 一致，留在 nativeLibraryDir 直接命中
-        "LD_LIBRARY_PATH=$rtDirPath:$nativeDirPath",
-        // ⚠️ 必须显式指 jniLibs 里的 loader：不设的话 proot 自抽取 loader 落临时
-        // 目录 ⇒ EACCES，且失败是静默的（原型真机实录，见 ProotBinaries KDoc）
-        "PROOT_LOADER=$loaderBinPath",
         // ── 网络优化（v1.2）─────────────────────────────────────────────────
         // 禁 IPv6（P0）：Bun 在"DNS 返回全局 IPv6 但接口只有链路本地地址"的网络下会
         //   优先连 IPv6 并**一直挂到超时**（oven-sh/bun#25619）。本 flag 在 Bun 源码
@@ -234,18 +215,17 @@ object ProotLaunchRules {
     fun sharedStorageAllowed(granted: Boolean, wsShared: Boolean): Boolean = granted && wsShared
 
     /**
-     * rootfs 就绪判定（原 `:219` 的等值搬移）：proot 二进制在且可执行、loader 在、
-     * 安装完成标记在 ⇒ 走 Debian；否则调用点按「标记在但起不来」报问题并回落
-     * 系统 shell（完全没装环境是正常初始态，不报红）。
+     * rootfs 就绪判定（P3 起自研引擎为单二进制，不再校验 loader）：
+     * proot 二进制在且可执行、安装完成标记在 ⇒ 走 Debian；否则调用点按
+     * 「标记在但起不来」报问题并回落系统 shell（完全没装环境是正常初始态，不报红）。
      *
-     * 四个文件查询留在调用点；这里只收四个布尔。
+     * 文件查询留在调用点；这里只收三个布尔。
      */
     fun rootfsReady(
         prootIsFile: Boolean,
         prootExecutable: Boolean,
-        loaderIsFile: Boolean,
         markerIsFile: Boolean,
-    ): Boolean = prootIsFile && prootExecutable && loaderIsFile && markerIsFile
+    ): Boolean = prootIsFile && prootExecutable && markerIsFile
 
     /**
      * 回退计划（原 `:831`–`:843` 的等值搬移）：系统自带 shell。功能完整可用，

@@ -7,7 +7,7 @@ name: CI
 #   2. **入库 .so 对不对**：APK 里每个 .so 的 PT_LOAD 段必须 16KB 页对齐
 #      （漏了不崩、只在 16KB 页设备上 loadLibrary 失败 → 悄悄退回 Java，最难查）
 #   3. **许可证三件在**：LICENSE / THIRD-PARTY-LICENSES.md / PROVENANCE.md 必须存在且非空
-#      （本仓分发 Termux(Apache-2.0) / proot(GPL-2.0) / Debian rootfs，缺一份就是合规缺口）
+#      （本仓分发 Termux(Apache-2.0) / 自研 zd_proot / Debian rootfs，缺一份就是合规缺口）
 #
 # 与主仓（zhengdao）的 CI 是**两套**：那边不再编 C/C++、也不带终端组件，两边门禁不共用。
 
@@ -59,20 +59,20 @@ jobs:
       # 旧 Java 仿真器单测已按 P2 迁入 rust/term/src/tests.rs。
       - name: Rust 核心单元测试
         run: |
-          for crate in rust/pty rust/probe rust/term; do
+          for crate in rust/pty rust/probe rust/term rust/proot; do
             echo "== $crate =="
             (cd "$crate" && cargo test --quiet)
           done
 
       # 16KB 页对齐：与主仓 tools/check-native-so.py 的判据 1 同一条，只是不依赖主仓脚本
-      # （两仓不共享源码/工具链）。proot 四件套按上游现状是 4KB 构建，这里只对
-      # **会被 loadLibrary 的库**硬判，被 execve 的独立 ELF 只做存在性检查。
+      # （两仓不共享源码/工具链）。P3 起原 Termux proot 四件套已移除，所有入库 .so
+      # （含自研 libzd_proot.so 与 libzstd-jni）一律 16KB 对齐硬判。
       - name: 入库 .so 门禁（16KB 页对齐）
         run: |
           python3 - <<'PY'
           import glob, struct, sys, zipfile
 
-          EXEC_ONLY = {"libproot.so", "libproot-loader.so", "libandroid-shmem.so", "libtalloc.so"}
+          EXEC_ONLY = set()
           PT_LOAD = 1
           MIN_ALIGN = 0x4000
 
@@ -127,12 +127,12 @@ jobs:
               exit 1
             }
           done
-          # 正文目录：licenses/ 下至少 8 份 .txt（Apache-2.0 / GPL-2.0 / GPL-3.0 / LGPL-3.0 /
-          # BSD-2-Clause / BSD-3-Clause / BSD-3-Clause-zstd / NOTICES）。清单说"正文在 licenses/"
+          # 正文目录：licenses/ 下至少 4 份 .txt（Apache-2.0 / BSD-2-Clause / BSD-3-Clause-zstd /
+          # NOTICES；P3 已退役 proot 四件套对应的 GPL/LGPL/BSD-3 正文）。清单说"正文在 licenses/"
           # 就必须真有——否则三件齐备也只是空话。
           n=$(ls licenses/*.txt 2>/dev/null | wc -l | tr -d ' ')
-          if [ "$n" -lt 8 ]; then
-            echo "::error title=许可证正文缺失::licenses/ 只有 $n 份 .txt（应 ≥8），清单与正文不符"
+          if [ "$n" -lt 4 ]; then
+            echo "::error title=许可证正文缺失::licenses/ 只有 $n 份 .txt（应 ≥4），清单与正文不符"
             exit 1
           fi
           echo "  · licenses/ 正文 $n 份"
