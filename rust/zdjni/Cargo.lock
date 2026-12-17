@@ -472,6 +472,7 @@ name = "zd_jni"
 version = "0.1.0"
 dependencies = [
  "jni",
+ "sha2",
  "zd_probe",
  "zd_pty",
  "zd_term",

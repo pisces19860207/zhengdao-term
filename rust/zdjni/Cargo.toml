@@ -9,6 +9,9 @@ publish = false
 name = "zd_jni"
 crate-type = ["rlib", "cdylib"]
 
+[build-dependencies]
+sha2 = "0.10"
+
 [dependencies]
 zhengdao_core = { path = "../core" }
 zd_term = { path = "../term" }

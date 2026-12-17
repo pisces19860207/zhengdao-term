@@ -97,7 +97,7 @@ jobs:
           export CARGO_TARGET_DIR="$RUNNER_TEMP/zd_jni_ci"
           (cd rust/zdjni && cargo build --release --locked --target aarch64-linux-android)
           python3 - <<'PY'
-          import os, pathlib, re, subprocess, sys
+          import hashlib, os, pathlib, re, subprocess, sys
 
           kt = pathlib.Path("native-core/src/main/kotlin/com/example/zhengdao/zdjni/ZdJni.kt").read_text(encoding="utf-8")
           expected = set(re.findall(r"external fun (\w+)", kt))
@@ -106,6 +106,25 @@ jobs:
           if not expected:
               print("::error title=ZdJni 解析失败::ZdJni.kt 中没有找到 external 声明")
               sys.exit(1)
+
+          # 与 rust/zdjni/build.rs 同口径计算源码指纹：rust 源码 + 各 crate Cargo.toml/lock。
+          files = {}
+          for d in ("rust/zdjni/src", "rust/core/src", "rust/term/src", "rust/pty/src", "rust/probe/src"):
+              for p in pathlib.Path(d).rglob("*.rs"):
+                  files[p.as_posix()] = p
+          for crate in ("zdjni", "core", "term", "pty", "probe"):
+              for name in ("Cargo.toml", "Cargo.lock"):
+                  p = pathlib.Path("rust") / crate / name
+                  if p.is_file():
+                      files[p.as_posix()] = p
+          h = hashlib.sha256()
+          for rel in sorted(files):
+              h.update(rel.encode("utf-8"))
+              h.update(b"\0")
+              h.update(files[rel].read_bytes())
+              h.update(b"\0")
+          digest = h.hexdigest()
+          marker = f"zd-jni-source:{digest}".encode()
 
           def exported(path):
               out = subprocess.check_output(
@@ -123,6 +142,11 @@ jobs:
               if not path.is_file():
                   print(f"::error title=缺少 libzd_jni.so::{label} 不存在：{path}")
                   sys.exit(1)
+              data = path.read_bytes()
+              if marker not in data:
+                  found = sorted(set(re.findall(rb"zd-jni-source:[0-9a-f]{64}", data)))
+                  print(f"::error title=入库产物与源码失配::{label} 源码指纹不匹配；源码={digest} 产物={found}")
+                  sys.exit(1)
               syms = exported(path)
               prefix = "Java_com_example_zhengdao_zdjni_ZdJni_"
               bad = [s for s in syms if not s.startswith(prefix)]
@@ -135,8 +159,8 @@ jobs:
               if missing or extra:
                   print(f"::error title=JNI 符号不齐::{label} missing={missing} extra={extra}")
                   sys.exit(1)
-              print(f"  · {label}: {len(syms)} 个 ZdJni 导出与 Kotlin 完全一致")
-          print("[通过] zd_jni 交叉编译通过，入库 .so 与重建产物符号一致")
+              print(f"  · {label}: {len(syms)} 个 ZdJni 导出与 Kotlin 完全一致，源码指纹匹配")
+          print("[通过] zd_jni 交叉编译通过，入库 .so 与源码/重建产物一致")
           PY
 
       # 16KB 页对齐：与主仓 tools/check-native-so.py 的判据 1 同一条，只是不依赖主仓脚本

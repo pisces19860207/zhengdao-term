@@ -19,6 +19,7 @@ pub fn dispatch(
     }
     match op {
         "jni.version" => Ok(BRIDGE_VERSION.to_string()),
+        "jni.source_digest" => Ok(crate::SOURCE_MARKER.to_string()),
         _ => zhengdao_core::ops::dispatch(op, a, b, c, d).map_err(ZdError::from_message),
     }
 }
@@ -30,6 +31,10 @@ mod tests {
     #[test]
     fn routes_bridge_version_and_unknown_ops() {
         assert_eq!(dispatch("jni.version", None, None, None, None).unwrap(), BRIDGE_VERSION);
+        assert_eq!(
+            dispatch("jni.source_digest", None, None, None, None).unwrap(),
+            crate::SOURCE_MARKER
+        );
         assert!(dispatch("", None, None, None, None).is_err());
         let err = dispatch("no.such.op", None, None, None, None).unwrap_err();
         assert!(err.message.contains("未知 op"));
