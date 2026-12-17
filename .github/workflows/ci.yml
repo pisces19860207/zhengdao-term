@@ -20,7 +20,8 @@ on:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # PR 可以取消旧的一轮；main 的每个提交都要有独立、完整的 CI 结果，不能因为随后一笔推送把发版提交的 run 取消。
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
