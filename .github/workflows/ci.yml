@@ -163,6 +163,9 @@ jobs:
           print("[通过] zd_jni 交叉编译通过，入库 .so 与源码/重建产物一致")
           PY
 
+      - name: 校验 JNI 方法描述符（参数与返回类型）
+        run: python3 tools/check_jni_signatures.py
+
       # 16KB 页对齐：与主仓 tools/check-native-so.py 的判据 1 同一条，只是不依赖主仓脚本
       # （两仓不共享源码/工具链）。入库 jniLibs 均为自研 Rust 产物（CI 不编 .so，预编入库），
       # 另有 APK 内 AndroidX 传递依赖带入的 libandroidx.graphics.path.so，同样按 16KB 对齐硬判。

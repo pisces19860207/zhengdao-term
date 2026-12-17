@@ -13,6 +13,7 @@
 
 pub mod dispatch;
 pub mod error;
+pub mod event_pump;
 pub mod handles;
 
 /// 当前 Rust 源码树（zdjni/core/term/pty/probe 源码与 Cargo 锁文件）的 SHA-256 指纹。

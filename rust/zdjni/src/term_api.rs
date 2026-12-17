@@ -8,11 +8,13 @@
 //! 生命周期与回调：
 //! - 句柄经 [`HandleTable`] 的 `Arc<Mutex<TemplateHandle>>` 管理，操作期间并发 destroy 不会提前
 //!   释放对象；
-//! - 仿真过程中产生的 Java 回调（write/title/clipboard/bell/colors/cursor/log）先进入
-//!   [`CallbackSink`] 队列，**对象锁释放后**再派发，允许回调链安全重入其它 JNI 查询；
+//! - 仿真过程中产生的 Java 回调（write/title/clipboard/bell/colors/cursor/log）按产生顺序进入
+//!   [`CallbackSink`] 的统一 FIFO 队列，**对象锁释放后**由单一派发循环派发；回调重入时新事件
+//!   追加到队尾，由当前派发循环继续处理，保证顺序且不持对象锁回调 Java；
 //! - 客户端光标样式 `getTerminalCursorStyle()` 在 `nativeNew`/`nativeUpdateClient` 入口处
 //!   （尚未持对象锁）预先读取并缓存，仿真器内部 `cursor_style()` 只读缓存，不再持锁回调 Java。
 
+use crate::event_pump::EventPump;
 use crate::handles::HandleTable;
 use crate::jni_support::{clear_pending, jstring_from};
 use jni::objects::{GlobalRef, JByteArray, JClass, JIntArray, JObject, JString, JValue};
@@ -39,20 +41,12 @@ struct CallbackSink {
     output: GlobalRef,
     client: Mutex<Option<GlobalRef>>,
     cursor_style: Mutex<Option<i32>>,
-    events: Mutex<Vec<CallbackEvent>>,
+    events: EventPump<CallbackEvent>,
 }
 
 impl CallbackSink {
     fn push(&self, event: CallbackEvent) {
-        self.events
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push(event);
-    }
-
-    fn take_events(&self) -> Vec<CallbackEvent> {
-        let mut guard = self.events.lock().unwrap_or_else(|p| p.into_inner());
-        std::mem::take(&mut *guard)
+        self.events.push(event);
     }
 
     fn set_client(&self, client: Option<GlobalRef>, cursor_style: Option<i32>) {
@@ -124,24 +118,18 @@ fn handles() -> &'static HandleTable<TerminalHandle> {
 
 /// 在对象锁内执行 `f`，锁释放后再统一派发本次产生的 Java 回调。
 fn with_handle<R>(handle: jlong, f: impl FnOnce(&mut TerminalHandle) -> R) -> Option<R> {
-    let (outcome, sink, events) = handles().with(handle, |h| {
+    let (outcome, sink) = handles().with(handle, |h| {
         let outcome = catch_unwind(AssertUnwindSafe(|| f(h)));
-        let sink = h.sink.clone();
-        let events = sink.take_events();
-        (outcome, sink, events)
+        (outcome, h.sink.clone())
     })?;
     match outcome {
         Ok(result) => {
-            dispatch_events(&sink, events);
+            kick_dispatch(&sink);
             Some(result)
         }
-        Err(panic) => {
-            drop(events);
-            std::panic::resume_unwind(panic)
-        }
+        Err(panic) => std::panic::resume_unwind(panic),
     }
 }
-
 // ───────────────────────────── Java 回调实现（只入队，不直接跨 JNI） ─────────────────────────────
 
 struct JniOutput {
@@ -209,9 +197,14 @@ impl SessionClient for JniClient {
     }
 }
 
-fn dispatch_events(sink: &Arc<CallbackSink>, events: Vec<CallbackEvent>) {
-    for event in events {
-        match event {
+/// 有序派发入口：对象锁已释放；同一终端同一时刻只有一个派发循环取事件。
+/// 回调重入产生的新事件只入队并返回，由当前派发循环按 FIFO 队尾顺序继续处理。
+fn kick_dispatch(sink: &Arc<CallbackSink>) {
+    sink.events.drain(|event| dispatch_one(sink, event));
+}
+
+fn dispatch_one(sink: &Arc<CallbackSink>, event: CallbackEvent) {
+    match event {
             CallbackEvent::Write(data) => {
                 let output = &sink.output;
                 let _ = crate::callback::with_env(&sink.vm, |env| -> jni::errors::Result<()> {
@@ -286,7 +279,7 @@ fn dispatch_events(sink: &Arc<CallbackSink>, events: Vec<CallbackEvent>) {
             }
             CallbackEvent::CursorStateChanged(state) => {
                 let Some(client) = sink.client_ref() else {
-                    continue;
+                    return;
                 };
                 let _ = crate::callback::with_env(&sink.vm, |env| -> jni::errors::Result<()> {
                     env.call_method(
@@ -300,7 +293,7 @@ fn dispatch_events(sink: &Arc<CallbackSink>, events: Vec<CallbackEvent>) {
             }
             CallbackEvent::Log { error, tag, message } => {
                 let Some(client) = sink.client_ref() else {
-                    continue;
+                    return;
                 };
                 let method = if error { "logError" } else { "logWarn" };
                 let _ = crate::callback::with_env(&sink.vm, |env| -> jni::errors::Result<()> {
@@ -316,7 +309,6 @@ fn dispatch_events(sink: &Arc<CallbackSink>, events: Vec<CallbackEvent>) {
                 });
             }
         }
-    }
 }
 
 // ───────────────────────────── 生命周期 ─────────────────────────────
@@ -348,7 +340,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeNew(
             output: output_ref,
             client: Mutex::new(client_ref),
             cursor_style: Mutex::new(initial_cursor_style),
-            events: Mutex::new(Vec::new()),
+            events: EventPump::new(),
         });
         let jni_output = JniOutput { sink: sink.clone() };
         let jni_client = JniClient { sink: sink.clone() };
@@ -366,7 +358,11 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeNew(
             emulator.apply_palette(&palette);
         }
         // 初始化阶段不应产生 Java 回调；若产生则直接留在队列，由首次操作后统一派发。
-        let handle = handles().insert(TerminalHandle { emulator, sink });
+        let handle = handles().insert(TerminalHandle {
+            emulator,
+            sink: sink.clone(),
+        });
+        kick_dispatch(&sink);
         Ok(handle)
     }));
     match result {

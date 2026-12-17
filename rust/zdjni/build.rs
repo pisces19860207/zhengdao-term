@@ -70,7 +70,8 @@ fn main() {
     for (rel, path) in rel_files {
         hasher.update(rel.as_bytes());
         hasher.update([0u8]);
-        let contents = fs::read(&path).unwrap_or_default();
+        let contents = fs::read(&path)
+            .unwrap_or_else(|e| panic!("读取源码文件失败 {}: {e}", path.display()));
         hasher.update(&contents);
         hasher.update([0u8]);
     }
