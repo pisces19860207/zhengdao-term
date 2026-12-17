@@ -27,21 +27,23 @@ class HardwareKeyBufferGuardTest {
         File(rel).let { if (it.exists()) it else File("app/$rel") }
 
     private fun source(): String {
-        val f = appFile("src/main/kotlin/com/example/zhengdao/TerminalActivity.kt")
-        assertTrue("找不到 TerminalActivity.kt：${f.path}", f.isFile)
+        val f = com.example.zhengdao.SrcRoots.find(
+            "src/main/kotlin/com/example/zhengdao/zd/compose/TerminalViewState.kt"
+        )
+        assertTrue("找不到 TerminalViewState.kt：${f.path}", f.isFile)
         return f.readText()
     }
 
-    private val enterMark = "KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER ->"
-    private val delMark = "KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_FORWARD_DEL ->"
+    private val enterMark = "if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)"
+    private val delMark = "if (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL)"
 
     @Test
     fun `硬件退格分支必须喂行缓冲_且不得含 stickyCtrl`() {
         val src = source()
         val del = src.indexOf(delMark)
         assertTrue("源码里找不到硬件退格的 keyCode 分支（锚点变了就更新本测试）", del >= 0)
-        val end = src.indexOf("\n            }", del)
-        assertTrue("退格分支之后找不到 when 的收尾（锚点变了就更新本测试）", end > del)
+        val end = src.indexOf("if (TerminalKeyMap.isSpecialKey", del)
+        assertTrue("退格分支之后找不到后续处理（锚点变了就更新本测试）", end > del)
         val branch = src.substring(del, end)
         assertTrue("退格没有镜像行缓冲（缺 KnowledgeBaseHints.onUserBackspace()）：\n$branch",
             branch.contains("KnowledgeBaseHints.onUserBackspace()"))

@@ -24,7 +24,7 @@ class TerminalSessionWiringGateTest {
 
     @Test
     fun `onSessionDied 必须有赋值点（死钩子不得复活）`() {
-        val activity = read("src/main/kotlin/com/example/zhengdao/TerminalActivity.kt")
+        val activity = read("src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt")
         assertTrue(
             "TerminalActivity 必须给 SessionManager.onSessionDied 赋值——否则会话结束通道" +
                 "（重置行缓冲 + 结束提示）永远不触发（§B-补-49 🟢4/🟢6 的死钩子）",
@@ -46,21 +46,24 @@ class TerminalSessionWiringGateTest {
     fun `行缓冲必须跟着改行键失效`() {
         // §B-补-49 🟢5（2026-10-14）：^C 与 ↑/↓/ESC 按下后必须清行缓冲，
         // 否则回车时用旧内容检索资料库（附上的线索与当下这句话无关）。
-        val activity = read("src/main/kotlin/com/example/zhengdao/TerminalActivity.kt")
-        assertTrue(
-            "方向/ESC 键集合必须存在（↑/↓ 历史召回、ESC 取消编辑会改写行内容）",
-            activity.contains("val lineChangingKeys = setOf(R.id.key_up, R.id.key_down, R.id.key_esc)")
-        )
+        val activity = read("src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt")
         assertTrue(
             "改行键与 ^C 之后必须调 KnowledgeBaseHints.clearLine()",
-            activity.contains("KnowledgeBaseHints.clearLine()")
+            activity.contains("state.sendInterrupt()") &&
+                activity.contains("state.sendKeyBarInput(\"\\u001b\"")
+        )
+        val state = read("src/main/kotlin/com/example/zhengdao/zd/compose/TerminalViewState.kt")
+        assertTrue(
+            "改行键集合必须存在（↑/↓ 历史召回、ESC 取消编辑、^C 都会清行缓冲）",
+            state.contains("KnowledgeBaseHints.clearLine()") &&
+                state.contains("LINE_CHANGING_SEQUENCES")
         )
     }
 
     @Test
     fun `注入启动命令必须先判就绪且失败保留`() {
         // §B-补-49 🟢3(b)（2026-10-14）：原实现先清 pendingAutocmd 再写 ⇒ 失败即永久丢失。
-        val activity = read("src/main/kotlin/com/example/zhengdao/TerminalActivity.kt")
+        val activity = read("src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt")
         assertTrue(
             "injectPendingAutocmd 必须在会话未就绪/写入失败时保留命令待重试（日志含「保留待重试」）",
             activity.contains("保留待重试")
@@ -70,10 +73,10 @@ class TerminalSessionWiringGateTest {
     @Test
     fun `线索写回优先当前会话`() {
         // §B-补-49 🟢3(c)（2026-10-14）：传参是按键时捕获的旧对象，1.5 秒后可能已退出。
-        val activity = read("src/main/kotlin/com/example/zhengdao/TerminalActivity.kt")
+        val state = read("src/main/kotlin/com/example/zhengdao/zd/compose/TerminalViewState.kt")
         assertTrue(
             "writeToSession 必须优先 SessionManager.session（当前会话），旧对象仅作兜底",
-            activity.contains("val s = SessionManager.session ?: session")
+            state.contains("val s = SessionManager.session ?: session")
         )
     }
 }

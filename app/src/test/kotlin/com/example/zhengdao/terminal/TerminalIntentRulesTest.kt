@@ -74,8 +74,8 @@ class TerminalIntentRulesTest {
     // ── 源码门禁：Activity 只留调用，不得留两份实现 ────────────────────────
 
     private fun activitySource(): String =
-        File("src/main/kotlin/com/example/zhengdao/TerminalActivity.kt")
-            .let { if (it.isFile) it else File("app/src/main/kotlin/com/example/zhengdao/TerminalActivity.kt") }
+        File("src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt")
+            .let { if (it.isFile) it else File("app/src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt") }
             .readText()
             .replace(Regex("(?s)/\\*.*?\\*/"), "")
             .replace(Regex("(?m)^[ \\t]*//.*$"), "")

@@ -66,15 +66,7 @@
             </intent-filter>
         </activity>
 
-        <!-- 终端页（随终端内核一起从主仓搬来；包名与主仓同名同物） -->
-        <activity
-            android:name="com.example.zhengdao.TerminalActivity"
-            android:exported="false"
-            android:theme="@style/Theme.Zhengdao.Terminal"
-            android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|density|uiMode" />
-
-        <!-- Compose 视图层新终端页（2026-12-17）：与旧 TerminalActivity 并存，供预览验证 -->
+        <!-- Compose 视图层终端页（唯一终端视图层） -->
         <activity
             android:name="com.example.zhengdao.ComposeTerminalActivity"
             android:exported="false"

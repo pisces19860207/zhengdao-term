@@ -24,7 +24,7 @@ class InstallShaGateTest {
 
     /** CRLF 归一：本仓文件在盘上是 CRLF，多行匹配一律按 `\n` 比。 */
     private val src =
-        SrcRoots.find("src/main/kotlin/com/example/zhengdao/TerminalActivity.kt").readText()
+        SrcRoots.find("src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt").readText()
             .replace("\r\n", "\n")
 
     /** `startInstall(url)` 那一段（到下一个 `private fun` 为止）。 */

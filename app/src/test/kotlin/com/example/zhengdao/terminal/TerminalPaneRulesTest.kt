@@ -52,8 +52,8 @@ class TerminalPaneRulesTest {
     // ── 源码门禁 ──────────────────────────────────────────────────────────
 
     private fun activitySource(): String =
-        File("src/main/kotlin/com/example/zhengdao/TerminalActivity.kt")
-            .let { if (it.isFile) it else File("app/src/main/kotlin/com/example/zhengdao/TerminalActivity.kt") }
+        File("src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt")
+            .let { if (it.isFile) it else File("app/src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt") }
             .readText()
             .replace(Regex("(?s)/\\*.*?\\*/"), "")
             .replace(Regex("(?m)^[ \\t]*//.*$"), "")

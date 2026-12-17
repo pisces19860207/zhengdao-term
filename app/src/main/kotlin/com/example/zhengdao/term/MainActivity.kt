@@ -14,7 +14,12 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -41,7 +46,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.DisposableEffect
-import com.example.zhengdao.TerminalActivity
+import com.example.zhengdao.ComposeTerminalActivity
 import com.example.zhengdao.core.EnvironmentScope
 import com.example.zhengdao.ui.AppState
 
@@ -81,13 +86,18 @@ class MainActivity : ComponentActivity() {
                 // 返回键先给设置页 / Agent 安装卡（同一 Activity 里的一屏），再谈退出。
                 if (showSettings) BackHandler { showSettings = false }
                 if (showAgents) BackHandler { showAgents = false }
-                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                Surface(
+                    Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.ime)),
+                    color = MaterialTheme.colorScheme.background,
+                ) {
                     when {
                         showSettings -> TermSettingsScreen(onBack = { showSettings = false })
                         showAgents -> AgentCardsScreen(onBack = { showAgents = false })
                         else -> EntryScreen(
                             onGrant = ::openAllFilesAccessSettings,
-                            onOpenTerminal = { startActivity(Intent(this, TerminalActivity::class.java)) },
+                            onOpenTerminal = { startActivity(Intent(this, com.example.zhengdao.ComposeTerminalActivity::class.java)) },
                             onOpenSettings = { showSettings = true },
                             onOpenAgents = { showAgents = true },
                         )

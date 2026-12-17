@@ -20,12 +20,12 @@ import org.junit.Test
 class TerminalAutoInstallGateTest {
 
     private fun activitySource(): String =
-        SrcRoots.find("src/main/kotlin/com/example/zhengdao/TerminalActivity.kt").readText()
+        SrcRoots.find("src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt").readText()
 
     /** 截出 `private fun promptInstallOnce()` 的函数体（到下一个同缩进的成员声明为止）。 */
     private fun promptInstallOnceBody(src: String): String {
         val start = src.indexOf("private fun promptInstallOnce()")
-        check(start >= 0) { "TerminalActivity 里找不到 promptInstallOnce" }
+        check(start >= 0) { "ComposeTerminalActivity 里找不到 promptInstallOnce" }
         val rest = src.substring(start)
         val end = Regex("\n {4}(private|override|internal|public) ")
             .find(rest)?.range?.first ?: rest.length

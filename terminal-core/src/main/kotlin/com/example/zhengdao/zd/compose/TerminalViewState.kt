@@ -4,7 +4,11 @@ package com.example.zhengdao.zd.compose
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
+import com.example.zhengdao.terminal.KnowledgeBaseHints
+import com.example.zhengdao.terminal.SessionManager
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -16,6 +20,8 @@ import com.example.zhengdao.zd.terminal.TerminalSession
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+
+private val LINE_CHANGING_SEQUENCES = setOf("\u001b", "\u001b[A", "\u001b[B")
 
 /**
  * Compose 终端视图的状态持有者（证道第一方代码）。
@@ -37,6 +43,7 @@ class TerminalViewState(
     lineHeightMultiplier: Float = 1f,
 ) {
     private val appContext: Context = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     var metrics: TerminalMetrics by mutableStateOf(
         TerminalMetrics(textSizePx, typeface, lineHeightMultiplier),
@@ -263,6 +270,9 @@ class TerminalViewState(
 
         val resolved = TerminalInputRules.resolve(codePoint, controlDown, altDown)
         if (resolved.codePoint > -1) {
+            if (!controlDown && KnowledgeBaseHints.onUserCodePoint(appContext, codePoint, ctrlDown = false) { payload ->
+                    writeToSession(activeSession, payload)
+                }) return
             activeSession.writeCodePoint(resolved.prependEscape, resolved.codePoint)
         }
         bump()
@@ -284,6 +294,9 @@ class TerminalViewState(
             if (stickyAlt) stickyAlt = false
             val resolved = TerminalInputRules.resolve(transformed.codePoint, controlDown, altDown)
             if (resolved.codePoint > -1) {
+                if (!controlDown && KnowledgeBaseHints.onUserCodePoint(appContext, transformed.codePoint, ctrlDown = false) { payload ->
+                        writeToSession(activeSession, payload)
+                    }) return
                 activeSession.writeCodePoint(resolved.prependEscape, resolved.codePoint)
             }
         }
@@ -299,12 +312,31 @@ class TerminalViewState(
         if (sequence.length == 1) {
             sendCodePoint(sequence[0].code)
         } else {
+            if (sequence in LINE_CHANGING_SEQUENCES) KnowledgeBaseHints.clearLine()
             writeRawSequence(sequence)
         }
     }
 
     /** 「^C」中断键：独立直发 ETX，不经过粘滞修饰。 */
-    fun sendInterrupt() = writeRawSequence("\u0003")
+    fun sendInterrupt() {
+        KnowledgeBaseHints.clearLine()
+        writeRawSequence("\u0003")
+    }
+
+    /** 资料库线索的 pty 出口：优先当前会话，失败只落日志。 */
+    private fun writeToSession(session: TerminalSession?, payload: String) {
+        mainHandler.post {
+            runCatching {
+                val s = SessionManager.session ?: session
+                if (s != null) {
+                    val bytes = payload.toByteArray(Charsets.UTF_8)
+                    s.write(bytes, 0, bytes.size)
+                } else {
+                    SessionManager.write(payload)
+                }
+            }.onFailure { android.util.Log.w("ZdKnowledge", "线索写入终端失败: ${it.message}") }
+        }
+    }
 
     private fun writeRawSequence(sequence: String) {
         val activeSession = session ?: return
@@ -324,6 +356,12 @@ class TerminalViewState(
             keyCode, metaState,
             em.isCursorKeysApplicationMode, em.isKeypadApplicationMode,
         ) ?: return false
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE ||
+            keyCode == KeyEvent.KEYCODE_DPAD_UP ||
+            keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+        ) {
+            KnowledgeBaseHints.clearLine()
+        }
         writeRawSequence(sequence)
         return true
     }
@@ -335,6 +373,16 @@ class TerminalViewState(
      */
     fun handleHardwareKeyDown(keyCode: Int, metaState: Int, unicodeChar: Int): Boolean {
         if (emulator == null) return false
+        // 硬件回车/退格单独喂行缓冲：回车仍受粘滞 Ctrl 守卫，退格不受影响。
+        if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+            if (!stickyCtrl && KnowledgeBaseHints.onUserCodePoint(
+                    appContext, '\r'.code, ctrlDown = false
+                ) { payload -> writeToSession(session, payload) }
+            ) return true
+        }
+        if (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL) {
+            KnowledgeBaseHints.onUserBackspace()
+        }
         if (TerminalKeyMap.isSpecialKey(keyCode)) {
             return handleSpecialKey(keyCode, metaState)
         }

@@ -34,7 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.zhengdao.TerminalActivity
+import com.example.zhengdao.ComposeTerminalActivity
 import com.example.zhengdao.ui.AgentInstaller
 import com.example.zhengdao.ui.AgentRepository
 import com.example.zhengdao.ui.AppState
@@ -88,7 +88,7 @@ internal fun AgentCardsScreen(onBack: () -> Unit) {
     var preparingId by remember { mutableStateOf<String?>(null) }
 
     fun launchTerminal(agentId: String?, autocmd: String?) {
-        val intent = Intent(context, TerminalActivity::class.java).apply {
+        val intent = Intent(context, ComposeTerminalActivity::class.java).apply {
             if (agentId != null) putExtra("agent_id", agentId)
             if (autocmd != null) putExtra("autocmd", autocmd)
         }

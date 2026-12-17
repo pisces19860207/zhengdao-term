@@ -60,8 +60,8 @@ class TerminalProgressRulesTest {
 
     @Test
     fun `下载回调只调纯函数旧表达式不得残留`() {
-        val src = File("src/main/kotlin/com/example/zhengdao/TerminalActivity.kt")
-            .let { if (it.isFile) it else File("app/src/main/kotlin/com/example/zhengdao/TerminalActivity.kt") }
+        val src = File("src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt")
+            .let { if (it.isFile) it else File("app/src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt") }
             .readText()
             .replace(Regex("(?s)/\\*.*?\\*/"), "")
             .replace(Regex("(?m)^[ \\t]*//.*$"), "")

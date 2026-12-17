@@ -9,7 +9,6 @@ import android.view.View
 import androidx.core.content.edit
 import com.example.zhengdao.zd.terminal.TextStyle
 import com.example.zhengdao.zd.terminal.TerminalColors
-import com.example.zhengdao.zd.view.TerminalView
 
 /**
  * Catppuccin Mocha 的 16 个 ANSI 色（0–7 normal，8–15 bright），ARGB。
@@ -274,73 +273,6 @@ object TerminalPrefs {
      *   **不减 padding**，直接给视图加留白会同时算错列数、又看不见留白
      *   （详见 `activity_main.xml` 里那段注释）。
      */
-    fun applyTo(termView: TerminalView, canvasHost: View, ctx: Context) {
-        val scheme = scheme(ctx)
-        applyScheme(termView, scheme)
-        val spacing = spacing(ctx)
-        val density = ctx.resources.displayMetrics.density
-        val insetPx = (insetDp(ctx) * density).toInt()
-        val vInsetPx = (spacing.paddingVerticalDp * density).toInt()
-        // 容器只负责留白与底色：留白区露的就是它，颜色必须与视图一致，
-        // 否则会看到一圈异色边框（换配色时两处一起变，见 [applyScheme]）。
-        canvasHost.setBackgroundColor(scheme.bg)
-        // 左右 = 用户选的「画布留白」（默认 8dp）；上下 = 间距档位（舒适档 4dp，比左右窄，避免画布显得被压扁）。
-        canvasHost.setPadding(insetPx, vInsetPx, insetPx, vInsetPx)
-        // 行高倍率先设：渲染器还没建时它只记值，随后 setTextSize/setTypeface 建渲染器时都会带上。
-        termView.setLineHeightMultiplier(spacing.lineHeightMultiplier)
-        // dp → px（见类注释第 1 点）；setTextSize 内部会自动 updateSize 重算行列
-        termView.setTextSize((sizeDp(ctx) * density).toInt())
-        // 字体必须排在 setTextSize 之后（见类注释第 3 点）：上一步才把 mRenderer 建出来。
-        // setTypeface 会按新字体的度量重建渲染器并 updateSize()，列数因此跟着新字宽重算。
-        termView.setTypeface(typeface(ctx))
-    }
-
-    /**
-     * 快捷键条单键高度（间距档位里的 `keyHeightDp`，默认 48dp）。
-     *
-     * 遍历 [keyBar] 下的所有 [android.widget.TextView] 直接改 LayoutParams.height —— 值收归
-     * TerminalPrefs 管，但**不动 `themes.xml` 的 `TermKeyFlex`**（那条样式正在被 wt-ios-skin 分支改，
-     * 两边同时改必冲突）。改高度不会影响按键的 id 与顺序，`wireKeyBar()` 的绑定照旧。
-     *
-     * ⚠️ 只改**单键**高度，不改 `key_bar_container`：窄屏是**两行**键（见 `term_keys.xml` 注释），
-     * 容器实际高度 ≈ 2×48dp + 上下各 4dp padding；把容器压成 48dp 会裁掉第二行。
-     */
-    fun applyKeyBarHeight(keyBar: View, ctx: Context) {
-        val heightPx = (spacing(ctx).keyHeightDp * ctx.resources.displayMetrics.density).toInt()
-        applyKeyHeightRecursive(keyBar, heightPx)
-    }
-
-    private fun applyKeyHeightRecursive(view: View, heightPx: Int) {
-        if (view is android.widget.TextView) {
-            val lp = view.layoutParams ?: return
-            if (lp.height != heightPx) {
-                lp.height = heightPx
-                view.layoutParams = lp
-            }
-            return
-        }
-        if (view is android.view.ViewGroup) {
-            for (i in 0 until view.childCount) applyKeyHeightRecursive(view.getChildAt(i), heightPx)
-        }
-    }
-
-    /**
-     * 应用配色：写调色板 + 写视图背景（两处都要，见类注释第 2 点）。
-     *
-     * 调色板（`TerminalColors.COLOR_SCHEME.mDefaultColors`）是**全局静态单例**，所以这里每次都
-     * 先整张恢复出厂值再写本配色的值——16 个 ANSI 色只有 Catppuccin 会覆盖，不先归零的话，
-     * 用户从 Catppuccin 切回经典会把 Catppuccin 的 16 色留在经典上。
-     * 写完还必须让**已存在**的会话 `mColors.reset()`，否则老会话仍用旧颜色。
-     */
-    fun applyScheme(termView: TerminalView, scheme: Scheme) {
-        writePalette(scheme)
-
-        SessionManager.session?.emulator?.mColors?.reset()
-
-        termView.setBackgroundColor(scheme.bg)
-        termView.invalidate()
-    }
-
     /**
      * 把配色的颜色写进（全局）调色板：先整张恢复出厂值，再写 16 个 ANSI 色与本配色的
      * 背景/前景/光标/选区。

@@ -42,7 +42,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.example.zhengdao.TerminalActivity
+import com.example.zhengdao.ComposeTerminalActivity
 import com.example.zhengdao.rootfs.RootfsInstaller
 import com.example.zhengdao.terminal.TerminalPrefs
 import com.example.zhengdao.ui.InstallFlow
@@ -467,14 +467,6 @@ internal fun TermSettingsScreen(onBack: () -> Unit) {
             Text(stringResource(R.string.term_settings_about_license_open))
         }
         Hint(stringResource(R.string.term_settings_about_license))
-        // 2026-12-17：Compose 视图层新终端页入口（与旧 TerminalActivity 并存，供实机预览比对）
-        OutlinedButton(onClick = {
-            context.startActivity(
-                android.content.Intent(context, com.example.zhengdao.ComposeTerminalActivity::class.java),
-            )
-        }) {
-            Text(stringResource(R.string.term_compose_entry))
-        }
     }
 
     when (val d = dialog) {
@@ -486,7 +478,7 @@ internal fun TermSettingsScreen(onBack: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     dialog = DialogState.None
-                    context.startActivity(Intent(context, TerminalActivity::class.java))
+                    context.startActivity(Intent(context, ComposeTerminalActivity::class.java))
                 }) {
                     Text(stringResource(R.string.term_settings_reinstall_go_terminal))
                 }

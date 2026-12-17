@@ -32,7 +32,7 @@ class TrafficLightFreezeGuardTest {
         repoFile("app/src/main/res/drawable/$name.xml").readText()
 
     private val layout: String
-        get() = repoFile("app/src/main/res/layout/activity_main.xml").readText()
+        get() = repoFile("app/src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt").readText()
 
     @Test
     fun `门禁_三个圆点色值冻结`() {
@@ -64,20 +64,11 @@ class TrafficLightFreezeGuardTest {
 
     @Test
     fun `门禁_布局里三枚圆点的 id 顺序与尺寸冻结`() {
-        val close = layout.indexOf("@+id/btn_close")
-        val yellow = layout.indexOf("@+id/btn_yellow")
-        val split = layout.indexOf("@+id/btn_split")
-        assertTrue("三枚圆点必须都在（关闭 / 收分屏 / 分屏）", close in 0 until yellow && yellow < split)
-        listOf(
-            "btn_close" to "traffic_dot_red",
-            "btn_yellow" to "traffic_dot_yellow",
-            "btn_split" to "traffic_dot_green",
-        ).forEach { (id, target) ->
-            val start = layout.indexOf("@+id/$id")
-            val tail = layout.substring(start, (start + 900).coerceAtMost(layout.length))
-            assertTrue("$id 必须仍指向 @drawable/$target", tail.contains("@drawable/$target"))
-            assertTrue("$id 的 View 尺寸必须仍是 30dp", tail.contains("android:layout_width=\"30dp\"") &&
-                tail.contains("android:layout_height=\"30dp\""))
-        }
+        val red = layout.indexOf("Color(0xFFFF5F57)")
+        val yellow = layout.indexOf("Color(0xFFFFBC2E)")
+        val green = layout.indexOf("Color(0xFF28C840)")
+        assertTrue("三枚圆点必须都在（关闭 / 收分屏 / 分屏）", red in 0 until yellow && yellow < green)
+        assertTrue("热区必须仍是 30dp", layout.contains(".size(30.dp)"))
+        assertTrue("视觉圆点必须仍是 11dp", layout.contains(".size(11.dp)"))
     }
 }

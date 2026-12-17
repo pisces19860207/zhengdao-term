@@ -122,13 +122,13 @@ class TmuxConfAppendTest {
     // ── 第二半：客户端侧（文本门禁） ──────────────────────────────────────
 
     private fun yellowDotBlock(): String {
-        val f = appFile("src/main/kotlin/com/example/zhengdao/TerminalActivity.kt")
+        val f = appFile("src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt")
         assertTrue("找不到 TerminalActivity.kt：${f.path}", f.isFile)
         val src = f.readText()
-        val start = src.indexOf("R.id.btn_yellow).setOnClickListener")
-        assertTrue("源码里找不到黄点按钮的处理器（锚点变了就更新本测试）", start >= 0)
-        val end = src.indexOf("for (id in intArrayOf(", start)
-        assertTrue("找不到黄点处理器之后的长按循环（锚点变了就更新本测试）", end > start)
+        val start = src.indexOf("private fun closePane()")
+        assertTrue("源码里找不到黄点（收起分屏）的处理器（锚点变了就更新本测试）", start >= 0)
+        val end = src.indexOf("private fun handlePinchZoom", start)
+        assertTrue("找不到黄点处理器之后的下一方法（锚点变了就更新本测试）", end > start)
         return src.substring(start, end)
     }
 

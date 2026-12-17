@@ -1,6 +1,8 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 package com.example.zhengdao
 
+import android.app.AlertDialog
+import android.app.ComponentCaller
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -70,18 +72,30 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import com.example.zhengdao.core.RunLog
+import com.example.zhengdao.rootfs.RootfsDownloader
+import com.example.zhengdao.rootfs.RootfsIndexFetcher
+import com.example.zhengdao.rootfs.RootfsInstaller
 import com.example.zhengdao.term.R
+import com.example.zhengdao.terminal.EdgeSwipeTracker
+import com.example.zhengdao.terminal.KnowledgeBaseHints
+import com.example.zhengdao.terminal.NetWatch
+import com.example.zhengdao.terminal.ProotLauncher
 import com.example.zhengdao.terminal.SessionManager
+import com.example.zhengdao.terminal.TerminalLinkPolicy
 import com.example.zhengdao.terminal.TerminalPasteWriter
 import com.example.zhengdao.terminal.TerminalPrefs
+import com.example.zhengdao.terminal.deriveTerminalRequest
+import com.example.zhengdao.terminal.downloadPercentBucket
 import com.example.zhengdao.terminal.nextPaneCountAfterClose
 import com.example.zhengdao.terminal.nextPaneCountAfterSplit
+import com.example.zhengdao.ui.AgentRepository
+import com.example.zhengdao.ui.AppState
 import com.example.zhengdao.ui.InstallProgress
+import com.example.zhengdao.util.HumanizeError
 import com.example.zhengdao.zd.compose.TerminalView
 import com.example.zhengdao.zd.compose.TerminalViewState
 import com.example.zhengdao.zd.compose.TerminalZoom
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -145,7 +159,29 @@ class ComposeTerminalActivity : ComponentActivity() {
     private val insetDp = mutableIntStateOf(TerminalPrefs.DEFAULT_INSET_DP)
     private val verticalInsetDp = mutableIntStateOf(4)
     private val fallback = mutableStateOf(false)
+    private val bannerTextState = mutableStateOf<String?>(null)
     private var paneCount = -1
+
+    // ── 宿主流程状态（原先在 TerminalActivity，随视图层替换一并迁入） ──
+    private var usesTmux = false
+    private var fallbackActive = false
+    private var pendingAutocmd: String? = null
+    private var pendingAgentId: String? = null
+    private var pendingPrefill: String? = null
+    private var routed = false
+    private val sessionStartGate = com.example.zhengdao.terminal.SessionStartGate()
+    private val installPromptShown = AtomicBoolean(false)
+    private val autoInstallTried = AtomicBoolean(false)
+    private val installing = AtomicBoolean(false)
+    private val trustedLinkHosts = mutableSetOf<String>()
+    private val netWatch = NetWatch()
+    private var netProbeScheduled = false
+    private val netProbeRunnable = Runnable {
+        netProbeScheduled = false
+        probeNetwork()
+        scheduleNetProbe()
+    }
+    private val edgeSwipe = EdgeSwipeTracker()
 
     private fun installSessionCallbacks() {
         SessionManager.onViewUpdate = viewUpdateCallback
@@ -185,8 +221,11 @@ class ComposeTerminalActivity : ComponentActivity() {
             adoptFile = com.example.zhengdao.core.ZhengdaoDirs::adoptFile,
         )
         SessionManager.init(applicationContext)
+        if (savedInstanceState == null) readRequestFromIntent(intent)
 
         applyTerminalAppearance()
+        installEdgeSwipeToClose()
+        bannerTextState.value = InstallProgress.state.value?.text
 
         val density = resources.displayMetrics.density
         state = TerminalViewState(
@@ -204,42 +243,30 @@ class ComposeTerminalActivity : ComponentActivity() {
             ).show()
         }
         state.onOpenLink = { uri -> openLink(uri) }
+        state.onEmulatorSet = {
+            // 进程 spawn 完成后注入待执行命令/预填，并起网络探针。
+            mainHandler.post {
+                if (!fallbackActive) startNetWatch()
+                injectPendingAutocmd()
+                injectPendingPrefill()
+            }
+        }
 
-        // 已有会话（例如从旧终端页切过来）：立刻挂上，避免白屏一帧。
+        // 已有会话：立刻挂上，避免白屏一帧。
         SessionManager.session?.let { state.attachSession(it) }
-        fallback.value = SessionManager.isFallback
+        fallbackActive = SessionManager.isFallback
+        fallback.value = fallbackActive
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                LaunchedEffect(Unit) {
-                    if (!SessionManager.hasSession()) {
-                        // 未装环境时不要静默起降级 shell：提示回首页安装
-                        val marker = java.io.File(applicationContext.filesDir, "rootfs/.zhengdao-rootfs-ok")
-                        if (!marker.isFile) {
-                            Toast.makeText(
-                                this@ComposeTerminalActivity,
-                                getString(R.string.term_compose_need_env),
-                                Toast.LENGTH_LONG,
-                            ).show()
-                            finish()
-                            return@LaunchedEffect
-                        }
-                        val plan = withContext(Dispatchers.IO) {
-                            SessionManager.prepareLaunchPlan(applicationContext)
-                        }
-                        if (!SessionManager.hasSession()) {
-                            SessionManager.start(applicationContext, plan)
-                        }
-                    }
-                    SessionManager.session?.let { state.attachSession(it) }
-                    fallback.value = SessionManager.isFallback
-                }
                 ComposeTerminalScreen(
                     state = state,
                     canvasBg = canvasBg.intValue,
                     insetDp = insetDp.intValue,
                     verticalInsetDp = verticalInsetDp.intValue,
                     isFallback = fallback.value,
+                    bannerText = bannerTextState.value,
+                    onDismissBanner = { bannerTextState.value = null },
                     onClose = { finish() },
                     onCopy = ::copyVisibleScreen,
                     onPaste = ::doPaste,
@@ -263,12 +290,17 @@ class ComposeTerminalActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         installSessionCallbacks()
-        SessionManager.session?.let { if (state.session !== it) state.attachSession(it) }
-        fallback.value = SessionManager.isFallback
+        ensureStartedAndAttach()
+        startNetWatch()
+        val staleFailures = netWatch.failureCount
+        if (staleFailures > 0) {
+            netWatch.resetFailures()
+            RunLog.log("终端：失败计数已清零（重新进入终端，旧账 $staleFailures 次）")
+        }
+        fallbackActive = SessionManager.isFallback
+        fallback.value = fallbackActive
         applyTerminalAppearance()
-        // 页面在后台期间可能收到过输出，先同步一次再继续。
         state.onScreenUpdated()
-        // 设置页改了字号/行高/字体后回到本页即生效。
         val density = resources.displayMetrics.density
         state.updateMetrics(
             textSizePx = (TerminalPrefs.sizeDp(this) * density).toInt(),
@@ -278,9 +310,39 @@ class ComposeTerminalActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        stopNetWatch()
         mainHandler.removeCallbacks(screenUpdateRunnable)
         screenUpdateQueued.set(false)
         super.onPause()
+    }
+
+    override fun onNewIntent(intent: Intent, caller: ComponentCaller) {
+        super.onNewIntent(intent, caller)
+        setIntent(intent)
+        readRequestFromIntent(intent)
+        routed = false
+        ensureStartedAndAttach()
+    }
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        val density = resources.displayMetrics.density
+        val edge = EDGE_SWIPE_WIDTH_DP * density
+        val trigger = EDGE_SWIPE_TRIGGER_DP * density
+        val slop = EDGE_SWIPE_SLOP_DP * density
+        when (ev.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> edgeSwipe.onDown(ev.x, ev.y, edge)
+            android.view.MotionEvent.ACTION_MOVE,
+            android.view.MotionEvent.ACTION_UP -> {
+                val up = ev.actionMasked == android.view.MotionEvent.ACTION_UP
+                val hit = edgeSwipe.onDrag(ev.x, ev.y, trigger, slop) {
+                    ::state.isInitialized && state.selection != null
+                }
+                if (hit) finish()
+                if (up) edgeSwipe.onUp()
+            }
+            android.view.MotionEvent.ACTION_CANCEL -> edgeSwipe.onCancel()
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -299,7 +361,9 @@ class ComposeTerminalActivity : ComponentActivity() {
         if (SessionManager.onSessionDied === sessionDiedCallback) SessionManager.onSessionDied = null
         if (SessionManager.onCopyText === copyTextCallback) SessionManager.onCopyText = null
         if (SessionManager.onPasteRequest === pasteRequestCallback) SessionManager.onPasteRequest = null
+        stopNetWatch()
         pasteExecutor.shutdownNow()
+        KnowledgeBaseHints.reset()
         super.onDestroy()
     }
 
@@ -423,8 +487,514 @@ class ComposeTerminalActivity : ComponentActivity() {
                     }
             }
         }
+        KnowledgeBaseHints.onUserText(text)
+    }
+
+    // ───────────────────────── 宿主流程（从旧 TerminalActivity 迁入） ─────────────────────────
+
+    private fun readRequestFromIntent(intent: Intent?) {
+        val request = deriveTerminalRequest(
+            autocmdRaw = intent?.getStringExtra("autocmd"),
+            agentIdRaw = intent?.getStringExtra("agent_id"),
+        )
+        pendingAutocmd = request.cmd
+        pendingAgentId = request.agentId
+        pendingPrefill = intent?.getStringExtra(EXTRA_TERMINAL_PREFILL)
+    }
+
+    private fun routeSessionIfNeeded() {
+        if (routed) return
+        routed = true
+        val cmd = pendingAutocmd
+        val agentId = pendingAgentId
+        val action = com.example.zhengdao.terminal.SessionRouter.decide(
+            requestHasCommand = cmd != null,
+            requestAgentId = agentId,
+            requestIsLaunch = agentId != null && cmd?.trim() == launchCmdOf(agentId),
+            currentAgentId = SessionManager.currentAgentId,
+            hasSession = SessionManager.hasSession(),
+        )
+        when (action) {
+            com.example.zhengdao.terminal.SessionRouter.Action.KEEP_SESSION ->
+                RunLog.log("路由：本次只打开终端（无命令）→ 会话原样保留")
+
+            com.example.zhengdao.terminal.SessionRouter.Action.ATTACH_CURRENT -> {
+                pendingAutocmd = null
+                val name = runCatching {
+                    AppState.agents(this).firstOrNull { it.id == agentId }?.name
+                }.getOrNull() ?: agentId.orEmpty()
+                RunLog.log("路由：$agentId 就是当前会话 → attach 复用，不重启")
+                Toast.makeText(this, "$name 已在运行，已切回原来那个（不重启）", Toast.LENGTH_LONG).show()
+            }
+
+            com.example.zhengdao.terminal.SessionRouter.Action.REPLACE_SESSION -> {
+                val old = SessionManager.currentAgentId
+                if (SessionManager.hasSession() || old != null) {
+                    RunLog.log("路由：kill 旧会话（agent=${old ?: "-"}）→ 起新的（agent=${agentId ?: "-"}）")
+                }
+                SessionManager.kill(this)
+                SessionManager.setCurrentAgent(agentId)
+            }
+        }
+    }
+
+    private fun ensureStartedAndAttach() {
+        SessionManager.onViewUpdate = viewUpdateCallback
+        routeSessionIfNeeded()
+        if (!SessionManager.hasSession()) {
+            if (pendingAutocmd == null) SessionManager.setCurrentAgent(null)
+            startSessionOffMainThread()
+            return
+        }
+        usesTmux = SessionManager.usesTmux
+        fallbackActive = SessionManager.isFallback
+        fallback.value = fallbackActive
+        attachStateToSession()
+    }
+
+    private fun startSessionOffMainThread() {
+        if (!sessionStartGate.tryEnter()) return
+        Thread({
+            runCatching { RootfsInstaller.cleanupPartial(this) }
+                .onFailure { t -> RunLog.log("启动残局清理失败：${t.javaClass.simpleName}: ${t.message}") }
+            val plan = try {
+                SessionManager.prepareLaunchPlan(this)
+            } catch (t: Throwable) {
+                RunLog.log("冷启动：buildLaunchPlan 失败 ${t.javaClass.simpleName}: ${t.message}")
+                null
+            }
+            runOnUiThread {
+                sessionStartGate.exit()
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (plan == null) {
+                    Toast.makeText(this, "启动失败：环境准备没完成（详情见 设置 → 运行日志）", Toast.LENGTH_LONG).show()
+                    return@runOnUiThread
+                }
+                val started = try {
+                    SessionManager.start(this, plan)
+                } catch (t: Throwable) {
+                    RunLog.log("冷启动：SessionManager.start 失败 ${t.javaClass.simpleName}: ${t.message}")
+                    null
+                }
+                if (started == null) {
+                    Toast.makeText(this, "启动失败：会话没起来（详情见 设置 → 运行日志）", Toast.LENGTH_LONG).show()
+                    return@runOnUiThread
+                }
+                usesTmux = started.usesTmux
+                SessionManager.usesTmux = started.usesTmux
+                fallbackActive = started.isFallback
+                fallback.value = started.isFallback
+                paneCount = 1
+                if (fallbackActive) promptInstallOnce()
+                attachStateToSession()
+            }
+        }, "zd-session-start").apply { isDaemon = true }.start()
+    }
+
+    private fun attachStateToSession() {
+        SessionManager.session?.let { if (state.session !== it) state.attachSession(it) }
+        if (!fallbackActive) {
+            injectPendingAutocmd()
+            injectPendingPrefill()
+        }
+    }
+
+    private fun launchCmdOf(agentId: String?): String? {
+        if (agentId.isNullOrBlank()) return null
+        return runCatching {
+            AppState.agents(this).firstOrNull { it.id == agentId }?.launchCmd?.trim()
+        }.getOrNull()
+    }
+
+    private fun injectPendingAutocmd() {
+        if (fallbackActive) return
+        val cmd = pendingAutocmd ?: return
+        val session = SessionManager.session
+        if (session == null || !session.isRunning) {
+            RunLog.log("注入启动命令：会话未就绪，保留待重试")
+            return
+        }
+        val ok = runCatching { SessionManager.write("$cmd\n".toByteArray(Charsets.UTF_8)) }
+            .onFailure { RunLog.log("注入启动命令失败，保留待重试：${it.message}") }
+            .isSuccess
+        if (!ok) return
+        pendingAutocmd = null
+        val aid = pendingAgentId
+        if (aid != null && cmd.trim() != launchCmdOf(aid)) AgentRepository.markInstalling(this, aid)
+    }
+
+    private fun injectPendingPrefill() {
+        if (fallbackActive) return
+        val cmd = pendingPrefill ?: return
+        if (!isSafeTerminalPrefillCommand(cmd)) {
+            pendingPrefill = null
+            return
+        }
+        val session = SessionManager.session
+        if (session == null || !session.isRunning) return
+        if (!runCatching { SessionManager.write(cmd.toByteArray(Charsets.UTF_8)) }.isSuccess) return
+        pendingPrefill = null
+    }
+
+    private fun startNetWatch() {
+        if (fallbackActive || netProbeScheduled) return
+        netProbeScheduled = true
+        mainHandler.post(netProbeRunnable)
+    }
+
+    private fun stopNetWatch() {
+        netProbeScheduled = false
+        mainHandler.removeCallbacks(netProbeRunnable)
+    }
+
+    private fun scheduleNetProbe() {
+        if (netProbeScheduled) return
+        netProbeScheduled = true
+        mainHandler.postDelayed(netProbeRunnable, NetWatch.PROBE_INTERVAL_MS)
+    }
+
+    private fun probeNetwork() {
+        Thread {
+            val ok = try {
+                val c = java.net.URL("https://registry.npmjs.org/-/ping").openConnection()
+                    as java.net.HttpURLConnection
+                c.connectTimeout = 5000
+                c.readTimeout = 5000
+                val r = c.responseCode in 200..299
+                runCatching { c.inputStream.close() }
+                r
+            } catch (_: Throwable) {
+                false
+            }
+            runOnUiThread { applyNetProbe(ok) }
+        }.apply { isDaemon = true; name = "zd-net-probe" }.start()
+    }
+
+    private fun applyNetProbe(ok: Boolean) {
+        val flipped = netWatch.observe(ok)
+        if (netWatch.observations == 1 || flipped) {
+            RunLog.log(if (ok) "网络探针：可达" else "网络探针：registry.npmjs.org 不通")
+        }
+        if (!netWatch.online) {
+            if (InstallProgress.state.value == null) showBanner(getString(R.string.term_no_network))
+        } else {
+            dismissNetworkBanner()
+        }
+    }
+
+    private fun dismissNetworkBanner() {
+        if (bannerTextState.value == getString(R.string.term_no_network)) bannerTextState.value = null
+    }
+
+    private fun showBanner(text: String) {
+        mainHandler.post { bannerTextState.value = text }
+    }
+
+    private fun promptInstallOnce() {
+        if (com.example.zhengdao.rootfs.RootfsMarker.read(File(filesDir, "rootfs")) != null) {
+            RunLog.log("环境标记在（已装），但会话回退到系统 shell：不自动重装")
+            return
+        }
+        if (installing.get()) return
+        val local = findLocalArchive()
+        if (local != null) {
+            if (!autoInstallTried.compareAndSet(false, true)) return
+            val mb = local.length() / (1024 * 1024)
+            installStatus(getString(R.string.term_local_cache_installing, mb))
+            startInstallFromFile(local)
+            return
+        }
+        if (!installPromptShown.compareAndSet(false, true)) return
+        mainHandler.post {
+            val msg = if (!ProotLauncher.storageGranted(this)) {
+                getString(R.string.term_first_run_need_grant)
+            } else {
+                getString(R.string.term_first_run)
+            }
+            AlertDialog.Builder(this)
+                .setTitle(getString(R.string.term_install_title))
+                .setMessage(msg)
+                .setPositiveButton(getString(R.string.term_start_download)) { _, _ ->
+                    startInstall(ProotLauncher.DEFAULT_ROOTFS_URL)
+                }
+                .setNeutralButton(getString(R.string.term_pick_file)) { _, _ ->
+                    try {
+                        startActivityForResult(
+                            Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                            }, 2001,
+                        )
+                    } catch (t: Throwable) {
+                        RunLog.log("打开文件选择器失败（忽略）：${t.message}")
+                    }
+                }
+                .setNegativeButton(getString(R.string.common_later), null)
+                .show()
+        }
+    }
+
+    private fun findLocalArchive(): File? {
+        if (!ProotLauncher.storageGranted(this)) return null
+        return com.example.zhengdao.rootfs.RootfsCache.findLocalArchive(
+            this,
+            preferredName = ProotLauncher.DEFAULT_ROOTFS_URL.substringAfterLast('/'),
+        )
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 2001 && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            runCatching {
+                contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }.onFailure { RunLog.log("持久化 URI 权限失败（忽略，本次安装继续）：${it.message}") }
+            installFromSafUri(uri)
+        }
+    }
+
+    private fun installStatus(text: String, percent: Int = -1) {
+        com.example.zhengdao.ui.InstallFlow.update(this, text, percent)
+        showBanner(text)
+    }
+
+    private fun installFailed(text: String) {
+        com.example.zhengdao.ui.InstallFlow.fail(this, text)
+        showBanner(text)
+        mainHandler.post { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
+    }
+
+    private fun installFailed(t: Throwable) {
+        RunLog.log("安装失败（原文）：${t.javaClass.simpleName}: ${t.message}")
+        installFailed("安装失败：${HumanizeError.title(t, resources)}（详情见 设置 → 运行日志）")
+    }
+
+    private fun finishInstall(text: String) {
+        com.example.zhengdao.ui.InstallFlow.finish(this, text)
+        showBanner(text)
+    }
+
+    private fun claimInstallSlot(): Boolean {
+        if (RootfsInstaller.isInstalling()) {
+            mainHandler.post { Toast.makeText(this, "已有安装/更新任务在跑，等它结束后再试", Toast.LENGTH_LONG).show() }
+            return false
+        }
+        return installing.compareAndSet(false, true)
+    }
+
+    private fun installFromSafUri(uri: android.net.Uri) {
+        if (!claimInstallSlot()) return
+        val appContext = applicationContext
+        Thread({
+            try {
+                com.example.zhengdao.ui.InstallFlow.start(appContext, "从本地文件安装环境", fromLocal = true)
+                installStatus("从本地文件安装…")
+                val archive = File(com.example.zhengdao.rootfs.RootfsCache.dir(appContext), "debian-13.7-base-arm64.tar.zst")
+                val staging = File(archive.parentFile, archive.name + ".part")
+                staging.delete()
+                try {
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        staging.outputStream().use { input.copyTo(it) }
+                    } ?: throw IllegalStateException("无法读取所选文件")
+                    if (!staging.renameTo(archive)) {
+                        staging.copyTo(archive, overwrite = true)
+                        staging.delete()
+                    }
+                } catch (t: Throwable) {
+                    staging.delete()
+                    throw t
+                }
+                installStatus("本地包读取完成（${archive.length() / (1024 * 1024)} MB），开始解压")
+                RootfsInstaller.ensureFreeSpace(appContext, archive.length())
+                RootfsInstaller.install(appContext, archive) { }
+                com.example.zhengdao.rootfs.RootfsCache.pruneKeep(appContext)
+                com.example.zhengdao.ui.RootfsState.markInstalled()
+                finishInstall("安装完成！安装包已保留在缓存（重装免下载，本次未联网下载）")
+                relaunchDebian()
+            } catch (t: Throwable) {
+                installFailed(t)
+            } finally {
+                installing.set(false)
+            }
+        }, "zd-install-saf").apply { isDaemon = true }.start()
+    }
+
+    private fun rememberedArchiveSha(ctx: Context): String? =
+        com.example.zhengdao.rootfs.RootfsMarker.rememberedArchiveSha(ctx.filesDir)
+
+    private fun startInstallFromFile(local: File) {
+        if (!claimInstallSlot()) return
+        val appContext = applicationContext
+        Thread({
+            try {
+                com.example.zhengdao.ui.InstallFlow.start(appContext, "使用本地缓存包安装（不联网下载）", fromLocal = true)
+                val cacheCopy = File(com.example.zhengdao.rootfs.RootfsCache.dir(appContext), local.name)
+                val archive = if (local.canonicalPath == cacheCopy.canonicalPath) local else run {
+                    if (!cacheCopy.isFile || cacheCopy.length() != local.length()) {
+                        installStatus("复制本地安装包到缓存（约 1 分钟）…")
+                        local.copyTo(cacheCopy, overwrite = true)
+                    }
+                    cacheCopy
+                }
+                val sidecar = listOf(
+                    File(archive.parentFile, archive.name + ".sha256"),
+                    File(local.parentFile, local.name + ".sha256"),
+                ).firstOrNull { it.isFile }
+                val sidecarText = sidecar?.let { f ->
+                    runCatching { f.readText() }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+                }
+                val localGate = com.example.zhengdao.rootfs.IndexTrust.gateForLocal(
+                    result = RootfsIndexFetcher.fetch(),
+                    localName = archive.name,
+                    localSize = archive.length(),
+                    sidecar = sidecarText,
+                    remembered = rememberedArchiveSha(appContext),
+                )
+                if (localGate is com.example.zhengdao.rootfs.InstallGate.Deny) {
+                    installFailed("${localGate.title}：${localGate.hint}")
+                    return@Thread
+                }
+                val allow = localGate as com.example.zhengdao.rootfs.InstallGate.Allow
+                val idx = allow.index
+                allow.note?.let {
+                    RunLog.log("本地包安装：$it")
+                    installStatus(it)
+                }
+                val candidates = listOf(allow.sha256 to allow.source) + allow.alternates
+                val verified = candidates.firstOrNull { (sha, _) ->
+                    runCatching { RootfsDownloader.verifySha256(archive, sha) }.isSuccess
+                }
+                if (verified == null) {
+                    val tried = candidates.joinToString("、") { it.second }
+                    installFailed("安装包校验失败：试过「$tried」共 ${candidates.size} 个校验值，没有一个与这个包对得上。请重新下载安装包后重试。")
+                    return@Thread
+                }
+                val expectedSha = verified.first
+                installStatus("SHA256 校验通过（来源：${verified.second}）")
+                val sidecarFile = sidecar
+                if (verified.second == "索引" && sidecarFile != null && sidecarText != null &&
+                    !sidecarText.equals(expectedSha, ignoreCase = true)
+                ) {
+                    runCatching { sidecarFile.writeText("$expectedSha\n") }
+                }
+                installStatus("开始解压（约需几分钟，请勿离开）")
+                val envToWrite = RootfsInstaller.envForMarker(idx?.env, idx?.sha256, expectedSha)
+                RootfsInstaller.ensureFreeSpace(appContext, archive.length())
+                RootfsInstaller.install(appContext, archive, envToWrite, expectedSha) { }
+                com.example.zhengdao.rootfs.RootfsCache.pruneKeep(appContext)
+                com.example.zhengdao.ui.RootfsState.markInstalled()
+                finishInstall("安装完成！安装包已保留在缓存（重装免下载）")
+                relaunchDebian()
+            } catch (t: Throwable) {
+                installFailed(t)
+            } finally {
+                installing.set(false)
+            }
+        }, "zd-install-cache").apply { isDaemon = true }.start()
+    }
+
+    private fun startInstall(url: String) {
+        if (!claimInstallSlot()) return
+        val appContext = applicationContext
+        Thread({
+            try {
+                com.example.zhengdao.ui.InstallFlow.start(appContext, "联网下载运行环境包", fromLocal = false)
+                installStatus("开始下载运行环境（断点续传）…")
+                val archive = com.example.zhengdao.rootfs.RootfsCache.archiveFor(appContext, url)
+                val gate = com.example.zhengdao.rootfs.IndexTrust.gateForDownload(RootfsIndexFetcher.fetch())
+                if (gate is com.example.zhengdao.rootfs.InstallGate.Deny) {
+                    installFailed("${gate.title}：${gate.hint}")
+                    return@Thread
+                }
+                val allow = gate as com.example.zhengdao.rootfs.InstallGate.Allow
+                val idx = allow.index
+                val expectedSha = allow.sha256
+                var needDownload = true
+                if (archive.isFile) {
+                    runCatching {
+                        RootfsDownloader.verifySha256(archive, expectedSha)
+                        needDownload = false
+                        installStatus("检测到已下载的完整安装包，跳过下载")
+                    }
+                }
+                if (needDownload) {
+                    var lastPercent = -1L
+                    RootfsDownloader.download(
+                        urls = RootfsDownloader.withMirrorFallback(url),
+                        dest = archive,
+                        shaUrls = emptyList(),
+                    ) { done, total ->
+                        if (total > 0) {
+                            val percent = downloadPercentBucket(done, total)
+                            if (percent != lastPercent) {
+                                lastPercent = percent
+                                installStatus(
+                                    "下载中 $percent%（${done / (1024 * 1024)}/${total / (1024 * 1024)} MB）",
+                                    percent.toInt(),
+                                )
+                            }
+                        }
+                    }
+                    if (RootfsInstaller.needsPreExtractVerify(
+                            com.example.zhengdao.rust.CoreNative.isRustAvailable(),
+                        )
+                    ) {
+                        RootfsDownloader.verifySha256(archive, expectedSha)
+                        installStatus("SHA256 校验通过（来源：${allow.source}）")
+                    } else {
+                        installStatus("下载完成，完整性随解包流式校验（来源：${allow.source}）")
+                    }
+                } else {
+                    installStatus("检测到已下载的完整安装包，跳过下载")
+                }
+                installStatus("开始解压（约需几分钟，请勿离开）")
+                val envToWrite = RootfsInstaller.envForMarker(idx?.env, idx?.sha256, expectedSha)
+                RootfsInstaller.ensureFreeSpace(appContext, archive.length())
+                RootfsInstaller.install(appContext, archive, envToWrite, expectedSha) { }
+                com.example.zhengdao.rootfs.RootfsCache.pruneKeep(appContext)
+                com.example.zhengdao.ui.RootfsState.markInstalled()
+                finishInstall("安装完成！安装包已保留在缓存（重装免下载）")
+                relaunchDebian()
+            } catch (t: Throwable) {
+                installFailed(t)
+            } finally {
+                installing.set(false)
+            }
+        }, "zd-install-download").apply { isDaemon = true }.start()
+    }
+
+    private fun relaunchDebian() {
+        SessionManager.kill(this)
+        mainHandler.post {
+            Toast.makeText(this, "正在切换到 Debian 13.7 (bash)…", Toast.LENGTH_SHORT).show()
+            ensureStartedAndAttach()
+        }
+    }
+
+    private fun installEdgeSwipeToClose() {
+        val root = window.decorView
+        root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyEdgeExclusion(root) }
+        root.post { applyEdgeExclusion(root) }
+    }
+
+    private fun applyEdgeExclusion(view: android.view.View) {
+        runCatching {
+            val h = view.height
+            if (h > 0) {
+                val w = (EDGE_SWIPE_WIDTH_DP * resources.displayMetrics.density).toInt()
+                view.systemGestureExclusionRects = listOf(android.graphics.Rect(0, 0, w, h))
+            }
+        }
+        Unit
     }
 }
+
+private const val EDGE_SWIPE_WIDTH_DP = 56f
+private const val EDGE_SWIPE_TRIGGER_DP = 40f
+private const val EDGE_SWIPE_SLOP_DP = 80f
+private const val EXTRA_TERMINAL_PREFILL = "prefill_cmd"
 
 private const val TRAFFIC_LIGHTS_HELP =
     "● 红点：关掉这个页面（命令还在后台跑，回来接着用）\n" +
@@ -447,6 +1017,8 @@ private fun ComposeTerminalScreen(
     insetDp: Int,
     verticalInsetDp: Int,
     isFallback: Boolean,
+    bannerText: String?,
+    onDismissBanner: () -> Unit,
     onClose: () -> Unit,
     onCopy: () -> Unit,
     onPaste: () -> Unit,
@@ -501,21 +1073,16 @@ private fun ComposeTerminalScreen(
                 Spacer(Modifier.width(2.dp))
                 TrafficDot(Color(0xFF28C840), onClick = onSplit) { showTrafficHelp = true }
                 Spacer(Modifier.width(6.dp))
-                BoxWithConstraints(
+                Box(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(end = 32.dp),
+                        .padding(end = 8.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    // 旧页 TextView 用 autoSize 12–17sp；这里按可用宽度与加权字数近似同一降号策略。
-                    val units = title.sumOf { ch ->
-                        if (ch.code > 0x2E80) 1.0 else 0.56
-                    }.coerceAtLeast(1.0)
-                    val fitted = (maxWidth.value * 0.96 / units).coerceIn(12.0, 17.0)
-                    val fontSize = (fitted.toInt().coerceIn(12, 17)).sp
                     Text(
                         text = title,
                         color = Color(0xFF1F1E1B),
-                        fontSize = fontSize,
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -529,9 +1096,9 @@ private fun ComposeTerminalScreen(
                     fontSize = 13.sp,
                     maxLines = 1,
                     modifier = Modifier
-                        .defaultMinSize(minWidth = 36.dp)
+                        .width(36.dp)
                         .clickable(onClick = onCopy)
-                        .padding(horizontal = 4.dp, vertical = 12.dp),
+                        .padding(vertical = 12.dp),
                     textAlign = TextAlign.Center,
                 )
                 Text(
@@ -540,9 +1107,9 @@ private fun ComposeTerminalScreen(
                     fontSize = 13.sp,
                     maxLines = 1,
                     modifier = Modifier
-                        .defaultMinSize(minWidth = 36.dp)
+                        .width(36.dp)
                         .clickable(onClick = onPaste)
-                        .padding(horizontal = 4.dp, vertical = 12.dp),
+                        .padding(vertical = 12.dp),
                     textAlign = TextAlign.Center,
                 )
             }
@@ -555,19 +1122,17 @@ private fun ComposeTerminalScreen(
             )
 
             // ── 状态横幅（安装/网络提示，默认没有内容时不占位） ──
-            val installStatus = InstallProgress.state.value
-            var dismissedBanner by remember { mutableStateOf<String?>(null) }
-            if (installStatus != null && installStatus.text != dismissedBanner) {
+            if (bannerText != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(Color(0xFFEDE8DC))
-                        .clickable { dismissedBanner = installStatus.text }
+                        .clickable { onDismissBanner() }
                         .padding(horizontal = 14.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = installStatus.text,
+                        text = bannerText,
                         color = Color(0xFF856018),
                         fontSize = 12.sp,
                         maxLines = 3,
