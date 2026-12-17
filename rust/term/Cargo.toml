@@ -6,6 +6,9 @@ description = "证道终端 Rust 终端仿真核心（P2：移植自 Termux term
 
 [lib]
 name = "zd_term"
-crate-type = ["rlib"]
+crate-type = ["rlib", "cdylib"]
 
 [dependencies]
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.21", default-features = false }

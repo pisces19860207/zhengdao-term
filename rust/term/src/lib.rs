@@ -25,5 +25,9 @@ pub mod style;
 pub mod termcap;
 pub mod wcwidth;
 
+/// JNI 导出层（仅 Android 目标编译）。
+#[cfg(target_os = "android")]
+mod jni_api;
+
 #[cfg(test)]
 mod tests;

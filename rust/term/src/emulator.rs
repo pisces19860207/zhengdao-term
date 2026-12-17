@@ -331,6 +331,70 @@ impl Emulator {
         self.title.as_deref()
     }
 
+    /// 主题调色板下发：同时替换默认色表与当前色表（不触发 colorsChanged 回调，
+    /// 对应 Java `TerminalColors.reset()` 的语义）。
+    pub fn apply_palette(&mut self, palette: &[i32]) {
+        self.colors.set_default_palette_and_reset(palette);
+    }
+
+    /// 恢复单个颜色索引到默认色（不触发回调，对应 Java `TerminalColors.reset(int)`）。
+    pub fn reset_color_index(&mut self, index: usize) {
+        self.colors.reset_at(index);
+    }
+
+    /// 外部设定光标样式（Java 侧客户端的样式偏好）；非法值回落默认块状。
+    pub fn set_cursor_style_value(&mut self, style: i32) {
+        self.cursor_style = if style == TERMINAL_CURSOR_STYLE_BLOCK
+            || style == TERMINAL_CURSOR_STYLE_UNDERLINE
+            || style == TERMINAL_CURSOR_STYLE_BAR
+        {
+            style
+        } else {
+            DEFAULT_TERMINAL_CURSOR_STYLE
+        };
+    }
+
+    /// 当前屏某外部行的只读快照（渲染/Activity 链接扫描用）。
+    pub fn row_snapshot(&self, external_row: i32) -> crate::buffer::RowSnapshot {
+        self.screen().snapshot_row(external_row)
+    }
+
+    /// 选区文本（带 join 开关，对应 Java TerminalBuffer 的三个重载）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn selected_text_ex(
+        &self,
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        join_back_lines: bool,
+        join_full_lines: bool,
+    ) -> String {
+        self.screen()
+            .selected_text(x1, y1, x2, y2, join_back_lines, join_full_lines)
+    }
+
+    pub fn word_at_location(&self, x: i32, y: i32) -> String {
+        self.screen().get_word_at_location(x, y)
+    }
+
+    pub fn link_at(&self, screen_row: i32, column: usize) -> Option<&str> {
+        self.screen().get_link_at(screen_row, column)
+    }
+
+    pub fn active_transcript_rows(&self) -> usize {
+        self.screen().active_transcript_rows()
+    }
+
+    pub fn active_rows(&self) -> usize {
+        self.screen().active_rows()
+    }
+
+    /// 当前 OSC/DCS 累积缓冲长度（UTF-16 单位；测试/诊断用）。
+    pub fn osc_buffer_length(&self) -> usize {
+        self.osc_args_utf16_len
+    }
+
     pub fn get_cursor_row(&self) -> i32 {
         self.cursor_row
     }

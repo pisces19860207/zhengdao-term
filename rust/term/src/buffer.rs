@@ -16,6 +16,17 @@ pub struct Buffer {
     screen_first_row: usize,
 }
 
+/// 一行的只读快照（渲染/选区桥给 Java 用的数据形状）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowSnapshot {
+    /// 行文本（按字符顺序；宽字符 1 字符占 2 列，组合字符紧跟基字符）。
+    pub text: String,
+    /// 每显示列的样式（长度 = columns）。
+    pub styles: Vec<u64>,
+    /// OSC 8 链接区间：(起始列, 结束列不含, URI)。
+    pub links: Vec<(usize, usize, String)>,
+}
+
 impl Buffer {
     /// 新建缓冲：`total_rows` 是含可见屏在内的环形容量（主屏 = 回滚设置值，副屏 = rows）。
     pub fn new(columns: usize, total_rows: usize, screen_rows: usize) -> Self {
@@ -49,6 +60,33 @@ impl Buffer {
 
     pub fn active_rows(&self) -> usize {
         self.active_transcript_rows + self.screen_rows
+    }
+
+    /// 取某外部行（可为回滚区负数）的只读快照；越界/未分配行返回全空格 + 样式 0（与旧 Java 行为一致）。
+    pub fn snapshot_row(&self, external_row: i32) -> RowSnapshot {
+        let blank = || RowSnapshot {
+            text: " ".repeat(self.columns),
+            styles: vec![0u64; self.columns],
+            links: Vec::new(),
+        };
+        if external_row < -(self.active_transcript_rows as i32)
+            || external_row >= self.screen_rows as i32
+        {
+            return blank();
+        }
+        let internal = self.external_to_internal_row(external_row);
+        match self.lines.get(internal).and_then(|o| o.as_ref()) {
+            Some(row) => RowSnapshot {
+                text: row.chars().iter().collect(),
+                styles: row.styles.clone(),
+                links: row
+                    .links()
+                    .iter()
+                    .map(|l| (l.start, l.end, l.uri.clone()))
+                    .collect(),
+            },
+            None => blank(),
+        }
     }
 
     pub fn get_transcript_text(&self) -> String {

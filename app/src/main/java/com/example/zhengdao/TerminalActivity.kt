@@ -1319,7 +1319,7 @@ class TerminalActivity : ComponentActivity(), com.termux.view.TerminalViewClient
         val col = colRow[0]
         val row = colRow[1]
         val screen = em.screen
-        val line = screen.allocateFullLineIfNecessary(screen.externalToInternalRow(row))
+        val line = screen.getRowSnapshot(row)
         val text = String(line.mText, 0, line.spaceUsed)
         val charIndex = line.findStartOfColumn(col)
         return TerminalLinkScanner.findLinkCovering(text, charIndex)

@@ -50,7 +50,7 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 |---|---|---|---|---|
 | Termux `terminal-emulator` / `terminal-view` / `textselection` | v0.119.0-beta.3 | `terminal-core/src/main/java/com/termux/**`（29 个文件） | **Apache-2.0** | 包名保留 `com.termux.**`；为接入本项目的会话/视图做了最小适配（见各文件头注释）。**未**聚合 termux-app 主应用本体（那是 GPL-3.0） |
 | ~~Termux 伪终端 JNI 的 native 半边~~（已移除） | 同上 | 原 `terminal-core/src/main/cpp/termux/termux.c` → `libtermux.so`，**2026-12-17 删除** | Apache-2.0 | 由自研 Rust 实现 `rust/pty`（`libzd_pty.so`）逐条对齐行为后替换；不再包含该 Apache-2.0 源码，CMake 构建同步移除 |
-| Termux `terminal-emulator` 的 Rust 移植（crate `zd_term`，`rust/term/**`，P2） | v0.119.0-beta.3 | `rust/term/src/**`（尚未接入运行时） | **Apache-2.0**（衍生，逐文件头已声明） | 用 Rust 重写 `TerminalEmulator` / `TerminalBuffer` / `TerminalRow` / `TextStyle` / `TerminalColors` / `TerminalColorScheme` / `WcWidth` / DCS `+q` 的 termcap 应答；保留本项目全部补丁（DECSLRM+BS 光标钳制、行复用清换行/链接、IL 清自动换行、DCS/OSC 超限整条丢弃、OSC 8 超链接规则、OSC 52 上限）；`WcWidth` 区间表由 `WcWidth.java` 自动转写 |
+| Termux `terminal-emulator` 的 Rust 移植（crate `zd_term`，`rust/term/**`，P2 已接入） | v0.119.0-beta.3 | `rust/term/src/**`；预编 `jniLibs/arm64-v8a/libzd_term.so`；Java 侧 `com/termux/terminal/TerminalEmulator.java` 已改写为 JNI 薄包装、`TerminalBuffer.java`/`TerminalRow.java` 已改写为只读行快照视图 | **Apache-2.0**（衍生，逐文件头已声明） | 用 Rust 重写 `TerminalEmulator` / `TerminalBuffer` / `TerminalRow` / `TextStyle` / `TerminalColors` / `TerminalColorScheme` / `WcWidth` / DCS `+q` 的 termcap 应答；保留本项目全部补丁（DECSLRM+BS 光标钳制、行复用清换行/链接、IL 清自动换行、DCS/OSC 超限整条丢弃、OSC 8 超链接规则、OSC 52 上限）；`WcWidth` 区间表由 `WcWidth.java` 自动转写；仿真/缓冲状态机旧 Kotlin 单测已迁为 `rust/term` 的 `cargo test` 契约测试 |
 
 > ⚠️ 许可证更正（2026-10 记）：这两个库曾在本项目早期被误标为 GPL-3.0。
 > 按上游 `termux-app/LICENSE.md` 的 Exceptions 一节，`terminal-emulator` 与 `terminal-view`

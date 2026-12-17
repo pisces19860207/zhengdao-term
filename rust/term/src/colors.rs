@@ -41,9 +41,12 @@ pub fn default_palette() -> [i32; NUM_INDEXED_COLORS] {
 }
 
 /// 当前终端颜色（可被 OSC 4/10/11/12 动态改写，OSC 104/110/111/112 恢复默认）。
+/// `defaults` 是「默认色表」——Java 侧主题（TerminalColors.COLOR_SCHEME）通过 JNI 下发覆盖，
+/// 这样 OSC 104/110/111/112 与应用重置都恢复到主题色而不是写死的 xterm 色。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Colors {
     pub current: [i32; NUM_INDEXED_COLORS],
+    pub defaults: [i32; NUM_INDEXED_COLORS],
 }
 
 impl Default for Colors {
@@ -54,18 +57,28 @@ impl Default for Colors {
 
 impl Colors {
     pub fn new() -> Self {
+        let p = default_palette();
         Colors {
-            current: default_palette(),
+            current: p,
+            defaults: p,
         }
     }
 
     pub fn reset(&mut self) {
-        self.current = default_palette();
+        self.current = self.defaults;
     }
 
     pub fn reset_at(&mut self, index: usize) {
         if index < NUM_INDEXED_COLORS {
-            self.current[index] = default_palette()[index];
+            self.current[index] = self.defaults[index];
+        }
+    }
+
+    /// 把默认色表与当前色表整体替换为给定调色板（Java 主题下发；不触发回调）。
+    pub fn set_default_palette_and_reset(&mut self, palette: &[i32]) {
+        if palette.len() == NUM_INDEXED_COLORS {
+            self.defaults.copy_from_slice(palette);
+            self.current.copy_from_slice(palette);
         }
     }
 

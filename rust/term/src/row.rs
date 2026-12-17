@@ -340,4 +340,8 @@ impl Row {
     pub fn has_links(&self) -> bool {
         !self.links.is_empty()
     }
+
+    pub(crate) fn links(&self) -> &[LinkRange] {
+        &self.links
+    }
 }

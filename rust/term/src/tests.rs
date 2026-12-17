@@ -537,6 +537,93 @@ fn scrollback_history_and_clear_transcript() {
 }
 
 #[test]
+fn osc_overflow_discards_instead_of_printing() {
+    let mut em = emulator_with_output(80, 24, 100).0;
+    em.append_str("\x1b]0;");
+    em.append_str(&"A".repeat(20_000));
+    em.append_str("\x07");
+    let screen = em.screen().get_selected_text(0, 0, 79, 23);
+    assert!(!screen.contains('A'), "超长 OSC 余下载荷不该上屏，屏幕={screen}");
+    assert!(em.osc_buffer_length() <= 8192, "缓冲应停在 8192 内，实际 {}", em.osc_buffer_length());
+
+    em.append_str("hello");
+    assert!(em.screen().get_selected_text(0, 0, 79, 23).contains("hello"));
+}
+
+#[test]
+fn osc_overflow_without_terminator_gives_up_after_absolute_limit() {
+    let mut em = emulator_with_output(80, 24, 100).0;
+    em.append_str("\x1b]0;");
+    em.append_str(&"A".repeat(9_000));
+    em.append_str(&"B".repeat(1024 * 1024 + 16));
+    em.append_str("after");
+    assert!(
+        em.screen().get_selected_text(0, 0, 79, 23).contains("after"),
+        "超过绝对上限放弃后，正文应照常显示"
+    );
+}
+
+#[test]
+fn osc52_accumulates_past_default_8k_limit() {
+    let mut em = emulator_with_output(80, 24, 100).0;
+    let payload = "A".repeat(20_000);
+    let mut seq = String::from("\x1b]52;c;");
+    seq.push_str(&payload);
+    em.append_str(&seq);
+    assert_eq!(em.osc_buffer_length(), "52;c;".len() + payload.len());
+}
+
+#[test]
+fn other_osc_numbers_keep_default_8k_limit() {
+    let mut em = emulator_with_output(80, 24, 100).0;
+    em.append_str("\x1b]0;");
+    em.append_str(&"A".repeat(20_000));
+    assert!(em.osc_buffer_length() <= 8192, "实际 {}", em.osc_buffer_length());
+}
+
+#[test]
+fn normal_osc_sets_title() {
+    let mut em = emulator_with_output(80, 24, 100).0;
+    em.append_str("\x1b]0;标题\x07");
+    assert_eq!(em.get_title(), Some("标题"));
+}
+
+#[test]
+fn row_snapshot_reflects_text_styles_and_links() {
+    let mut em = emulator_with_output(10, 3, 100).0;
+    em.append_str("\x1b[1mAB\x1b[0m");
+    let snap = em.row_snapshot(0);
+    assert!(snap.text.starts_with("AB  "));
+    assert_eq!(style::decode_effect(snap.styles[0]) & style::CHARACTER_ATTRIBUTE_BOLD, 1);
+    assert_eq!(style::decode_effect(snap.styles[2]), 0);
+    assert_eq!(snap.text.chars().count(), 10);
+
+    em.append_str("\x1b]8;;https://example.com/x\x1b\\CD\x1b]8;;\x1b\\");
+    let snap = em.row_snapshot(0);
+    assert_eq!(snap.links.len(), 1);
+    assert_eq!(snap.links[0].0, 2);
+    assert_eq!(snap.links[0].1, 4);
+    assert_eq!(snap.links[0].2, "https://example.com/x");
+}
+
+#[test]
+fn palette_override_and_reset_index() {
+    let mut em = emulator_with_output(10, 2, 100).0;
+    let mut palette = em.colors().defaults;
+    palette[1] = 0xFF11_2233u32 as i32;
+    palette[256] = 0xFFAA_BBCCu32 as i32;
+    palette[257] = 0xFF00_0000u32 as i32;
+    em.apply_palette(&palette);
+    assert_eq!(em.colors().current[1], 0xFF11_2233u32 as i32);
+    em.append_str("\x1b]4;1;rgb:ff/00/00\x1b\\");
+    assert_eq!(em.colors().current[1], 0xFFFF_0000u32 as i32);
+    em.reset_color_index(1);
+    assert_eq!(em.colors().current[1], 0xFF11_2233u32 as i32);
+    em.append_str("\x1b]104\x1b\\");
+    assert_eq!(em.colors().current[1], 0xFF11_2233u32 as i32);
+}
+
+#[test]
 fn buffer_selected_text_wide_and_links() {
     let mut buf = Buffer::new(10, 20, 4);
     buf.set_char(0, 0, 'a' as u32, NORMAL);

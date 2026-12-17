@@ -2,31 +2,63 @@ package com.termux.terminal;
 
 import android.graphics.Color;
 
-/** Current terminal colors (if different from default). */
+import com.example.zhengdao.terminal.ZdTermNative;
+
+/**
+ * 当前终端颜色（若与默认不同）。P2 起当前调色板状态由 Rust 持有，
+ * 本类保存一份镜像数组供渲染层零 JNI 读取；`reset*()` 会把主题默认色表下发回 Rust。
+ */
 public final class TerminalColors {
 
-    /** Static data - a bit ugly but ok for now. */
+    /** 静态默认配色方案（应用主题写入这里）。 */
     public static final TerminalColorScheme COLOR_SCHEME = new TerminalColorScheme();
 
     /**
-     * The current terminal colors, which are normally set from the color theme, but may be set dynamically with the OSC
-     * 4 control sequence.
+     * 当前终端颜色镜像（通常来自配色主题，可被 OSC 4/10/11/12 动态改写，
+     * 每次 append/reset 后从 Rust 同步）。
      */
     public final int[] mCurrentColors = new int[TextStyle.NUM_INDEXED_COLORS];
+
+    /** 关联的原生仿真器句柄（0 = 未关联，纯 JVM 用法）。 */
+    private long mNativeHandle = 0;
 
     /** Create a new instance with default colors from the theme. */
     public TerminalColors() {
         reset();
     }
 
+    /** 由 TerminalEmulator 构造后关联原生句柄，并把 Rust 当前色表同步过来。 */
+    void attachNative(long handle) {
+        mNativeHandle = handle;
+        syncFromNative();
+    }
+
+    /** 从 Rust 拉取当前调色板到镜像数组。 */
+    void syncFromNative() {
+        if (mNativeHandle != 0) {
+            ZdTermNative.nativeCopyColors(mNativeHandle, mCurrentColors);
+        }
+    }
+
     /** Reset a particular indexed color with the default color from the color theme. */
     public void reset(int index) {
-        mCurrentColors[index] = COLOR_SCHEME.mDefaultColors[index];
+        if (index < 0 || index >= TextStyle.NUM_INDEXED_COLORS) return;
+        if (mNativeHandle != 0) {
+            ZdTermNative.nativeResetColorIndex(mNativeHandle, index);
+            syncFromNative();
+        } else {
+            mCurrentColors[index] = COLOR_SCHEME.mDefaultColors[index];
+        }
     }
 
     /** Reset all indexed colors with the default color from the color theme. */
     public void reset() {
-        System.arraycopy(COLOR_SCHEME.mDefaultColors, 0, mCurrentColors, 0, TextStyle.NUM_INDEXED_COLORS);
+        if (mNativeHandle != 0) {
+            ZdTermNative.nativeSetDefaultPalette(mNativeHandle, COLOR_SCHEME.mDefaultColors);
+            syncFromNative();
+        } else {
+            System.arraycopy(COLOR_SCHEME.mDefaultColors, 0, mCurrentColors, 0, TextStyle.NUM_INDEXED_COLORS);
+        }
     }
 
     /**
@@ -80,9 +112,6 @@ public final class TerminalColors {
      *
      * https://www.nbdtech.com/Blog/archive/2008/04/27/Calculating-the-Perceived-Brightness-of-a-Color.aspx
      * http://alienryderflex.com/hsp.html
-     *
-     * @param color The color code int.
-     * @return Returns value between 0-255.
      */
     public static int getPerceivedBrightnessOfColor(int color) {
         return (int)
@@ -92,5 +121,4 @@ public final class TerminalColors {
                     Math.pow(Color.blue(color), 2) * 0.068
             ));
     }
-
 }

@@ -55,6 +55,15 @@ jobs:
       - name: 单元测试（失败即红）
         run: ./gradlew :app:testDebugUnitTest :terminal-core:testDebugUnitTest --console=plain
 
+      # Rust 核心单测（zd_pty / zd_probe / zd_term）：P2 起终端仿真/能力探测/PTY 的契约在 cargo test，
+      # 旧 Java 仿真器单测已按 P2 迁入 rust/term/src/tests.rs。
+      - name: Rust 核心单元测试
+        run: |
+          for crate in rust/pty rust/probe rust/term; do
+            echo "== $crate =="
+            (cd "$crate" && cargo test --quiet)
+          done
+
       # 16KB 页对齐：与主仓 tools/check-native-so.py 的判据 1 同一条，只是不依赖主仓脚本
       # （两仓不共享源码/工具链）。proot 四件套按上游现状是 4KB 构建，这里只对
       # **会被 loadLibrary 的库**硬判，被 execve 的独立 ELF 只做存在性检查。
