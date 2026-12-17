@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -77,12 +78,14 @@ fun TerminalView(
     pasteLabel: String = "粘贴",
     cancelLabel: String = "取消",
     onPasteRequest: (() -> Unit)? = null,
+    onZoom: ((Float) -> Float)? = null,
 ) {
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val haptic = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
     val imeFocusRequester = remember { FocusRequester() }
+    val currentOnZoom by rememberUpdatedState(onZoom)
     val minFlingVelocity = remember(context) {
         ViewConfiguration.get(context).scaledMinimumFlingVelocity.toFloat()
     }
@@ -156,6 +159,8 @@ fun TerminalView(
                 val minHandleRadiusPx = 24.dp.toPx()
                 val longPressTimeout = viewConfiguration.longPressTimeoutMillis
                 val touchSlop = viewConfiguration.touchSlop
+                // 跨手势保留累计缩放因子，由宿主回调在切档后返回 1.0 重置（与旧页 mScaleFactor 一致）。
+                var zoomAccumulator = 1f
 
                 fun currentCellWidth(): Float = state.metrics.cellWidth.coerceAtLeast(1f)
                 fun currentLineSpacing(): Float = state.metrics.lineSpacing.toFloat().coerceAtLeast(1f)
@@ -195,13 +200,14 @@ fun TerminalView(
                     if (down.isConsumed) return@awaitEachGesture
                     val downPos = down.position
                     val pointerId: PointerId = down.id
-                    // 0=未决 1=滚动 2=拖选 3=拖起点手柄 4=拖终点手柄 5=物理鼠标上报
+                    // 0=未决 1=滚动 2=拖选 3=拖起点手柄 4=拖终点手柄 5=物理鼠标上报 6=双指捏合缩放
                     var mode = 0
                     var lastY = downPos.y
                     var lastTime = down.uptimeMillis
                     var velocityScroll = 0f // 与滚动方向同号：正 = 手指上移 / 内容向更新处滚动
                     var scrollRemainder = 0f
                     var scrolled = false
+                    var lastPinchDistance = 0f
 
                     if (state.isSelectingText()) {
                         val hit = handleHit(downPos)
@@ -226,6 +232,33 @@ fun TerminalView(
                             continue
                         }
                         if (event.type == PointerEventType.Scroll) continue
+
+                        val pressedChanges = event.changes.filter { it.pressed }
+                        if (pressedChanges.size >= 2 && state.emulator != null && !state.isSelectingText()) {
+                            if (mode != 6) {
+                                mode = 6
+                                lastPinchDistance = 0f
+                                scrollRemainder = 0f
+                            }
+                            val p0 = pressedChanges[0].position
+                            val p1 = pressedChanges[1].position
+                            val distance = hypot(p0.x - p1.x, p0.y - p1.y)
+                            if (lastPinchDistance > 1f && distance > 1f) {
+                                val zoom = distance / lastPinchDistance
+                                if (zoom.isFinite() && zoom > 0f && abs(zoom - 1f) > 0.0001f) {
+                                    zoomAccumulator *= zoom
+                                    zoomAccumulator = currentOnZoom?.invoke(zoomAccumulator) ?: zoomAccumulator
+                                }
+                            }
+                            lastPinchDistance = distance
+                            event.changes.forEach { it.consume() }
+                            continue
+                        }
+                        if (mode == 6) {
+                            // 捏合结束（至少一指抬起）：吞掉本轮剩余事件，不把残余手指当点击/滚动。
+                            event.changes.forEach { it.consume() }
+                            break
+                        }
 
                         val change = event.changes.firstOrNull { it.id == pointerId } ?: break
 

@@ -49,6 +49,7 @@ import com.example.zhengdao.terminal.TerminalPasteWriter
 import com.example.zhengdao.terminal.TerminalPrefs
 import com.example.zhengdao.zd.compose.TerminalView
 import com.example.zhengdao.zd.compose.TerminalViewState
+import com.example.zhengdao.zd.compose.TerminalZoom
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ExecutorService
@@ -186,6 +187,7 @@ class ComposeTerminalActivity : ComponentActivity() {
                     state = state,
                     onClose = { finish() },
                     onPaste = ::doPaste,
+                    onZoom = ::handlePinchZoom,
                 )
             }
         }
@@ -238,6 +240,27 @@ class ComposeTerminalActivity : ComponentActivity() {
         return ok
     }
 
+    /** 双指捏合切字号档位（与旧 TerminalActivity.onScale 同口径），返回新的累计缩放因子。 */
+    private fun handlePinchZoom(accumulatedScale: Float): Float {
+        val result = TerminalZoom.apply(
+            accumulatedScale = accumulatedScale,
+            currentSizeDp = TerminalPrefs.sizeDp(this),
+            options = TerminalPrefs.SIZE_OPTIONS,
+            defaultSizeDp = TerminalPrefs.DEFAULT_SIZE_DP,
+        )
+        if (result.changed) {
+            TerminalPrefs.saveSize(this, result.sizeDp)
+            val density = resources.displayMetrics.density
+            state.updateMetrics(
+                textSizePx = (result.sizeDp * density).toInt(),
+                typeface = TerminalPrefs.typeface(this),
+                lineHeightMultiplier = TerminalPrefs.spacing(this).lineHeightMultiplier,
+            )
+            Toast.makeText(this, "字号 ${result.sizeDp}", Toast.LENGTH_SHORT).show()
+        }
+        return result.accumulatedScale
+    }
+
     /** 粘贴：大段文本走后台单线程通道分块写入，避免主线程被 pty 背压卡死。 */
     private fun doPaste() {
         val text = state.readClipboardText()
@@ -285,6 +308,7 @@ private fun ComposeTerminalScreen(
     state: TerminalViewState,
     onClose: () -> Unit,
     onPaste: () -> Unit,
+    onZoom: (Float) -> Float,
 ) {
     val insetDp = 8
     val verticalInsetDp = 4
@@ -341,6 +365,7 @@ private fun ComposeTerminalScreen(
                 pasteLabel = stringResource(R.string.paste_text),
                 cancelLabel = stringResource(R.string.common_cancel),
                 onPasteRequest = onPaste,
+                onZoom = onZoom,
             )
             if (state.emulator == null) {
                 Text(

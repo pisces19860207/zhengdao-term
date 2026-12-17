@@ -209,6 +209,58 @@ class TerminalComposeRulesTest {
         assertEquals(0, com.example.zhengdao.zd.terminal.WcWidth.widthLocal(0x200B))
     }
 
+    // ── 双指捏合缩放档位 ──
+
+    @Test
+    fun zoomStaysInDeadZoneUntilThresholdCrossed() {
+        val options = listOf(10, 11, 12, 14, 16, 18)
+        val half = TerminalZoom.apply(1.05f, 12, options, 12)
+        assertFalse(half.changed)
+        assertEquals(12, half.sizeDp)
+        assertEquals(1.05f, half.accumulatedScale, 0.0001f)
+
+        val boundary = TerminalZoom.apply(1.1f, 12, options, 12)
+        assertFalse(boundary.changed)
+        assertEquals(1.1f, boundary.accumulatedScale, 0.0001f)
+    }
+
+    @Test
+    fun zoomInAndOutStepsOneOptionAndResetsAccumulator() {
+        val options = listOf(10, 11, 12, 14, 16, 18)
+        val zoomIn = TerminalZoom.apply(1.11f, 12, options, 12)
+        assertTrue(zoomIn.changed)
+        assertEquals(14, zoomIn.sizeDp)
+        assertEquals(1f, zoomIn.accumulatedScale, 0f)
+
+        val zoomOut = TerminalZoom.apply(0.89f, 12, options, 12)
+        assertTrue(zoomOut.changed)
+        assertEquals(11, zoomOut.sizeDp)
+        assertEquals(1f, zoomOut.accumulatedScale, 0f)
+    }
+
+    @Test
+    fun zoomAtBoundsDoesNotChangeButStillResetsAccumulator() {
+        val options = listOf(10, 11, 12, 14, 16, 18)
+        val max = TerminalZoom.apply(1.2f, 18, options, 12)
+        assertFalse(max.changed)
+        assertEquals(18, max.sizeDp)
+        assertEquals(1f, max.accumulatedScale, 0f)
+
+        val min = TerminalZoom.apply(0.8f, 10, options, 12)
+        assertFalse(min.changed)
+        assertEquals(10, min.sizeDp)
+        assertEquals(1f, min.accumulatedScale, 0f)
+    }
+
+    @Test
+    fun zoomFallsBackToDefaultOptionWhenCurrentSizeNotInList() {
+        val options = listOf(10, 12, 14)
+        val result = TerminalZoom.apply(1.2f, 13, options, 12)
+        assertTrue(result.changed)
+        assertEquals(14, result.sizeDp)
+        assertEquals(1f, result.accumulatedScale, 0f)
+    }
+
     // ── 输入码点规则 ──
 
     @Test
