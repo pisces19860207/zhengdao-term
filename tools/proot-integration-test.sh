@@ -14,9 +14,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+DIAG=""
 fail() {
-  echo "::error::$*" >&2
-  echo "FAIL: $*" >&2
+  echo "::error::$1${DIAG:+; DEBUG: $DIAG}" >&2
+  echo "FAIL: $1" >&2
+  [ -z "$DIAG" ] || echo "DEBUG: $DIAG" >&2
   exit 1
 }
 
@@ -89,6 +91,8 @@ expect_guest() {
 }
 
 echo "[2/4] 静态 ELF loader / 路径翻译 / shell / shebang ..."
+DIAG="$(ZD_PROOT_DEBUG=1 "$PROOT" -r "$ROOTFS" -w / /bin/busybox sh -c 'echo hello-proot' 2>&1 || true)"
+DIAG="$(printf '%s' "$DIAG" | tr '\n' '|')"
 expect_guest "hello-proot" -w / /bin/busybox sh -c 'echo hello-proot'
 expect_guest "alpha" -w / /bin/busybox sh -c 'cat /data/target.txt'
 expect_guest "rel-content" -w /work /bin/busybox cat ./rel.txt
