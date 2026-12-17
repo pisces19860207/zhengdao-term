@@ -32,6 +32,9 @@ output-metadata.json
 .DS_Store
 Thumbs.db
 
+# Rust 构建产物（rust/core、rust/pty 的 target/；产物 .so 另行预编入库到 jniLibs）
+target/
+
 # 日志
 *.log
 

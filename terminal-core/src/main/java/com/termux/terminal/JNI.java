@@ -1,12 +1,16 @@
 package com.termux.terminal;
 
 /**
- * Native methods for creating and managing pseudoterminal subprocesses. C code is in jni/termux.c.
+ * Native methods for creating and managing pseudoterminal subprocesses.
+ *
+ * 2026-12-17 证道修改：native 实现由 Termux C 版（termux.c / libtermux.so）换成本仓自研
+ * Rust 版（`rust/pty` → `jniLibs/arm64-v8a/libzd_pty.so`，符号名与方法签名保持逐字一致）。
+ * 详见 PROVENANCE.md 的「Apache-2.0 修改通知」。
  */
 final class JNI {
 
     static {
-        System.loadLibrary("termux");
+        System.loadLibrary("zd_pty");
     }
 
     /**

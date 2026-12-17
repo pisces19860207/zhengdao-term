@@ -11,7 +11,7 @@
 
 | 文件 | 许可证 | 覆盖的组件 | 字节数 | 行数 | SHA256（小写） |
 |---|---|---|---|---|---|
-| [`Apache-2.0.txt`](Apache-2.0.txt) | Apache License 2.0 | Termux `terminal-emulator` / `terminal-view` / `libtermux.so`；OkHttp；Apache Commons Compress / Lang3；AndroidX / Compose / Kotlin | 11,358 | 202 | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
+| [`Apache-2.0.txt`](Apache-2.0.txt) | Apache License 2.0 | Termux `terminal-emulator` / `terminal-view`（`libtermux.so` 已于 2026-12-17 移除，PTY 改为自研 `libzd_pty.so`）；OkHttp；Apache Commons Compress / Lang3；AndroidX / Compose / Kotlin | 11,358 | 202 | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
 | [`GPL-2.0.txt`](GPL-2.0.txt) | GNU GPL v2.0 | PRoot（`libproot.so` / `libproot-loader.so`，Termux fork 发行版） | 17,984 | 338 | `edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6` |
 | [`GPL-3.0.txt`](GPL-3.0.txt) | GNU GPL v3.0 | 满足 LGPL-3.0 第 2 条「并入 GPL-3.0」的要求（libtalloc） | 35,149 | 674 | `3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986` |
 | [`LGPL-3.0.txt`](LGPL-3.0.txt) | GNU LGPL v3.0 | libtalloc（在 proot 进程内动态加载） | 7,652 | 165 | `e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118` |

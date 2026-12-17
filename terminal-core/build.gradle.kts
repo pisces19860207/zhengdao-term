@@ -32,10 +32,8 @@ android {
         // 与 :app 同一条线（minSdk 36 / targetSdk 36）。库模块的 minSdk 只是「消费方不得低于」。
         minSdk = 36
 
-        // 2026-12-08：与 :app 的 `abiFilters += "arm64-v8a"` 对齐。
-        // 本模块是唯一编 C/C++ 的模块（externalNativeBuild），不设的话 CMake 会把
-        // armeabi-v7a / x86 / x86_64 也编一遍 —— 交付 APK 里一个字节都用不上，
-        // 却让 NDK 警告刷 4 倍、构建时间白涨一截。
+        // 与 :app 的 `abiFilters += "arm64-v8a"` 对齐：本模块 jniLibs 只带 arm64-v8a
+        // （proot 四件套 + 自研 Rust PTY `libzd_pty.so`），过滤掉其它 ABI 的原生产物。
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -51,16 +49,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_11
     }
 
-    // 锁定 NDK 版本（随 cpp/ 一起从 :app 搬来，保证本机与 CI 构建可复现）
-    ndkVersion = "27.2.12479018"
-
-    // 自研/上游伪终端 JNI（Termux terminal-emulator 的 native 半边，见 src/main/cpp/）
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
-        }
-    }
+    // 2026-12-17：PTY JNI 已自研 Rust 化（rust/pty → jniLibs/arm64-v8a/libzd_pty.so，
+    // 预编入库、CI 不编），本模块不再有 externalNativeBuild / CMake，也不再需要 ndkVersion。
 }
 
 dependencies {

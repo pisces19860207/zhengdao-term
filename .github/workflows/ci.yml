@@ -3,7 +3,7 @@ name: CI
 # 证道终端（zhengdao-term）· CI
 #
 # 三道闸，按「错了会在真机上炸」的优先级排：
-#   1. **能编**：assembleDebug 过（两模块 + NDK 编 libtermux.so）
+#   1. **能编**：assembleDebug 过（两模块；PTY JNI 为自研预编 libzd_pty.so，CI 不编 C）
 #   2. **入库 .so 对不对**：APK 里每个 .so 的 PT_LOAD 段必须 16KB 页对齐
 #      （漏了不崩、只在 16KB 页设备上 loadLibrary 失败 → 悄悄退回 Java，最难查）
 #   3. **许可证三件在**：LICENSE / THIRD-PARTY-LICENSES.md / PROVENANCE.md 必须存在且非空

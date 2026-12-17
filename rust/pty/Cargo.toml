@@ -1,0 +1,22 @@
+[package]
+name = "zd_pty"
+version = "0.1.0"
+edition = "2021"
+description = "证道终端自研 PTY JNI（Rust 实现，替换 Termux terminal-emulator 的 libtermux.so）"
+publish = false
+
+[lib]
+# rlib：PC 上 cargo test 跑纯逻辑层（winsize 编码 / wait 状态解码）；
+# cdylib：产出 libzd_pty.so 供 App System.loadLibrary("zd_pty")。
+name = "zd_pty"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "zd_pty_selftest"
+path = "src/bin/zd_pty_selftest.rs"
+
+[dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.21", default-features = false }

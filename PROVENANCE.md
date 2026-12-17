@@ -19,6 +19,7 @@ README 的「许可与第三方」一节指向这里；正文在 [`licenses/`](l
 | `terminal-core/src/main/java/com/example/zhengdao/terminal/**` | proot 启动、会话管理、包管理/缓存清理、体检依赖类、输入法探针、Ed25519 验签 | 45 个文件（含 `rootfs/**`） |
 | `terminal-core/src/main/java/com/example/zhengdao/rootfs/**` | 环境包下载 / 校验 / 解压 / 安装（`RootfsInstaller` 一族） | 同上 |
 | `terminal-core/src/main/res/raw/hermes_env_repair.sh` | 依赖修复脚本（本仓自写，随资源打包） | 1 个文件 |
+| `rust/pty/**` | 自研 Rust PTY JNI（crate `zd_pty` → 预编 `jniLibs/arm64-v8a/libzd_pty.so`，替换原 Termux C 版 `termux.c` / `libtermux.so`；符号名与 4 个 native 方法签名逐字兼容） | 5 个 `.rs` 文件（另 `Cargo.toml` / `Cargo.lock`） |
 | `terminal-core/build.gradle.kts`、`app/build.gradle.kts`、`gradle/**` | 工程配置 | — |
 | `README.md`、`LICENSE`、`PROVENANCE.md`、`THIRD-PARTY-LICENSES.md`、`licenses/` | 文档与许可证正文 | — |
 
@@ -47,7 +48,7 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 | 组件 | 版本 | 路径 | 许可 | 改动 |
 |---|---|---|---|---|
 | Termux `terminal-emulator` / `terminal-view` / `textselection` | v0.119.0-beta.3 | `terminal-core/src/main/java/com/termux/**`（29 个文件） | **Apache-2.0** | 包名保留 `com.termux.**`；为接入本项目的会话/视图做了最小适配（见各文件头注释）。**未**聚合 termux-app 主应用本体（那是 GPL-3.0） |
-| Termux 伪终端 JNI 的 native 半边 | 同上 | `terminal-core/src/main/cpp/termux/termux.c` → `libtermux.so` | Apache-2.0 | 随本仓 CMake 构建（`-Wl,-z,max-page-size=16384`，16KB 页对齐） |
+| ~~Termux 伪终端 JNI 的 native 半边~~（已移除） | 同上 | 原 `terminal-core/src/main/cpp/termux/termux.c` → `libtermux.so`，**2026-12-17 删除** | Apache-2.0 | 由自研 Rust 实现 `rust/pty`（`libzd_pty.so`）逐条对齐行为后替换；不再包含该 Apache-2.0 源码，CMake 构建同步移除 |
 
 > ⚠️ 许可证更正（2026-10 记）：这两个库曾在本项目早期被误标为 GPL-3.0。
 > 按上游 `termux-app/LICENSE.md` 的 Exceptions 一节，`terminal-emulator` 与 `terminal-view`
@@ -66,8 +67,9 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 | `libzstd-jni-1.5.6-4.so` | 600,064 | BSD-2-Clause（zstd-jni）＋ BSD-3-Clause（zstd 本体） | JNI 调用，解 `.zst` 环境包 | `81a68678c1aec773d665e0049d4c49c3a90701caf1636aa72427c26a3d8d599e` |
 
 > proot 四件套是**上游 4KB 构建**（被 `execve` 的独立 ELF，不受 Android 16KB 页约束），
-> 所以 CI 只对它们做存在性检查；`libtermux.so`（本仓自编）与 `libzhengdao_core.so`（主仓入库）
-> 必须 `PT_LOAD.p_align >= 0x4000`，CI 里硬判。
+> 所以 CI 只对它们做存在性检查；`libzd_pty.so`（本仓自研 Rust，预编入库、CI 不编，16KB 页对齐）
+> 与 `libzhengdao_core.so`（主仓入库）必须 `PT_LOAD.p_align >= 0x4000`，CI 里硬判。
+> `libzd_pty.so` 属第一方自研产物，不是第三方二进制，仅在此处说明其位置与对齐口径。
 
 ## 5. 第三方资源
 
