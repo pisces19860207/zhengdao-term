@@ -66,18 +66,28 @@ jobs:
 
       # 统一 JNI 桥的 Android 目标代码（term_api / pty_api / probe_api / core_api）只在
       # target_os = "android" 下编译，主机 cargo test 覆盖不到，所以 CI 必须打一次 Android 目标。
-      - name: 安装 Android NDK r27 与 aarch64 Rust 目标
+      - name: 安装 aarch64 Rust 目标
+        run: rustup target add aarch64-linux-android
+
+      - name: 安装 Android NDK r27（缺失时）
         run: |
           set -euo pipefail
-          rustup target add aarch64-linux-android
-          if [ ! -d "$ANDROID_HOME/ndk/27.2.12479018" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" >/dev/null
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_ROOT/ndk/27.2.12479018" ]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+            if [ ! -x "$SDKMANAGER" ]; then
+              SDKMANAGER="$(command -v sdkmanager)"
+            fi
+            # pipefail 下 yes 被 SIGPIPE 会误报失败，用 (yes || true) 吞掉 141
+            (yes || true) | sudo "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "ndk;27.2.12479018" >/dev/null
           fi
+          test -d "$SDK_ROOT/ndk/27.2.12479018"
 
       - name: 校验 zd_jni 交叉编译与导出符号
         run: |
           set -euo pipefail
-          NDK_BIN="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          NDK_BIN="$SDK_ROOT/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export NDK_BIN
           export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android35-clang"
           export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
