@@ -37,7 +37,7 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 
 | 组件 | 许可 | 用法 | 义务 | 正文 |
 |---|---|---|---|---|
-| Termux `terminal-emulator` / `terminal-view` / `textselection`（v0.119.0-beta.3，Kotlin 改写版 `terminal-core/src/main/java/com/example/zhengdao/zd/**`；原 `com.termux.**` Java 已删除） | Apache-2.0 | **源码衍生**，编译进 APK；迁 zd 包并改写为 Kotlin，做了接入适配 | 保留版权/NOTICE；**标注改动**（改动点在各文件头注释，汇总见 `PROVENANCE.md` §3）；**不得暗示上游为我们的修改背书** | `Apache-2.0.txt` |
+| Termux `terminal-emulator` / `terminal-view` / `textselection`（v0.119.0-beta.3，Kotlin 改写版 `terminal-core/src/main/kotlin/com/example/zhengdao/zd/**`；原 `com.termux.**` Java 已删除） | Apache-2.0 | **源码衍生**，编译进 APK；迁 zd 包并改写为 Kotlin，做了接入适配 | 保留版权/NOTICE；**标注改动**（改动点在各文件头注释，汇总见 `PROVENANCE.md` §3）；**不得暗示上游为我们的修改背书** | `Apache-2.0.txt` |
 | ~~Termux 伪终端 JNI native 半边~~（2026-12-17 移除） | Apache-2.0 | 原 `termux.c` → `libtermux.so` 已删除，改由自研 `rust/pty` → `libzd_pty.so` 替换 | 不再包含该源码，无分发义务 | — |
 | Termux `terminal-emulator` 的 Rust 移植（`rust/term/**`，crate `zd_term`，P2 已接入运行时） | Apache-2.0 | **源码衍生**（Rust 重写；仿真核心经 `libzd_term.so` JNI 接管，Kotlin 侧 `TerminalEmulator`/`TerminalBuffer`/`TerminalRow` 为薄包装/只读快照） | 保留版权/NOTICE；**标注改动**（逐文件头声明衍生来源与改动）；不得暗示上游为我们的修改背书 | `Apache-2.0.txt` |
 
@@ -84,6 +84,6 @@ APK 内另有 AndroidX 传递依赖带入的 `libandroidx.graphics.path.so`（Ap
 ## 8. 不属于第三方的东西
 
 - `assets/icon/**`、`app/src/main/res/**` 的图标与文案：本仓自建，属第一方。
-- `terminal-core/src/main/java/com/example/zhengdao/**`：从证道主仓搬来的**第一方**代码
+- `terminal-core/src/main/kotlin/com/example/zhengdao/**`：从证道主仓搬来的**第一方**代码
   （同一作者），不涉及第三方义务。
 - `:core` / `:native-core` 模块（含 `libzhengdao_core.so` 源码与构建脚本）：同一作者的第一方构件，见 `PROVENANCE.md` §2。

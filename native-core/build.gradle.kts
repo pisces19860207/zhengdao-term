@@ -42,9 +42,8 @@ android {
 }
 
 dependencies {
-    // RunLog（降级/回退要写一行账）；方向 :native-core → :core，合规
-    implementation(project(":core"))
-
+    // 第二百四十九批：不再依赖 :core —— 依赖方向改为 :core → :native-core（Rust 桥在底层，
+    // 资料库等 :core 模块也能直接调 CoreNative.op）。日志改走 NativeLog sink，由 RunLog 注册。
     // 只有 JNI 声明，没有别的依赖；单测断言导出符号与降级行为时才用 junit
     testImplementation(libs.junit)
 }
@@ -66,15 +65,8 @@ publishing {
                 packaging = "aar"
                 name.set("zhengdao-native")
                 description.set("证道 / 证道终端共用的 Rust 核 JNI 桥（含 libzhengdao_core.so）")
-                // 依赖 :core —— 手写坐标，否则新仓解析不到（Gradle 会把 project 依赖写成 core:unspecified）
-                withXml {
-                    val deps = asNode().appendNode("dependencies")
-                    val dep = deps.appendNode("dependency")
-                    dep.appendNode("groupId", "com.example.zhengdao")
-                    dep.appendNode("artifactId", "zhengdao-core")
-                    dep.appendNode("version", "2.2.1")
-                    dep.appendNode("scope", "compile")
-                }
+                // 第二百四十九批：本模块不再依赖 :core，POM 里也不应再写 zhengdao-core 依赖。
+                // （消费方 :core 会反向依赖本模块。）
             }
         }
     }

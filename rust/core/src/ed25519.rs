@@ -3,7 +3,7 @@
 //
 //! ed25519 模块（v2.0 R2）：Ed25519 验签（RFC 8032 §5.1，从零实现）。
 //!
-//! 为什么要搬进 Rust：App 侧那套 Kotlin 实现（`app/src/main/java/com/example/zhengdao/ui/
+//! 为什么要搬进 Rust：App 侧那套 Kotlin 实现（`app/src/main/kotlin/com/example/zhengdao/ui/
 //! AgentManifest.kt` 里的 `Ed25519`）原本是因为 Android 的 `KeyFactory("Ed25519")` 默认
 //! 路由到 AndroidKeystore、拒收外部公钥字节才被迫手写的；验签是「信任根」（manifest /
 //! 环境包索引都靠它），属于该常驻 native 的那类纯计算。本模块是那套实现的 1:1 移植：

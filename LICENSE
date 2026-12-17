@@ -9,7 +9,7 @@ Copyright (C) 2026 xinxiaoduoduo (owner of the 证道 / zhengdao project). All r
 一、覆盖范围（第一方代码）
 ------------------------------------------------------------------------
 由本项目所有者编写或委托编写的部分，包括但不限于：
-  · app/src/main/java/com/example/zhengdao/term/**（本仓自己的 Kotlin 代码）
+  · app/src/main/kotlin/com/example/zhengdao/term/**（本仓自己的 Kotlin 代码）
   · app/src/main/res/**（本仓自己的图标、文案、主题）
   · app/src/main/AndroidManifest.xml、构建脚本、.github/**、docs/** 与本仓库配置
 

@@ -55,14 +55,14 @@
 > 是同一份字节搬过来的，不是重建的），但还差两步才接得上：
 > ① 本仓这版**没有** `rootfs-index.json.sig`，而代码是「索引没签名就整份拒用」（`RootfsIndex.kt:148` 拼 `.sig`、`:195-197` 缺签即弃）；
 > ② 本仓那份 `rootfs-index.json`（469 B，与主仓逐字节相同）里的 `url` 与 `manifestUrl` **仍指向主仓**；
-> （2026-12-08 复核：`terminal-core/src/main/java/com/example/zhengdao/rootfs/RootfsIndex.kt:133` 的代码常量
+> （2026-12-08 复核：`terminal-core/src/main/kotlin/com/example/zhengdao/rootfs/RootfsIndex.kt:133` 的代码常量
 > **已经**改指本仓 `zhengdao-term/releases/download/rootfs-13.7-2026.10.28/rootfs-index.json`，这一条已不再是缺口。）
 > ⇒ 所以「差分更新」到今天**仍未发生**；逐条缺口与验签读数在 [`PROVENANCE.md`](PROVENANCE.md) §8.4，别读成「已经解决」。
 
 ## 权限（为什么需要，照实说）
 
 安装包在 `AndroidManifest.xml` 里**声明**了下面这些权限。本仓**没有应用内的权限对话框**：全仓唯一的授权动作是
-入口页那个「授权」按钮，它跳的是**系统设置**页（`app/src/main/java/com/example/zhengdao/term/MainActivity.kt:75-83`），
+入口页那个「授权」按钮，它跳的是**系统设置**页（`app/src/main/kotlin/com/example/zhengdao/term/MainActivity.kt:75-83`），
 代码里没有 `requestPermissions(...)` / `registerForActivityResult` 申请点（第二百六十批实测 grep，命中 0）。
 所以下表里属于运行时权限的那几条（如 `POST_NOTIFICATIONS`）只能你在系统设置里给；不给就少一块功能（发不出保活通知），
 但 App 不会自己弹窗要你给。

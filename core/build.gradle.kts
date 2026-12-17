@@ -50,6 +50,9 @@ dependencies {
     // AppPrefs 的 `edit { }`、EnvironmentScope 的 ContextCompat.checkSelfPermission
     implementation(libs.androidx.core.ktx)
 
+    // 第二百四十九批：Rust 桥（CoreNative.op）下沉到 :core 可直接调用（资料库/知识库迁移）
+    implementation(project(":native-core"))
+
     // IssueCenter 的状态是 Compose State（第二百四十一批随终端搬来：终端内核与抱朴都要报问题，
     // 而它的 `State` 面是给 UI 观察的——只引 runtime，不引 UI）
     implementation(platform(libs.androidx.compose.bom))

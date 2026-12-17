@@ -17,6 +17,9 @@ pub fn dispatch(
     c: Option<&str>,
     d: Option<&str>,
 ) -> Result<String, String> {
+    if let Some(r) = crate::kb::dispatch(op, a, b, c, d) {
+        return r;
+    }
     match op {
         // ── 文件系统：删除 / 统计 / 残留扫描 ──────────────────────────────
         "fs.delete_tree_counted" => {
