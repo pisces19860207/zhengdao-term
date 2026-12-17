@@ -380,14 +380,6 @@ pub fn run_loader(args: &[Vec<u8>]) -> ! {
     let fake_root = args[4] == b"1";
     let guest_exe_path: &[u8] = &args[5];
     let guest_argv: &[Vec<u8>] = &args[6..];
-    dbg(&format!(
-        "loader guest_exe={} guest_argv={:?}",
-        String::from_utf8_lossy(guest_exe_path),
-        guest_argv
-            .iter()
-            .map(|a| String::from_utf8_lossy(a).into_owned())
-            .collect::<Vec<_>>()
-    ));
 
     if let Err(e) = loader_main(
         host_exe,

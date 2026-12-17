@@ -14,11 +14,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-DIAG=""
 fail() {
-  echo "::error::$1${DIAG:+; DEBUG: $DIAG}" >&2
+  echo "::error::$1" >&2
   echo "FAIL: $1" >&2
-  [ -z "$DIAG" ] || echo "DEBUG: $DIAG" >&2
   exit 1
 }
 
@@ -62,15 +60,24 @@ chmod 0755 "$ROOTFS/bin/hello-script"
 printf 'bind-ok\n' > "$HOST_BIND/bound.txt"
 
 # 动态 ELF 测试：把 /bin/echo 及其 ldd 依赖按宿主绝对路径拷进 rootfs。
+# 注意 /bin/echo 在 rootfs 里已有指向 busybox 的软链；必须 rm 后用 cp -L 写成真实动态 ELF，
+# 不能 cp --parents 直接覆盖（会顺着软链把 busybox 本体覆盖成 echo）。
+copy_host_file_to_rootfs() {
+  local src="$1"
+  local dst="$ROOTFS$src"
+  rm -f "$dst"
+  mkdir -p "$(dirname "$dst")"
+  cp -pL "$src" "$dst"
+}
 if [ -x /bin/echo ] && command -v ldd >/dev/null 2>&1; then
-  cp -L --parents /bin/echo "$ROOTFS"
+  copy_host_file_to_rootfs /bin/echo
   ldd /bin/echo | while read -r line; do
     case "$line" in
       *"=> /"*) lib="$(printf '%s\n' "$line" | awk '{print $3}')" ;;
       /*) lib="$(printf '%s\n' "$line" | awk '{print $1}')" ;;
       *) continue ;;
     esac
-    [ -e "$lib" ] && cp -L --parents "$lib" "$ROOTFS"
+    [ -e "$lib" ] && copy_host_file_to_rootfs "$lib"
   done
   DYNAMIC_OK=1
 else
@@ -91,11 +98,6 @@ expect_guest() {
 }
 
 echo "[2/4] 静态 ELF loader / 路径翻译 / shell / shebang ..."
-HOST_SH="$("$BUSYBOX" sh -c 'echo hello-proot' 2>&1 | tr '\n' '|' || true)"
-HOST_ECHO="$("$BUSYBOX" echo hello-proot 2>&1 | tr '\n' '|' || true)"
-HOST_TYPE="$(readelf -h "$BUSYBOX" 2>/dev/null | grep -m1 'Type:' | tr -s ' ' || true)"
-DIAG="type=[$HOST_TYPE] host_sh=[$HOST_SH] host_echo=[$HOST_ECHO] $(ZD_PROOT_DEBUG=1 "$PROOT" -r "$ROOTFS" -w / /bin/busybox sh -c 'echo hello-proot' 2>&1 \
-  | grep -E 'loader guest|stack sp|main:' | tr '\n' '|' || true)"
 expect_guest "hello-proot" -w / /bin/busybox sh -c 'echo hello-proot'
 expect_guest "alpha" -w / /bin/busybox sh -c 'cat /data/target.txt'
 expect_guest "rel-content" -w /work /bin/busybox cat ./rel.txt
