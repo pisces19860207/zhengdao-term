@@ -1632,7 +1632,36 @@ impl Tracer {
                 }
             }
         };
-        let (host, guest) = self.rootfs.resolve_bytes(&raw, &base_guest, true)?;
+        // `/proc/self/exe`（及 /proc/thread-self/exe、/proc/<pid>/exe）是进程自身的软链。
+        // 不能把宿主 /proc/self/exe 交给 tracer 解析——那会指向 tracer 自己（zd_proot 宿主 ELF）。
+        // BusyBox 独立 shell 模式执行 applet 时正是 execve("/proc/self/exe", ["cat", ...])。
+        let norm = Rootfs::join_guest_path_bytes(&base_guest, &raw);
+        let proc_exe: Option<Vec<u8>> = if norm == b"/proc/self/exe"
+            || norm == b"/proc/thread-self/exe"
+        {
+            Some(st.exe.clone())
+        } else if let Some(rest) = norm.strip_prefix(b"/proc/".as_slice()) {
+            if let Some(pid_part) = rest.strip_suffix(b"/exe") {
+                if let Ok(pid_str) = std::str::from_utf8(pid_part) {
+                    if let Ok(pid) = pid_str.parse::<i32>() {
+                        self.tasks.get(&pid).map(|t| t.exe.clone())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let (host, guest) = if let Some(exe_guest) = proc_exe {
+            self.rootfs.resolve_bytes(&exe_guest, b"/", true)?
+        } else {
+            self.rootfs.resolve_bytes(&raw, &base_guest, true)?
+        };
         let argv = read_argv(tid, argv_addr)?;
         prepare_exec_inner(&self.rootfs, &self.opts, &host, &guest, argv)
     }
