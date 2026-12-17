@@ -22,8 +22,8 @@ use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::{JNIEnv, JavaVM};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, OnceLock};
-use zd_term::emulator::{Emulator, Output, SessionClient};
-use zd_term::style::NUM_INDEXED_COLORS;
+use zd_vt::emulator::{Emulator, Output, SessionClient};
+use zd_vt::style::NUM_INDEXED_COLORS;
 
 enum CallbackEvent {
     Write(Vec<u8>),
@@ -686,7 +686,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeGetSelectedTe
     y2: jint,
 ) -> jstring {
     let result = catch_unwind(AssertUnwindSafe(|| {
-        with_handle(handle, |h| h.emulator.get_selected_text(x1, y1, x2, y2))
+        with_handle(handle, |h| h.emulator.get_selected_text(x1, y1, x2, y2)).flatten()
     }));
     match result {
         Ok(Some(text)) => jstring_from(&mut env, &text),
@@ -711,6 +711,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeGetSelectedTe
             h.emulator
                 .selected_text_ex(x1, y1, x2, y2, join_back != 0, join_full != 0)
         })
+        .flatten()
     }));
     match result {
         Ok(Some(text)) => jstring_from(&mut env, &text),
@@ -727,7 +728,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeGetWordAtLoca
     y: jint,
 ) -> jstring {
     let result = catch_unwind(AssertUnwindSafe(|| {
-        with_handle(handle, |h| h.emulator.word_at_location(x, y))
+        with_handle(handle, |h| h.emulator.word_at_location(x, y)).flatten()
     }));
     match result {
         Ok(Some(text)) => jstring_from(&mut env, &text),
@@ -904,7 +905,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeWcWidth(
     _class: JClass,
     ucs: jint,
 ) -> jint {
-    zd_term::wcwidth::width(ucs as u32)
+    zd_vt::wcwidth::width(ucs as u32)
 }
 
 #[no_mangle]

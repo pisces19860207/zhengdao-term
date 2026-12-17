@@ -15,6 +15,8 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
   `licenses/NOTICES.txt` 覆盖。
 - **MPL-2.0**（OkHttp 内置的 Public Suffix List 数据）：保留其 NOTICE 归属声明并随包附带
   `licenses/MPL-2.0.txt` 正文 ⇒ 由 `licenses/NOTICES.txt` ＋ `licenses/MPL-2.0.txt` 覆盖。
+- **Unicode License V3（Unicode Data Files）**：`rust/vt` 的显示宽度区间表由 UCD 15.1.0 生成；
+  随包附带版权与许可声明 `licenses/UNICODE-LICENSE.txt`。
 - **P3/P4（2026-12-17）起不再分发任何 GPL/LGPL 或预编译第三方原生二进制**：原 Termux proot 四件套
   （GPL-2.0/LGPL-3.0/BSD-3）改为自研 `libzd_proot.so`；zstd-jni（BSD-2/BSD-3）已删除，zstd 改由自研 Rust 核心
   （`rust/core`，纯 Rust `ruzstd` 解码，不再静态链接 C libzstd）。
@@ -39,9 +41,10 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 
 | 组件 | 许可 | 用法 | 义务 | 正文 |
 |---|---|---|---|---|
-| Termux `terminal-emulator` / `terminal-view` / `textselection`（v0.119.0-beta.3，Kotlin 改写版 `terminal-core/src/main/kotlin/com/example/zhengdao/zd/**`；原 `com.termux.**` Java 已删除） | Apache-2.0 | **源码衍生**，编译进 APK；迁 zd 包并改写为 Kotlin，做了接入适配 | 保留版权/NOTICE；**标注改动**（改动点在各文件头注释，汇总见 `PROVENANCE.md` §3）；**不得暗示上游为我们的修改背书** | `Apache-2.0.txt` |
+| Termux `terminal-emulator` / `terminal-view` / `textselection`（仅 Kotlin 视图与终端模型层，v0.119.0-beta.3，`terminal-core/src/main/kotlin/com/example/zhengdao/zd/**`；原 `com.termux.**` Java 已删除） | Apache-2.0 | **源码衍生**，编译进 APK；迁 zd 包并改写为 Kotlin，做了接入适配 | 保留版权/NOTICE；**标注改动**（改动点在各文件头注释，汇总见 `PROVENANCE.md` §3）；**不得暗示上游为我们的修改背书** | `Apache-2.0.txt` |
 | ~~Termux 伪终端 JNI native 半边~~（2026-12-17 移除） | Apache-2.0 | 原 `termux.c` → `libtermux.so` 已删除，改由自研 `rust/pty`（经 `libzd_jni.so` 统一导出）替换 | 不再包含该源码，无分发义务 | — |
-| Termux `terminal-emulator` 的 Rust 移植（`rust/term/**`，crate `zd_term`，P2 已接入运行时） | Apache-2.0 | **源码衍生**（Rust 重写；仿真核心经 `libzd_jni.so` JNI 接管，Kotlin 侧 `TerminalEmulator`/`TerminalBuffer`/`TerminalRow` 为薄包装/只读快照） | 保留版权/NOTICE；**标注改动**（逐文件头声明衍生来源与改动）；不得暗示上游为我们的修改背书 | `Apache-2.0.txt` |
+| ~~Termux `terminal-emulator` 的 Rust 移植~~（2026-12-17 移除） | Apache-2.0 | 原 `rust/term/**`（crate `zd_term`）已删除，终端仿真核心改为按公开规格独立实现的第一方 `rust/vt`（crate `zd_vt`） | 不再包含该源码，无分发义务 | — |
+| Unicode Character Database 15.1.0 数据（显示宽度区间表，`rust/vt/src/wcwidth_tables.rs`） | Unicode License V3（Unicode Data Files） | 源码内生成常量表，编译进 `libzd_jni.so` | 保留版权与许可声明；随包附带 `UNICODE-LICENSE.txt` | `UNICODE-LICENSE.txt` |
 
 > 只有 termux-app **主应用本体**是 GPL-3.0，本项目**没有**聚合它。
 
@@ -52,7 +55,7 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 `libzstd-jni-1.5.6-4.so`（BSD-2-Clause + BSD-3-Clause）也已移除，zstd 解压统一走自研 Rust 核心
 （`rust/core` 的纯 Rust `ruzstd`）。`terminal-core/src/main/jniLibs/arm64-v8a/` 现只剩自研 Rust 产物
 （`libzd_proot.so`）；`native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so` 为统一 JNI 桥（静态编入
-`rust/core` / `rust/term` / `rust/pty` / `rust/probe`），均属第一方，见 `PROVENANCE.md` §4。
+`rust/core` / `rust/vt` / `rust/pty` / `rust/probe`），均属第一方，见 `PROVENANCE.md` §4。
 APK 内另有 AndroidX 传递依赖带入的 `libandroidx.graphics.path.so`（Apache-2.0，见 §2），非本仓预编。
 
 ## 5. 在仓的第三方资源
@@ -71,11 +74,11 @@ APK 内另有 AndroidX 传递依赖带入的 `libandroidx.graphics.path.so`（Ap
 
 已落地：
 
-1. 第三方正文入库 `licenses/`（`Apache-2.0.txt`、`MPL-2.0.txt`、`NOTICES.txt`，另加字体 `OFL.txt`），逐份记字节数 / 行数 / SHA256，见 `licenses/README.md`；
+1. 第三方正文入库 `licenses/`（`Apache-2.0.txt`、`MPL-2.0.txt`、`UNICODE-LICENSE.txt`、`NOTICES.txt`，另加字体 `OFL.txt`），逐份记字节数 / 行数 / SHA256，见 `licenses/README.md`；
 2. ~~GPL/LGPL 组件的源码获取方式~~（P3 已移除 GPL/LGPL 组件，不再适用）；P4 起不再随仓分发第三方预编译二进制（APK 内 AndroidX `graphics-path` 与本仓 Rust 依赖的 `sha2-asm` 汇编除外，见 §1/§2）。
 3. 二进制入库时记 sha256（`PROVENANCE.md` §4 表），CI 做存在性 + 16KB 页对齐检查。
-4. 正文已装配进 APK：`app/src/main/assets/licenses/` 随包携带 `THIRD-PARTY-LICENSES.md`、`Apache-2.0.txt`、`MPL-2.0.txt`、`NOTICES.txt`，字体 `OFL.txt` 随 `assets/fonts/` 打包；单测与 CI 校验副本与仓根一致。
-5. App 内已有「查看随包许可证」阅读页（设置页入口），读取并展示清单 + Apache-2.0 + MPL-2.0 + NOTICE + 字体 OFL 全文。
+4. 正文已装配进 APK：`app/src/main/assets/licenses/` 随包携带 `THIRD-PARTY-LICENSES.md`、`Apache-2.0.txt`、`MPL-2.0.txt`、`UNICODE-LICENSE.txt`、`NOTICES.txt`，字体 `OFL.txt` 随 `assets/fonts/` 打包；单测与 CI 校验副本与仓根一致。
+5. App 内已有「查看随包许可证」阅读页（设置页入口），读取并展示清单 + Apache-2.0 + MPL-2.0 + Unicode + NOTICE + 字体 OFL 全文。
 
 ## 8. 不属于第三方的东西
 

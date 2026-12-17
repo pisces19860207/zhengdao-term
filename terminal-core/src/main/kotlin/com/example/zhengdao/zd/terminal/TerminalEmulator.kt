@@ -1,5 +1,5 @@
 // 本文件原为 Termux terminal-emulator（Apache-2.0）衍生文件；2026-12-17 已改写为
-// 证道自研 Rust 终端仿真核心（rust/term → 经统一桥 libzd_jni.so 导出）的 Kotlin JNI 薄包装。
+// 证道自研 Rust 终端仿真核心（rust/vt → 经统一桥 libzd_jni.so 导出）的 Kotlin JNI 薄包装。
 // 对外 API/公开字段（mRows/mColumns/mColors/常量）保持不变；仿真状态机全部在 Rust。
 package com.example.zhengdao.zd.terminal
 
@@ -7,7 +7,7 @@ import android.os.Looper
 import java.lang.ref.Cleaner
 import java.util.concurrent.atomic.AtomicLong
 
-/** 终端仿真器门面（P2）：所有 VT 状态机/缓冲/颜色状态在 Rust crate `zd_term`。 */
+/** 终端仿真器门面（P2）：所有 VT 状态机/缓冲/颜色状态在 Rust crate `zd_vt`。 */
 class TerminalEmulator(
     session: TerminalOutput,
     columns: Int,
@@ -48,7 +48,7 @@ class TerminalEmulator(
             transcript,
             TerminalColors.COLOR_SCHEME.mDefaultColors,
         )
-        check(handle != 0L) { "zd_term: nativeNew failed" }
+        check(handle != 0L) { "zd_vt: nativeNew failed" }
         mNative.set(handle)
         cleanable = CLEANER.register(this, Releaser(mNative))
         mColors.attachNative(handle)

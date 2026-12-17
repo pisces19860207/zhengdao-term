@@ -67,6 +67,7 @@ class TermSettingsGateTest {
             "src/main/assets/licenses/THIRD-PARTY-LICENSES.md" to "THIRD-PARTY-LICENSES.md",
             "src/main/assets/licenses/Apache-2.0.txt" to "licenses/Apache-2.0.txt",
             "src/main/assets/licenses/MPL-2.0.txt" to "licenses/MPL-2.0.txt",
+            "src/main/assets/licenses/UNICODE-LICENSE.txt" to "licenses/UNICODE-LICENSE.txt",
             "src/main/assets/licenses/NOTICES.txt" to "licenses/NOTICES.txt",
         )
         for ((assetRel, rootRel) in pairs) {

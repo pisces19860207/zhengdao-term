@@ -9,7 +9,7 @@ import com.example.zhengdao.zdjni.ZdJni
  * Rust Core 的 Kotlin 门面（依赖方向：Kotlin 门面 → 统一桥 `com.example.zhengdao.zdjni.ZdJni`）。
  *
  * 2026-12 起全部原生 JNI 出口统一收口为单一 `libzd_jni.so`（crate `rust/zdjni`）——
- * `rust/core` / `rust/term` / `rust/pty` / `rust/probe` 均为纯 `rlib` 静态编入，
+ * `rust/core` / `rust/vt` / `rust/pty` / `rust/probe` 均为纯 `rlib` 静态编入，
  * Kotlin 侧只有 `ZdJni` 一个 `System.loadLibrary("zd_jni")`；本类只做参数整理与 JSON 解析。
  *
  * Rust 侧：`rust/zdjni/src/core_api.rs`（JNI 出口）+ `rust/core`（sha256/extract/install/kb 等纯逻辑）。

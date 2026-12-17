@@ -1,6 +1,6 @@
-// 独立开发声明：本文件为本项目原创。终端渲染/模拟引擎为 Termux 官方
-// terminal-emulator + terminal-view（Apache-2.0，v0.119.0-beta.3，聚合分发见
-// PROVENANCE.md 与 THIRD-PARTY-LICENSES.md）。
+// 独立开发声明：本文件为本项目原创。终端视图层为 Termux terminal-view 的 Kotlin 改写
+// （Apache-2.0，v0.119.0-beta.3）；终端仿真核心已替换为自研 Rust crate zd_vt（rust/vt）。
+// 聚合分发见 PROVENANCE.md 与 THIRD-PARTY-LICENSES.md。
 //
 // ⚠️ 许可证更正（2026-10-05）：此前误标为 GPL-3.0。上游 termux-app/LICENSE.md
 // 的 Exceptions 一节明确：terminal-view 与 terminal-emulator 为 Apache-2.0，

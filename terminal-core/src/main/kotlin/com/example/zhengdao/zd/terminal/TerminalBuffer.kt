@@ -1,8 +1,8 @@
 // 本文件原为 Termux terminal-emulator（Apache-2.0）衍生文件；2026-12-17 已改写为
-// 证道自研 Rust 终端仿真核心（rust/term）的只读视图代理：选区/回滚/链接走 JNI，行内容按需拉快照。
+// 证道自研 Rust 终端仿真核心（rust/vt）的只读视图代理：选区/回滚/链接走 JNI，行内容按需拉快照。
 package com.example.zhengdao.zd.terminal
 
-/** 终端屏幕只读视图：所有状态在 Rust `zd_term` 的 Buffer 里。 */
+/** 终端屏幕只读视图：所有状态在 Rust `zd_vt` 的 Buffer 里。 */
 class TerminalBuffer internal constructor(private val mEmulator: TerminalEmulator) {
 
     private val mRowCache = HashMap<Int, TerminalRow>()

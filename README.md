@@ -22,9 +22,9 @@
 
 | crate / 目录 | 产物 | 负责 |
 |---|---|---|
-| `rust/zdjni` | `libzd_jni.so` | 统一 JNI 桥（`ZdJni`）：参数转换、模块调度、错误、句柄、回调；静态编入 core / term / pty / probe |
+| `rust/zdjni` | `libzd_jni.so` | 统一 JNI 桥（`ZdJni`）：参数转换、模块调度、错误、句柄、回调；静态编入 core / vt / pty / probe |
 | `rust/core` | 静态库 | 纯 Rust 核心：SHA-256、Ed25519、tar/zstd 解包、rootfs 落盘安装、目录统计、ops、Git 加速、知识库索引、存储审计等 |
-| `rust/term` | 静态库 | 终端仿真核心：emulator / buffer / row / termcap / wcwidth / 真彩色 |
+| `rust/vt` | 静态库 | 终端仿真核心（`zd_vt`）：按 ECMA-48 / xterm 规格独立实现；parser / emulator / buffer / row / termcap / wcwidth / 真彩色 / 256 色与组合字符 |
 | `rust/pty` | 静态库 | 自研 PTY 核心，替换原 Termux `libtermux.so` |
 | `rust/proot` | `libzd_proot.so`（独立可执行） | **clean-room 自研 Rust proot 引擎**：ptrace 系统调用翻译、路径与 bind 映射、用户态 ELF loader、伪 root、`--link2symlink` |
 | `rust/probe` | 静态库 | 内核能力探测（no_new_privs / seccomp / ptrace） |
@@ -77,12 +77,13 @@
 
 - 本仓第一方代码为项目原创；自 2026-10-11 起「保留所有权利」，只允许浏览/克隆源码与安装官方包，不允许自行构建、修改、反向工程或再分发（法律强制允许的除外）；商业使用需事先取得书面许可。
 - 随包 / 构建期第三方组件：
-  - Termux `terminal-emulator` / `terminal-view` / `textselection`（Apache-2.0）：视图层为 Kotlin 改写；仿真核心 `rust/term` 为其行为契约的 Rust 移植
+  - Termux `terminal-emulator` / `terminal-view` / `textselection`（Apache-2.0）：仅视图与终端模型层为 Kotlin 改写；仿真核心 `rust/vt` 已改为按公开规格独立实现的第一方代码
   - AndroidX / Compose / Kotlin / OkHttp 与 Rust 依赖 crate（Apache-2.0 / MIT；含传递依赖带入的 `libandroidx.graphics.path.so`）
+  - Unicode Character Database 15.1.0 显示宽度数据（Unicode License V3，用于 `rust/vt/src/wcwidth_tables.rs`）
   - Debian rootfs 及其中的软件包（各自许可证）
   - JetBrains Maple Mono 字体（OFL-1.1）
 - 原 Termux proot 四件套（GPL/LGPL/BSD）与 `zstd-jni` 已删除；proot 引擎、PTY、终端仿真、rootfs 解包/落盘为本仓自研 Rust（zstd 解码用纯 Rust `ruzstd`）。
-- 完整清单见 [`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md)、来源与改动见 [`PROVENANCE.md`](PROVENANCE.md)，许可证正文在 [`licenses/`](licenses/)。APK 已随包装配第三方清单、Apache-2.0 正文、NOTICE 与字体 OFL 全文，并可在「设置 → 查看随包许可证」内阅读。
+- 完整清单见 [`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md)、来源与改动见 [`PROVENANCE.md`](PROVENANCE.md)，许可证正文在 [`licenses/`](licenses/)。APK 已随包装配第三方清单、Apache-2.0 正文、MPL-2.0 正文、Unicode 许可、NOTICE 与字体 OFL 全文，并可在「设置 → 查看随包许可证」内阅读。
 - 本仓第一方条款见 [`LICENSE`](LICENSE)；主仓的条款文件只覆盖主仓，不覆盖本仓。
 
 ## 构建与测试
@@ -101,7 +102,7 @@
 ./gradlew :app:testDebugUnitTest :terminal-core:testDebugUnitTest
 
 # Rust 核心单测
-for crate in rust/core rust/pty rust/probe rust/term rust/zdjni rust/proot; do
+for crate in rust/core rust/pty rust/probe rust/vt rust/zdjni rust/proot; do
   (cd "$crate" && cargo test --quiet --locked)
 done
 

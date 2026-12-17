@@ -7,10 +7,10 @@ import org.junit.Test
 import java.io.File
 
 /**
- * P2/P5 形态门禁：Rust 终端仿真核心（crate `zd_term` → 统一桥 `libzd_jni.so`）已接入运行时。
+ * P2/P5 形态门禁：Rust 终端仿真核心（crate `zd_vt` → 统一桥 `libzd_jni.so`）已接入运行时。
  *
  * 判据：
- * - A：`rust/term` 源码模块齐全、包名 `zd_term`、纯 `rlib`；
+ * - A：`rust/vt` 源码模块齐全、包名 `zd_vt`、纯 `rlib`；
  * - B：预编 `native-core/.../libzd_jni.so` 存在且为 aarch64 ELF；
  * - C：`TerminalEmulator.java` 是原生薄包装（调 `ZdTermNative.nativeNew`，不再带旧 VT 状态机字段）；
  * - D：`TerminalBuffer`/`TerminalRow` 走行快照桥；`ZdTermNative.java` 声明了桥接方法。
@@ -26,11 +26,12 @@ class ZdTermGateTest {
     private fun read(rel: String): String = File(repoRoot(), rel).readText()
 
     @Test
-    fun `门禁_rust term 源码模块齐全`() {
-        val root = File(repoRoot(), "rust/term")
+    fun `门禁_rust vt 源码模块齐全`() {
+        val root = File(repoRoot(), "rust/vt")
         val files = listOf(
             "Cargo.toml",
             "src/lib.rs",
+            "src/parser.rs",
             "src/style.rs",
             "src/colors.rs",
             "src/wcwidth.rs",
@@ -39,13 +40,14 @@ class ZdTermGateTest {
             "src/buffer.rs",
             "src/termcap.rs",
             "src/emulator.rs",
-                        "src/tests.rs",
+            "src/tests.rs",
         )
         val missing = files.filterNot { File(root, it).isFile }
-        assertTrue("缺少 zd_term 源码：$missing", missing.isEmpty())
+        assertTrue("缺少 zd_vt 源码：$missing", missing.isEmpty())
         val cargo = File(root, "Cargo.toml").readText()
-        assertTrue("Cargo.toml 包名应为 zd_term", cargo.contains("name = \"zd_term\""))
-        assertTrue("JNI 已统一收口到 zdjni，term 应为纯 rlib", cargo.contains("\"rlib\""))
+        assertTrue("Cargo.toml 包名应为 zd_vt", cargo.contains("name = \"zd_vt\""))
+        assertTrue("JNI 已统一收口到 zdjni，vt 应为纯 rlib", cargo.contains("\"rlib\""))
+        assertFalse("旧 zd_term 遗留目录应已删除", File(repoRoot(), "rust/term").exists())
     }
 
     @Test

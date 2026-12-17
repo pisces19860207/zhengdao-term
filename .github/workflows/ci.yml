@@ -55,11 +55,11 @@ jobs:
       - name: 单元测试（失败即红）
         run: ./gradlew :app:testDebugUnitTest :terminal-core:testDebugUnitTest --console=plain
 
-      # Rust 核心单测（zd_pty / zd_probe / zd_term）：P2 起终端仿真/能力探测/PTY 的契约在 cargo test，
-      # 旧 Java 仿真器单测已按 P2 迁入 rust/term/src/tests.rs。
+      # Rust 核心单测（zd_pty / zd_probe / zd_vt）：终端仿真核心为 rust/vt（按规格独立实现，
+      # 规格驱动测试在 rust/vt/src/tests.rs），不再依赖旧 Termux 衍生 crate。
       - name: Rust 核心单元测试
         run: |
-          for crate in rust/core rust/pty rust/probe rust/term rust/zdjni rust/proot; do
+          for crate in rust/core rust/pty rust/probe rust/vt rust/zdjni rust/proot; do
             echo "== $crate =="
             (cd "$crate" && cargo test --quiet --locked)
           done
@@ -109,10 +109,10 @@ jobs:
 
           # 与 rust/zdjni/build.rs 同口径计算源码指纹：rust 源码 + 各 crate Cargo.toml/lock。
           files = {}
-          for d in ("rust/zdjni/src", "rust/core/src", "rust/term/src", "rust/pty/src", "rust/probe/src"):
+          for d in ("rust/zdjni/src", "rust/core/src", "rust/vt/src", "rust/pty/src", "rust/probe/src"):
               for p in pathlib.Path(d).rglob("*.rs"):
                   files[p.as_posix()] = p
-          for crate in ("zdjni", "core", "term", "pty", "probe"):
+          for crate in ("zdjni", "core", "vt", "pty", "probe"):
               for name in ("Cargo.toml", "Cargo.lock"):
                   p = pathlib.Path("rust") / crate / name
                   if p.is_file():
@@ -249,6 +249,7 @@ jobs:
           licenses/THIRD-PARTY-LICENSES.md|THIRD-PARTY-LICENSES.md
           licenses/Apache-2.0.txt|licenses/Apache-2.0.txt
           licenses/MPL-2.0.txt|licenses/MPL-2.0.txt
+          licenses/UNICODE-LICENSE.txt|licenses/UNICODE-LICENSE.txt
           licenses/NOTICES.txt|licenses/NOTICES.txt
           fonts/OFL.txt|app/src/main/assets/fonts/OFL.txt
           EOF

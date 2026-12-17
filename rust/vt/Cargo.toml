@@ -1,0 +1,12 @@
+[package]
+name = "zd_vt"
+version = "0.1.0"
+edition = "2021"
+description = "证道终端仿真核心：按 ECMA-48 / xterm 规格独立实现的 VT 状态机、屏幕缓冲与回滚（无第三方源码衍生）"
+publish = false
+
+[lib]
+name = "zd_vt"
+crate-type = ["rlib"]
+
+[dependencies]

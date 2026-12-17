@@ -46,9 +46,10 @@ Copyright (C) 2026 xinxiaoduoduo (owner of the 证道 / zhengdao project). All r
 当前仓内与分发物中的第三方组件（逐项清单与许可正文见 THIRD-PARTY-LICENSES.md、
 PROVENANCE.md 与 licenses/）：
 
-  · Apache-2.0 —— Termux terminal-emulator / terminal-view 的 Kotlin 改写与 Rust 移植（zd_term 衍生）
+  · Apache-2.0 —— Termux terminal-emulator / terminal-view 的 Kotlin 改写（仅视图与终端模型层；Rust 仿真核心 zd_vt 为第一方独立实现）
   · Apache-2.0 —— AndroidX / Compose / Kotlin / OkHttp 等 Maven 依赖
   · MPL-2.0 —— OkHttp 内置的 Public Suffix List 数据（随包附 MPL-2.0 正文与 NOTICE）
+  · Unicode License V3 —— Unicode Character Database 15.1.0 显示宽度区间表（随包附 UNICODE-LICENSE.txt）
   · Apache-2.0 / MIT —— Rust 依赖 crate（ruzstd、tar、flate2、sha2、num-bigint、jni、libc 等，详见 Cargo.lock）
   · SIL OFL 1.1 —— 终端默认字体 JetBrains Maple Mono（已子集化）
   · Debian GNU/Linux 13.7 rootfs —— 各包各自许可（作为 Release 资产分发）

@@ -3,8 +3,9 @@
 > **P3/P4（2026-12-17）**：proot 四件套（GPL-2.0 / LGPL-3.0 / BSD-3）已整体移除并改为自研
 > `libzd_proot.so`；`zstd-jni`（BSD-2-Clause / BSD-3-Clause）也已移除，zstd 改由自研 Rust 核心
 > （纯 Rust `ruzstd`）解压。对应 `GPL-2.0.txt` / `GPL-3.0.txt` / `LGPL-3.0.txt` / `BSD-3-Clause.txt` /
-> `BSD-2-Clause.txt` / `BSD-3-Clause-zstd.txt` 六份正文随之退役删除。本目录现保留
-> Apache-2.0 正文、MPL-2.0 正文（OkHttp 内置 Public Suffix List 数据）与 NOTICE 汇总。
+> `BSD-2-Clause.txt` / `BSD-3-Clause-zstd.txt` 六份正文随之退役删除。终端仿真核心切换为独立实现
+> `rust/vt` 后，新增 Unicode Data Files 许可正文。本目录现保留 Apache-2.0 正文、MPL-2.0 正文
+> （OkHttp 内置 Public Suffix List 数据）、Unicode License V3 正文与 NOTICE 汇总。
 >
 > **这个目录是什么**：本仓**随分发物提供**的第三方许可证正文。凡是聚合进本 App 的组件，
 > 其许可证要求的**文本副本**放在这里，逐份可核（Apache-2.0 第 4(a) 条、GPL/LGPL 第 3 条、
@@ -17,8 +18,9 @@
 
 | 文件 | 许可证 | 覆盖的组件 | 字节数 | 行数 | SHA256（小写） |
 |---|---|---|---|---|---|
-| [`Apache-2.0.txt`](Apache-2.0.txt) | Apache License 2.0 | Termux `terminal-emulator` / `terminal-view`（Kotlin 改写与 Rust `zd_term` 衍生）；OkHttp；AndroidX / Compose / Kotlin（含 `graphics-path`）；Rust 依赖 crate（Apache-2.0/MIT 部分） | 11,358 | 202 | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
+| [`Apache-2.0.txt`](Apache-2.0.txt) | Apache License 2.0 | Termux `terminal-emulator` / `terminal-view`（仅 Kotlin 视图与终端模型层改写）；OkHttp；AndroidX / Compose / Kotlin（含 `graphics-path`）；Rust 依赖 crate（Apache-2.0/MIT 部分） | 11,358 | 202 | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
 | [`MPL-2.0.txt`](MPL-2.0.txt) | Mozilla Public License 2.0 | OkHttp 内置 Public Suffix List 数据（`publicsuffixes.gz`，经 OkHttp 随包分发） | 16,726 | 373 | `3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04` |
+| [`UNICODE-LICENSE.txt`](UNICODE-LICENSE.txt) | Unicode License V3（Unicode Data Files） | `rust/vt` 显示宽度区间表（由 Unicode Character Database 15.1.0 生成，`rust/vt/src/wcwidth_tables.rs`） | 1,994 | 38 | `8fa201617d2c10c64205a88903dfac046417e6b95748e36b492026fbc38c5b94` |
 | [`NOTICES.txt`](NOTICES.txt) | 第三方 NOTICE 汇总（**不是**许可证全文） | 当前：OkHttp 内置 Public Suffix List 的 `publicsuffix/NOTICE`；历史存档：Commons Compress 的 NOTICE（已从依赖移除，仅保留归属记录） | 2,647 | 42 | `f6a0dfcffe2dd2c0cf5f2d4c2ce9c1186bf0aaf0c14f5df1f68266e53792c7b2` |
 
 ### 不放在本目录、但同样是「随附正文」的两份
@@ -44,7 +46,7 @@ sha256sum licenses/*.txt app/src/main/assets/fonts/OFL.txt     # 与上表逐一
 ## 三、装配与阅读状态
 
 1. 正文已装配进 APK：`app/src/main/assets/licenses/` 下随包携带 `THIRD-PARTY-LICENSES.md`、
-   `Apache-2.0.txt`、`MPL-2.0.txt`、`NOTICES.txt`，字体 `OFL.txt` 随 `app/src/main/assets/fonts/` 打包；
+   `Apache-2.0.txt`、`MPL-2.0.txt`、`UNICODE-LICENSE.txt`、`NOTICES.txt`，字体 `OFL.txt` 随 `app/src/main/assets/fonts/` 打包；
    单测（`TermSettingsGateTest`）与 CI 会解包 APK 核对副本与仓根一致。
 2. App 内「设置 → 查看随包许可证」阅读页会读取并展示上述完整正文。
 3. 改动本目录正文时，必须同步更新 `app/src/main/assets/licenses/` 副本与 `THIRD-PARTY-LICENSES.md`。

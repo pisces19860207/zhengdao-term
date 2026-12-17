@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "zd_term"
+name = "zd_vt"
 version = "0.1.0"

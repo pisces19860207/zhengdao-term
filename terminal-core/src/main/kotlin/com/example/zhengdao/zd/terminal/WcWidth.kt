@@ -1,5 +1,5 @@
 // 本文件由 Termux terminal-emulator 的 WcWidth.java（Apache-2.0，v0.119.0-beta.3）区间表转写
-// 并改写为 Kotlin；数值与上游逐项一致（与 rust/term/src/wcwidth_tables.rs 同源）。
+// 并改写为 Kotlin；数值与上游逐项一致（与 rust/vt/src/wcwidth_tables.rs 同源）。
 package com.example.zhengdao.zd.terminal
 
 /** Unicode 15 的 wcwidth(3)：返回 0 / 1 / 2（不可打印/零宽返回 0，不是 -1）。 */
