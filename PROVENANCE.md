@@ -5,12 +5,13 @@
 README 的「许可与第三方」一节指向这里；正文在 [`licenses/`](licenses/)，义务对照在
 [`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md)。
 
-> **当前状态（2026-12-17）**：终端内核、终端页与共享 `:core` / `:native-core` 源码均已在本仓；
+> **当前状态（2026-12-18）**：终端内核、终端页与共享 `:core` / `:native-core` 源码均已在本仓；
 > 原生组件（PTY / 探测 / 仿真 / proot / rootfs 解包与安装）已全部 Rust 化并同步源码与预编 `.so`。
 > JNI 出口已统一收口为单一 `rust/zdjni` → `libzd_jni.so`（`com.example.zhengdao.zdjni.ZdJni`），
 > `rust/core` / `rust/vt` / `rust/pty` / `rust/probe` 均为纯 `rlib` 静态编入，不再各自产出 `.so`。
 > 终端仿真核心已从 Termux 衍生的 `rust/term`（`zd_term`）切换为按公开规格独立实现的 `rust/vt`（`zd_vt`），
-> 旧 `rust/term` 已删除；Kotlin 视图层仍为 Termux 衍生，见 §3。
+> 旧 `rust/term` 已删除；旧 `TerminalActivity`、`zd/view/**`、`zd/textselection/**` 与旧布局也已删除，
+> 唯一终端页为第一方 Compose 视图层。仅 `zd/terminal/` 下少量 Termux 衍生的 Kotlin 模型/辅助文件仍在，见 §3。
 > 本文件按**实物**登记，不再有「将来会迁入」的条目；Debian rootfs 运行时版本仍钉 13.7，
 > 13.8 需重建并签发新的 rootfs Release 后再切换（`rootfs/build-rootfs.sh` 已更新为 13.8）。
 
@@ -23,7 +24,7 @@ README 的「许可与第三方」一节指向这里；正文在 [`licenses/`](l
 | `terminal-core/src/main/kotlin/com/example/zhengdao/terminal/**` | proot 启动、会话管理、包管理/缓存清理、体检依赖类、输入法探针、Ed25519 验签 | 45 个文件（含 `rootfs/**`） |
 | `terminal-core/src/main/kotlin/com/example/zhengdao/rootfs/**` | 环境包下载 / 校验 / 解压 / 安装（`RootfsInstaller` 一族） | 同上 |
 | `terminal-core/src/main/res/raw/hermes_env_repair.sh` | 依赖修复脚本（本仓自写，随资源打包） | 1 个文件 |
-| `terminal-core/src/main/kotlin/com/example/zhengdao/zd/**`（其中证道自研类） | 终端引擎与视图（Kotlin）：`TerminalSizeResolver` / `TerminalA11yDelegate` / `TerminalSelectionController` / `TerminalCursorBlinker` / `TerminalGestureController` / `TerminalImeBridge` / `DisplayColumnIndex` / `ZdPtyJni` / `ZdTermNative` 为第一方；其余为 Termux 衍生（见 §3） | — |
+| `terminal-core/src/main/kotlin/com/example/zhengdao/zd/**`（其中证道自研类） | 终端模型与界面（Kotlin）：`zd/compose/**` 的 Compose 视图层、`ZdPtyJni` / `ZdTermNative` 等为第一方；`zd/terminal/**` 下 `KeyHandler` / `WcWidth` / `ByteQueue` / `TerminalSession` / `TerminalColors` / `TerminalColorScheme` / `TextStyle` 为 Termux 衍生（见 §3） | — |
 | `rust/vt/**` | 自研 Rust 终端仿真核心（crate `zd_vt`，纯 `rlib` 编入 `libzd_jni.so`；按 ECMA-48、DEC VT100/VT220、xterm ctlseqs、terminfo(5) 与 UCD 独立实现，不含 Termux 终端源码拷贝；显示宽度区间表由 `tools/gen_wcwidth.py` 从 UCD 15.1.0 生成，见 §3） | 12 个 `.rs` 文件（另 `Cargo.toml` / `Cargo.lock` / `tools/gen_wcwidth.py`） |
 | `rust/pty/**` | 自研 Rust PTY 核心（crate `zd_pty`，纯 `rlib` 编入 `libzd_jni.so`，替换原 Termux C 版 `termux.c` / `libtermux.so`；JNI 导出统一在 `rust/zdjni/src/pty_api.rs`） | 5 个 `.rs` 文件（另 `Cargo.toml` / `Cargo.lock`） |
 | `rust/probe/**` | 自研 Rust 内核能力探测（P0，crate `zd_probe`，纯 `rlib` 编入 `libzd_jni.so`；探 `no_new_privs` / seccomp user-notify+ADDFD / ptrace seize+syscall info） | 4 个 `.rs` 文件（另 `Cargo.toml` / `Cargo.lock`） |
@@ -52,7 +53,7 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 
 | 组件 | 版本 | 路径 | 许可 | 改动 |
 |---|---|---|---|---|
-| Termux `terminal-emulator` / `terminal-view` / `textselection`（仅 Kotlin 视图与终端模型层） | v0.119.0-beta.3 | `terminal-core/src/main/kotlin/com/example/zhengdao/zd/**`（Kotlin 改写；原 `com.termux.**` Java 文件 2026-12-17 已全部删除） | **Apache-2.0** | 迁到 `com.example.zhengdao.zd.**` 包并由 Java 改写为 Kotlin；终端仿真/缓冲状态已由自研 `rust/vt` 接管，Kotlin 侧保留视图、输入法与选区行为（见各文件头注释与 PROVENANCE.md §3）。**未**聚合 termux-app 主应用本体（那是 GPL-3.0） |
+| Termux `terminal-emulator`（Kotlin 改写残留：仅模型/辅助类） | v0.119.0-beta.3 | `terminal-core/src/main/kotlin/com/example/zhengdao/zd/terminal/` 下的 `KeyHandler` / `WcWidth` / `ByteQueue` / `TerminalSession` / `TerminalColors` / `TerminalColorScheme` / `TextStyle`；旧 `zd/view/**`、`zd/textselection/**` 与旧布局已删除 | **Apache-2.0** | 原为 Java，迁到 `com.example.zhengdao.zd.**` 并改写为 Kotlin；旧视图/选区层已删除，终端页由第一方 Compose 视图层承担；剩余模型/辅助类仍在逐项替换。**未**聚合 termux-app 主应用本体（那是 GPL-3.0） |
 | ~~Termux 伪终端 JNI 的 native 半边~~（已移除） | v0.119.0-beta.3 | 原 `terminal-core/src/main/cpp/termux/termux.c` → `libtermux.so`，**2026-12-17 删除** | Apache-2.0 | 由自研 Rust 实现 `rust/pty`（经 `libzd_jni.so` 统一导出）逐条对齐行为后替换；不再包含该 Apache-2.0 源码 |
 | ~~Termux `terminal-emulator` 的 Rust 移植~~（已移除） | v0.119.0-beta.3 | 原 `rust/term/**`（crate `zd_term`），**2026-12-17 删除** | Apache-2.0 | 已由按公开规格独立实现的第一方 `rust/vt`（`zd_vt`）替换；不再包含该衍生源码 |
 | Unicode Character Database 15.1.0 数据（显示宽度区间表） | 15.1.0 | `rust/vt/src/wcwidth_tables.rs`（由 `rust/vt/tools/gen_wcwidth.py` 生成） | **Unicode License V3（Unicode Data Files）** | 仅提取 East Asian Width / 零宽字符区间为 Rust 常量表；随包附带 `licenses/UNICODE-LICENSE.txt` 与版权声明 |

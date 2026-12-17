@@ -18,7 +18,7 @@
 
 | 文件 | 许可证 | 覆盖的组件 | 字节数 | 行数 | SHA256（小写） |
 |---|---|---|---|---|---|
-| [`Apache-2.0.txt`](Apache-2.0.txt) | Apache License 2.0 | Termux `terminal-emulator` / `terminal-view`（仅 Kotlin 视图与终端模型层改写）；OkHttp；AndroidX / Compose / Kotlin（含 `graphics-path`）；Rust 依赖 crate（Apache-2.0/MIT 部分） | 11,358 | 202 | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
+| [`Apache-2.0.txt`](Apache-2.0.txt) | Apache License 2.0 | Termux `terminal-emulator`（仅 `zd/terminal/` 下残留的 Kotlin 模型/辅助类改写）；OkHttp；AndroidX / Compose / Kotlin（含 `graphics-path`）；Rust 依赖 crate（Apache-2.0/MIT 部分） | 11,358 | 202 | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
 | [`MPL-2.0.txt`](MPL-2.0.txt) | Mozilla Public License 2.0 | OkHttp 内置 Public Suffix List 数据（`publicsuffixes.gz`，经 OkHttp 随包分发） | 16,726 | 373 | `3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04` |
 | [`UNICODE-LICENSE.txt`](UNICODE-LICENSE.txt) | Unicode License V3（Unicode Data Files） | `rust/vt` 显示宽度区间表（由 Unicode Character Database 15.1.0 生成，`rust/vt/src/wcwidth_tables.rs`） | 1,994 | 38 | `8fa201617d2c10c64205a88903dfac046417e6b95748e36b492026fbc38c5b94` |
 | [`NOTICES.txt`](NOTICES.txt) | 第三方 NOTICE 汇总（**不是**许可证全文） | 当前：OkHttp 内置 Public Suffix List 的 `publicsuffix/NOTICE`；历史存档：Commons Compress 的 NOTICE（已从依赖移除，仅保留归属记录） | 2,647 | 42 | `f6a0dfcffe2dd2c0cf5f2d4c2ce9c1186bf0aaf0c14f5df1f68266e53792c7b2` |

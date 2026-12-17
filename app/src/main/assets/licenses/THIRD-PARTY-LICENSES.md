@@ -41,7 +41,7 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 
 | 组件 | 许可 | 用法 | 义务 | 正文 |
 |---|---|---|---|---|
-| Termux `terminal-emulator` / `terminal-view` / `textselection`（仅 Kotlin 视图与终端模型层，v0.119.0-beta.3，`terminal-core/src/main/kotlin/com/example/zhengdao/zd/**`；原 `com.termux.**` Java 已删除） | Apache-2.0 | **源码衍生**，编译进 APK；迁 zd 包并改写为 Kotlin，做了接入适配 | 保留版权/NOTICE；**标注改动**（改动点在各文件头注释，汇总见 `PROVENANCE.md` §3）；**不得暗示上游为我们的修改背书** | `Apache-2.0.txt` |
+| Termux `terminal-emulator`（仅 Kotlin 改写残留的模型/辅助类，v0.119.0-beta.3；`terminal-core/src/main/kotlin/com/example/zhengdao/zd/terminal/` 下 `KeyHandler`、`WcWidth`、`ByteQueue`、`TerminalSession`、`TerminalColors`、`TerminalColorScheme`、`TextStyle`；旧 `zd/view/**`、`zd/textselection/**` 与旧布局已删除） | Apache-2.0 | **源码衍生**，编译进 APK；迁 zd 包并改写为 Kotlin，做了接入适配 | 保留版权/NOTICE；**标注改动**（改动点在各文件头注释，汇总见 `PROVENANCE.md` §3）；**不得暗示上游为我们的修改背书** | `Apache-2.0.txt` |
 | ~~Termux 伪终端 JNI native 半边~~（2026-12-17 移除） | Apache-2.0 | 原 `termux.c` → `libtermux.so` 已删除，改由自研 `rust/pty`（经 `libzd_jni.so` 统一导出）替换 | 不再包含该源码，无分发义务 | — |
 | ~~Termux `terminal-emulator` 的 Rust 移植~~（2026-12-17 移除） | Apache-2.0 | 原 `rust/term/**`（crate `zd_term`）已删除，终端仿真核心改为按公开规格独立实现的第一方 `rust/vt`（crate `zd_vt`） | 不再包含该源码，无分发义务 | — |
 | Unicode Character Database 15.1.0 数据（显示宽度区间表，`rust/vt/src/wcwidth_tables.rs`） | Unicode License V3（Unicode Data Files） | 源码内生成常量表，编译进 `libzd_jni.so` | 保留版权与许可声明；随包附带 `UNICODE-LICENSE.txt` | `UNICODE-LICENSE.txt` |
