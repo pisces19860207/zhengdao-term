@@ -38,9 +38,14 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_createSubprocess(
             cell_height,
         )
         .map_err(|e| ZdError::internal(format!("createSubprocess failed: {e}")))?;
-        env.set_int_array_region(&process_id, 0, &[spawned.pid as jint])
+        let pid = spawned.pid();
+        let master_fd = spawned.master_fd();
+        env.set_int_array_region(&process_id, 0, &[pid as jint])
             .map_err(|e| ZdError::internal(format!("SetIntArrayRegion(processId) failed: {e}")))?;
-        Ok(spawned.master_fd as jint)
+        // pid 回写成功后才把 fd/pid 的所有权交给 Kotlin；失败时 `spawned` 在返回前 Drop，
+        // 自动关闭 master fd 并杀掉、回收子进程，不会泄漏孤儿或僵尸。
+        let (master_fd, _pid) = spawned.into_raw();
+        Ok(master_fd as jint)
     });
     match outcome {
         Ok(fd) => fd,

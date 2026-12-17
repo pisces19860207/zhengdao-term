@@ -85,7 +85,9 @@ else
 fi
 
 run_guest() {
-  "$PROOT" -r "$ROOTFS" "$@"
+  # 与 App 的 ProotLaunchRules 默认参数保持一致：/dev /proc /sys 以 identity bind 透传宿主。
+  # 没有 /dev 绑定时，非交互 shell 给后台任务重定向 stdin 到 /dev/null 会因 rootfs 夹具缺设备节点而失败。
+  "$PROOT" -r "$ROOTFS" -b /dev -b /proc -b /sys "$@"
 }
 
 expect_guest() {
@@ -117,12 +119,7 @@ expect_guest "write-ok" -w / /bin/busybox sh -c \
 out="$(run_guest -w / /bin/busybox sh -c 'echo pipe-ok | cat; (echo bg-ok) & wait')" \
   || fail "管道/后台 fork 测试失败"
 printf '%s\n' "$out" | grep -qx 'pipe-ok' || fail "管道输出缺少 pipe-ok（实际：$out）"
-if ! printf '%s\n' "$out" | grep -qx 'bg-ok'; then
-  ZD_PROOT_DEBUG=1 run_guest -w / /bin/busybox sh -c 'echo pipe-ok | cat; (echo bg-ok) & wait' \
-    >"$WORK/bg_debug.out" 2>"$WORK/bg_debug.trace" || true
-  trace_tail="$(grep -E 'entry nr=|exit code|FAULT|execve|SIG' "$WORK/bg_debug.trace" | tail -n 60 | tr '\n' '|')"
-  fail "后台子进程输出缺少 bg-ok（实际：$out）[$trace_tail]"
-fi
+printf '%s\n' "$out" | grep -qx 'bg-ok' || fail "后台子进程输出缺少 bg-ok（实际：$out）"
 
 expect_guest "alpha" -w / /bin/busybox sh -c \
   'ln /data/target.txt /tmp/hard && ln -s /data/target.txt /tmp/soft && cat /tmp/hard && cat /tmp/soft'

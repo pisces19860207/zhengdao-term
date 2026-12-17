@@ -248,6 +248,7 @@ jobs:
           done <<'EOF'
           licenses/THIRD-PARTY-LICENSES.md|THIRD-PARTY-LICENSES.md
           licenses/Apache-2.0.txt|licenses/Apache-2.0.txt
+          licenses/MPL-2.0.txt|licenses/MPL-2.0.txt
           licenses/NOTICES.txt|licenses/NOTICES.txt
           fonts/OFL.txt|app/src/main/assets/fonts/OFL.txt
           EOF

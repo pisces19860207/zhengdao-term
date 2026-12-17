@@ -28,13 +28,14 @@ fn main() {
             std::process::exit(2);
         }
     };
-    zd_pty::pty::set_window_size(pty.master_fd, 30, 100, 8, 16);
+    let (master_fd, pid) = pty.into_raw();
+    zd_pty::pty::set_window_size(master_fd, 30, 100, 8, 16);
 
     // 往 master 写一行（给 sh 的 read）
     let msg = b"hello\n";
     let _ = unsafe {
         libc::write(
-            pty.master_fd,
+            master_fd,
             msg.as_ptr() as *const libc::c_void,
             msg.len(),
         )
@@ -46,7 +47,7 @@ fn main() {
     loop {
         let n = unsafe {
             libc::read(
-                pty.master_fd,
+                master_fd,
                 buf.as_mut_ptr() as *mut libc::c_void,
                 buf.len(),
             )
@@ -57,8 +58,8 @@ fn main() {
             break;
         }
     }
-    let code = zd_pty::pty::wait_for(pty.pid);
-    zd_pty::pty::close_fd(pty.master_fd);
+    let code = zd_pty::pty::wait_for(pid);
+    zd_pty::pty::close_fd(master_fd);
 
     let text = String::from_utf8_lossy(&out);
     println!("--- pty output ---\n{}------------------", text);
@@ -82,10 +83,11 @@ fn main() {
             std::process::exit(2);
         }
     };
+    let (master_fd2, pid2) = p2.into_raw();
     loop {
         let n = unsafe {
             libc::read(
-                p2.master_fd,
+                master_fd2,
                 buf.as_mut_ptr() as *mut libc::c_void,
                 buf.len(),
             )
@@ -94,8 +96,8 @@ fn main() {
             break;
         }
     }
-    let code2 = zd_pty::pty::wait_for(p2.pid);
-    zd_pty::pty::close_fd(p2.master_fd);
+    let code2 = zd_pty::pty::wait_for(pid2);
+    zd_pty::pty::close_fd(master_fd2);
     println!("exit_code2={code2} (expect -15)");
     if code2 != -15 {
         eprintln!("SELFTEST_FAILED: signal exit mismatch");

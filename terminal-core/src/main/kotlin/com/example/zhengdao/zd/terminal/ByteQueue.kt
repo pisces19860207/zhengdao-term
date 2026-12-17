@@ -16,6 +16,9 @@ internal class ByteQueue(size: Int) {
         }
     }
 
+    /** 当前已缓冲但尚未被消费的字节数（供超时诊断/测试）。 */
+    fun size(): Int = synchronized(lock) { mStoredBytes }
+
     fun read(buffer: ByteArray, block: Boolean): Int {
         synchronized(lock) {
             while (mStoredBytes == 0 && mOpen) {

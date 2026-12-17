@@ -7,35 +7,121 @@
 //! - termios：IUTF8 打开、关 IXON/IXOFF（防止 Ctrl+S 卡住显示）；
 //! - TIOCSWINSZ 设初始行列 + 像素（列×单元格宽、行×单元格高，u16 截断）；
 //! - fork：子进程解除被 Android JVM 屏蔽的信号 → close(ptm) → setsid() → open(pts) →
-//!   dup2 到 0/1/2 → 关掉 >2 的 fd（保留 /proc/self/fd 的 dirfd）→ 清环境并写入 envVars →
-//!   chdir(cwd)（失败只告警不退出）→ execvp(cmd, argv)（失败写 stderr 后 _exit(1)）。
+//!   dup2 到 0/1/2 → 关掉 >2 的 fd（保留 /proc/self/fd 的 dirfd）→ 设环境 →
+//!   chdir(cwd)（失败只告警不退出）→ execve(预解析路径, argv, envp)（失败写 stderr 后 _exit(1)）。
 //!
-//! ⚠️ fork 后子进程里**只调 libc**：不分配不析构不取锁（JVM 进程是多线程的，
-//!    在子进程里碰 Rust 分配器/锁可能死锁）。所有 CString/指针在 fork 前备好。
+//! ⚠️ fork 后子进程里**只调 libc 的异步信号安全函数**：不分配不析构不取锁（JVM 进程是多线程的，
+//!    在子进程里碰 Rust 分配器/锁可能死锁）。可执行文件路径、argv/envp、错误提示在 fork 前备好；
+//!    PATH 查找也在 fork 前完成，子进程直接 execve，不调用 execvp。
 
 use std::ffi::{CStr, CString};
 use std::io;
 use std::os::fd::RawFd;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 
 use crate::winsize;
 
 /// 子进程创建成功后返回给调用方的句柄。
+///
+/// 所有权契约：在调用 [`SpawnedPty::into_raw`] 之前，资源由 Rust 负责；如果句柄在交出前被丢弃
+/// （例如 JNI 回写 pid 失败），Drop 会关闭 master fd、杀掉并回收子进程，避免泄漏孤儿/僵尸进程。
 pub struct SpawnedPty {
-    /// `/dev/ptmx` 的 master 端 fd。
-    pub master_fd: RawFd,
-    /// 子进程 pid。
-    pub pid: libc::pid_t,
+    master_fd: RawFd,
+    pid: libc::pid_t,
+    owned: bool,
 }
 
-extern "C" {
-    /// libc 的 `environ`（bionic / glibc 同名符号）。子进程里直接改指针替换环境，
-    /// 避免 `clearenv`/`putenv` 的 malloc（fork 后不安全）。
-    #[link_name = "environ"]
-    static mut ENVIRON: *mut *mut libc::c_char;
+impl SpawnedPty {
+    pub fn master_fd(&self) -> RawFd {
+        self.master_fd
+    }
+
+    pub fn pid(&self) -> libc::pid_t {
+        self.pid
+    }
+
+    /// 把 fd 与 pid 的所有权转交给调用方（调用方负责 close / wait）。
+    pub fn into_raw(mut self) -> (RawFd, libc::pid_t) {
+        self.owned = false;
+        (self.master_fd, self.pid)
+    }
+}
+
+impl Drop for SpawnedPty {
+    fn drop(&mut self) {
+        if self.owned {
+            terminate_and_reap(self.pid);
+            close_fd(self.master_fd);
+        }
+    }
+}
+
+/// 杀掉并回收子进程（用于启动失败/资源所有权未转交时的兜底）。
+pub fn terminate_and_reap(pid: libc::pid_t) {
+    if pid <= 0 {
+        return;
+    }
+    unsafe {
+        libc::kill(pid, libc::SIGKILL);
+    }
+    // 阻塞回收避免僵尸；EINTR 在 wait_for 内重试，ECHILD 表示已被其他线程回收。
+    let _ = wait_for(pid);
 }
 
 fn c_string(s: &str) -> io::Result<CString> {
     CString::new(s).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "string contains NUL"))
+}
+
+fn env_path(env_vars: &[String]) -> Option<String> {
+    let mut found = None;
+    for e in env_vars {
+        if let Some(v) = e.strip_prefix("PATH=") {
+            found = Some(v.to_string());
+            break;
+        }
+    }
+    if found.is_some() {
+        return found;
+    }
+    // 空环境语义下没有 PATH；兼容未显式传 PATH 的旧调用方，回退到宿主 PATH。
+    std::env::var("PATH").ok()
+}
+
+/// fork 前按 execvp 语义解析可执行文件路径（含 '/' 直接用；否则查 PATH）。
+/// 失败时返回原始 cmd，让子进程 execve 按正常 errno 失败。
+fn resolve_executable(cmd: &str, env_vars: &[String]) -> io::Result<CString> {
+    if cmd.contains('/') {
+        return c_string(cmd);
+    }
+    if let Some(path_var) = env_path(env_vars) {
+        for dir in path_var.split(':') {
+            let candidate = if dir.is_empty() {
+                cmd.to_string()
+            } else if dir.ends_with('/') {
+                format!("{dir}{cmd}")
+            } else {
+                format!("{dir}/{cmd}")
+            };
+            let p = Path::new(&candidate);
+            let is_file = std::fs::metadata(p).map(|m| m.is_file()).unwrap_or(false);
+            if !is_file {
+                continue;
+            }
+            let executable = std::fs::metadata(p)
+                .map(|m| m.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false);
+            let c_cand = match c_string(&candidate) {
+                Ok(c) => c,
+                Err(_) => continue,
+            };
+            let access_ok = unsafe { libc::access(c_cand.as_ptr(), libc::X_OK) == 0 };
+            if executable && access_ok {
+                return Ok(c_cand);
+            }
+        }
+    }
+    c_string(cmd)
 }
 
 /// fork 后的子进程里关闭除 0/1/2 与内部目录 fd 以外的所有 fd。
@@ -103,7 +189,7 @@ pub fn spawn(
     cell_width: i32,
     cell_height: i32,
 ) -> io::Result<SpawnedPty> {
-    let c_cmd = c_string(cmd)?;
+    let c_cmd = resolve_executable(cmd, env_vars)?;
     let c_cwd = c_string(cwd)?;
 
     let c_args: Vec<CString> = args
@@ -131,8 +217,13 @@ pub fn spawn(
     // fork 前把失败提示都准备好（子进程里不能格式化/分配）。
     let chdir_err = format!("zd_pty: chdir(\"{cwd}\") failed\n").into_bytes();
     let exec_err = format!("zd_pty: exec(\"{cmd}\") failed\n").into_bytes();
-    // 空环境数组必须在 fork 前定义并存活到 execvp 调用之后；若定义在子作用域会悬垂。
+    // 空环境数组必须在 fork 前定义并存活到 execve 调用之后；若定义在子作用域会悬垂。
     let empty_env: [*mut libc::c_char; 1] = [std::ptr::null_mut()];
+    let envp_arg: *const *const libc::c_char = if env_has {
+        envp_ptrs.as_ptr() as *const *const libc::c_char
+    } else {
+        empty_env.as_ptr() as *const *const libc::c_char
+    };
 
     // ── 1. master：open /dev/ptmx + grantpt/unlockpt/ptsname_r ──────────────
     let ptm = unsafe {
@@ -187,10 +278,11 @@ pub fn spawn(
         return Ok(SpawnedPty {
             master_fd: ptm,
             pid,
+            owned: true,
         });
     }
 
-    // ── 4. 子进程（只调 libc，永不返回）───────────────────────────────────
+    // ── 4. 子进程（只调 libc 异步信号安全函数，永不返回）──────────────────
     unsafe {
         // Android JVM 可能屏蔽了信号：全部解除（与 C 的 sigfillset + SIG_UNBLOCK 一致）。
         let mut set: libc::sigset_t = std::mem::zeroed();
@@ -198,26 +290,29 @@ pub fn spawn(
         libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
 
         libc::close(ptm);
-        libc::setsid();
+        if libc::setsid() < 0 {
+            let msg = b"zd_pty: setsid failed\n";
+            let _ = libc::write(2, msg.as_ptr() as *const libc::c_void, msg.len());
+            libc::_exit(1);
+        }
 
         let pts = libc::open(c_pts.as_ptr(), libc::O_RDWR);
         if pts < 0 {
-            libc::_exit(-1);
+            let msg = b"zd_pty: open slave pts failed\n";
+            let _ = libc::write(2, msg.as_ptr() as *const libc::c_void, msg.len());
+            libc::_exit(1);
         }
-        libc::dup2(pts, 0);
-        libc::dup2(pts, 1);
-        libc::dup2(pts, 2);
+        if libc::dup2(pts, 0) < 0 || libc::dup2(pts, 1) < 0 || libc::dup2(pts, 2) < 0 {
+            let msg = b"zd_pty: dup2 slave pts failed\n";
+            let _ = libc::write(2, msg.as_ptr() as *const libc::c_void, msg.len());
+            libc::_exit(1);
+        }
+        if pts > 2 {
+            libc::close(pts);
+        }
 
         // 关掉 >2 的 fd（保留 /proc/self/fd 的 dirfd），不调用 opendir/malloc。
         close_extra_fds();
-
-        // 环境：C 的做法是 clearenv() 后逐条 putenv(*envp)。这里直接改 environ 指针，
-        // 语义相同（envVars 非空=只剩这些；为空=空环境）且不在子进程里 malloc。
-        if env_has {
-            ENVIRON = envp_ptrs.as_mut_ptr();
-        } else {
-            ENVIRON = empty_env.as_ptr() as *mut *mut libc::c_char;
-        }
 
         if libc::chdir(c_cwd.as_ptr()) != 0 {
             let _ = libc::write(2, chdir_err.as_ptr() as *const libc::c_void, chdir_err.len());
@@ -228,7 +323,7 @@ pub fn spawn(
         } else {
             std::ptr::null()
         };
-        libc::execvp(c_cmd.as_ptr(), argv_arg);
+        libc::execve(c_cmd.as_ptr(), argv_arg, envp_arg);
 
         let _ = libc::write(2, exec_err.as_ptr() as *const libc::c_void, exec_err.len());
         libc::_exit(1);
@@ -277,5 +372,33 @@ pub fn wait_for(pid: libc::pid_t) -> i32 {
 pub fn close_fd(fd: RawFd) {
     unsafe {
         libc::close(fd);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn resolve_executable_with_slash_keeps_path() {
+        let c = resolve_executable("/bin/sh", &[]).unwrap();
+        assert_eq!(c.to_str().unwrap(), "/bin/sh");
+    }
+
+    #[test]
+    fn resolve_executable_searches_configured_path_before_host_path() {
+        let dir = std::env::temp_dir().join(format!("zd_pty_resolve_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("zd-test-tool");
+        std::fs::write(&exe, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let env = vec![format!("PATH={}", dir.display())];
+        let c = resolve_executable("zd-test-tool", &env).unwrap();
+        assert_eq!(c.to_str().unwrap(), exe.to_str().unwrap());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

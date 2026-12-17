@@ -4,6 +4,7 @@ package com.example.zhengdao.zd.terminal
 
 import android.annotation.SuppressLint
 import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
@@ -62,6 +63,11 @@ class TerminalSession(
     @Volatile
     private var mCleanedUp = false
 
+    /** 进程已退出但 PTY reader 未在 2 秒内 EOF，被强制收尾的次数（诊断用）。 */
+    @Volatile
+    var forcedEofTimeoutCount: Int = 0
+        private set
+
     /** 应用层用于标识会话的名字（非终端设置）。 */
     @JvmField
     var mSessionName: String? = null
@@ -99,8 +105,17 @@ class TerminalSession(
         }
     }
 
+    /** 与 TerminalEmulator 口径一致：回调/仿真/启动都在主线程（JVM 单测 main looper 为空时跳过）。 */
+    private fun requireMainThread() {
+        val main = Looper.getMainLooper() ?: return
+        check(Looper.myLooper() === main) {
+            "TerminalSession callbacks must run on the main thread (current=${Looper.myLooper()})"
+        }
+    }
+
     /** 设置仿真器尺寸并启动终端仿真（首次 spawn 子进程与读写/等待线程）。 */
     fun initializeEmulator(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {
+        requireMainThread()
         if (mCleanedUp) {
             Logger.logWarn(mClient, LOG_TAG, "initializeEmulator called on a finished session")
             return
@@ -190,6 +205,20 @@ class TerminalSession(
                 Os.kill(pid, OsConstants.SIGKILL)
             } catch (ignored: ErrnoException) {
                 // 进程可能已经自行退出。
+            }
+            // 回收被 SIGKILL 的子进程，避免留下 zombie；在独立线程 waitpid，不阻塞主线程。
+            // 若正常等待线程已启动，重复 waitpid 最多得到 ECHILD，不会影响另一线程。
+            Thread(object : Runnable {
+                override fun run() {
+                    try {
+                        ZdPtyJni.waitFor(pid)
+                    } catch (ignored: Throwable) {
+                        // 已回收或 JNI 不可用：无需再处理。
+                    }
+                }
+            }, "TermSessionReaper[pid=$pid]").apply {
+                isDaemon = true
+                start()
             }
         }
         cleanupResources(-1)
@@ -289,8 +318,11 @@ class TerminalSession(
         mFinishing = true
         mMainThreadHandler.removeMessages(MSG_FORCE_FINISH)
         val exitCode = mPendingExitCode
+        // 先排空一次释放队列空间，再 close：ByteQueue.close 会与正在进行的 write 串行，
+        // 关闭后残留字节仍可读，因此 close 后再排空一次可收齐“关闭瞬间刚写入”的数据。
         drainProcessOutput()
         cleanupResources(exitCode)
+        drainProcessOutput()
         var exitDescription = "\r\n[Process completed"
         if (exitCode > 0) {
             exitDescription += " (code $exitCode)"
@@ -342,7 +374,7 @@ class TerminalSession(
     }
 
     @SuppressLint("HandlerLeak")
-    inner class MainThreadHandler : Handler() {
+    inner class MainThreadHandler : Handler(Looper.getMainLooper()) {
         val mReceiveBuffer = ByteArray(64 * 1024)
         override fun handleMessage(msg: Message) {
             if (mCleanedUp) return
@@ -365,7 +397,15 @@ class TerminalSession(
                 }
                 MSG_FORCE_FINISH -> {
                     if (!mInputReaderDone) {
-                        Logger.logWarn(mClient, LOG_TAG, "PTY reader did not reach EOF; forcing session finish")
+                        forcedEofTimeoutCount++
+                        val pendingBytes = mProcessToTerminalIOQueue.size()
+                        Logger.logWarn(
+                            mClient,
+                            LOG_TAG,
+                            "PTY reader did not reach EOF within ${EXIT_EOF_TIMEOUT_MS}ms; " +
+                                "forcing session finish (timeoutCount=$forcedEofTimeoutCount, " +
+                                "pendingBytes=$pendingBytes)",
+                        )
                         mInputReaderDone = true
                         maybeFinishSession()
                     }
