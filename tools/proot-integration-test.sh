@@ -102,7 +102,7 @@ expect_guest() {
   if ! out="$(run_guest "$@" 2>"$errfile")"; then
     fail "命令退出非零：$* [stderr=$(tr '\n' '|' < "$errfile" 2>/dev/null)] [fixture=$(tr '\n' '|' < "$WORK/fixture_info" 2>/dev/null)]"
   fi
-  [ "$out" = "$expected" ] || fail "输出不符（期望 [$expected]，实际 [$out]）：$*"
+  [ "$out" = "$expected" ] || fail "输出不符（期望 [$expected]，实际 [$(printf '%s' "$out" | tr '\n' '|')]）：$*"
 }
 
 echo "[2/4] 静态 ELF loader / 路径翻译 / shell / shebang ..."
