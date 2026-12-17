@@ -1,37 +1,47 @@
 # 证道终端（Zhengdao Terminal）
 
-装在手机上的 Linux 终端与 Agent 环境：真 PTY、自研 Rust 终端核心、自研 Rust proot 引擎、Debian rootfs。**免 root、免 Termux、免 Shizuku、不用连电脑。**
+装在手机上的 Linux 终端与 Agent 运行环境：真 PTY、Debian rootfs、自研 Rust 内核。**免 root、免 Termux、免 Shizuku，不用连电脑。**
 
-它从 [证道](https://github.com/pisces19860207/zhengdao) 拆出，是两个独立 App；本仓的终端不依赖抱朴，也不由抱朴接管。
+它从 [证道](https://github.com/pisces19860207/zhengdao) 拆出，是一个独立 App：不依赖抱朴，也不由抱朴接管。
 
 > **当前状态（2026-12-17）**
 >
-> 终端底层核心已 Rust 化：终端仿真、PTY、proot 引擎（ptrace + 用户态 ELF loader）、rootfs 解包/落盘、哈希/签名校验、缓存与环境自愈、Git 加速、知识库索引等。JNI 出口统一收口为 `rust/zdjni` → `libzd_jni.so`，proot 引擎独立编为 `libzd_proot.so`。
->
-> Kotlin 保留外壳与界面，以及仍在迁移中的部分编排/会话/下载逻辑——本 README 不把未完成的迁移写成已完成。逐项进度以仓库 `main` 和 [Releases](https://github.com/pisces19860207/zhengdao-term/releases) 为准。
+> - 终端核心已换成自研 Rust：PTY、终端仿真（`zd_vt`）、proot 引擎（ptrace + 用户态 ELF loader）、能力探测、rootfs 解包/落盘、哈希/签名、环境逻辑等。**终端核心不再依赖 Termux 的 `terminal-emulator`、`libtermux.so` 或原 proot 四件套。**
+> - JNI 统一收口为 `rust/zdjni` → `libzd_jni.so`；proot 引擎另编为独立可执行 `libzd_proot.so`。
+> - UI 层正在切换：旧 Kotlin 终端视图仍是默认页（视图与终端模型层源自 Termux `terminal-view` 的 Apache-2.0 改写）；新的第一方 **Compose 终端视图层预览**已并入，可在 设置 →「打开 Compose 终端（新视图层预览）」打开。
+> - Kotlin 侧还有部分逻辑在收尾（会话/启动编排、rootfs 下载与索引、缓存与环境自愈、设置逻辑、Agent 安装流程等）。目标形态是 **Rust 做核心，Kotlin 只留外壳、UI 与系统接入**。
 
 ## 它是什么
 
-- **真 PTY**：PTY、终端仿真核心均由自研 Rust 实现；vim / htop / tmux 这类全屏程序可正常运行。界面渲染、输入法、选区仍由 Kotlin 的终端视图层承担（视图层源自 Termux `terminal-view`，Apache-2.0）。
-- **真 Debian**：首次在 App 内下载 Debian rootfs（约 200 MB，需联网），之后 `apt` 可用。当前运行时环境包为 Debian 13.7；`rootfs/build-rootfs.sh` 已跟进 13.8，待新环境包重建并签发后切换。
+- **真 PTY**：PTY 与终端仿真核心由自研 Rust 实现，vim / htop / tmux 这类全屏程序可正常运行。
+- **真 Debian**：首次在 App 内下载 Debian rootfs（约 200 MB，需联网），之后 `apt` 可用。当前运行时环境包为 **Debian 13.7**；`rootfs/build-rootfs.sh` 已跟进 13.8，待新环境包重建并签发后切换。
 - **免 root**：自研 Rust proot 引擎 `zd_proot` 把 rootfs 映射进来——不需要 root、不需要 Termux、不需要 Shizuku。
 - **单会话 tmux**：固定一个 tmux 会话 `zhengdao`，分屏在 tmux 内进行；离开终端页不结束会话（前台服务保活）。App 进程若被系统杀掉，会话也随之结束，重进是全新会话。
 - **Agent 安装卡**：Hermes / Claude Code / Codex / AGY CLI 都**不是预装**，点了安装才有；安装进度与报错在终端可见，失败可重试。
 
-## Rust 核心
+## 架构
+
+### Rust 核心（`rust/`）
 
 | crate / 目录 | 产物 | 负责 |
 |---|---|---|
-| `rust/zdjni` | `libzd_jni.so` | 统一 JNI 桥（`ZdJni`）：参数转换、模块调度、错误、句柄、回调；静态编入 core / vt / pty / probe |
-| `rust/core` | 静态库 | 纯 Rust 核心：SHA-256、Ed25519、tar/zstd 解包、rootfs 落盘安装、目录统计、ops、Git 加速、知识库索引、存储审计等 |
-| `rust/vt` | 静态库 | 终端仿真核心（`zd_vt`）：按 ECMA-48 / xterm 规格独立实现；parser / emulator / buffer / row / termcap / wcwidth / 真彩色 / 256 色与组合字符 |
-| `rust/pty` | 静态库 | 自研 PTY 核心，替换原 Termux `libtermux.so` |
-| `rust/proot` | `libzd_proot.so`（独立可执行） | **clean-room 自研 Rust proot 引擎**：ptrace 系统调用翻译、路径与 bind 映射、用户态 ELF loader、伪 root、`--link2symlink` |
-| `rust/probe` | 静态库 | 内核能力探测（no_new_privs / seccomp / ptrace） |
+| `rust/zdjni` | `libzd_jni.so` | 统一 JNI 桥 `ZdJni`：参数转换、模块调度、统一错误、资源句柄、回调；静态编入 core / vt / pty / probe |
+| `rust/core` | 静态库（`rlib`） | 纯 Rust 核心：SHA-256、Ed25519 验签、tar/zstd 解包（`ruzstd`）、rootfs 落盘安装、目录统计、ops、Git 加速、知识库索引、存储审计等 |
+| `rust/vt` | 静态库（`rlib`） | 终端仿真核心 `zd_vt`：按 ECMA-48 / DEC VT100 / VT220 / xterm ctlseqs / terminfo / UCD 公开规格独立实现；parser、emulator、buffer、row、termcap、wcwidth、真彩色、256 色、组合字符 |
+| `rust/pty` | 静态库（`rlib`） | 自研 PTY 核心 `zd_pty`，替换原 Termux `libtermux.so` |
+| `rust/proot` | `libzd_proot.so`（独立可执行） | clean-room 自研 Rust proot 引擎 `zd_proot`：ptrace 系统调用翻译、路径/bind 映射、用户态 ELF loader、伪 root、`--link2symlink` |
+| `rust/probe` | 静态库（`rlib`） | 内核能力探测 `zd_probe`（`no_new_privs` / seccomp / ptrace） |
 
-- 原 Termux proot 四件套（`libproot.so` / loader / talloc / shmem）已删除；`zstd-jni` 也已删除，zstd 解压走纯 Rust `ruzstd`。
-- 入库的预编译原生库为第一方自研产物；CI 校验 `libzd_jni.so` 的源码指纹、导出符号与 16 KB 页对齐。
-- Kotlin 侧仍在收尾的部分（会话编排、rootfs 下载与索引、缓存清理、环境自愈、设置逻辑、Agent 安装流程等）以源码为准；架构方向是 **Rust 做核心逻辑，Kotlin 做外壳与 UI**。
+- `rust/vt`、`rust/pty`、`rust/proot` 均为**第一方自研**，不再携带 Termux 衍生源码；旧的 `rust/term`（`zd_term`）已删除。
+- 原 Termux proot 四件套（`libproot.so` / loader / talloc / shmem）与 `zstd-jni` 已删除。仓库内 `jniLibs` 只有第一方预编产物：`libzd_jni.so`、`libzd_proot.so`。
+- CI 校验 `libzd_jni.so` 的源码指纹与导出符号、入库 `.so` 的 16 KB 页对齐，并在 aarch64 Linux 上跑 proot 真实行为集成测试（`tools/proot-integration-test.sh`）。
+
+### Kotlin 外壳与界面
+
+- 四个 Gradle 模块：`:app`（外壳、入口/设置/Agent 卡、终端页）、`:terminal-core`（视图与剩余逻辑）、`:core`、`:native-core`（JNI 桥 Kotlin 入口 + 预编 `libzd_jni.so`）。
+- **默认终端页** `TerminalActivity`：Kotlin 视图层是 Termux `terminal-view` / `textselection` 与终端模型层的 Apache-2.0 改写；仿真/缓冲状态由 `zd_vt` 接管。视图渲染、输入法（IME）、选区仍在 Kotlin。
+- **新 Compose 终端页** `ComposeTerminalActivity` + `terminal-core/.../zd/compose/`：第一方 Compose 视图层，当前作为**预览**与旧页并存，入口在设置页。两套视图层会在迁移完成后收敛为一套。
+- 还留在 Kotlin 的纯逻辑仍在逐项迁往 Rust（会话编排、rootfs 下载/索引、缓存与自愈、设置逻辑、Agent 安装等）；以源码与提交记录为准，别把未完成的迁移当成已完成。
 
 ## 与证道的关系
 
@@ -55,6 +65,7 @@
 2. 首次打开，在系统设置里授予「所有文件访问」；在 App 内下载 Debian 环境（支持断点续传）。
 3. 下载完成后打开终端；`apt install` 按需装包。
 4. 需要 Agent 时，进「Agent 安装卡」点安装，装好后启动。
+5. 想试新界面：在 设置 里点「打开 Compose 终端（新视图层预览）」。
 
 环境包从本仓 [Releases](https://github.com/pisces19860207/zhengdao-term/releases) 发布；主仓 2026-10-28 之前的 rootfs 资产只留给旧版 App 取用，不再更新。
 
@@ -75,16 +86,16 @@
 
 ## 许可与第三方
 
-- 本仓第一方代码为项目原创；自 2026-10-11 起「保留所有权利」，只允许浏览/克隆源码与安装官方包，不允许自行构建、修改、反向工程或再分发（法律强制允许的除外）；商业使用需事先取得书面许可。
-- 随包 / 构建期第三方组件：
-  - Termux `terminal-emulator` / `terminal-view` / `textselection`（Apache-2.0）：仅视图与终端模型层为 Kotlin 改写；仿真核心 `rust/vt` 已改为按公开规格独立实现的第一方代码
-  - AndroidX / Compose / Kotlin / OkHttp 与 Rust 依赖 crate（Apache-2.0 / MIT；含传递依赖带入的 `libandroidx.graphics.path.so`）
-  - Unicode Character Database 15.1.0 显示宽度数据（Unicode License V3，用于 `rust/vt/src/wcwidth_tables.rs`）
-  - Debian rootfs 及其中的软件包（各自许可证）
-  - JetBrains Maple Mono 字体（OFL-1.1）
-- 原 Termux proot 四件套（GPL/LGPL/BSD）与 `zstd-jni` 已删除；proot 引擎、PTY、终端仿真、rootfs 解包/落盘为本仓自研 Rust（zstd 解码用纯 Rust `ruzstd`）。
-- 完整清单见 [`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md)、来源与改动见 [`PROVENANCE.md`](PROVENANCE.md)，许可证正文在 [`licenses/`](licenses/)。APK 已随包装配第三方清单、Apache-2.0 正文、MPL-2.0 正文、Unicode 许可、NOTICE 与字体 OFL 全文，并可在「设置 → 查看随包许可证」内阅读。
-- 本仓第一方条款见 [`LICENSE`](LICENSE)；主仓的条款文件只覆盖主仓，不覆盖本仓。
+- 本仓第一方代码为项目原创；自 2026-10-11 起「保留所有权利」，只允许浏览/克隆源码与安装官方包，不允许自行构建、修改、反向工程或再分发（法律强制允许的除外）；商业使用需事先取得书面许可。条款见 [`LICENSE`](LICENSE)。
+- 第三方组件与数据（完整清单见 [`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md)，来源与改动见 [`PROVENANCE.md`](PROVENANCE.md)）：
+  - Termux `terminal-emulator` / `terminal-view` / `textselection`（Apache-2.0）：**仅 Kotlin 视图与终端模型层**保留派生实现（v0.119.0-beta.3 的 Kotlin 改写）；终端仿真核心 `rust/vt` 已换为独立规格实现，不再属于 Termux 衍生。本项目未聚合 termux-app 主应用本体（GPL-3.0）。
+  - AndroidX / Compose / Kotlin / OkHttp 与 Rust 依赖 crate（Apache-2.0 / MIT 等；含 Compose 传递依赖带入的 `libandroidx.graphics.path.so`）。
+  - `MPL-2.0`：OkHttp 内置的 Public Suffix List 数据；随包附带 `MPL-2.0.txt` 与对应 NOTICE。
+  - `Unicode License V3`：`rust/vt/src/wcwidth_tables.rs` 的显示宽度区间表由 Unicode Character Database 15.1.0 生成；随包附带 `UNICODE-LICENSE.txt`。
+  - Debian rootfs 及其中的软件包（各自许可证；当前运行时 13.7）。
+  - JetBrains Maple Mono 字体（OFL-1.1，已子集化）。
+- 原 Termux proot 四件套（GPL/LGPL/BSD）与 `zstd-jni` 已删除；proot 引擎、PTY、终端仿真、rootfs 解包/落盘均为本仓自研 Rust（zstd 解码用纯 Rust `ruzstd`）。仓库 `jniLibs` 无第三方预编译库。
+- 许可证正文在 [`licenses/`](licenses/)；APK 已随包装配第三方清单、Apache-2.0、MPL-2.0、Unicode 许可、NOTICE 与字体 OFL 全文，并可在「设置 → 查看随包许可证」内阅读。
 
 ## 构建与测试
 
@@ -93,8 +104,8 @@
 - JDK 21、Gradle 9.6（wrapper 自带）、AGP 9.4.0、Kotlin 2.2.10
 - `compileSdk` = 37，`minSdk` / `targetSdk` = 36，ABI 仅 `arm64-v8a`
 - `applicationId` = `com.example.zhengdao.term`（与主仓 `com.example.zhengdao` 不同，可并存安装）
-- 四个 Gradle 模块：`:app`（外壳/UI/终端页）、`:terminal-core`（终端逻辑与视图）、`:core`、`:native-core`（JNI 桥 Kotlin 入口 + 预编 `libzd_jni.so`）
 - Rust 工具链 + Android NDK r27（`27.2.12479018`）重建原生库
+- 克隆后可直接 Gradle 构建：Rust 预编产物已入库，不需要 `mavenLocal()`，也不依赖主仓先发布
 
 ```bash
 # Android / Kotlin
@@ -108,18 +119,25 @@ done
 
 # 重建 aarch64-linux-android 原生库（在 Linux/macOS 或 WSL/Git Bash）
 ANDROID_NDK_HOME=/path/to/ndk/27.2.12479018 bash rust/build-android.sh
+
+# proot 真实行为集成测试（需 aarch64 Linux；CI 有独立 job）
+bash tools/proot-integration-test.sh
+
+# 重新生成显示宽度表（Unicode 15.1.0）
+python3 rust/vt/tools/gen_wcwidth.py
 ```
 
-Rust 核心产物已入库（`native-core/.../libzd_jni.so`、`terminal-core/.../libzd_proot.so`），克隆本仓即可直接 Gradle 编；改动 Rust 源码后需要重建并用 CI 的指纹/符号门禁复核。仓库不需要 `mavenLocal()`，也不依赖主仓先发布。
+改动 Rust 源码后必须重建入库 `.so`，CI 会校验源码指纹、导出符号、16 KB 页对齐与许可证装配。
 
 ## 致谢
 
-- [Termux](https://github.com/termux/termux-packages) —— `terminal-view` / `terminal-emulator` 的行为契约与视图层源码来源（Apache-2.0）
+- [Termux](https://github.com/termux/termux-packages) —— `terminal-view` / `terminal-emulator` / `textselection` 的 Kotlin 视图与终端模型层来源（Apache-2.0）；终端核心已不再使用其实现
 - [Debian](https://www.debian.org/) —— 终端环境底座
 - [astral-sh/uv](https://github.com/astral-sh/uv) —— Hermes 等 Agent 安装依赖用的 Python 包管理器
 - [JetBrains Maple Mono](https://github.com/subframe7536/maple-font) —— 终端字体（OFL-1.1）
-- proot 引擎现为本仓 clean-room Rust 实现（`rust/proot`），不含上游 proot 源码或二进制
+- Rust 依赖 crate 与 [Unicode Character Database](https://www.unicode.org/) 显示宽度数据（Unicode License V3）
+- 终端仿真 `zd_vt`、PTY `zd_pty`、proot 引擎 `zd_proot` 均为本仓自研实现，不含上游源码拷贝
 
 ---
 
-**English (short)**: Zhengdao Terminal is a standalone Android app: a Linux terminal and Agent environment with a real PTY, Debian rootfs, and a self-developed Rust proot engine — no root, no Termux, no Shizuku. The terminal core (emulation, PTY, proot, rootfs extraction/installation, hashing/signing, and more) is written in Rust behind a unified JNI layer (`libzd_jni.so`) plus a standalone `libzd_proot.so`; Kotlin keeps the shell/UI and the remaining logic still being migrated. Requires Android 16+ on arm64. The terminal is **not a security sandbox** — run only commands you trust. Full details, licenses, and build commands are above.
+**English (short)**: Zhengdao Terminal is a standalone Android app for a Linux terminal and Agent environment: a real PTY, Debian rootfs, and a self-developed Rust kernel (terminal emulation `zd_vt`, PTY, clean-room proot engine, rootfs extraction/installation, hashing/signing and more) behind a unified JNI layer (`libzd_jni.so`) plus standalone `libzd_proot.so`. Termux's emulator, `libtermux.so` and proot binaries are no longer used. Kotlin keeps the shell/UI and some logic still being migrated; the default terminal view is still a Kotlin derivative of Termux `terminal-view` (Apache-2.0), while a first-party Compose terminal view is available as a preview. Requires Android 16+ on arm64. The terminal is **not a security sandbox** — run only commands you trust. Full details, licenses and build commands are above.
