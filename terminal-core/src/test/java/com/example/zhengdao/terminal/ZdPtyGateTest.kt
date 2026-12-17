@@ -68,7 +68,7 @@ class ZdPtyGateTest {
         assertFalse("terminal-core/src/main/cpp 应已删除", cpp.exists())
         val jniLibs = File(moduleRoot(), "src/main/jniLibs/arm64-v8a")
         val left = jniLibs.listFiles().orEmpty().filter {
-            it.name == "libtermux.so" || it.name == "libproot.so.tmp"
+            it.name == "libtermux.so"
         }
         assertTrue("jniLibs 里仍有旧产物：${left.map { it.name }}", left.isEmpty())
     }

@@ -8,9 +8,9 @@
 
 一个装在手机上的 Linux 终端，不是远程 SSH，也不是网页终端：
 
-- **真 PTY**：终端仿真基于 Termux `TerminalView`，vim / htop / tmux 这类全屏程序正常跑。
+- **真 PTY**：终端内核为自研 Rust（PTY / 仿真 / proot 引擎），视图层 Kotlin 派生自 Termux `TerminalView`（Apache-2.0）；vim / htop / tmux 这类全屏程序正常跑。
 - **真 Debian**：首次在 App 内下载 Debian 13.7（trixie）rootfs（约 200 MB，需联网），之后 `apt` 可用。
-- **免 root**：PRoot 把 rootfs 映射进来，不需要 root、不需要 Termux、不需要 Shizuku，也不用连电脑。
+- **免 root**：自研 Rust proot 引擎（`rust/proot`）把 rootfs 映射进来，不需要 root、不需要 Termux、不需要 Shizuku，也不用连电脑。
 - **单会话 tmux**：固定一个 tmux 会话；App 被杀重开后会话能接回来（不丢现场）。
 - **Agent 安装卡**：Hermes / Claude Code / Codex / AGY CLI 都**不是预装**，点了安装才有；不装就不占地方。
 
@@ -118,8 +118,8 @@
 
 终端层建立在这些开源项目之上；没有它们就没有「手机上免 root 跑 Linux」这件事：
 
-- [Termux](https://github.com/termux/termux-packages) —— proot 的 Android 适配发行版，以及 terminal-emulator / terminal-view 终端引擎
-- [proot-me/proot](https://github.com/proot-me/proot) —— 免 root 跑起整套 Linux 环境的基石
+- [Termux](https://github.com/termux/termux-packages) —— terminal-emulator / terminal-view 终端引擎（Apache-2.0；本仓已 Kotlin 改写并 Rust 移植仿真核心）
+- proot 引擎现为自研 Clean-room Rust 实现（`rust/proot`，不包含上游 proot 源码或二进制）
 - [astral-sh/uv](https://github.com/astral-sh/uv) —— Hermes 等 Agent 环境安装用的 Python 包管理器
 - [Debian](https://www.debian.org/) —— 13 作为终端环境底座
 - [JetBrains Maple Mono](https://github.com/subframe7536/maple-font) —— 终端字体（OFL-1.1）

@@ -130,7 +130,7 @@ class ProotLaunchRulesTest {
         //   固定段 → [共享存储 bind + /sdcard] → 工作区 bind → 公共区 bind
         //   →（npm/pip 缓存 bind：bindSharedCache，未抽取，不参与本对账）
         //   → 收尾命令（永远在最后：bind 追加到 bash 之后会被当脚本路径执行，exit 127）
-        val prootBinPath = "/data/app/~~p/lib/arm64/libproot.so"
+        val prootBinPath = "/data/app/~~p/lib/arm64/libzd_proot.so"
         val rootfsPath = "/data/user/0/com.example.zhengdao/files/rootfs"
         val homePath = "/data/user/0/com.example.zhengdao/files/home"
         val wsHostPath = "/storage/emulated/0/Android/data/com.example.zhengdao/files/工作区"
@@ -172,7 +172,7 @@ class ProotLaunchRulesTest {
 
     @Test
     fun `完整argv_仅私有副会话无mem场景与改前逐字节一致`() {
-        val prootBinPath = "/data/app/~~p/lib/arm64/libproot.so"
+        val prootBinPath = "/data/app/~~p/lib/arm64/libzd_proot.so"
         val rootfsPath = "/data/user/0/com.example.zhengdao/files/rootfs"
         val homePath = "/data/user/0/com.example.zhengdao/files/home"
         val wsHostPath = "/storage/emulated/0/Android/data/com.example.zhengdao/files/工作区"
@@ -246,7 +246,7 @@ class ProotLaunchRulesTest {
         // 16 个元素：proot 本体 + 2 开关 + (-r rootfs) + -0 + (-w /root) + 4 组 bind。
         // home bind 必须是最后一项（其后是调用点追加的存储/缓存 bind 与收尾命令）。
         val expected = listOf(
-            "/data/app/~~p/lib/arm64/libproot.so",
+            "/data/app/~~p/lib/arm64/libzd_proot.so",
             "--kill-on-exit",
             "--link2symlink",
             "-r", "/data/user/0/com.example.zhengdao/files/rootfs",
@@ -258,7 +258,7 @@ class ProotLaunchRulesTest {
             "-b", "/data/user/0/com.example.zhengdao/files/home:/root",
         )
         val actual = ProotLaunchRules.baseArgs(
-            prootBinPath = "/data/app/~~p/lib/arm64/libproot.so",
+            prootBinPath = "/data/app/~~p/lib/arm64/libzd_proot.so",
             rootfsPath = "/data/user/0/com.example.zhengdao/files/rootfs",
             homePath = "/data/user/0/com.example.zhengdao/files/home",
         )
@@ -273,7 +273,7 @@ class ProotLaunchRulesTest {
     @Test
     fun `baseArgs_路径含空格与中文时原样拼入不做转义`() {
         val actual = ProotLaunchRules.baseArgs(
-            prootBinPath = "/data/app/~~p/lib/arm64/libproot.so",
+            prootBinPath = "/data/app/~~p/lib/arm64/libzd_proot.so",
             rootfsPath = "/storage/emulated/0/Download/证道/rootfs",
             homePath = "/storage/emulated/0/Android/data/com.example.zhengdao/files/home 目录",
         )

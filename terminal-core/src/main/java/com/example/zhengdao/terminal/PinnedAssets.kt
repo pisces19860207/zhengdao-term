@@ -2,15 +2,15 @@
 package com.example.zhengdao.terminal
 
 /**
- * termux-proot 内置二进制的「已验证戳」（BUG-2，2026-10-10 / E-083）。
+ * 内置自研引擎 `libzd_proot.so` 的「已验证戳」（BUG-2，2026-10-10 / E-083）。
  *
- * 背景：[ProotLauncher.buildLaunchPlan] 每次开会话都要对 4 个内置资产（`tproot` / `tloader` /
- * `libtalloc.so` / `libandroid-shmem.so`，合计 313,648 B）重算一遍 SHA-256 做版本固定校验。
- * 一次不过几毫秒，但"每次点开终端都白付一遍"没有意义——`files/termux-proot/` 是 **App 私有
+ * 背景：[ProotLauncher.buildLaunchPlan] 每次开会话都要对 `ProotBinaries.PINNED` 里的内置
+ * 二进制（P3 起只有自研 `libzd_proot.so` 一个）重算一遍 SHA-256 做版本固定校验。
+ * 一次不过几毫秒，但"每次点开终端都白付一遍"没有意义——`files/proot-runtime/` 是 **App 私有
  * 目录，别的 App 写不进来**，要防的只是"自己释放时写坏/半截"，而那一定会改大小或 mtime。
  *
  * 做法：核对通过后把 `目标名 → 大小 + mtime + 当时钉住的 sha256` 记到
- * `files/termux-proot/.pinned-verified`；下次启动三者**全对得上**就跳过重算。
+ * `files/proot-runtime/.pinned-verified`；下次启动三者**全对得上**就跳过重算。
  * 任一不符（文件被动过 / APK 升版换了钉住的二进制 / 戳丢了）⇒ 照旧全量重算，绝不因为"有戳"放行。
  *
  * ⚠️ 不变量（不许简化）：只有"内容哈希确实等于 expectedSha"的那一刻才会写戳。戳是"自那次核对

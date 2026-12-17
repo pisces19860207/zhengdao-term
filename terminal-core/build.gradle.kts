@@ -33,7 +33,7 @@ android {
         minSdk = 36
 
         // 与 :app 的 `abiFilters += "arm64-v8a"` 对齐：本模块 jniLibs 只带 arm64-v8a
-        // （proot 四件套 + 自研 Rust PTY `libzd_pty.so`），过滤掉其它 ABI 的原生产物。
+        // （自研 Rust 核心 `libzd_pty/probe/term/proot.so` + zstd-jni），过滤掉其它 ABI 的原生产物。
         ndk {
             abiFilters += "arm64-v8a"
         }

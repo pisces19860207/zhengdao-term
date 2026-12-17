@@ -63,11 +63,11 @@ android {
         }
     }
 
-    // proot 要 execve nativeLibraryDir 里的 libproot.so / libproot-loader.so，并把
-    // libtalloc.so 从那儿复制改名 —— 这两件事的前提是「安装时系统真把 jniLibs 解压出来」。
+    // 自研引擎要 execve nativeLibraryDir 里的 libzd_proot.so（loadLibrary 的库也要求在那里），
+    // 前提是「安装时系统真把 jniLibs 解压出来」。
     // AGP 默认 useLegacyPackaging=false（manifest 落 extractNativeLibs="false"），.so 只留在
     // APK 里给 loadLibrary 用，nativeLibraryDir 是空目录 ⇒ 0.1.3 起 proot 在真机上起不来，
-    // 会话一直是「证道 - 系统 shell」。真机实测：打开这一项后 lib/arm64/ 出现 8 个带执行位的 .so，
+    // 会话一直是「证道 - 系统 shell」。真机实测：打开这一项后 lib/arm64/ 出现带执行位的 .so，
     // 启动决策 proot=true，终端进 Debian 13.7。
     packaging {
         jniLibs {
