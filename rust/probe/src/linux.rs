@@ -332,10 +332,10 @@ fn probe_ptrace() -> u32 {
         }
         let mut bits = 0u32;
         let null: *mut libc::c_void = std::ptr::null_mut();
-        let rc = libc::ptrace(PTRACE_SEIZE, child, null, null);
+        let rc = libc::ptrace(PTRACE_SEIZE as _, child, null, null);
         if rc == 0 {
             bits |= BIT_PTRACE_SEIZE;
-            if libc::ptrace(PTRACE_INTERRUPT, child, null, null) == 0 {
+            if libc::ptrace(PTRACE_INTERRUPT as _, child, null, null) == 0 {
                 let mut status: libc::c_int = 0;
                 let mut stopped = false;
                 loop {
@@ -358,7 +358,7 @@ fn probe_ptrace() -> u32 {
                     // struct ptrace_syscall_info 在 64 位下 88 字节（UAPI 定义）
                     let mut info = [0u8; 88];
                     let r = libc::ptrace(
-                        PTRACE_GET_SYSCALL_INFO,
+                        PTRACE_GET_SYSCALL_INFO as _,
                         child,
                         info.len() as *mut libc::c_void,
                         info.as_mut_ptr() as *mut libc::c_void,
@@ -366,7 +366,7 @@ fn probe_ptrace() -> u32 {
                     if r >= 0 {
                         bits |= BIT_PTRACE_SYSINFO;
                     }
-                    let _ = libc::ptrace(libc::PTRACE_CONT, child, null, null);
+                    let _ = libc::ptrace(libc::PTRACE_CONT as _, child, null, null);
                 }
             }
         }
