@@ -1,8 +1,8 @@
 # 许可证正文（licenses/）
 
 > **P3/P4（2026-12-17）**：proot 四件套（GPL-2.0 / LGPL-3.0 / BSD-3）已整体移除并改为自研
-> `libzd_proot.so`；P4 起 `zstd-jni`（BSD-2-Clause / BSD-3-Clause）也已移除，zstd 改由自研 Rust
-> 核心解压。对应 `GPL-2.0.txt` / `GPL-3.0.txt` / `LGPL-3.0.txt` / `BSD-3-Clause.txt` /
+> `libzd_proot.so`；`zstd-jni`（BSD-2-Clause / BSD-3-Clause）也已移除，zstd 改由自研 Rust 核心
+> （纯 Rust `ruzstd`）解压。对应 `GPL-2.0.txt` / `GPL-3.0.txt` / `LGPL-3.0.txt` / `BSD-3-Clause.txt` /
 > `BSD-2-Clause.txt` / `BSD-3-Clause-zstd.txt` 六份正文随之退役删除。本目录现只保留
 > Apache-2.0 正文与 NOTICE 汇总。
 >
@@ -17,8 +17,8 @@
 
 | 文件 | 许可证 | 覆盖的组件 | 字节数 | 行数 | SHA256（小写） |
 |---|---|---|---|---|---|
-| [`Apache-2.0.txt`](Apache-2.0.txt) | Apache License 2.0 | Termux `terminal-emulator` / `terminal-view`（`libtermux.so` 已于 2026-12-17 移除，PTY 改为自研 `libzd_pty.so`；仿真核心改为自研 Rust `zd_term`；视图层 Java 已改写为 Kotlin `zd.*`）；OkHttp；Apache Commons Compress / Lang3；AndroidX / Compose / Kotlin | 11,358 | 202 | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
-| [`NOTICES.txt`](NOTICES.txt) | 第三方 NOTICE 汇总（**不是**许可证全文） | Apache Commons Compress 的 `META-INF/NOTICE.txt` ＋ OkHttp 内置 Public Suffix List 的 `publicsuffix/NOTICE` | 2,198 | 36 | `3ef191d960df2fd2f38120d9fb2da062491348a6fc6cb175d2eb6d9d8eea1ba4` |
+| [`Apache-2.0.txt`](Apache-2.0.txt) | Apache License 2.0 | Termux `terminal-emulator` / `terminal-view`（Kotlin 改写与 Rust `zd_term` 衍生）；OkHttp；AndroidX / Compose / Kotlin（含 `graphics-path`）；Rust 依赖 crate（Apache-2.0/MIT 部分） | 11,358 | 202 | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
+| [`NOTICES.txt`](NOTICES.txt) | 第三方 NOTICE 汇总（**不是**许可证全文） | OkHttp 内置 Public Suffix List 的 `publicsuffix/NOTICE` ＋ 历史上 Commons Compress 的 NOTICE（Commons 已从依赖移除，保留存档声明） | 2,198 | 36 | `3ef191d960df2fd2f38120d9fb2da062491348a6fc6cb175d2eb6d9d8eea1ba4` |
 
 ### 不放在本目录、但同样是「随附正文」的两份
 

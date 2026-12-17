@@ -12,8 +12,9 @@ crate-type = ["rlib", "cdylib"]
 sha2 = "0.10"
 hex = "0.4"
 # —— extract 模块（原 rust/extract）——
-# zstd 解压（绑定 C 实现——评估文档裁定：纯 Java zstd 是安装流水线的真实 CPU 热点）
-zstd = "0.13"
+# zstd 解压：纯 Rust 解码器（ruzstd，MIT/Apache-2.0），只解压不压缩。
+# 2026-12 起不再用 zstd crate（zstd-sys → 静态链入 C libzstd 1.5.2，属第三方原生代码）。
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 # tar 归档遍历（纯 Rust）。
 # ⚠️ 关掉默认 feature（= xattr）：我们只用核心 tar API（Directory/Symlink/Link/Fifo/普通文件），
 # 从不读写 pax 扩展属性，而 xattr → rustix 的 build.rs 会在 Windows 宿主上给子进程开

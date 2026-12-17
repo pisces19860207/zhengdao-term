@@ -1,13 +1,13 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 // 可参考的官方资料清单见仓库根目录 PROVENANCE.md。
 //
-// 依据的公开标准与官方文档：tar 归档格式（POSIX 1003.1-1988 ustar），经 Apache Commons
-// Compress 官方文档使用 TarArchiveInputStream；java.nio.file.Files 的 createLink /
-// createSymbolicLink / setPosixFilePermissions（JDK 标准库，Android API 26+ 可用）。
+// 依据的公开标准：tar 归档格式（POSIX 1003.1-1988 ustar）；读取首成员走 Rust
+// CoreNative.readFirstTarMember（commons-compress 已移除）。
 package com.example.zhengdao.rootfs
 
 import android.content.Context
 import android.util.Log
+import com.example.zhengdao.rust.CoreNative
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -27,7 +27,7 @@ import java.nio.file.StandardCopyOption
  * 端侧算法（顺序即安全性）：
  * 1. **前置校验**：本地标记 `env` 必须等于补丁基线，否则 [BaseMismatch]（**动任何文件之前**）；
  * 2. `rootfs` 整树克隆到 `rootfs.tmp`（同内容文件优先硬链接，省时省空间）；
- * 3. 解补丁到 tmp，跳过元数据成员 [PATCH_INFO_NAME]（走 Java/commons-compress 路径）；
+ * 3. 解补丁到 tmp，跳过元数据成员 [PATCH_INFO_NAME]（走 RootfsInstaller.extractArchive 的 Rust 路径）；
  * 4. 按 `deletes` 递归删；
  * 5. 写新标记（`env = info.new`）；
  * 6. 原子替换：删旧 `rootfs` → `tmp.renameTo(rootfs)`，失败退整树复制。
@@ -117,16 +117,8 @@ object RootfsDelta {
      * 只读第一个成员就返回（补丁很大，不能整包过一遍）。
      */
     fun readPatchInfo(patchFile: File): PatchInfo? = try {
-        RootfsInstaller.openTar(patchFile).use { tar ->
-            val entry = tar.nextTarEntry
-            if (entry == null || !entry.isFile) {
-                null
-            } else if (entry.name.removePrefix("./") != PATCH_INFO_NAME) {
-                null
-            } else {
-                parsePatchInfo(tar.readBytes().toString(Charsets.UTF_8))
-            }
-        }
+        val text = CoreNative.readFirstTarMember(patchFile, PATCH_INFO_NAME) ?: return null
+        parsePatchInfo(text)
     } catch (t: Throwable) {
         Log.w(TAG, "读取补丁元数据失败: ${patchFile.name}", t)
         null

@@ -1,13 +1,17 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 // 可参考的官方资料清单见仓库根目录 PROVENANCE.md。
 // PC 侧验证：合成包（zstd+gzip 双壳）端到端解压 + 边界用例。
-// 真机对拍由 androidTest 对同一真实 rootfs 归档跑 Java/Rust 双版本完成。
+// 真机端到端由设备侧自检程序对同一真实 rootfs 归档验证。
+//
+// 2026-12：zstd 编解码改为纯 Rust（ruzstd 只解码），测试里的 zstd 包由下面的
+// `zstd_raw_frame` 合成（合法 zstd 帧，Raw block 不经压缩）；另有
+// `真实压缩zstd帧_经ruzstd解码` 用一份真压缩帧验证压缩块解码路径。
 
 use crate::extract::{extract_pipeline, extract_pipeline_skip, link_stays_inside, ExtractError};
 use std::fs;
 use std::path::Path;
 
-/// 合成一个 .tar.zst：目录 + 普通文件 + symlink + 硬链接（后置源，覆盖二阶段补齐）
+// 合成一个 .tar.zst / .tar.gz：目录 + 普通文件 + symlink + 硬链接（后置源，覆盖二阶段补齐）
 fn make_archive(dir: &Path, name: &str, gz: bool) -> (PathBuf, String) {
     let tar_path = dir.join(format!("{name}.tar"));
     let mut builder = tar::Builder::new(fs::File::create(&tar_path).unwrap());
@@ -77,9 +81,8 @@ fn make_archive(dir: &Path, name: &str, gz: bool) -> (PathBuf, String) {
         enc.finish().unwrap();
     } else {
         arch_path = dir.join(format!("{name}.tar.zst"));
-        let enc = zstd::stream::write::Encoder::new(fs::File::create(&arch_path).unwrap(), 3).unwrap();
-        let mut enc = enc.auto_finish();
-        io::copy(&mut fs::File::open(&tar_path).unwrap(), &mut enc).unwrap();
+        let raw = fs::read(&tar_path).unwrap();
+        fs::write(&arch_path, zstd_raw_frame(&raw)).unwrap();
     }
     // SHA256
     use sha2::{Digest, Sha256};
@@ -91,6 +94,27 @@ fn make_archive(dir: &Path, name: &str, gz: bool) -> (PathBuf, String) {
 }
 
 use std::io;
+
+/// 合成一个合法 zstd 帧（RFC 8878）：单段帧 + 若干 Raw block（不经压缩）。
+/// 只用于测试构造动态内容的归档；压缩块解码另见 `真实压缩zstd帧_经ruzstd解码`。
+fn zstd_raw_frame(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x28, 0xB5, 0x2F, 0xFD];
+    out.push(0x80 | 0x20); // FHD: FCS_field_size=4 字节 | Single_Segment_flag=1
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    let chunks: Vec<&[u8]> = data.chunks(64 * 1024).collect();
+    if chunks.is_empty() {
+        out.extend_from_slice(&[1, 0, 0]); // last=1, Raw, size=0
+    } else {
+        for (i, chunk) in chunks.iter().enumerate() {
+            let last = if i + 1 == chunks.len() { 1u32 } else { 0 };
+            let hdr: u32 = last | (0 << 1) | ((chunk.len() as u32) << 3);
+            out.extend_from_slice(&hdr.to_le_bytes()[..3]);
+            out.extend_from_slice(chunk);
+        }
+    }
+    out
+}
+
 use std::path::PathBuf;
 
 #[test]
@@ -192,10 +216,7 @@ fn 路径穿越_拒绝() {
         out
     }
     let zst = dir.join("evil.tar.zst");
-    let enc = zstd::stream::write::Encoder::new(fs::File::create(&zst).unwrap(), 3).unwrap();
-    let mut enc = enc.auto_finish();
-    io::copy(&mut evil_entry().as_slice(), &mut enc).unwrap();
-    drop(enc);
+    fs::write(&zst, zstd_raw_frame(&evil_entry())).unwrap();
 
     let out = dir.join("out");
     // 安全属性本身：解压必须失败，且 ../evil.txt 绝不落到 out 目录之外
@@ -389,10 +410,7 @@ fn 硬链接源越界_不落盘() {
     raw.extend(ustar_entry("data/ok.txt", b'0', "", b"ok"));
     raw.extend(ustar_entry("data/leak.txt", b'1', "../../../secret.txt", b""));
     raw.extend(std::iter::repeat(0u8).take(1024)); // 归档结束块
-    let enc = zstd::stream::write::Encoder::new(fs::File::create(&zst).unwrap(), 3).unwrap();
-    let mut enc = enc.auto_finish();
-    io::copy(&mut raw.as_slice(), &mut enc).unwrap();
-    drop(enc);
+    fs::write(&zst, zstd_raw_frame(&raw)).unwrap();
 
     let out = dir.join("out");
     extract_pipeline(&zst, &out, None, &mut |_| {}).unwrap();
@@ -420,10 +438,7 @@ fn 越界硬链不算写出_空归档兜底不失效() {
     // 唯一成员：硬链，linkname 越界（data/ 下翻 3 层出根）⇒ 主循环 continue
     raw.extend(ustar_entry("data/leak.txt", b'1', "../../../secret.txt", b""));
     raw.extend(std::iter::repeat_n(0u8, 1024)); // 归档结束块
-    let enc = zstd::stream::write::Encoder::new(fs::File::create(&zst).unwrap(), 3).unwrap();
-    let mut enc = enc.auto_finish();
-    io::copy(&mut raw.as_slice(), &mut enc).unwrap();
-    drop(enc);
+    fs::write(&zst, zstd_raw_frame(&raw)).unwrap();
 
     let out = dir.join("out");
     let result = extract_pipeline(&zst, &out, None, &mut |_| {});
@@ -457,10 +472,7 @@ fn 同名覆写_不写穿已有的硬链接目标() {
     let mut raw = Vec::new();
     raw.extend(ustar_entry("victim.txt", b'0', "", b"NEW-CONTENT"));
     raw.extend(std::iter::repeat_n(0u8, 1024)); // 归档结束块
-    let enc = zstd::stream::write::Encoder::new(fs::File::create(&zst).unwrap(), 3).unwrap();
-    let mut enc = enc.auto_finish();
-    io::copy(&mut raw.as_slice(), &mut enc).unwrap();
-    drop(enc);
+    fs::write(&zst, zstd_raw_frame(&raw)).unwrap();
 
     extract_pipeline(&zst, &out, None, &mut |_| {}).unwrap();
 
@@ -514,10 +526,7 @@ fn 端到端_绝对linkname硬链_按解压根解释且不出树() {
     };
     raw.extend(ustar_entry("leak", b'1', &outside_linkname, b""));
     raw.extend(std::iter::repeat_n(0u8, 1024)); // 归档结束块
-    let enc = zstd::stream::write::Encoder::new(fs::File::create(&zst).unwrap(), 3).unwrap();
-    let mut enc = enc.auto_finish();
-    io::copy(&mut raw.as_slice(), &mut enc).unwrap();
-    drop(enc);
+    fs::write(&zst, zstd_raw_frame(&raw)).unwrap();
 
     let out = dir.join("out");
     let report = extract_pipeline(&zst, &out, None, &mut |_| {}).unwrap();
@@ -556,6 +565,30 @@ fn 端到端_绝对linkname硬链_按解压根解释且不出树() {
             "r03.tar.zst".to_string()
         ],
         "解压根之外出现了新文件"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// 真实压缩 zstd 帧（由 bsdtar --zstd 生成，内含 `a.txt` = "hello zhengdao zstd fixture"）：
+/// 验证 ruzstd 压缩块解码路径本身，而不只是测试合成的 Raw block 帧。
+#[test]
+fn 真实压缩zstd帧_经ruzstd解码() {
+    const FIXTURE: &[u8] = &[
+        40,181,47,253,4,88,77,3,0,146,196,15,22,160,165,26,3,112,43,118,255,249,239,127,199,255,
+        0,196,136,150,252,250,63,167,12,103,181,117,2,64,154,101,47,85,49,129,193,65,47,85,74,7,
+        229,227,42,203,218,137,19,93,87,178,138,65,83,136,127,204,49,198,143,235,86,40,1,15,0,40,
+        129,31,60,128,2,131,101,2,200,12,76,225,234,115,88,35,135,92,9,192,98,200,130,102,204,28,
+        68,181,191,130,1,92,103,39,80,4,164,89,114,138,
+    ];
+    let dir = std::env::temp_dir().join(format!("zext_real_zst_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let arch = dir.join("fixture.tar.zst");
+    fs::write(&arch, FIXTURE).unwrap();
+    let out = dir.join("out");
+    extract_pipeline(&arch, &out, None, &mut |_| {}).unwrap();
+    assert_eq!(
+        fs::read_to_string(out.join("a.txt")).unwrap(),
+        "hello zhengdao zstd fixture"
     );
     fs::remove_dir_all(&dir).ok();
 }

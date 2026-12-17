@@ -15,8 +15,10 @@ use crate::elf;
 use crate::loader::{SCRATCH_SLOTS, SCRATCH_SLOT_SIZE, ZD_LOADER_MAGIC};
 use crate::path::{Rootfs, EINVAL, ENOENT};
 use std::collections::HashMap;
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 use std::os::raw::{c_int, c_long, c_ulong, c_void};
+use std::os::unix::ffi::OsStrExt;
+use std::sync::{Arc, Mutex};
 
 // ── ptrace / wait 常量 ──
 const PTRACE_TRACEME: c_int = 0;
@@ -142,32 +144,39 @@ enum Action {
     None,
     Override(i64),
     Stat(u64, bool /* statx */),
-    Chdir(String),
+    Chdir(Vec<u8>),
     Fchdir,
     ReadlinkFix { buf: u64, bufsiz: u64 },
-    LinkFallback { dest_host: String, source_guest: String },
+    LinkFallback { dest_host: Vec<u8>, source_guest: Vec<u8> },
 }
 
 #[derive(Clone, Debug)]
 struct TaskState {
     in_syscall: bool,
     loader_mode: bool,
-    cwd: String,
-    exe: String,
+    /// 当前线程缓存的 guest cwd（原始字节，保留非 UTF-8）；进入 syscall 时从 `cwd_shared` 同步。
+    cwd: Vec<u8>,
+    /// 线程组（tgid）共享的 guest cwd。Linux 的 files_struct（cwd）由 CLONE_FS 线程共享，
+    /// fork 出的子进程持有独立副本；这里以 tgid 区分：同 tgid 共享，新 tgid 复制一份。
+    cwd_shared: Arc<Mutex<Vec<u8>>>,
+    tgid: i32,
+    exe: Vec<u8>,
     scratch: Option<u64>,
     action: Action,
     suppress_stop: bool,
     pending_loader: bool,
-    pending_exe: Option<String>,
+    pending_exe: Option<Vec<u8>>,
 }
 
 impl TaskState {
-    fn new(cwd: &str, exe: &str, loader_mode: bool) -> Self {
+    fn new(cwd: &[u8], exe: &[u8], loader_mode: bool) -> Self {
         TaskState {
             in_syscall: false,
             loader_mode,
-            cwd: cwd.to_string(),
-            exe: exe.to_string(),
+            cwd: cwd.to_vec(),
+            cwd_shared: Arc::new(Mutex::new(cwd.to_vec())),
+            tgid: 0,
+            exe: exe.to_vec(),
             scratch: None,
             action: Action::None,
             suppress_stop: false,
@@ -175,6 +184,39 @@ impl TaskState {
             pending_exe: None,
         }
     }
+
+    /// 进入系统调用前，把线程组最新 cwd 同步到本线程缓存。
+    fn sync_cwd(&mut self) {
+        if let Ok(g) = self.cwd_shared.lock() {
+            self.cwd = g.clone();
+        }
+    }
+
+    /// 成功 chdir/fchdir 后更新共享 cwd（同线程组其他线程下一次进入 syscall 时可见）。
+    fn update_cwd(&mut self, guest: Vec<u8>) {
+        self.cwd = guest.clone();
+        if let Ok(mut g) = self.cwd_shared.lock() {
+            *g = guest;
+        }
+    }
+
+    fn shared_cwd(&self) -> Vec<u8> {
+        self.cwd_shared
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| self.cwd.clone())
+    }
+}
+
+/// 读取 /proc/<tid>/status 的 Tgid（线程组 id）；失败返回 None。
+fn proc_tgid(tid: i32) -> Option<i32> {
+    let status = std::fs::read_to_string(format!("/proc/{tid}/status")).ok()?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("Tgid:") {
+            return rest.trim().parse::<i32>().ok();
+        }
+    }
+    None
 }
 
 fn debug_enabled() -> bool {
@@ -442,15 +484,13 @@ fn write_slot(pid: i32, addr: u64, data: &[u8], limit: usize) -> bool {
 
 struct Translated {
     scratch_addr: u64,
-    guest: String,
+    guest: Vec<u8>,
 }
 
-fn fd_to_guest(tid: i32, fd: i64, rootfs: &Rootfs, cwd: &str) -> Option<String> {
-    let host = std::fs::read_link(format!("/proc/{tid}/fd/{fd}"))
-        .ok()?
-        .to_string_lossy()
-        .into_owned();
-    if let Some(g) = rootfs.reverse_host(&host) {
+fn fd_to_guest(tid: i32, fd: i64, rootfs: &Rootfs, cwd: &[u8]) -> Option<Vec<u8>> {
+    let host = std::fs::read_link(format!("/proc/{tid}/fd/{fd}")).ok()?;
+    let host = host.as_os_str().as_bytes();
+    if let Some(g) = rootfs.reverse_host_bytes(host) {
         Some(g)
     } else {
         let _ = cwd;
@@ -458,9 +498,9 @@ fn fd_to_guest(tid: i32, fd: i64, rootfs: &Rootfs, cwd: &str) -> Option<String> 
     }
 }
 
-fn base_guest_for(tid: i32, dirfd: i64, raw: &str, st: &TaskState, rootfs: &Rootfs) -> Option<String> {
-    if raw.starts_with('/') {
-        return Some("/".to_string());
+fn base_guest_for(tid: i32, dirfd: i64, raw: &[u8], st: &TaskState, rootfs: &Rootfs) -> Option<Vec<u8>> {
+    if raw.starts_with(b"/") {
+        return Some(b"/".to_vec());
     }
     if dirfd == AT_FDCWD {
         return Some(st.cwd.clone());
@@ -481,26 +521,25 @@ fn translate_path(
     path_off: usize,
 ) -> Result<Option<Translated>, i32> {
     let raw = read_cstring(tid, path_addr)?;
-    let raw_str = String::from_utf8_lossy(&raw);
     let base_guest = match dirfd {
-        Some(fd) => match base_guest_for(tid, fd, &raw_str, st, rootfs) {
+        Some(fd) => match base_guest_for(tid, fd, &raw, st, rootfs) {
             Some(b) => b,
             None => return Ok(None), // dirfd 指向映射外路径：让内核按原相对路径处理
         },
         None => {
-            if raw_str.starts_with('/') {
-                "/".to_string()
+            if raw.starts_with(b"/") {
+                b"/".to_vec()
             } else {
                 st.cwd.clone()
             }
         }
     };
     let (host, guest) = rootfs
-        .resolve(&raw_str, &base_guest, follow_final)
+        .resolve_bytes(&raw, &base_guest, follow_final)
         .map_err(|e| e)?;
     let scratch = ensure_scratch(tid, st).ok_or(ENOENT)?;
     let dst = slot_base(tid, scratch) + path_off as u64;
-    let mut bytes = host.into_bytes();
+    let mut bytes = host;
     bytes.push(0);
     if !write_slot(tid, dst, &bytes, 4096) {
         return Err(36);
@@ -674,10 +713,9 @@ pub fn run(options: Options, rootfs: Rootfs, guest_cwd: &str, command: Vec<Vec<u
         initial_pid: pid,
     };
     // 初始子进程在 loader 阶段：先直通它自己的（bootstrap loader 的）execve，直到 loader magic
-    tracer.tasks.insert(
-        pid,
-        TaskState::new(guest_cwd, &initial.guest_exe, true),
-    );
+    let mut init_state = TaskState::new(guest_cwd.as_bytes(), initial.guest_exe.as_slice(), true);
+    init_state.tgid = pid;
+    tracer.tasks.insert(pid, init_state);
     resume(pid, 0);
 
     let code = tracer.event_loop();
@@ -732,10 +770,7 @@ impl Tracer {
             let event = ((status >> 16) & 0xffff) as usize;
 
             if sig == (libc::SIGTRAP | 0x80) {
-                let mut st = self
-                    .tasks
-                    .remove(&pid)
-                    .unwrap_or_else(|| TaskState::new("/", "/", false));
+                let mut st = self.tasks.get(&pid).cloned().unwrap_or_else(|| TaskState::new(b"/", b"/", false));
                 if !st.in_syscall {
                     st.in_syscall = true;
                     self.on_syscall_entry(pid, &mut st);
@@ -770,6 +805,20 @@ impl Tracer {
                                 ns.action = Action::None;
                                 ns.pending_loader = false;
                                 ns.pending_exe = None;
+                                // 线程组内（clone 线程）共享 cwd；fork/vfork 子进程复制一份。
+                                let parent_cwd = ns.shared_cwd();
+                                let child_tgid = proc_tgid(new_pid).unwrap_or_else(|| {
+                                    if event == PTRACE_EVENT_CLONE { ns.tgid } else { new_pid }
+                                });
+                                if child_tgid == ns.tgid && child_tgid != 0 {
+                                    // 共享父线程的 Arc；先把父线程最新 cwd 同步进缓存。
+                                    ns.tgid = child_tgid;
+                                    ns.cwd = parent_cwd;
+                                } else {
+                                    ns.tgid = child_tgid;
+                                    ns.cwd = parent_cwd.clone();
+                                    ns.cwd_shared = Arc::new(Mutex::new(parent_cwd));
+                                }
                                 // fork 子进程继承 scratch 映射；copy 地址
                                 self.tasks.insert(new_pid, ns);
                             }
@@ -890,6 +939,7 @@ impl Tracer {
     }
 
     fn on_syscall_entry(&mut self, tid: i32, st: &mut TaskState) {
+        st.sync_cwd();
         let mut regs = match get_regs(tid) {
             Ok(r) => r,
             Err(_) => return,
@@ -972,7 +1022,7 @@ impl Tracer {
                 let buf = regs.regs[0];
                 let size = regs.regs[1];
                 let cwd = st.cwd.clone();
-                trace!("getcwd emulate cwd={cwd} buf={buf:#x} size={size}");
+                trace!("getcwd emulate cwd={} buf={buf:#x} size={size}", String::from_utf8_lossy(&cwd));
                 let ret: i64 = if buf == 0 {
                     -14 // EFAULT
                 } else if size == 0 {
@@ -980,7 +1030,7 @@ impl Tracer {
                 } else if (cwd.len() + 1) as u64 > size {
                     -(34i64) // ERANGE
                 } else {
-                    let mut data = cwd.into_bytes();
+                    let mut data = cwd;
                     data.push(0);
                     if vm_write(tid, buf, &data) {
                         data.len() as i64
@@ -1103,8 +1153,8 @@ impl Tracer {
                         return;
                     }
                 };
-                let raw_str = String::from_utf8_lossy(&raw);
-                if self.handle_proc_readlink(tid, st, &raw_str, &mut regs) {
+                let raw_str = raw.as_slice();
+                if self.handle_proc_readlink(tid, st, raw_str, &mut regs) {
                     return;
                 }
                 // 普通 readlink：翻译路径，exits 时把宿主绝对目标反译回 guest
@@ -1251,9 +1301,8 @@ impl Tracer {
                         if let Some(sc) = st.scratch {
                             let dst = slot_base(tid, sc) + OFF_PATH2 as u64;
                             if let Ok(bytes) = read_cstring(tid, dst) {
-                                let dh = String::from_utf8_lossy(&bytes).into_owned();
                                 st.action = Action::LinkFallback {
-                                    dest_host: dh,
+                                    dest_host: bytes,
                                     source_guest: old.guest,
                                 };
                             }
@@ -1301,16 +1350,16 @@ impl Tracer {
                 }
             }
             Action::Chdir(guest) => {
-                trace!("tid={tid} chdir exit ret={} guest={guest}", regs.regs[0] as i64);
+                trace!("tid={tid} chdir exit ret={} guest={}", regs.regs[0] as i64, String::from_utf8_lossy(&guest));
                 if regs.regs[0] as i64 == 0 {
-                    st.cwd = guest;
+                    st.update_cwd(guest);
                 }
             }
             Action::Fchdir => {
                 if regs.regs[0] as i64 == 0 {
                     if let Ok(target) = std::fs::read_link(format!("/proc/{tid}/cwd")) {
-                        if let Some(g) = self.rootfs.reverse_host(&target.to_string_lossy()) {
-                            st.cwd = g;
+                        if let Some(g) = self.rootfs.reverse_host_bytes(target.as_os_str().as_bytes()) {
+                            st.update_cwd(g);
                         }
                     }
                 }
@@ -1320,18 +1369,16 @@ impl Tracer {
                 if ret > 0 && buf != 0 && ret <= 4096 {
                     let len = ret as usize;
                     if let Some(t) = vm_read(tid, buf, len) {
-                        if let Ok(s) = std::str::from_utf8(&t) {
-                            if s.starts_with('/') {
-                                if let Some(g) = self.rootfs.reverse_host(s) {
-                                    let mut gb = g.into_bytes();
-                                    let max = bufsiz as usize;
-                                    if gb.len() > max {
-                                        gb.truncate(max);
-                                    }
-                                    if vm_write(tid, buf, &gb) {
-                                        regs.regs[0] = gb.len() as u64;
-                                        let _ = set_regs(tid, &regs);
-                                    }
+                        if t.starts_with(b"/") {
+                            if let Some(g) = self.rootfs.reverse_host_bytes(&t) {
+                                let mut gb = g;
+                                let max = bufsiz as usize;
+                                if gb.len() > max {
+                                    gb.truncate(max);
+                                }
+                                if vm_write(tid, buf, &gb) {
+                                    regs.regs[0] = gb.len() as u64;
+                                    let _ = set_regs(tid, &regs);
                                 }
                             }
                         }
@@ -1347,8 +1394,8 @@ impl Tracer {
                     let e = -ret;
                     if matches!(e, 1 | 13 | 18 | 30 | 38 | 95) {
                         if let (Ok(target), Ok(link)) = (
-                            CString::new(source_guest.as_bytes()),
-                            CString::new(dest_host.as_bytes()),
+                            CString::new(source_guest),
+                            CString::new(dest_host),
                         ) {
                             let r = unsafe { libc::symlink(target.as_ptr(), link.as_ptr()) };
                             if r == 0 {
@@ -1367,33 +1414,34 @@ impl Tracer {
         &mut self,
         tid: i32,
         st: &mut TaskState,
-        raw_path: &str,
+        raw_path: &[u8],
         regs: &mut UserPtRegs,
     ) -> bool {
-        let norm = if raw_path.starts_with('/') {
-            crate::path::Rootfs::join_guest_path("/", raw_path)
+        let norm = if raw_path.starts_with(b"/") {
+            crate::path::Rootfs::join_guest_path_bytes(b"/", raw_path)
         } else {
-            crate::path::Rootfs::join_guest_path(&st.cwd, raw_path)
+            crate::path::Rootfs::join_guest_path_bytes(&st.cwd, raw_path)
         };
-        let target: Option<String> = if norm == "/proc/self/exe"
-            || norm == "/proc/thread-self/exe"
-            || norm == "/dev/fd/exe"
+        let target: Option<Vec<u8>> = if norm == b"/proc/self/exe"
+            || norm == b"/proc/thread-self/exe"
+            || norm == b"/dev/fd/exe"
         {
             Some(st.exe.clone())
-        } else if norm == "/proc/self/cwd" || norm == "/proc/thread-self/cwd" {
-            Some(st.cwd.clone())
-        } else if norm == "/proc/self/root" || norm == "/proc/thread-self/root" {
-            Some("/".to_string())
-        } else if let Some(rest) = norm.strip_prefix("/proc/") {
-            if let Some(pid_part) = rest.strip_suffix("/exe") {
+        } else if norm == b"/proc/self/cwd" || norm == b"/proc/thread-self/cwd" {
+            Some(st.shared_cwd())
+        } else if norm == b"/proc/self/root" || norm == b"/proc/thread-self/root" {
+            Some(b"/".to_vec())
+        } else if let Some(rest) = norm.strip_prefix(b"/proc/".as_slice()) {
+            let rest_str = String::from_utf8_lossy(rest);
+            if let Some(pid_part) = rest_str.strip_suffix("/exe") {
                 if let Ok(pid) = pid_part.parse::<i32>() {
                     self.tasks.get(&pid).map(|t| t.exe.clone())
                 } else {
                     None
                 }
-            } else if let Some(pid_part) = rest.strip_suffix("/cwd") {
+            } else if let Some(pid_part) = rest_str.strip_suffix("/cwd") {
                 if let Ok(pid) = pid_part.parse::<i32>() {
-                    self.tasks.get(&pid).map(|t| t.cwd.clone())
+                    self.tasks.get(&pid).map(|t| t.shared_cwd())
                 } else {
                     None
                 }
@@ -1406,7 +1454,7 @@ impl Tracer {
         if let Some(target) = target {
             let buf = regs.regs[2];
             let bufsiz = regs.regs[3] as usize;
-            let mut bytes = target.into_bytes();
+            let mut bytes = target;
             if bytes.len() > bufsiz {
                 bytes.truncate(bufsiz);
             }
@@ -1480,10 +1528,10 @@ impl Tracer {
         };
         arg_ptrs.push(p_loader);
         arg_ptrs.push(alloc_str(b"--zd-loader").unwrap_or(p_loader));
-        arg_ptrs.push(alloc_str(program.host_exe.as_bytes()).unwrap_or(p_loader));
-        arg_ptrs.push(alloc_str(program.host_interp.as_deref().unwrap_or("-").as_bytes()).unwrap_or(p_loader));
+        arg_ptrs.push(alloc_str(&program.host_exe).unwrap_or(p_loader));
+        arg_ptrs.push(alloc_str(program.host_interp.as_deref().unwrap_or(b"-")).unwrap_or(p_loader));
         arg_ptrs.push(alloc_str(fake_flag).unwrap_or(p_loader));
-        arg_ptrs.push(alloc_str(program.guest_exe.as_bytes()).unwrap_or(p_loader));
+        arg_ptrs.push(alloc_str(&program.guest_exe).unwrap_or(p_loader));
         for a in &program.argv {
             match alloc_str(a) {
                 Some(p) => arg_ptrs.push(p),
@@ -1545,18 +1593,17 @@ impl Tracer {
         argv_addr: u64,
     ) -> Result<ExecPlan, i32> {
         let raw = read_cstring(tid, path_addr)?;
-        let raw_str = String::from_utf8_lossy(&raw).into_owned();
         let base_guest = match dirfd {
-            Some(fd) => base_guest_for(tid, fd, &raw_str, st, &self.rootfs).ok_or(ENOENT)?,
+            Some(fd) => base_guest_for(tid, fd, &raw, st, &self.rootfs).ok_or(ENOENT)?,
             None => {
-                if raw_str.starts_with('/') {
-                    "/".to_string()
+                if raw.starts_with(b"/") {
+                    b"/".to_vec()
                 } else {
                     st.cwd.clone()
                 }
             }
         };
-        let (host, guest) = self.rootfs.resolve(&raw_str, &base_guest, true)?;
+        let (host, guest) = self.rootfs.resolve_bytes(&raw, &base_guest, true)?;
         let argv = read_argv(tid, argv_addr)?;
         prepare_exec_inner(&self.rootfs, &self.opts, &host, &guest, argv)
     }
@@ -1564,9 +1611,9 @@ impl Tracer {
 
 #[derive(Clone, Debug)]
 struct ExecPlan {
-    host_exe: String,
-    host_interp: Option<String>,
-    guest_exe: String,
+    host_exe: Vec<u8>,
+    host_interp: Option<Vec<u8>>,
+    guest_exe: Vec<u8>,
     argv: Vec<Vec<u8>>,
     loader_argv: Vec<Vec<u8>>,
 }
@@ -1579,32 +1626,62 @@ fn prepare_initial_exec(
     cwd: &str,
     command: &[Vec<u8>],
 ) -> Result<ExecPlan, i32> {
-    let raw_path = String::from_utf8_lossy(&command[0]).into_owned();
-    let base = if raw_path.starts_with('/') {
-        "/".to_string()
+    let raw_path: &[u8] = &command[0];
+    let base = if raw_path.starts_with(b"/") {
+        b"/".to_vec()
     } else {
-        cwd.to_string()
+        cwd.as_bytes().to_vec()
     };
-    let (host, guest) = rootfs.resolve(&raw_path, &base, true)?;
+    let (host, guest) = rootfs.resolve_bytes(raw_path, &base, true)?;
     let argv: Vec<Vec<u8>> = command.to_vec();
     let mut plan = prepare_exec_inner(rootfs, opts, &host, &guest, argv)?;
     plan.loader_argv = build_loader_argv(opts, loader_path, &plan);
     Ok(plan)
 }
 
+const EACCES: i32 = 13;
+
+/// 模拟内核 execve 的权限/类型检查（目录、非普通文件、无执行位、noexec 挂载均返回 EACCES）。
+fn check_exec_permission(host: &[u8]) -> Result<(), i32> {
+    let path = OsStr::from_bytes(host);
+    let meta = std::fs::metadata(path).map_err(|e| e.raw_os_error().unwrap_or(ENOENT))?;
+    if meta.is_dir() || !meta.is_file() {
+        return Err(EACCES);
+    }
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Err(EACCES);
+        }
+        if let Ok(c) = CString::new(host) {
+            let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+            if unsafe { libc::statvfs(c.as_ptr(), &mut s) } == 0
+                && (s.f_flag as u64) & (libc::ST_NOEXEC as u64) != 0
+            {
+                return Err(EACCES);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 核心：解析 shebang / ELF PT_INTERP，构造 guest argv 与宿主可执行路径。
 fn prepare_exec_inner(
     rootfs: &Rootfs,
     opts: &Options,
-    host_exe: &str,
-    guest_exe: &str,
+    host_exe: &[u8],
+    guest_exe: &[u8],
     mut argv: Vec<Vec<u8>>,
 ) -> Result<ExecPlan, i32> {
-    let mut host = host_exe.to_string();
-    let mut guest = guest_exe.to_string();
+    let mut host = host_exe.to_vec();
+    let mut guest = guest_exe.to_vec();
     let mut shebang_depth = 0;
     loop {
-        let bytes = std::fs::read(&host).map_err(|e| {
+        // 按内核 execve 语义先校验目标：不存在/不可访问返回对应 errno；
+        // 目录或非普通文件返回 EACCES（不是 EISDIR）；无任何执行位返回 EACCES；
+        // noexec 挂载点上的文件同样返回 EACCES。shebang 解释器在下一轮循环同样受检。
+        check_exec_permission(&host)?;
+        let bytes = std::fs::read(OsStr::from_bytes(&host)).map_err(|e| {
             e.raw_os_error().unwrap_or(ENOENT)
         })?;
         if bytes.len() >= 2 && bytes[0] == b'#' && bytes[1] == b'!' {
@@ -1613,22 +1690,36 @@ fn prepare_exec_inner(
                 return Err(8);
             }
             let line_end = bytes.iter().position(|&b| b == b'\n').unwrap_or(bytes.len());
-            let line = &bytes[2..line_end];
-            let line = String::from_utf8_lossy(line);
-            let line = line.trim_start();
-            let mut split = line.splitn(2, |c: char| c == ' ' || c == '\t');
-            let interp = split.next().unwrap_or("").trim().to_string();
-            let optional = split.next().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            let raw_line = &bytes[2..line_end];
+            let start = raw_line
+                .iter()
+                .position(|&b| b != b' ' && b != b'\t')
+                .unwrap_or(raw_line.len());
+            let line = &raw_line[start..];
+            let (interp, optional) = match line.iter().position(|&b| b == b' ' || b == b'\t') {
+                Some(pos) => {
+                    let mut rest = &line[pos..];
+                    while let Some((&f, r)) = rest.split_first() {
+                        if f == b' ' || f == b'\t' {
+                            rest = r;
+                        } else {
+                            break;
+                        }
+                    }
+                    (&line[..pos], if rest.is_empty() { None } else { Some(rest) })
+                }
+                None => (line, None),
+            };
             if interp.is_empty() {
                 return Err(8);
             }
-            let (interp_host, interp_guest) = rootfs.resolve(&interp, "/", true)?;
+            let (interp_host, interp_guest) = rootfs.resolve_bytes(interp, b"/", true)?;
             let mut new_argv: Vec<Vec<u8>> = Vec::new();
-            new_argv.push(interp_guest.clone().into_bytes());
+            new_argv.push(interp_guest.clone());
             if let Some(arg) = optional {
-                new_argv.push(arg.into_bytes());
+                new_argv.push(arg.to_vec());
             }
-            new_argv.push(guest.clone().into_bytes());
+            new_argv.push(guest.clone());
             for a in argv.iter().skip(1) {
                 new_argv.push(a.clone());
             }
@@ -1641,7 +1732,7 @@ fn prepare_exec_inner(
         let info = elf::parse(&bytes).map_err(|_| 8i32)?;
         let host_interp = match &info.interp {
             Some(interp) => {
-                let (h, _) = rootfs.resolve(interp, "/", true)?;
+                let (h, _) = rootfs.resolve_bytes(interp, b"/", true)?;
                 Some(h)
             }
             None => None,
@@ -1662,10 +1753,10 @@ fn build_loader_argv(opts: &Options, loader_path: &str, plan: &ExecPlan) -> Vec<
     let mut v: Vec<Vec<u8>> = Vec::new();
     v.push(loader_path.as_bytes().to_vec());
     v.push(b"--zd-loader".to_vec());
-    v.push(plan.host_exe.as_bytes().to_vec());
-    v.push(plan.host_interp.clone().unwrap_or_else(|| "-".to_string()).into_bytes());
+    v.push(plan.host_exe.clone());
+    v.push(plan.host_interp.clone().unwrap_or_else(|| b"-".to_vec()));
     v.push(if opts.fake_root { b"1".to_vec() } else { b"0".to_vec() });
-    v.push(plan.guest_exe.as_bytes().to_vec());
+    v.push(plan.guest_exe.clone());
     for a in &plan.argv {
         v.push(a.clone());
     }

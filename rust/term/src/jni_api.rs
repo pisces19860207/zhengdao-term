@@ -1,7 +1,7 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 //! JNI 导出层（仅 Android 目标编译）。
 //!
-//! Kotlin/Java 侧桥类是 `com.example.zhengdao.terminal.ZdTermNative`（静态方法）。
+//! Kotlin/Java 侧桥类是 `com.example.zhengdao.zd.terminal.ZdTermNative`（静态方法）。
 //! 所有仿真状态常驻在 Rust 的 [`Emulator`] 里；Java 侧 `TerminalEmulator` 只是持有原生句柄
 //! 的薄包装，`TerminalBuffer`/`TerminalRow` 是只读行快照视图。
 //!
@@ -829,6 +829,23 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
         if index >= 0 && (index as usize) < NUM_INDEXED_COLORS {
             if let Some(h) = unsafe { get_handle(handle) } {
                 h.emulator.reset_color_index(index as usize);
+            }
+        }
+    }));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeSetColorIndex(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    index: jint,
+    color: jint,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if index >= 0 && (index as usize) < NUM_INDEXED_COLORS {
+            if let Some(h) = unsafe { get_handle(handle) } {
+                h.emulator.colors_mut().current[index as usize] = color;
             }
         }
     }));

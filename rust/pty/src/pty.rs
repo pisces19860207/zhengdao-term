@@ -38,6 +38,57 @@ fn c_string(s: &str) -> io::Result<CString> {
     CString::new(s).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "string contains NUL"))
 }
 
+/// fork 后的子进程里关闭除 0/1/2 与内部目录 fd 以外的所有 fd。
+/// 直接用 open/getdents64/close（不经 opendir/malloc），避免在子进程里触碰堆或 stdio 锁。
+unsafe fn close_extra_fds() {
+    let dir_fd = libc::open(c"/proc/self/fd".as_ptr(), libc::O_RDONLY);
+    if dir_fd < 0 {
+        return;
+    }
+    let mut buf = [0u8; 1024];
+    loop {
+        let n = libc::syscall(
+            libc::SYS_getdents64,
+            dir_fd,
+            buf.as_mut_ptr(),
+            buf.len(),
+        ) as isize;
+        if n <= 0 {
+            break;
+        }
+        let n = n as usize;
+        let mut off = 0usize;
+        while off + 19 <= n {
+            if off + 19 > n {
+                break;
+            }
+            // linux_dirent64: u64 d_ino; i64 d_off; u16 d_reclen; u8 d_type; char d_name[];
+            let reclen = u16::from_ne_bytes([buf[off + 16], buf[off + 17]]) as usize;
+            if reclen == 0 || off + reclen > n {
+                break;
+            }
+            let name = &buf[off + 19..off + reclen];
+            let mut fd: i32 = 0;
+            let mut valid = true;
+            for &b in name {
+                if b == 0 {
+                    break;
+                }
+                if !b.is_ascii_digit() {
+                    valid = false;
+                    break;
+                }
+                fd = fd * 10 + (b - b'0') as i32;
+            }
+            if valid && fd > 2 && fd != dir_fd {
+                libc::close(fd);
+            }
+            off += reclen;
+        }
+    }
+    libc::close(dir_fd);
+}
+
 /// 对应 C `createSubprocess`：建 pty、fork、exec。
 ///
 /// `args` 为空时与 C 的 `argv == NULL` 等价（一般调用方都会带 argv[0]）；
@@ -80,6 +131,8 @@ pub fn spawn(
     // fork 前把失败提示都准备好（子进程里不能格式化/分配）。
     let chdir_err = format!("zd_pty: chdir(\"{cwd}\") failed\n").into_bytes();
     let exec_err = format!("zd_pty: exec(\"{cmd}\") failed\n").into_bytes();
+    // 空环境数组必须在 fork 前定义并存活到 execvp 调用之后；若定义在子作用域会悬垂。
+    let empty_env: [*mut libc::c_char; 1] = [std::ptr::null_mut()];
 
     // ── 1. master：open /dev/ptmx + grantpt/unlockpt/ptsname_r ──────────────
     let ptm = unsafe {
@@ -155,45 +208,15 @@ pub fn spawn(
         libc::dup2(pts, 1);
         libc::dup2(pts, 2);
 
-        // 关掉 >2 的 fd（保留 /proc/self/fd 的 dirfd），与 C 的 opendir 循环一致。
-        let dir = libc::opendir(c"/proc/self/fd".as_ptr());
-        if !dir.is_null() {
-            let dir_fd = libc::dirfd(dir);
-            loop {
-                let entry = libc::readdir(dir);
-                if entry.is_null() {
-                    break;
-                }
-                let name = (*entry).d_name.as_ptr();
-                let mut fd: i32 = 0;
-                let mut valid = true;
-                let mut i = 0usize;
-                loop {
-                    let ch = *name.add(i) as u8;
-                    if ch == 0 {
-                        break;
-                    }
-                    if !ch.is_ascii_digit() {
-                        valid = false;
-                        break;
-                    }
-                    fd = fd * 10 + (ch - b'0') as i32;
-                    i += 1;
-                }
-                if valid && fd > 2 && fd != dir_fd {
-                    libc::close(fd);
-                }
-            }
-            libc::closedir(dir);
-        }
+        // 关掉 >2 的 fd（保留 /proc/self/fd 的 dirfd），不调用 opendir/malloc。
+        close_extra_fds();
 
         // 环境：C 的做法是 clearenv() 后逐条 putenv(*envp)。这里直接改 environ 指针，
         // 语义相同（envVars 非空=只剩这些；为空=空环境）且不在子进程里 malloc。
         if env_has {
             ENVIRON = envp_ptrs.as_mut_ptr();
         } else {
-            let empty: [*mut libc::c_char; 1] = [std::ptr::null_mut()];
-            ENVIRON = empty.as_ptr() as *mut *mut libc::c_char;
+            ENVIRON = empty_env.as_ptr() as *mut *mut libc::c_char;
         }
 
         if libc::chdir(c_cwd.as_ptr()) != 0 {

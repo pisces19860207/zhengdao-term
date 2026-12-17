@@ -13,20 +13,23 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 - **Apache-2.0**（Termux 终端组件、OkHttp、Commons、AndroidX/Compose/Kotlin）：
   义务是保留版权与许可声明、附带 NOTICE（若有）⇒ 由 `licenses/Apache-2.0.txt` ＋
   `licenses/NOTICES.txt` 覆盖。
-- **P3/P4（2026-12-17）起不再分发任何 GPL/LGPL 或第三方原生二进制组件**：原 Termux proot 四件套
-  （GPL-2.0/LGPL-3.0/BSD-3）改为自研 `libzd_proot.so`；zstd-jni（BSD-2/BSD-3）也已移除，zstd 改由
-  自研 Rust 核心（`rust/core` 的 zstd crate）解压。
+- **P3/P4（2026-12-17）起不再分发任何 GPL/LGPL 或预编译第三方原生二进制**：原 Termux proot 四件套
+  （GPL-2.0/LGPL-3.0/BSD-3）改为自研 `libzd_proot.so`；zstd-jni（BSD-2/BSD-3）已删除，zstd 改由自研 Rust 核心
+  （`rust/core`，纯 Rust `ruzstd` 解码，不再静态链接 C libzstd）。
+  APK 中唯一随依赖带入的原生 `.so` 是 AndroidX `graphics-path`（Apache-2.0），另 `rust/core` 的
+  `sha2` crate 可启用其仓库内 `sha2-asm` 汇编优化（同样属 Rust crate 依赖，非外部预编译二进制）。
 
 ## 2. 构建期依赖（Maven，源码不进仓）
 
 | 组件 | 许可 | 用法 | 义务 | 正文 |
 |---|---|---|---|---|
-| AndroidX `core-ktx` / `activity-compose` | Apache-2.0 | 编译进 APK | 保留声明 | `Apache-2.0.txt` |
+| AndroidX `core-ktx` / `activity-compose` / `graphics-path` | Apache-2.0 | 编译进 APK；`graphics-path` 通过 Compose `ui-graphics` 传递依赖带入 `libandroidx.graphics.path.so`（约 10 KB） | 保留声明 | `Apache-2.0.txt` |
 | Compose（`ui` / `ui-graphics` / `material3` / BOM） | Apache-2.0 | 编译进 APK | 保留声明 | 同上 |
 | Kotlin 标准库 / Compose 编译器插件 | Apache-2.0 | 编译进 APK | 保留声明 | 同上 |
 | OkHttp | Apache-2.0 | 编译进 APK（rootfs 断点续传） | 保留声明 ＋ 其内置 Public Suffix List 的 NOTICE | `Apache-2.0.txt` ＋ `NOTICES.txt` |
-| Apache Commons Compress | Apache-2.0 | 编译进 APK（解 tar） | 保留声明 ＋ NOTICE | 同上 |
-| Apache Commons Lang3 | Apache-2.0 | 编译进 APK | 保留声明 | `Apache-2.0.txt` |
+| Rust crates（`ruzstd` / `tar` / `flate2` / `sha2`(+`sha2-asm`) / `num-bigint` / `jni` / `libc` 等，版本锁定见各 `rust/*/Cargo.lock`） | MIT / Apache-2.0 | 静态编入自研 `libzhengdao_core.so` / `libzd_pty.so` / `libzd_term.so` / `libzd_probe.so` / `libzd_proot.so` | 保留版权与许可声明；不链接旧 `zstd` C 库 | 仓内 `LICENSE` / `THIRD-PARTY-LICENSES.md` 登记；分发文本见 `Apache-2.0.txt` |
+
+> ~~Apache Commons Compress / Lang3~~ 已于 2026-12 从 `terminal-core` 依赖移除（rootfs 解包与安装落盘改由 Rust 核心完成），不再编译进 APK。
 
 版本以 `gradle/libs.versions.toml` 为准（**单一真源**，本文件不重复版本号，免得两处漂移）。
 
@@ -42,11 +45,13 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 
 ## 4. 在仓的第三方二进制（`terminal-core/src/main/jniLibs/arm64-v8a/`）
 
-**无**。P3 起原 Termux proot 四件套（`libproot.so` / `libproot-loader.so`、`libtalloc.so`、
+**无**（第三方预编译二进制为零，目录内仅第一方自研产物）。P3 起原 Termux proot 四件套（`libproot.so` / `libproot-loader.so`、`libtalloc.so`、
 `libandroid-shmem.so`，GPL-2.0-or-later / LGPL-3.0-or-later / BSD-3-Clause）已整体删除；P4 起
 `libzstd-jni-1.5.6-4.so`（BSD-2-Clause + BSD-3-Clause）也已移除，zstd 解压统一走自研 Rust 核心
-（`rust/core` 的 `zstd` crate）。`jniLibs/arm64-v8a/` 现只剩自研 Rust 产物
+（`rust/core` 的纯 Rust `ruzstd`）。`terminal-core/src/main/jniLibs/arm64-v8a/` 现只剩自研 Rust 产物
 （`libzd_pty.so` / `libzd_probe.so` / `libzd_term.so` / `libzd_proot.so`），属第一方，见 `PROVENANCE.md` §4。
+`native-core/src/main/jniLibs/arm64-v8a/libzhengdao_core.so` 同为第一方构建产物。
+APK 内另有 AndroidX 传递依赖带入的 `libandroidx.graphics.path.so`（Apache-2.0，见 §2），非本仓预编。
 
 ## 5. 在仓的第三方资源
 
@@ -58,14 +63,14 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 
 | 组件 | 许可 | 形态 | 义务 |
 |---|---|---|---|
-| Debian 13.7 rootfs | 各 Debian 包各自许可 | **运行时下载**（或用户自备缓存包），不进 git | 不修改其内容、不重打包；随包附带其 `/usr/share/doc/*/copyright`；本仓只做下载/校验/解压 |
+| Debian 13.7 rootfs（13.8 包待重建并签发新 Release） | 各 Debian 包各自许可 | **运行时下载**（或用户自备缓存包），不进 git | 不修改其内容、不重打包；随包附带其 `/usr/share/doc/*/copyright`；本仓只做下载/校验/解压 |
 
 ## 7. 义务怎么落地（含**尚未落地**的部分）
 
 已落地：
 
 1. 第三方正文入库 `licenses/`（2 份 ＋ 字体 `OFL.txt`），逐份记字节数 / 行数 / SHA256，见 `licenses/README.md`；
-2. ~~GPL/LGPL 组件的源码获取方式~~（P3 已移除 GPL/LGPL 组件，不再适用）；P4 起第三方原生二进制清零。
+2. ~~GPL/LGPL 组件的源码获取方式~~（P3 已移除 GPL/LGPL 组件，不再适用）；P4 起不再随仓分发第三方预编译二进制（APK 内 AndroidX `graphics-path` 与本仓 Rust 依赖的 `sha2-asm` 汇编除外，见 §1/§2）。
 3. 二进制入库时记 sha256（`PROVENANCE.md` §4 表），CI 做存在性 + 16KB 页对齐检查。
 
 **尚未落地（如实登记，别当已完成）**：
@@ -74,11 +79,11 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
    本仓未做）⇒ 只拿到安装包的人读不到 Apache-2.0 正文，属应改进的合规缺口（已无 GPL/LGPL 强义务）；
 5. App 内**没有**「开源许可」阅读页（主仓有 `OpenSourceLicensesActivity`）。
 
-> 4、5、6 一起做才算合规闭环，列为下一批必办；本文件与 `licenses/README.md` 同步登记同一组缺口。
+> 3、4、5 一起做才算合规闭环，列为下一批必办；本文件与 `licenses/README.md` 同步登记同一组缺口。
 
 ## 8. 不属于第三方的东西
 
 - `assets/icon/**`、`app/src/main/res/**` 的图标与文案：本仓自建，属第一方。
 - `terminal-core/src/main/java/com/example/zhengdao/**`：从证道主仓搬来的**第一方**代码
   （同一作者），不涉及第三方义务。
-- 证道主仓的 `zhengdao-core` / `zhengdao-native` AAR：同一作者的第一方构件，见 `PROVENANCE.md` §2。
+- `:core` / `:native-core` 模块（含 `libzhengdao_core.so` 源码与构建脚本）：同一作者的第一方构件，见 `PROVENANCE.md` §2。

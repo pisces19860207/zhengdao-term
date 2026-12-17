@@ -43,19 +43,17 @@ Copyright (C) 2026 xinxiaoduoduo (owner of the 证道 / zhengdao project). All r
 ------------------------------------------------------------------------
 四、第三方组件（不受本许可约束）
 ------------------------------------------------------------------------
-骨架期（0.1.0）仓内**没有**第三方源码，只有 Maven 依赖（AndroidX / Compose，
-均为 Apache-2.0）。终端内核迁入（第四刀）后将包含：
+当前仓内与分发物中的第三方组件（逐项清单与许可正文见 THIRD-PARTY-LICENSES.md、
+PROVENANCE.md 与 licenses/）：
 
-  · Apache-2.0 —— Termux terminal-emulator / terminal-view 的衍生与聚合
-  · GPL-2.0-or-later —— proot（随 APK 内置，运行时释放为独立可执行文件并以
-                        独立进程 exec 调用 ⇒ 聚合分发，不链接、不混源）
-  · LGPL-3.0-or-later —— libtalloc（在 proot 进程内动态加载）
-  · BSD-3-Clause —— libandroid-shmem；zstd 本体（facebook/zstd）
-  · BSD-2-Clause —— zstd-jni 包装代码
+  · Apache-2.0 —— Termux terminal-emulator / terminal-view 的 Kotlin 改写与 Rust 移植（zd_term 衍生）
+  · Apache-2.0 —— AndroidX / Compose / Kotlin / OkHttp 等 Maven 依赖
+  · Apache-2.0 / MIT —— Rust 依赖 crate（ruzstd、tar、flate2、sha2、num-bigint、jni、libc 等，详见 Cargo.lock）
   · SIL OFL 1.1 —— 终端默认字体 JetBrains Maple Mono（已子集化）
   · Debian GNU/Linux 13.7 rootfs —— 各包各自许可（作为 Release 资产分发）
 
-许可证正文将在迁入时落到 licenses/，义务说明见 THIRD-PARTY-LICENSES.md 与 PROVENANCE.md。
+原 Termux proot 四件套（GPL/LGPL/BSD）、zstd-jni 与第三方原生二进制已于 P3/P4 退役删除；
+现 proot 引擎、PTY、终端仿真与 rootfs 解包/落盘均为本仓自研 Rust 实现。
 
 ------------------------------------------------------------------------
 五、为什么根 LICENSE 不是 GPL-3.0

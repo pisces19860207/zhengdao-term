@@ -41,7 +41,8 @@ class TerminalSession(
     internal val mTerminalToProcessIOQueue = ByteQueue(4096)
     private val mUtf8InputBuffer = ByteArray(5)
 
-    /** 进程 pid：0 = 还没启动，-1 = 已经结束。 */
+    /** 进程 pid：0 = 还没启动，-1 = 已经结束。跨线程读写（输入线程/等待线程/主线程）。 */
+    @Volatile
     private var mShellPid = 0
     private var mShellExitStatus = 0
 

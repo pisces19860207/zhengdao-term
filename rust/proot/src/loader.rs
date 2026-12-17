@@ -14,8 +14,9 @@
 #![allow(clippy::missing_safety_doc)]
 
 use crate::elf::{self, ElfInfo, PF_R, PF_W, PF_X};
-use std::ffi::CStr;
+use std::ffi::{CStr, OsStr};
 use std::os::raw::c_void;
+use std::os::unix::ffi::OsStrExt;
 
 /// 与 tracer 约定的 magic prctl option（loader 直通 → guest 翻译）。
 pub const ZD_LOADER_MAGIC: u64 = 0x5a44_5072; // "ZDPr"
@@ -333,21 +334,21 @@ pub fn run_loader(args: &[Vec<u8>]) -> ! {
         eprintln!("zd_proot loader: bad argv");
         unsafe { libc::_exit(127) }
     }
-    let host_exe = String::from_utf8_lossy(&args[2]).into_owned();
-    let host_interp = if args[3] == b"-" {
+    let host_exe: &[u8] = &args[2];
+    let host_interp: Option<&[u8]> = if args[3] == b"-" {
         None
     } else {
-        Some(String::from_utf8_lossy(&args[3]).into_owned())
+        Some(&args[3])
     };
     let fake_root = args[4] == b"1";
-    let guest_exe_path = String::from_utf8_lossy(&args[5]).into_owned();
+    let guest_exe_path: &[u8] = &args[5];
     let guest_argv: &[Vec<u8>] = &args[6..];
 
     if let Err(e) = loader_main(
-        &host_exe,
-        host_interp.as_deref(),
+        host_exe,
+        host_interp,
         fake_root,
-        &guest_exe_path,
+        guest_exe_path,
         guest_argv,
     ) {
         let msg = format!("zd_proot loader: {e}\n");
@@ -360,10 +361,10 @@ pub fn run_loader(args: &[Vec<u8>]) -> ! {
 }
 
 fn loader_main(
-    host_exe: &str,
-    host_interp: Option<&str>,
+    host_exe: &[u8],
+    host_interp: Option<&[u8]>,
     fake_root: bool,
-    guest_exe_path: &str,
+    guest_exe_path: &[u8],
     guest_argv: &[Vec<u8>],
 ) -> Result<(), String> {
     let page = page_size();
@@ -375,16 +376,22 @@ fn loader_main(
     }
     create_scratch();
 
-    let main_bytes = std::fs::read(host_exe).map_err(|e| format!("read {host_exe}: {e}"))?;
-    let main_info = elf::parse(&main_bytes).map_err(|e| format!("parse {host_exe}: {e}"))?;
+    let exe_display = String::from_utf8_lossy(host_exe);
+    let main_bytes = std::fs::read(OsStr::from_bytes(host_exe))
+        .map_err(|e| format!("read {exe_display}: {e}"))?;
+    let main_info = elf::parse(&main_bytes)
+        .map_err(|e| format!("parse {exe_display}: {e}"))?;
     dbg(&format!("main: type={} entry={:#x} phoff={:#x} dyn={} interp={:?}", main_info.e_type, main_info.entry, main_info.phoff, main_info.is_dyn, main_info.interp));
     let main_loaded = load_elf(&main_bytes, &main_info, page, true)?;
     dbg(&format!("main loaded base_bias={:#x} entry={:#x} phdr={:#x}", main_loaded.base_bias, main_loaded.entry, main_loaded.phdr));
 
     let (interp_base, interp_loaded) = match host_interp {
         Some(path) => {
-            let bytes = std::fs::read(path).map_err(|e| format!("read interp {path}: {e}"))?;
-            let info = elf::parse(&bytes).map_err(|e| format!("parse interp {path}: {e}"))?;
+            let interp_display = String::from_utf8_lossy(path);
+            let bytes = std::fs::read(OsStr::from_bytes(path))
+                .map_err(|e| format!("read interp {interp_display}: {e}"))?;
+            let info = elf::parse(&bytes)
+                .map_err(|e| format!("parse interp {interp_display}: {e}"))?;
             let loaded = load_elf(&bytes, &info, page, true)?;
             dbg(&format!("interp loaded base={:#x} entry={:#x} phdr={:#x}", loaded.base_bias, loaded.entry, loaded.phdr));
             (loaded.base_bias, Some(loaded))
@@ -409,7 +416,7 @@ fn loader_main(
         let p = sb.alloc_bytes(e, 1);
         envp_ptrs.push(p);
     }
-    let execfn_ptr = sb.alloc_cstr(guest_exe_path.as_bytes());
+    let execfn_ptr = sb.alloc_cstr(guest_exe_path);
     let platform_ptr = sb.alloc_cstr(b"aarch64");
     let random_ptr = sb.alloc_bytes(&random_bytes(), 16);
 

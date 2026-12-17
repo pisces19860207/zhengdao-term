@@ -20,8 +20,6 @@ junit = "4.13.2"
 jsonVersion = "20240303"
 # 终端内核（:terminal-core）要的：rootfs 下载/解压、PTY 依赖
 okhttp = "4.12.0"
-commonsCompress = "1.26.2"
-commonsLang3 = "3.18.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -36,8 +34,6 @@ junit = { group = "junit", name = "junit", version.ref = "junit" }
 json = { group = "org.json", name = "json", version.ref = "jsonVersion" }
 # 第二百四十八批（第四刀）：随终端内核一起进来的运行时依赖（版本与主仓一致）
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
-commons-compress = { group = "org.apache.commons", name = "commons-compress", version.ref = "commonsCompress" }
-commons-lang3 = { group = "org.apache.commons", name = "commons-lang3", version.ref = "commonsLang3" }
 androidx-compose-runtime = { group = "androidx.compose.runtime", name = "runtime" }
 # 入口页要跟着 ON_RESUME 刷新授权/安装状态（LocalLifecycleOwner 的官方载体）
 androidx-lifecycle-runtime-compose = { group = "androidx.lifecycle", name = "lifecycle-runtime-compose", version = "2.8.7" }

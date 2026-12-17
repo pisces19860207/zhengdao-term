@@ -10,12 +10,12 @@ import java.util.concurrent.atomic.AtomicLong
  * 到几分钟）」，一整段静默。Rust 核心**本来就在回调** `CoreNative.onProgress`（每 200
  * 条目一次，JNI 静态方法），只是此前只 `Log.i` 了一下。本对象把这路计数收成一份，
  * 节流后交给 [onTick]（由 `InstallFlow` 接到 Compose 状态行 + 通知栏）。
- * （T1，2026-10-28 之后生产只有 Rust 这一条解包路；[noteEntry] 服务的是留在仓里当
- * 对拍基准的 [RootfsInstaller.extractArchiveJava]。）
+ * （T1，2026-10-28 之后生产只有 Rust 这一条解包路；2026-12 删除 Java tar 兜底后
+ * 本对象只剩 Rust 回调这一路。）
  *
  * 口径（派工单：阶段名 + 已解条目数 + 已用秒；**拿不到字节偏移就绝不编百分比**）：
  * - 阶段名固定为「解包系统层」；
- * - 条目数取 Rust 回调的累计值（对拍基准那条 Java 路径是 [noteEntry] 的本地计数）；
+ * - 条目数取 Rust 回调的累计值；
  * - 已用秒从 [start] 起算，向上取整到秒。
  *
  * 线程模型：Rust 回调来自解包线程；[onTick] 也在该线程执行（实现方负责切主线程或
@@ -76,21 +76,6 @@ object InstallPulse {
         running = true
     }
 
-    /**
-     * 清零并重开计时（不清 [running]）。
-     *
-     * T1（2026-10-28）之前它服务于「Rust 失败 → Java 回退」的换道：两边的条目计数不是同一
-     * 口径（Rust 是累计值、Java 是本地计数），接着往上加会显示一个虚高的数字。生产已不再换道
-     * ⇒ 现在没有调用方；留着是给对拍基准（[RootfsInstaller.extractArchiveJava]）与单测重跑用。
-     */
-    fun reset() {
-        entries.set(0L)
-        currentName = null
-        startedAtNanos = nanoTime()
-        lastEmitNanos = 0L
-        hasEmitted = false
-    }
-
     /** 解包结束：停止接收回调（不清空最后读数，留给调用方换阶段文案）。 */
     fun stop() {
         running = false
@@ -101,14 +86,6 @@ object InstallPulse {
         if (!running) return
         entriesText.trim().toLongOrNull()?.let { entries.set(it) }
         if (name.isNotEmpty()) currentName = name
-        emitIfDue()
-    }
-
-    /** 逐条目回调（对拍基准那条 Java 解包路径用；生产走 [fromRust]）。 */
-    fun noteEntry(name: String) {
-        if (!running) return
-        entries.incrementAndGet()
-        currentName = name
         emitIfDue()
     }
 

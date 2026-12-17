@@ -6,13 +6,13 @@
 //! 架构文档裁定（证道-v2.0架构设计.md §2）：数据常驻 native、JNI 边界只跨一次——
 //! Java 传入归档路径 + 目标目录 + SHA256，native 完成全部工作，Java 只收结果与进度。
 //!
-//! 语义与 Kotlin 版 RootfsInstaller 对齐（对拍基准）：
-//! - 支持 zstd（主）与 gzip（兜底）两种压缩壳的 tar
+//! 语义（已整体取代旧 Kotlin 解包实现，不再保留 Java tar 兜底）：
+//! - 支持 zstd（主，纯 Rust 解码器 ruzstd；2026-12 前为 zstd crate→C libzstd）与 gzip（兜底）两种压缩壳的 tar
 //! - 目录 / 符号链接 / 硬链接（前向引用二阶段补齐）/ 普通文件
 //! - FIFO/设备节点跳过（proot -b /dev 方案下不需要）
-//! - **可落盘 0 条目 = 错误**（`EmptyArchive`，与 Kotlin 版 `extracted == 0` 对拍；BUG-1/E-083）
+//! - **可落盘 0 条目 = 错误**（`EmptyArchive`；BUG-1/E-083）
 //! - 路径穿越防护（成员名 + 软链 linkname 都必须落在目标目录内；加固-1/加固-3，E-085）
-//! - 完成后写标记文件（由调用方指定内容；Kotlin 侧写 distro 信息）
+//! - 标记文件与原子替换见 `install` 模块
 
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -40,8 +40,7 @@ pub enum ExtractError {
     ///
     /// BUG-1（2026-10-10）：这条以前不存在——0 条目会被当成安装成功（`Ok`），于是上层
     /// `RootfsMarker.write` + `swapLocked` 把环境标成装好，实际是个空环境还报成功。
-    /// Java 路径一直有这条兜底（`RootfsInstaller.extractArchiveJava` 的 `extracted == 0`），
-    /// 这里补齐"两条路径一致"的对拍。Kotlin 侧靠 `EMPTY_ARCHIVE_MARK` 认这条消息。
+    /// 上层靠 `EMPTY_ARCHIVE_MARK` 认这条消息。
     EmptyArchive { skipped: u64 },
 }
 
@@ -132,14 +131,7 @@ pub fn extract_pipeline_skip(
     let mut magic = [0u8; 4];
     file.read_exact(&mut magic).map_err(ExtractError::Io)?;
     file.seek(SeekFrom::Start(0)).map_err(ExtractError::Io)?;
-    let mut decompressed: Box<dyn Read> = match magic {
-        [0x28, 0xB5, 0x2F, 0xFD, ..] => Box::new(zstd::stream::read::Decoder::new(file)?),
-        [0x1F, 0x8B, ..] => Box::new(flate2::read::GzDecoder::new(file)),
-        // 其余一律按**纯 tar** 处理（与 Kotlin 版 `RootfsInstaller.openTar` 对齐）：
-        // 测试/合成补丁包就是未压缩 tar（androidTest 用 commons-compress 直写），
-        // 垃圾输入会由 tar 解析器报错，不必在这里先猜一遍。
-        _ => Box::new(file),
-    };
+    let mut decompressed = open_decompressed(file, magic)?;
 
     // 3) tar 遍历落盘
     let mut tar = tar::Archive::new(&mut decompressed);
@@ -289,14 +281,13 @@ pub fn extract_pipeline_skip(
         }
     }
 
-    // 5) 空归档兜底（BUG-1，2026-10-10）：与 Kotlin 版 `extractArchiveJava` 的
-    //    「一条都没解出来」对齐（`if (extracted == 0) throw InstallFailed(...)`）。
+    // 5) 空归档兜底（BUG-1，2026-10-10）：一条可落盘成员都没有就报错。
     //    为什么必须挡在这里：0 条目原本会被当成安装成功，上层接着写
     //    `.zhengdao-rootfs-ok` 并换树 —— 用户得到一个"装好了"的空环境。
     //    为什么用 `written`（R-04，第⑬刀）而不是 `entries`：entries 是「解析到的
     //    成员数」，成员可能最终没落盘（越界硬链被拒、前向硬链二阶段没补上）——
     //    这种形状 entries>0 而 written=0，用 entries 判就兜不住。skipped 的口径
-    //    不变：不计入两者，与 Java 侧计数器对拍。
+    //    不变：不计入两者。
     if written == 0 {
         return Err(ExtractError::EmptyArchive { skipped });
     }
@@ -308,6 +299,55 @@ pub fn extract_pipeline_skip(
         skipped,
         duration_hint_ms: 0,
     })
+}
+
+/// 按魔数套解压层（zstd 主 / gzip 兜底 / 其余按纯 tar）。
+fn open_decompressed(file: fs::File, magic: [u8; 4]) -> Result<Box<dyn Read>, ExtractError> {
+    Ok(match magic {
+        [0x28, 0xB5, 0x2F, 0xFD, ..] => Box::new(
+            ruzstd::decoding::StreamingDecoder::new(file)
+                .map_err(|e| ExtractError::BadArchive(format!("zstd 帧头无效: {e}")))?,
+        ),
+        [0x1F, 0x8B, ..] => Box::new(flate2::read::GzDecoder::new(file)),
+        // 其余一律按**纯 tar** 处理：补丁包/测试包可能是未压缩 tar，
+        // 垃圾输入会由 tar 解析器报错，不必在这里先猜一遍。
+        _ => Box::new(file),
+    })
+}
+
+/// 只读归档第一个成员（普通文件且名字 == `wanted_name`，去掉 `./` 前缀后比较），
+/// 最多读 `max_bytes` 字节。用于增量补丁元数据 `.zhengdao-patch-info`（不进目标树）。
+pub fn read_first_member_bytes(
+    archive: &Path,
+    wanted_name: &str,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, ExtractError> {
+    let mut file = fs::File::open(archive)?;
+    let mut magic = [0u8; 4];
+    if file.read_exact(&mut magic).is_err() {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(0)).map_err(ExtractError::Io)?;
+    let mut decompressed = open_decompressed(file, magic)?;
+    let mut tar = tar::Archive::new(&mut decompressed);
+    let mut entries = tar
+        .entries()
+        .map_err(|e| ExtractError::BadArchive(format!("tar: {e}")))?;
+    let Some(entry) = entries.next() else {
+        return Ok(None);
+    };
+    let entry = entry.map_err(ExtractError::Io)?;
+    let raw = entry.path().map_err(ExtractError::Io)?.to_string_lossy().to_string();
+    let name = raw.trim_start_matches("./");
+    if name != wanted_name || !entry.header().entry_type().is_file() {
+        return Ok(None);
+    }
+    let mut buf = Vec::new();
+    entry
+        .take(max_bytes as u64)
+        .read_to_end(&mut buf)
+        .map_err(ExtractError::Io)?;
+    Ok(Some(buf))
 }
 
 /// 词法归一（**不碰文件系统**）：`.` 丢掉、`..` 弹一层。用于软链目标的边界判定。
@@ -400,6 +440,7 @@ fn check_path_inside(root: &Path, name: &Path) -> Result<(), ExtractError> {
         }
     }
 }
+
 
 #[cfg(unix)]
 fn set_mode(path: &Path, mode: u32) {

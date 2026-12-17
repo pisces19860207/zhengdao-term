@@ -49,10 +49,17 @@ class TerminalColors {
         }
     }
 
-    /** 尝试按 XParseColor 语法解析颜色并写入指定索引。 */
+    /** 尝试按 XParseColor 语法解析颜色并写入指定索引（已关联仿真器时同步写回 Rust）。 */
     fun tryParseColor(intoIndex: Int, textParameter: String) {
+        if (intoIndex < 0 || intoIndex >= TextStyle.NUM_INDEXED_COLORS) return
         val c = parse(textParameter)
-        if (c != 0) mCurrentColors[intoIndex] = c
+        if (c == 0) return
+        if (mNativeHandle != 0L) {
+            ZdTermNative.nativeSetColorIndex(mNativeHandle, intoIndex, c)
+            syncFromNative()
+        } else {
+            mCurrentColors[intoIndex] = c
+        }
     }
 
     companion object {

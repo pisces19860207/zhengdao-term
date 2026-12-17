@@ -29,7 +29,7 @@ pub struct ElfInfo {
     pub phoff: u64,
     pub phentsize: u16,
     pub phnum: u16,
-    pub interp: Option<String>,
+    pub interp: Option<Vec<u8>>,
     pub loads: Vec<LoadSegment>,
     /// 主程序头在内存里的地址相对值（pass 给 AT_PHDR 时还需要加 load_bias）
     pub phdr_vaddr_in_file: Option<u64>,
@@ -114,9 +114,9 @@ pub fn parse(bytes: &[u8]) -> Result<ElfInfo, &'static str> {
                     .ok_or("truncated PT_INTERP")?;
                 let raw = &bytes[start..end];
                 let nul = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
-                let s = String::from_utf8_lossy(&raw[..nul]).into_owned();
-                if !s.is_empty() {
-                    interp = Some(s);
+                let raw = &raw[..nul];
+                if !raw.is_empty() {
+                    interp = Some(raw.to_vec());
                 }
             }
             _ => {}

@@ -108,4 +108,6 @@ internal object ZdTermNative {
     external fun nativeSetDefaultPalette(handle: Long, palette: IntArray)
 
     external fun nativeResetColorIndex(handle: Long, index: Int)
+
+    external fun nativeSetColorIndex(handle: Long, index: Int, color: Int)
 }

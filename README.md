@@ -87,14 +87,14 @@
 
 - 本仓第一方代码为项目原创；自 2026-10-11 起「保留所有权利」，只允许浏览/克隆源码与安装官方包，不允许自行构建、修改、反向工程或再分发（法律强制允许的除外）；商业使用需事先取得书面许可。
 - 随包第三方组件各按其许可证分发：
-  - Termux `terminal-emulator` / `terminal-view`（Apache-2.0）
-  - PRoot（GPL-2.0，聚合分发）
-  - Debian rootfs 及其中的软件包（各自许可证）
+  - Termux `terminal-emulator` / `terminal-view`（Apache-2.0，Kotlin 改写与 Rust `zd_term` 衍生）
+  - AndroidX / Compose / Kotlin / OkHttp 与 Rust 依赖 crate（Apache-2.0 / MIT；含传递依赖带入的 `libandroidx.graphics.path.so`）
+  - Debian rootfs 及其中的软件包（各自许可证；App 当前钉 13.7，`rootfs/build-rootfs.sh` 已跟进 13.8，待新 Release 签发后切换）
   - JetBrains Maple Mono 字体（OFL-1.1）
-- 许可证正文在仓内 `licenses/`（Apache-2.0 / GPL-2.0 / GPL-3.0 / LGPL-3.0 / BSD 系 ＋ `NOTICES.txt`）；
+- 原 Termux proot 四件套（GPL/LGPL/BSD）与 `zstd-jni` 已删除，proot 引擎、PTY、终端仿真、rootfs 解包/落盘均为本仓自研 Rust（zstd 解码用纯 Rust `ruzstd`，无第三方预编译二进制）。
+- 许可证正文在仓内 `licenses/`（Apache-2.0 / OFL.txt / `NOTICES.txt`）；
   **完整清单看本仓**的 [`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md) 与 [`PROVENANCE.md`](PROVENANCE.md)。
-  ⚠️ 正文目前**只入库、还没装配进 APK**，App 内也还没有「开源许可」阅读页 —— 这一条以
-  `PROVENANCE.md` §8「已知缺口」为准，别把上面的清单当成合规闭环已完成。
+  ⚠️ `THIRD-PARTY-LICENSES.md` 已装配进 APK（`app/src/main/assets/licenses/`），但许可证正文与 App 内「开源许可」阅读页尚未装配 —— 以 `PROVENANCE.md` §8「已知缺口」为准。
 - 本仓自己的同名文件：`LICENSE`（第一方条款）、`PROVENANCE.md`（来源与出处）、`THIRD-PARTY-LICENSES.md`（第三方清单与义务）；
   主仓（证道）的那三份**只覆盖主仓**（抱朴 ＋ 玄览），不覆盖本仓。
 

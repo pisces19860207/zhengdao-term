@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # =====================================================================
-# 证道（Zhengdao）—— Debian 13.7 (trixie) RootFS 构建脚本
+# 证道（Zhengdao）—— Debian 13.8 (trixie) RootFS 构建脚本
 # 独立开发声明：本脚本为本项目原创，不含对第三方源码的拷贝。
 # 可参考的官方资料清单见仓库根目录 PROVENANCE.md。
 # （参考资料仅为官方工具文档：debootstrap(8)、deb.nodesource.com 官方安装说明、
 #   GitHub releases（astral-sh/uv）、zstd/tar 官方文档。）
 #
-# 产物：debian-13.7-base-arm64.tar.zst + 同名 .sha256
+# 产物：debian-13.8-base-arm64.tar.zst + 同名 .sha256
 #       （App 端按 manifest 下载、解压、校验后写 .zhengdao-rootfs-ok 标记，
 #        ProotLauncher 检测到该标记即经 proot 启动本环境的 /bin/bash）
 #
@@ -21,8 +21,8 @@
 #     sed -i 's/\r$//' build-rootfs.sh
 #
 # 依赖锁定（设计文档 §6 v3.3，用户定案）：
-#   glibc   = Debian 13.7 自带（2.41），只读不升
-#   Python  = Debian 13.7 自带（3.13），直接使用
+#   glibc   = Debian 13.8 自带（2.41），只读不升
+#   Python  = Debian 13.8 自带（3.13），直接使用
 #   Node.js = NodeSource 官方源 26.x（不用 Debian 源旧版）
 #   uv      = 官方 releases 的**最新版**（刻意不钉版本，见 §2.5），但**必须 ≥ 0.12.22**：
 #             该版本起才支持 /etc/uv/uv.toml 系统级配置，而 §2.6 正是靠它下发
@@ -43,7 +43,7 @@ trap 'rc=$?; annot "build-rootfs.sh 失败：[$STEP_OUTER] 第 $LINENO 行 \`$BA
 STEP_OUTER="构建机自检"
 
 DEBIAN_RELEASE="trixie"
-DEBIAN_VERSION="13.7"
+DEBIAN_VERSION="13.8"
 NODE_MAJOR="26"
 # uv 的**下限**（不是钉版本）：≥0.12.22 才支持 /etc/uv/uv.toml 系统级 config，
 # 见设计文档 §6 附录 A #4。下载走 releases/latest（§2.5），版本由 §2.8 断言把关。
@@ -299,11 +299,11 @@ UV_VER="$(uv --version | awk '{print $2}')"
 echo "[zhengdao] glibc=${GLIBC_VER} python=${PY_VER} node=${NODE_VER} uv=${UV_VER}"
 case "$GLIBC_VER" in
   2.4[1-9]|2.[5-9]*) : ;;
-  *) annot "[断言失败] glibc=${GLIBC_VER}，期望 2.41+（Debian 13.7 自带，不手动升级）"; exit 1 ;;
+  *) annot "[断言失败] glibc=${GLIBC_VER}，期望 2.41+（Debian 13.8 自带，不手动升级）"; exit 1 ;;
 esac
 case "$PY_VER" in
   3.13*) : ;;
-  *) annot "[断言失败] python=${PY_VER}，期望 3.13.x（Debian 13.7 自带）"; exit 1 ;;
+  *) annot "[断言失败] python=${PY_VER}，期望 3.13.x（Debian 13.8 自带）"; exit 1 ;;
 esac
 case "$NODE_VER" in
   v${NODE_MAJOR}.*) : ;;
@@ -361,7 +361,7 @@ echo "[zhengdao] uv=${UV_VER} ≥ ${UV_MIN}（§2.6 的 /etc/uv/uv.toml 系统�
 apt-get clean
 rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 # ── 版权文本随包分发（2026-10-12，结 ERRATA E-097）────────────────────────────
-# 本 rootfs 是**独立分发物**（Release 资产 debian-13.7-base-arm64.tar.zst），而下一行
+# 本 rootfs 是**独立分发物**（Release 资产 debian-13.8-base-arm64.tar.zst），而下一行
 # 会把 /usr/share/doc/* 整体删掉 —— Debian 各包的版权声明（含 GPL/BSD/OFL 全文、
 # Apache-2.0 各包的 NOTICE 段）原本就在那儿。DFSG 与各许可证都要求版权与许可文本
 # **随二进制一起分发**；只写"请自行到 deb.debian.org 取"在镜像归档这种场景下并不成立
@@ -380,7 +380,7 @@ if [ "$ZDN" -lt 300 ]; then
   exit 1
 fi
 cat > "$ZDSTAGE/README.txt" <<'ZDEOD'
-本归档 = Debian 13.7（trixie）基础系统里各已安装软件包的版权与许可证文本，
+本归档 = Debian 13.8（trixie）基础系统里各已安装软件包的版权与许可证文本，
 逐包对应 /usr/share/doc/<包名>/copyright，文本逐字取自 Debian 官方包、未经改动。
 
 为什么单独收在这里：发行镜像为控制体积删掉了 /usr/share/doc/*，而这些文本按

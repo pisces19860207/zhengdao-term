@@ -2,7 +2,8 @@
 // 本文件只按 Android NDK 官方 JNI 文档与 POSIX 标准接口实现，未参考任何第三方同类应用（含 termux-app）的源码。
 // 可参考的官方资料清单见仓库根目录 PROVENANCE.md。
 // JNI 薄层（仅 Android 目标编译）。收编前是两份独立实现
-// （sha256poc 的 nativeSha256Hex、extract 的 nativeExtract + report_progress），
+// （sha256poc 的 nativeSha256Hex、extract 的 nativeExtract + report_progress；
+// 2026-12 新增 install 模块的 finalizeInstall / swap / cleanupPartial / readFirstMember），
 // R1 合并进同一个 .so、同一个 Kotlin 类：
 //   符号名前缀 Java_com_example_zhengdao_rust_Sha256Native_* / _ExtractNative_*
 //   → 统一为 Java_com_example_zhengdao_rust_CoreNative_*；
@@ -143,11 +144,8 @@ pub extern "system" fn Java_com_example_zhengdao_rust_CoreNative_nativeExtract(
 /// 与 `nativeExtract` 同一流水线，额外跳过 `skipNamesJoined` 里以 `\n` 连接列出的成员
 /// （补丁包顶部的元数据 `.zhengdao-patch-info` 只给 Kotlin 读，不该落进目标树）。
 ///
-/// 两个刻意的取舍（见 docs/ERRATA.md E-050）：
-/// - 跳过清单用「`\n` 连接的字符串」而不是 `JObjectArray`：jni crate 的数组 API 版本间签名
-///   不稳，而清单永远只有一两个名字；把跨边界的数据形状压到最小。
-/// - **新增符号而不是改 `nativeExtract` 的签名**：旧 `.so` + 新 Kotlin 时只有补丁这条路径
-///   在 JNI 查找处失败（`RootfsInstaller` 捕获后回退 Java），全量安装入口不受影响。
+/// 取舍：跳过清单用「`\n` 连接的字符串」而不是 `JObjectArray`（清单永远只有一两个名字，
+/// 把跨边界的数据形状压到最小）；新增符号而不改 `nativeExtract` 签名，旧 .so 不会连累全量入口。
 #[no_mangle]
 pub extern "system" fn Java_com_example_zhengdao_rust_CoreNative_nativeExtractSkip(
     mut env: JNIEnv,
@@ -232,6 +230,159 @@ fn extract_impl(
         "{{\"ok\":true,\"entries\":{},\"bytes\":{},\"sha256\":\"{}\",\"skipped\":{}}}",
         report.entries, report.bytes_written, report.archive_sha256, report.skipped
     ))
+}
+
+fn opt_string(env: &mut JNIEnv, s: &JString) -> Result<Option<String>, String> {
+    if s.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(
+        env.get_string(s).map_err(|e| e.to_string())?.to_string_lossy().to_string(),
+    ))
+}
+
+fn req_string(env: &mut JNIEnv, s: &JString, what: &str) -> Result<String, String> {
+    opt_string(env, s)?.ok_or_else(|| format!("参数 {what} 为空"))
+}
+
+fn json_opt_str(v: Option<&str>) -> String {
+    match v {
+        Some(s) => format!("\"{}\"", crate::json::json_escape(s)),
+        None => "null".to_string(),
+    }
+}
+
+/// Kotlin: `CoreNative.nativeWriteMarker(tmpDir, distro, env, installedAt, archiveSha256) -> String`
+///
+/// 写 `.zhengdao-rootfs-ok`（行序与 `RootfsMarker.render` 一致）。
+/// 成功 `{"ok":true,"markerSha":...}`。
+#[no_mangle]
+pub extern "system" fn Java_com_example_zhengdao_rust_CoreNative_nativeWriteMarker(
+    mut env: JNIEnv,
+    _class: JClass,
+    tmp_dir: JString,
+    distro: JString,
+    env_id: JString,
+    installed_at: JString,
+    archive_sha: JString,
+) -> jni::sys::jstring {
+    let result = (|| -> Result<String, String> {
+        let tmp = req_string(&mut env, &tmp_dir, "tmpDir")?;
+        let distro = opt_string(&mut env, &distro)?;
+        let env_id = opt_string(&mut env, &env_id)?;
+        let installed_at = opt_string(&mut env, &installed_at)?;
+        let archive_sha = opt_string(&mut env, &archive_sha)?;
+        let marker_sha = crate::install::write_marker_file(
+            std::path::Path::new(&tmp),
+            distro.as_deref(),
+            env_id.as_deref(),
+            installed_at.as_deref(),
+            archive_sha.as_deref(),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(format!(
+            "{{\"ok\":true,\"markerSha\":{}}}",
+            json_opt_str(marker_sha.as_deref())
+        ))
+    })();
+    to_json(&mut env, result)
+}
+
+/// Kotlin: `CoreNative.nativeWriteLastArchiveSha(filesDir, sha256) -> Boolean`
+#[no_mangle]
+pub extern "system" fn Java_com_example_zhengdao_rust_CoreNative_nativeWriteLastArchiveSha(
+    mut env: JNIEnv,
+    _class: JClass,
+    files_dir: JString,
+    sha256: JString,
+) -> jni::sys::jboolean {
+    let ok = (|| -> Result<bool, String> {
+        let dir = req_string(&mut env, &files_dir, "filesDir")?;
+        let sha = opt_string(&mut env, &sha256)?;
+        Ok(crate::install::write_last_archive_sha(
+            std::path::Path::new(&dir),
+            sha.as_deref(),
+        ))
+    })()
+    .unwrap_or(false);
+    if ok {
+        jni::sys::JNI_TRUE
+    } else {
+        jni::sys::JNI_FALSE
+    }
+}
+
+/// Kotlin: `CoreNative.nativeSwap(tmpDir, rootfsDir, deferOld) -> String`
+#[no_mangle]
+pub extern "system" fn Java_com_example_zhengdao_rust_CoreNative_nativeSwap(
+    mut env: JNIEnv,
+    _class: JClass,
+    tmp_dir: JString,
+    rootfs_dir: JString,
+    defer_old: jni::sys::jboolean,
+) -> jni::sys::jstring {
+    let result = (|| -> Result<String, String> {
+        let tmp = req_string(&mut env, &tmp_dir, "tmpDir")?;
+        let rootfs = req_string(&mut env, &rootfs_dir, "rootfsDir")?;
+        let out = crate::install::swap_dirs(
+            std::path::Path::new(&tmp),
+            std::path::Path::new(&rootfs),
+            defer_old != 0,
+        )
+        .map_err(|e| e.to_string())?;
+        let old_tree = out.old_tree.as_ref().map(|p| p.to_string_lossy().to_string());
+        Ok(format!(
+            "{{\"ok\":true,\"oldTree\":{},\"restoredPrevious\":{},\"oldDeleteFailed\":{}}}",
+            json_opt_str(old_tree.as_deref()),
+            out.restored_previous,
+            out.old_delete_failed
+        ))
+    })();
+    to_json(&mut env, result)
+}
+
+/// Kotlin: `CoreNative.nativeCleanupPartial(filesDir) -> String`
+#[no_mangle]
+pub extern "system" fn Java_com_example_zhengdao_rust_CoreNative_nativeCleanupPartial(
+    mut env: JNIEnv,
+    _class: JClass,
+    files_dir: JString,
+) -> jni::sys::jstring {
+    let result = (|| -> Result<String, String> {
+        let dir = req_string(&mut env, &files_dir, "filesDir")?;
+        let out = crate::install::cleanup_partial(std::path::Path::new(&dir));
+        Ok(format!(
+            "{{\"ok\":true,\"tmpExisted\":{},\"restoredPrevious\":{},\"removedBackup\":{}}}",
+            out.tmp_existed, out.restored_previous, out.removed_backup
+        ))
+    })();
+    to_json(&mut env, result)
+}
+
+/// Kotlin: `CoreNative.nativeReadFirstMember(archivePath, memberName, maxBytes) -> String?`
+/// 读归档第一个成员文本（补丁元数据）；失败/缺失返回 null。
+#[no_mangle]
+pub extern "system" fn Java_com_example_zhengdao_rust_CoreNative_nativeReadFirstMember(
+    mut env: JNIEnv,
+    _class: JClass,
+    archive_path: JString,
+    member_name: JString,
+    max_bytes: jni::sys::jint,
+) -> jni::sys::jstring {
+    let result = (|| -> Result<Option<String>, String> {
+        let archive = req_string(&mut env, &archive_path, "archivePath")?;
+        let name = req_string(&mut env, &member_name, "memberName")?;
+        let limit = if max_bytes <= 0 { 1024 * 1024 } else { max_bytes as usize };
+        crate::install::read_first_member_text(std::path::Path::new(&archive), &name, limit)
+            .map_err(|e| e.to_string())
+    })();
+    match result {
+        Ok(Some(text)) => match env.new_string(text) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        },
+        _ => std::ptr::null_mut(),
+    }
 }
 
 /// 统一把结果封成 JSON 字符串交给 Kotlin（失败也绝不 panic 跨 FFI）。

@@ -16,8 +16,9 @@ import com.example.zhengdao.core.RunLog
  *
  * 回退纪律（规范 #2）：本类只做桥接与可用性判定，任何失败都由调用方回退平台实现——
  * - sha256：native 不可用或返回 null → `java.security.MessageDigest`
- * - extract：native 不可用或流水线失败 → 抛 IllegalStateException，由 `RootfsInstaller`
- *   回退 commons-compress 纯 Java 路径
+ * - ed25519：native 不可用 → Kotlin 版验签（见 `AgentManifest`）
+ * - extract / install：native 不可用或流水线失败 → 抛 IllegalStateException，由
+ *   `RootfsInstaller` 明确判失败（2026-12 起已彻底删除 Java tar 兜底）
  */
 object CoreNative {
 
@@ -181,4 +182,139 @@ object CoreNative {
         expectedSha256: String?,
         skipNamesJoined: String?,
     ): String?
+
+    // ────────────────────────── install 模块（2026-12 Rust 化） ──────────────────────────
+
+    data class SwapResult(
+        val oldTree: java.io.File?,
+        val restoredPrevious: Boolean,
+        val oldDeleteFailed: Boolean,
+    )
+
+    data class CleanupResult(
+        val tmpExisted: Boolean,
+        val restoredPrevious: Boolean,
+        val removedBackup: Boolean,
+    )
+
+    /**
+     * 写 `.zhengdao-rootfs-ok` 完成标记（Rust；行序与 [com.example.zhengdao.rootfs.RootfsMarker.render] 一致）。
+     * 失败抛 IllegalStateException（message 为 Rust 原样文案）。
+     */
+    fun writeMarker(
+        tmpDir: java.io.File,
+        distro: String?,
+        env: String?,
+        installedAt: String?,
+        archiveSha256: String?,
+    ) {
+        check(rustAvailable) { "Rust 环境安装链路不可用（libzhengdao_core.so 加载失败）" }
+        val json = nativeWriteMarker(
+            tmpDir.absolutePath,
+            distro,
+            env,
+            installedAt,
+            archiveSha256,
+        ) ?: throw IllegalStateException("Rust 写标记无返回（JNI 层异常）")
+        requireOk(json)
+    }
+
+    /** 写根外副本 `<filesDir>/.zhengdao-last-archive-sha256`（Rust）；形态不对或写失败返回 false。 */
+    fun writeLastArchiveSha(filesDir: java.io.File, sha256: String?): Boolean {
+        if (!rustAvailable) return false
+        return runCatching { nativeWriteLastArchiveSha(filesDir.absolutePath, sha256) }.getOrDefault(false)
+    }
+
+    /** 原子换树（Rust）。失败抛 IllegalStateException（message 为 Rust 原样文案）。 */
+    fun swap(tmpDir: java.io.File, rootfsDir: java.io.File, deferOld: Boolean): SwapResult {
+        check(rustAvailable) { "Rust 环境安装链路不可用（libzhengdao_core.so 加载失败）" }
+        val json = nativeSwap(tmpDir.absolutePath, rootfsDir.absolutePath, deferOld)
+            ?: throw IllegalStateException("Rust 环境替换无返回（JNI 层异常）")
+        requireOk(json)
+        return SwapResult(
+            oldTree = jsonStringOrNull(json, "oldTree")?.let { java.io.File(it) },
+            restoredPrevious = jsonBool(json, "restoredPrevious"),
+            oldDeleteFailed = jsonBool(json, "oldDeleteFailed"),
+        )
+    }
+
+    /** 启动残局清理（tmp + rootfs.old；Rust）。 */
+    fun cleanupPartial(filesDir: java.io.File): CleanupResult {
+        check(rustAvailable) { "Rust 环境安装链路不可用（libzhengdao_core.so 加载失败）" }
+        val json = nativeCleanupPartial(filesDir.absolutePath)
+            ?: throw IllegalStateException("Rust 残局清理无返回（JNI 层异常）")
+        requireOk(json)
+        return CleanupResult(
+            tmpExisted = jsonBool(json, "tmpExisted"),
+            restoredPrevious = jsonBool(json, "restoredPrevious"),
+            removedBackup = jsonBool(json, "removedBackup"),
+        )
+    }
+
+    /** 读归档第一个成员（普通文件且名字匹配）的文本；失败/缺失返回 null（替代 openTar）。 */
+    fun readFirstTarMember(archive: java.io.File, memberName: String, maxBytes: Int = 1 shl 20): String? {
+        if (!rustAvailable) return null
+        return runCatching { nativeReadFirstMember(archive.absolutePath, memberName, maxBytes) }.getOrNull()
+    }
+
+    private fun requireOk(json: String) {
+        if (Regex("\"ok\":(true|false)").find(json)?.groupValues?.get(1) != "true") {
+            throw IllegalStateException(jsonStringOrNull(json, "error") ?: "Rust 返回失败")
+        }
+    }
+
+    private fun jsonBool(json: String, key: String): Boolean =
+        Regex("\"$key\":(true|false)").find(json)?.groupValues?.get(1) == "true"
+
+    /** 取 JSON 字符串字段并反转义（`\\"`、`\\\\`、`\\n` 等）；null / 缺失返回 null。 */
+    private fun jsonStringOrNull(json: String, key: String): String? {
+        val m = Regex("\"$key\":\"((?:[^\"\\\\]|\\\\.)*)\"").find(json) ?: return null
+        val raw = m.groupValues[1]
+        val out = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val c = raw[i]
+            if (c == '\\' && i + 1 < raw.length) {
+                when (val n = raw[i + 1]) {
+                    'n' -> out.append('\n')
+                    'r' -> out.append('\r')
+                    't' -> out.append('\t')
+                    '"' -> out.append('"')
+                    '\\' -> out.append('\\')
+                    'u' -> {
+                        val hex = raw.substring(i + 2, minOf(i + 6, raw.length))
+                        val code = hex.toIntOrNull(16)
+                        if (code != null) {
+                            out.append(code.toChar())
+                            i += 4
+                        } else {
+                            out.append(n)
+                        }
+                    }
+                    else -> out.append(n)
+                }
+                i += 2
+            } else {
+                out.append(c)
+                i += 1
+            }
+        }
+        return out.toString()
+    }
+
+    private external fun nativeWriteMarker(
+        tmpDir: String,
+        distro: String?,
+        env: String?,
+        installedAt: String?,
+        archiveSha256: String?,
+    ): String?
+
+    private external fun nativeWriteLastArchiveSha(filesDir: String, sha256: String?): Boolean
+
+    private external fun nativeSwap(tmpDir: String, rootfsDir: String, deferOld: Boolean): String?
+
+    private external fun nativeCleanupPartial(filesDir: String): String?
+
+    private external fun nativeReadFirstMember(archivePath: String, memberName: String, maxBytes: Int): String?
 }

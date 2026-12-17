@@ -180,16 +180,23 @@ class InstallFallbackRefusedTest {
     }
 
     @Test
-    fun `门禁：Java 解包内核留在仓里当对拍基准，但全仓再没有调用点`() {
-        assertTrue(
-            "对拍基准不能删：Rust 的落盘语义（类型/权限/防穿越/硬链接）要有人逐项核对",
-            installerSrc.contains("fun extractArchiveJava("),
+    fun `门禁：Java 解包兜底（extractArchiveJava、openTar、commons-compress）已彻底删除`() {
+        assertFalse(
+            "做过 Rust 化的解包兜底不允许留在仓里（用户 2026-12 明确不做 Java tar 兜底）",
+            installerSrc.contains("extractArchiveJava"),
         )
-        assertEquals(
-            "只剩声明处这一个带括号的出现，其余都是 KDoc 链接（[extractArchiveJava]）",
-            1,
-            Regex("extractArchiveJava\\(").findAll(installerSrc).count(),
+        assertFalse("openTar 已删除", installerSrc.contains("openTar"))
+        assertFalse("commons-compress 已从 RootfsInstaller 移除", installerSrc.contains("org.apache.commons.compress"))
+        val delta = SrcRoots.find("src/main/java/com/example/zhengdao/rootfs/RootfsDelta.kt").readText()
+        assertFalse("增量侧也不许再引 commons-compress", delta.contains("org.apache.commons.compress"))
+        val buildCandidates = listOf(
+            java.io.File("build.gradle.kts"),
+            java.io.File("../terminal-core/build.gradle.kts"),
+            java.io.File("terminal-core/build.gradle.kts"),
         )
+        val build = buildCandidates.first { it.isFile }.readText()
+        assertFalse("commons-compress 依赖已移除", build.contains("commons.compress"))
+        assertFalse("commons-lang3 依赖已移除", build.contains("commons.lang3"))
     }
 
     @Test

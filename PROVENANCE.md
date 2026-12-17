@@ -5,10 +5,10 @@
 README 的「许可与第三方」一节指向这里；正文在 [`licenses/`](licenses/)，义务对照在
 [`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md)。
 
-> **当前状态（2026-10-27，第四刀交付后）**：终端内核与终端页已整批从证道主仓搬入，
-> 主仓已断链 —— 两边不共享源码，主仓产物以**随仓 AAR** 的形式带在本仓
-> `libs/zhengdao-core-2.2.1.aar` / `libs/zhengdao-native-2.2.1.aar`（见 §2，手动同步）。
-> 本文件按**实物**登记，不再有「将来会迁入」的条目。
+> **当前状态（2026-12-17）**：终端内核、终端页与共享 `:core` / `:native-core` 源码均已在本仓；
+> 原生组件（PTY / 探测 / 仿真 / proot / rootfs 解包与安装）已全部 Rust 化并同步源码与预编 `.so`。
+> 本文件按**实物**登记，不再有「将来会迁入」的条目；Debian rootfs 运行时版本仍钉 13.7，
+> 13.8 需重建并签发新的 rootfs Release 后再切换（`rootfs/build-rootfs.sh` 已更新为 13.8）。
 
 ## 1. 第一方代码（本项目原创，保留所有权利）
 
@@ -32,19 +32,16 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 图标来源：`assets/icon/`（本仓自建，SVG 源 + 512 PNG + 自适应图标）。
 **不是**从证道主仓拷的 —— 主仓是白底「证」+ 绿光标，本仓是暗底 `>_`，刻意不同色系。
 
-## 2. 第一方复用（同一作者的另两个构件，随仓 `libs/` 携带）
+## 2. 第一方模块（同仓库源码/预编产物）
 
-| 随仓文件 | 构件坐标 | 版本 | 内容 | 许可 |
-|---|---|---|---|---|
-| `libs/zhengdao-core-2.2.1.aar` | `com.example.zhengdao:zhengdao-core` | 2.2.1 | 证道主仓的 `:core`（`RunLog` / `ZhengdaoDirs` / `AppPrefs` / `TimeFormats` / `kb` / `notify` / `PathGuard`） | 第一方，保留所有权利 |
-| `libs/zhengdao-native-2.2.1.aar` | `com.example.zhengdao:zhengdao-native` | 2.2.1 | 主仓的 `:native-core`，AAR 内含 `jniLibs/arm64-v8a/libzhengdao_core.so`（Rust：sha256 / 解压 / 验签，**人工构建入库、CI 不编**） | 第一方，同上 |
+| 路径 | 内容 | 规模 |
+|---|---|---|
+| `rust/core/**` | 自研 Rust 核心（crate `zhengdao_core` → 预编 `native-core/src/main/jniLibs/arm64-v8a/libzhengdao_core.so`；sha256 / ed25519 验签 / tar+gzip+zstd（纯 Rust `ruzstd`）解包 / rootfs 安装标记、目录换位与清理） | 源码 + `Cargo.lock` |
+| `rust/term/**` | 自研 Rust 终端仿真核心（crate `zd_term` → 预编 `libzd_term.so`；Termux terminal-emulator 的 Rust 衍生，见 §3） | 源码 + `Cargo.lock` |
+| `:core` / `:native-core` 模块源码 | 第一方共享模块（`core/`、`native-core/`，含 `CoreNative` JNI 桥、`RunLog`/`PathGuard` 等） | 源码 |
 
-> 这两个 AAR 现在**随仓携带、直接 `files(...)` 引用**（`terminal-core/build.gradle.kts:61,63`），
-> **不再从 `mavenLocal()` 取**：由主仓 248 批以 `maven-publish` 发布后**拷入 `libs/`、手动同步**。
-> ⇒ 克隆本仓就能编，CI 既不需要 `mavenLocal()`，也不要求主仓先发布一次。
-> **源码不进本仓** —— 这是"断链"的定义：主仓删掉终端代码、本仓不复制主仓源码，两边只剩这两份二进制。
-> ⚠️ 手动同步的代价：`libs/` 只是拷贝那一刻的快照，主仓 `:core` / `:native-core` 后续变了**不会自动跟**；
-> 换版本要连着改 `terminal-core/build.gradle.kts` 的文件名与 §4 的 sha256 登记。
+> 早期随仓的 `libs/zhengdao-core-2.2.1.aar` / `libs/zhengdao-native-2.2.1.aar` 已在迁移完成时移除，
+> 现由本仓 `:core` / `:native-core` 模块直接源码构建，不再依赖主仓 AAR 或 `mavenLocal()`。
 
 ## 3. 第三方源码（在仓，Apache-2.0）
 
@@ -58,20 +55,23 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 > 按上游 `termux-app/LICENSE.md` 的 Exceptions 一节，`terminal-emulator` 与 `terminal-view`
 > 是 **Apache-2.0**；只有 termux-app 主应用本体是 GPL-3.0，而本项目没有聚合它。
 
-## 4. 第三方二进制（在仓，`terminal-core/src/main/jniLibs/arm64-v8a/`）
+## 4. 第一方预编原生库（`jniLibs/arm64-v8a/`，无第三方预编译二进制）
 
-预编入库，**CI 不编译**。
+预编入库，**CI 不编译 `.so`**（CI 跑 `cargo test --locked` 单测）；全部由对应 `rust/*` crate 使用 NDK r27 交叉编译，
+链接参数固定 `-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384`，`PT_LOAD.p_align >= 0x4000`。
+一键重建脚本见 [`rust/build-android.sh`](rust/build-android.sh)（`--locked` 构建，输出即下方 sha256）。
 
-| 文件 | 字节 | 许可 | 用法 | SHA256（小写） |
-|---|---|---|---|---|
+| 文件 | 模块/来源 | 字节 | SHA256（小写） |
+|---|---|---|---|
+| `terminal-core/.../libzd_pty.so` | `rust/pty` | 543128 | `230d5f1e14fba17859f340850fd4df7e5138cf01d10595ea327e257acdb51420` |
+| `terminal-core/.../libzd_probe.so` | `rust/probe` | 474104 | `9f07aac9d064990ad348009ff2cb9a9cbb12cb54599f26615a930d0485874cee` |
+| `terminal-core/.../libzd_term.so` | `rust/term` | 816896 | `362056bdeb9f2d37727574d8479e51e3e545aad9339a431d249f51f69b98d349` |
+| `terminal-core/.../libzd_proot.so` | `rust/proot` | 653696 | `ff0825baababc5428ebadb329eea4e4830f07b5281aa0acd4e99ad9bf128288a` |
+| `native-core/.../libzhengdao_core.so` | `rust/core` | 1252592 | `a10d256c30c3c90c406cf59872b2cd85eebd01dbe09044803f301fbe385fe22a` |
 
-> **P3（2026-12-17）**：原 Termux 官方发行 proot 四件套（`libproot.so` / `libproot-loader.so` /
-> `libtalloc.so` / `libandroid-shmem.so`，GPL-2.0/LGPL-3.0/BSD-3）已整体删除，改由本仓自研
-> Clean-room Rust 引擎 `libzd_proot.so`（`rust/proot`，第一方，预编入库、CI 不编、16KB 页对齐）
-> 替换；**P4** 又移除了 `libzstd-jni-1.5.6-4.so`（zstd 解压统一走 `rust/core` 的 `zstd` crate）。
-> 现在 `jniLibs/arm64-v8a/` 里只剩第一方自研 Rust 产物，不再分发第三方二进制。
-> `libzd_pty.so` / `libzd_probe.so` / `libzd_term.so` / `libzd_proot.so` 均为第一方自研产物
-> （仅在此处说明位置与对齐口径：全部 `PT_LOAD.p_align >= 0x4000`，CI 硬判）。
+> **P3/P4（2026-12-17）**：原 Termux proot 四件套（GPL-2.0/LGPL-3.0/BSD-3）与 `libzstd-jni` 已整体删除。
+> `rust/core` 的 zstd 解码改为纯 Rust `ruzstd`（不再有 zstd crate / 静态 C libzstd）；
+> APK 中另有一个由 AndroidX 传递依赖带入的 `libandroidx.graphics.path.so`（Apache-2.0，非本仓预编）。
 
 ## 5. 第三方资源
 
@@ -83,8 +83,7 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 
 | 东西 | 形态 | 说明 |
 |---|---|---|
-| Debian 13.7 rootfs | **运行时下载**（或用户自备本地缓存包），进 `Download/证道` 与私有目录，**不进 git** | 各 Debian 包各自许可，随包附带其 `/usr/share/doc/*/copyright`；本仓不重打包、不修改其内容 |
-| 证道主仓的源码 | 不在本仓 | 见 §2：只以 AAR 形式复用 |
+| Debian 13.7 rootfs（13.8 包待重建并签发新 Release） | **运行时下载**（或用户自备本地缓存包），进 `Download/证道` 与私有目录，**不进 git** | 各 Debian 包各自许可，随包附带其 `/usr/share/doc/*/copyright`；本仓不重打包、不修改其内容 |
 
 ## 7. 与证道主仓的关系
 
@@ -92,7 +91,7 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 git 历史留在主仓；原 `com.termux.**` 是上游，2026-12-17 已迁 `com.example.zhengdao.zd.**` 并改写为 Kotlin）。两边关系：
 
 - 同一个作者、同一个品牌、**可并存安装**（`applicationId` 不同：`com.example.zhengdao.term`）；
-- 单向依赖：本仓 → 主仓发布的 AAR（现以**随仓 `libs/`** 携带，手动同步，见 §2）；
+- 单向依赖：本仓 `:core` / `:native-core` 源码在本仓内（不再引用主仓 AAR / `libs/`，见 §2）；
   主仓**不**依赖本仓（主仓已删终端代码与模块）；
 - **本仓的许可登记以本仓这三件为准**：`LICENSE` / `THIRD-PARTY-LICENSES.md` / `PROVENANCE.md`。
   主仓的同名文件只覆盖主仓（抱朴 ＋ 玄览），**不覆盖本仓**，别去那边找清单。

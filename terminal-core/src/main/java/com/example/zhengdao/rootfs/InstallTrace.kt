@@ -50,7 +50,7 @@ class InstallTrace(
     /** 归档字节数（调用方在安装开始时给）。 */
     @Volatile var archiveBytes: Long = 0L
 
-    /** 解包条目数（Rust 报告或 Java 计数）。 */
+    /** 解包条目数（Rust 报告）。 */
     @Volatile var entries: Long = 0L
 
     /** 解包写出的字节数；拿不到时保持 0，不编。 */
@@ -64,7 +64,7 @@ class InstallTrace(
      *
      * Rust 解包流水线开解前会整读一遍算 sha256（`extract.rs` 步骤 1），无论有没有
      * expected 都会算——这就是安装内部的那一遍。T1（2026-10-28）之后生产只有 Rust 这一条
-     * 解包路 ⇒ 恒为 1；对拍基准那条 Java 路径（[RootfsInstaller.extractArchiveJava]）不哈希，为 0。
+     * 解包路 ⇒ 恒为 1（Java tar 兜底已于 2026-12 删除）。
      */
     @Volatile var hashPasses: Int = 0
 

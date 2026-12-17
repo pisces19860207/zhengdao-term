@@ -68,10 +68,9 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.runtime)
 
-    // RootFS 下载与解压：OkHttp 断点续传 + commons-compress 解 tar/gzip（zstd 由自研 Rust 核心解）
+    // RootFS 下载：OkHttp 断点续传；tar/gzip/zstd 解包与安装落盘全在自研 Rust 核心
+    // （2026-12 起 commons-compress / commons-lang3 已移除）
     implementation(libs.okhttp)
-    implementation(libs.commons.compress)
-    implementation(libs.commons.lang3)
 
     testImplementation(libs.junit)
     // 门禁测试要读源码树，不需要 org.json 等运行时件
