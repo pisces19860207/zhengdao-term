@@ -121,7 +121,7 @@ jobs:
           for rel in sorted(files):
               h.update(rel.encode("utf-8"))
               h.update(b"\0")
-              h.update(files[rel].read_bytes())
+              h.update(files[rel].read_bytes().replace(b"\r\n", b"\n"))
               h.update(b"\0")
           digest = h.hexdigest()
           marker = f"zd-jni-source:{digest}".encode()

@@ -6,6 +6,20 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+fn normalize_lf(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0;
+    while i < data.len() {
+        if data[i] == b'\r' && i + 1 < data.len() && data[i + 1] == b'\n' {
+            i += 1;
+            continue;
+        }
+        out.push(data[i]);
+        i += 1;
+    }
+    out
+}
+
 fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -72,7 +86,8 @@ fn main() {
         hasher.update([0u8]);
         let contents = fs::read(&path)
             .unwrap_or_else(|e| panic!("读取源码文件失败 {}: {e}", path.display()));
-        hasher.update(&contents);
+        // 统一按 LF 计算，Windows CRLF 与 Linux CI 检出保持同一指纹。
+        hasher.update(normalize_lf(&contents));
         hasher.update([0u8]);
     }
     let digest = format!("{:x}", hasher.finalize());
