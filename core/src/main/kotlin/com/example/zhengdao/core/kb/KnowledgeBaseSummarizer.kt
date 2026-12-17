@@ -193,9 +193,15 @@ object KnowledgeBaseSummarizer {
             if (cleanName !in known) continue            // 模型编出来的文件名，拒收
             val cleanSummary = summary.trim().trim('"', '”', '“')
             if (cleanSummary.isEmpty()) continue
-            out[cleanName] = cleanSummary.take(MAX_SUMMARY_CHARS)
+            out[cleanName] = takeCodePoints(cleanSummary, MAX_SUMMARY_CHARS)
         }
         return out
+    }
+
+    /** 按 Unicode 码点截断，与 Rust `chars().take(MAX_SUMMARY_CHARS)` 对齐（不拆代理对）。 */
+    private fun takeCodePoints(s: String, max: Int): String {
+        if (s.codePointCount(0, s.length) <= max) return s
+        return s.substring(0, s.offsetByCodePoints(0, max))
     }
 
     /** 剥掉 `- ` / `* ` / `1. ` / `1、` / `1) ` 这类列表前缀。 */

@@ -8,8 +8,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const MAX_SCAN: usize = 2000;
 const MAX_FILES: usize = 800;
@@ -271,19 +275,76 @@ fn java_string_hash(s: &str) -> i32 {
     h
 }
 
-fn atomic_write(target: &Path, text: &str) {
-    if let Some(parent) = target.parent() {
-        let _ = fs::create_dir_all(parent);
+static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+static INDEX_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+fn unique_sibling(target: &Path, tag: &str) -> PathBuf {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let name = target.file_name().and_then(|s| s.to_str()).unwrap_or("index");
+    let n = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+    parent.join(format!(".{}.{}.{}.{}", name, std::process::id(), n, tag))
+}
+
+fn replace_temp(tmp: &Path, target: &Path) -> Result<(), String> {
+    match fs::rename(tmp, target) {
+        Ok(()) => Ok(()),
+        Err(first) => {
+            #[cfg(windows)]
+            {
+                // Windows 的 rename 不能直接覆盖已存在文件：先把旧文件挪到唯一临时名，
+                // 换入失败时再挪回；仍只做临时文件换入，绝不直接覆盖目标内容。
+                if fs::symlink_metadata(target).map(|m| m.is_file()).unwrap_or(false) {
+                    let displaced = unique_sibling(target, "old");
+                    fs::rename(target, &displaced)
+                        .map_err(|e| format!("替换目标失败：{first} / {e}"))?;
+                    match fs::rename(tmp, target) {
+                        Ok(()) => {
+                            let _ = fs::remove_file(&displaced);
+                            return Ok(());
+                        }
+                        Err(e) => {
+                            let _ = fs::rename(&displaced, target);
+                            return Err(format!("替换目标失败：{e}"));
+                        }
+                    }
+                }
+            }
+            Err(format!("替换目标失败：{first}"))
+        }
     }
-    let tmp = target.with_file_name(format!(
-        "{}.tmp",
-        target.file_name().map(|s| s.to_string_lossy()).unwrap_or_default()
-    ));
-    if fs::write(&tmp, text).is_ok() && fs::rename(&tmp, target).is_ok() {
-        return;
+}
+
+fn atomic_write(target: &Path, text: &str) -> Result<(), String> {
+    let parent = target.parent().ok_or_else(|| "目标没有父目录".to_string())?;
+    fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+    let mut tmp = PathBuf::new();
+    let mut opened = None;
+    for _ in 0..16 {
+        let cand = unique_sibling(target, "tmp");
+        match OpenOptions::new().write(true).create_new(true).open(&cand) {
+            Ok(f) => {
+                tmp = cand;
+                opened = Some(f);
+                break;
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("创建临时文件失败：{e}")),
+        }
     }
-    let _ = fs::write(target, text);
-    let _ = fs::remove_file(&tmp);
+    let mut file = opened.ok_or_else(|| "无法创建唯一临时文件".to_string())?;
+    let write_res = file
+        .write_all(text.as_bytes())
+        .and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("写入临时文件失败：{e}"));
+    }
+    let replace_res = replace_temp(&tmp, target);
+    if replace_res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    replace_res
 }
 
 fn atomic_write_checked(target: &Path, text: &str) -> bool {
@@ -303,10 +364,11 @@ fn atomic_write_checked(target: &Path, text: &str) -> bool {
             "{}.bak",
             target.file_name().map(|s| s.to_string_lossy()).unwrap_or_default()
         ));
-        let _ = fs::write(bak, o);
+        if fs::write(&bak, o).is_err() {
+            return false;
+        }
     }
-    atomic_write(target, text);
-    true
+    atomic_write(target, text).is_ok()
 }
 
 fn rebuild_index(
@@ -317,6 +379,9 @@ fn rebuild_index(
     prev_sig: &str,
     idx_exists: bool,
 ) -> Result<String, String> {
+    let _guard = INDEX_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if !raw.is_dir() {
         return Ok("SKIP\n".to_string());
     }
@@ -331,7 +396,7 @@ fn rebuild_index(
         sb.push_str(&it.mtime.to_string());
     }
     let sig = java_string_hash(&sb).to_string();
-    if prev_sig == sig && idx_exists {
+    if prev_sig == sig && (idx_exists || idx.is_file()) {
         return Ok(format!("SKIP\n{sig}"));
     }
     let text = index_text(&items, truncated, timestamp);
@@ -519,6 +584,7 @@ fn parse_summaries(text: &str, known: &HashSet<String>) -> Vec<(String, String)>
         if clean_summary.is_empty() {
             continue;
         }
+        // 按 Unicode 码点截断（与 Kotlin 回退实现的 codePoint 口径一致，避免拆散代理对）。
         let taken: String = clean_summary.chars().take(MAX_SUMMARY_CHARS).collect();
         if let Some(&at) = idx.get(&clean_name) {
             out[at].1 = taken;
@@ -844,7 +910,7 @@ mod tests {
     }
 
     #[test]
-    fn copy_raw_skips_existing_and_symlink() {
+    fn copy_raw_skips_existing_and_links() {
         let d = tmp_dir("copy");
         let src = d.join("src");
         let dst = d.join("dst");
@@ -853,10 +919,48 @@ mod tests {
         fs::write(src.join("a.txt"), b"new").unwrap();
         fs::write(src.join("sub/b.txt"), b"b").unwrap();
         fs::write(dst.join("a.txt"), b"keep").unwrap();
+        let outside = d.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.txt"), b"secret").unwrap();
+        let linked_dir = src.join("link_dir");
+        let linked_file = src.join("link.txt");
+        let made_links = try_symlink_dir(&outside, &linked_dir)
+            && try_symlink_file(&outside.join("secret.txt"), &linked_file);
         assert_eq!(copy_raw_into(&src, &dst).0, 1);
         assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "keep");
         assert_eq!(fs::read_to_string(dst.join("sub/b.txt")).unwrap(), "b");
+        if made_links {
+            assert!(!dst.join("link_dir").exists(), "软链目录不应被复制/下钻");
+            assert!(!dst.join("link.txt").exists(), "软链文件不应被复制");
+            assert!(!dst.join("secret.txt").exists());
+        }
         let _ = fs::remove_dir_all(&d);
+    }
+
+    fn try_symlink_dir(src: &Path, dst: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            return std::os::unix::fs::symlink(src, dst).is_ok();
+        }
+        #[cfg(windows)]
+        {
+            return std::os::windows::fs::symlink_dir(src, dst).is_ok();
+        }
+        #[allow(unreachable_code)]
+        false
+    }
+
+    fn try_symlink_file(src: &Path, dst: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            return std::os::unix::fs::symlink(src, dst).is_ok();
+        }
+        #[cfg(windows)]
+        {
+            return std::os::windows::fs::symlink_file(src, dst).is_ok();
+        }
+        #[allow(unreachable_code)]
+        false
     }
 
     #[test]
@@ -890,9 +994,106 @@ mod tests {
         fs::write(d.join("b.bin"), "母猪").unwrap();
         let block = hints_search(&d, "母猪\n养殖", 1500).unwrap();
         assert!(block.starts_with(MARK));
-        assert!(block.contains("a.txt:1") || block.contains("a.txt:2"));
+        assert!(
+            block.contains("a.txt:2"),
+            "只应命中第二行，实际={block}"
+        );
+        assert!(
+            !block.contains("a.txt:1"),
+            "第一行不含关键词，不应命中，实际={block}"
+        );
         assert!(block.contains("命中 1 处"));
         assert!(hints_search(&d, "不存在的词", 1500).is_none());
+        let outside = d.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.txt"), "母猪").unwrap();
+        let link = d.join("link_dir");
+        if try_symlink_dir(&outside, &link) {
+            fs::remove_file(d.join("a.txt")).unwrap();
+            assert!(
+                hints_search(&d, "母猪", 1500).is_none(),
+                "软链目录不应被检索，避免越出原始目录边界"
+            );
+        }
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rebuild_index_write_failure_is_error_and_keeps_target() {
+        let d = tmp_dir("write_fail");
+        let raw = d.join("raw");
+        fs::create_dir_all(&raw).unwrap();
+        fs::write(raw.join("a.txt"), b"alpha").unwrap();
+        let done = d.join("done");
+        let idx_dir = done.join("00-目录.md");
+        fs::create_dir_all(&idx_dir).unwrap();
+        fs::write(idx_dir.join("sentinel"), b"keep").unwrap();
+        let res = rebuild_index(&raw, &idx_dir, "/workspace", "2026-12-17 12:00", "", false);
+        assert!(res.is_err(), "目标不可替换时必须返回错误");
+        assert_eq!(
+            fs::read_to_string(idx_dir.join("sentinel")).unwrap(),
+            "keep",
+            "写入失败不得破坏原目标"
+        );
+        let leftovers = fs::read_dir(&done)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(leftovers, 0, "失败后不应留下临时文件");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn concurrent_rebuild_index_is_serialized_and_valid() {
+        let d = tmp_dir("concurrent");
+        let raw = d.join("raw");
+        let done = d.join("done");
+        fs::create_dir_all(&raw).unwrap();
+        fs::create_dir_all(&done).unwrap();
+        fs::write(raw.join("a.txt"), b"alpha").unwrap();
+        let idx = done.join("00-目录.md");
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let raw = raw.clone();
+                let idx = idx.clone();
+                std::thread::spawn(move || {
+                    rebuild_index(&raw, &idx, "/workspace", &format!("t{i}"), "", false)
+                })
+            })
+            .collect();
+        for h in handles {
+            let r = h.join().unwrap();
+            assert!(r.is_ok(), "并发重建不应失败：{r:?}");
+            assert!(r.unwrap().starts_with("WRITE\n"));
+        }
+        let text = fs::read_to_string(&idx).unwrap();
+        assert!(text.contains("# 资料库目录"));
+        assert!(text.contains("- `a.txt` — 5 B"));
+        let leftovers = fs::read_dir(&done)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(leftovers, 0, "并发重建后不应残留临时文件");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn summary_truncates_by_code_points_matching_kotlin() {
+        let mut known = HashSet::new();
+        known.insert("a.txt".to_string());
+        let exact = format!("{}{}", "a".repeat(199), "😀");
+        let parsed = parse_summaries(&format!("a.txt\t{exact}\n"), &known);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].1, exact, "200 个码点应完整保留");
+        assert_eq!(parsed[0].1.chars().count(), 200);
+        let long = "😀".repeat(201);
+        let parsed_long = parse_summaries(&format!("a.txt\t{long}\n"), &known);
+        assert_eq!(
+            parsed_long[0].1,
+            "😀".repeat(200),
+            "按码点截断为 200 个，且不拆代理对"
+        );
     }
 }

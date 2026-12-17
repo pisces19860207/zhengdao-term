@@ -519,6 +519,7 @@ object KnowledgeBase {
     }
 
     /** 重建 `整理/00-目录.md`。内容未变则跳过。 */
+    @Synchronized
     fun rebuildIndex(ctx: Context) {
         val raw = rawDir(ctx)
         if (!raw.isDirectory) return
@@ -669,32 +670,50 @@ object KnowledgeBase {
 
     // ── 写入工具 ────────────────────────────────────────────────────────────
 
-    /** 原子写：先写 `.tmp` 再 rename（rename 是原子操作，绝不产生半个文件）。 */
-    private fun atomicWrite(target: File, text: String) {
-        target.parentFile?.mkdirs()
-        val tmp = File(target.parentFile, target.name + ".tmp")
-        tmp.writeText(text, Charsets.UTF_8)
-        if (!tmp.renameTo(target)) {
-            runCatching { target.writeText(text, Charsets.UTF_8) }
-            runCatching { tmp.delete() }
+    /** 原子写：唯一临时文件 + rename 替换；失败返回 false，绝不退回直接覆盖目标文件。 */
+    private fun atomicWrite(target: File, text: String): Boolean {
+        val parent = target.parentFile ?: return false
+        if (!parent.exists() && !parent.mkdirs()) return false
+        val tmp = runCatching {
+            java.nio.file.Files.createTempFile(parent.toPath(), ".${target.name}.", ".tmp")
+        }.getOrNull() ?: return false
+        return try {
+            tmp.toFile().writeText(text, Charsets.UTF_8)
+            try {
+                java.nio.file.Files.move(
+                    tmp, target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                java.nio.file.Files.move(
+                    tmp, target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            }
+            true
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { java.nio.file.Files.deleteIfExists(tmp) }
         }
     }
 
     /**
      * 带校验的原子写：空内容拒绝写入；覆盖前留 `.bak` 可回滚。
-     * @return true = 已写入或内容本来就一致
+     * @return true = 已写入或内容本来就一致；写入/备份失败返回 false
      */
     private fun atomicWriteChecked(target: File, text: String): Boolean {
         if (text.isBlank()) return false
         val old = if (target.isFile) runCatching { target.readText(Charsets.UTF_8) }.getOrNull() else null
         if (old == text) return true
         if (old != null) {
-            runCatching {
+            val ok = runCatching {
                 File(target.parentFile, target.name + ".bak").writeText(old, Charsets.UTF_8)
-            }
+            }.isSuccess
+            if (!ok) return false
         }
-        atomicWrite(target, text)
-        return true
+        return atomicWrite(target, text)
     }
 
     /** 内容未变不重写（幂等，避免无意义的写盘与 mtime 抖动）。 */

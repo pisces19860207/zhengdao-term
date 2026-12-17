@@ -117,6 +117,20 @@ class KnowledgeBaseSummarizerTest {
     }
 
     @Test
+    fun `摘要按码点截断 不拆代理对 与 Rust 口径一致`() {
+        val known = setOf("a.txt")
+        val exact = "a".repeat(199) + "😀"
+        val out = KnowledgeBaseSummarizer.parseSummaries("a.txt\t$exact", known)
+        assertEquals("200 个码点应完整保留", exact, out["a.txt"])
+
+        val long = "😀".repeat(201)
+        val out2 = KnowledgeBaseSummarizer.parseSummaries("a.txt\t$long", known)
+        val summary = out2["a.txt"]!!
+        assertEquals("按码点截断为 200 个", "😀".repeat(200), summary)
+        assertEquals(200, summary.codePointCount(0, summary.length))
+    }
+
+    @Test
     fun `路径里的冒号不会被误当分隔符`() {
         val known = setOf("C:\\doc\\a.txt")
         // 只有第一个 TAB 才是分隔；没有 TAB 时冒号要 ≥2 位才算分隔，且这里文件名本身含冒号

@@ -2,11 +2,13 @@
 // 可参考的官方资料清单见仓库根目录 PROVENANCE.md。
 package com.example.zhengdao.terminal
 
+import com.example.zhengdao.testkit.TestAssume
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /**
  * FIX-F（E-084）：把「提问 → 候选词 → 本地命中 → 注入块」这条链里**不需要 Context**
@@ -164,5 +166,25 @@ class KnowledgeBaseHintsTest {
     fun `按字符截断而不是按字节`() {
         assertEquals("母猪…", KnowledgeBaseHints.clip("母猪的静立反射", 2))
         assertEquals("短", KnowledgeBaseHints.clip("短", 2))
+    }
+
+    @Test
+    fun `回退遍历跳过软链目录 不越出原始目录边界`() {
+        val root = File(System.getProperty("java.io.tmpdir"), "zd-kb-hints-${System.nanoTime()}").apply { mkdirs() }
+        val raw = File(root, "raw").apply { mkdirs() }
+        val outside = File(root, "outside").apply { mkdirs() }
+        File(raw, "a.txt").writeText("第一行\n母猪养殖")
+        File(outside, "secret.txt").writeText("母猪机密")
+        val created = runCatching {
+            java.nio.file.Files.createSymbolicLink(
+                File(raw, "link_dir").toPath(),
+                outside.toPath(),
+            )
+        }.isSuccess
+        TestAssume.symlinkUnsupported(created)
+        val sources = KnowledgeBaseHints.collectSourcesFrom(raw, System.currentTimeMillis() + 10_000)
+        assertEquals(listOf("a.txt to 第一行\n母猪养殖"), sources.map { "${it.first} to ${it.second}" })
+        assertTrue("软链目录不应被遍历", sources.none { it.first.contains("link_dir") })
+        runCatching { root.deleteRecursively() }
     }
 }

@@ -281,9 +281,12 @@ object KnowledgeBaseHints {
      * 把 `原始/` 读成「相对路径 → 文本」。
      * **只读**：不建、不写、不改、不删；软链和超大文件/二进制跳过。
      */
-    private fun collectSources(ctx: Context, deadline: Long): List<Pair<String, String>> {
-        val base = KnowledgeBase.rawDir(ctx)
-        if (!base.isDirectory) return emptyList()
+    private fun collectSources(ctx: Context, deadline: Long): List<Pair<String, String>> =
+        collectSourcesFrom(KnowledgeBase.rawDir(ctx), deadline)
+
+    /** 纯文件系统遍历部分（与 Rust `collect_sources` 对齐：先判软链，再决定是否下钻）。 */
+    internal fun collectSourcesFrom(base: File, deadline: Long): List<Pair<String, String>> {
+        if (!base.isDirectory || isSymlink(base)) return emptyList()
         val out = ArrayList<Pair<String, String>>()
         val stack = ArrayDeque<File>()
         stack.addLast(base)
@@ -299,10 +302,10 @@ object KnowledgeBaseHints {
                     System.currentTimeMillis() > deadline
                 ) break
                 when {
+                    isSymlink(f) -> continue
                     f.isDirectory -> stack.addLast(f)
                     f.isFile -> {
                         if (f.length() <= 0L || f.length() > MAX_FILE_CHARS) continue
-                        if (isSymlink(f)) continue
                         if (f.extension.lowercase(Locale.ROOT) in SKIP_EXT) continue
                         val text = runCatching { f.readText(Charsets.UTF_8) }.getOrNull() ?: continue
                         val rel = f.absolutePath.removePrefix(base.absolutePath)
