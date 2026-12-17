@@ -38,6 +38,7 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 |---|---|---|---|---|
 | Termux `terminal-emulator` / `terminal-view` / `textselection`（v0.119.0-beta.3，`terminal-core/src/main/java/com/termux/**`） | Apache-2.0 | **源码衍生**，编译进 APK；做了接入适配 | 保留版权/NOTICE；**标注改动**（改动点在各文件头注释，汇总见 `PROVENANCE.md` §3）；**不得暗示上游为我们的修改背书** | `Apache-2.0.txt` |
 | ~~Termux 伪终端 JNI native 半边~~（2026-12-17 移除） | Apache-2.0 | 原 `termux.c` → `libtermux.so` 已删除，改由自研 `rust/pty` → `libzd_pty.so` 替换 | 不再包含该源码，无分发义务 | — |
+| Termux `terminal-emulator` 的 Rust 移植（`rust/term/**`，crate `zd_term`，P2） | Apache-2.0 | **源码衍生**（Rust 重写，尚未接入运行时） | 保留版权/NOTICE；**标注改动**（逐文件头声明衍生来源与改动）；不得暗示上游为我们的修改背书 | `Apache-2.0.txt` |
 
 > 只有 termux-app **主应用本体**是 GPL-3.0，本项目**没有**聚合它。
 

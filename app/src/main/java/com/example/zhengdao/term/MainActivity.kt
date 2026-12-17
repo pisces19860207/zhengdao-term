@@ -4,6 +4,7 @@ package com.example.zhengdao.term
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -67,6 +68,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // P0：debug 包启动时在 App 进程内探一次内核能力，落 logcat（tag=ZdCapabilities）。
+        // App 的 seccomp 策略与 adb shell 域不同，必须以 App 进程实测结果为准。
+        if (BuildConfig.DEBUG) {
+            Log.i("ZdCapabilities", com.example.zhengdao.terminal.ZdCapabilities.probe())
+        }
         enableEdgeToEdge()
         setContent {
             TermTheme {
