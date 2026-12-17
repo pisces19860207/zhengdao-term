@@ -321,4 +321,63 @@ class TerminalComposeRulesTest {
         )
         assertNotNull(TerminalInputRules.resolve('a'.code, false, false))
     }
+
+    // ── 隐藏输入法字段增量追踪 ──
+
+    @Test
+    fun imeTrackerDoesNotRepeatStaleBufferOnFastKeys() {
+        val tracker = TerminalImeInputTracker()
+        val s = tracker.currentSentinel
+        // 模拟受控值还没重组：字段缓冲依次是 e、ec、ech、echo
+        assertEquals(ImeInputAction.WriteText("e"), tracker.onCommitted(s + "e").action)
+        assertEquals(ImeInputAction.WriteText("c"), tracker.onCommitted(s + "ec").action)
+        assertEquals(ImeInputAction.WriteText("h"), tracker.onCommitted(s + "ech").action)
+        assertEquals(ImeInputAction.WriteText("o"), tracker.onCommitted(s + "echo").action)
+        assertEquals(ImeInputAction.None, tracker.onCommitted(s + "echo").action)
+        // 下一帧字段按最新哨兵重置后，哪怕内容与旧前缀相同也按新提交处理
+        val fresh = tracker.currentSentinel
+        assertEquals(ImeInputAction.WriteText("x"), tracker.onCommitted(fresh + "x").action)
+    }
+
+    @Test
+    fun imeTrackerKeepsRepeatedCharsAcrossResetAndIgnoresStaleDuplicates() {
+        val tracker = TerminalImeInputTracker()
+        val s = tracker.currentSentinel
+        assertEquals(ImeInputAction.WriteText("0"), tracker.onCommitted(s + "0").action)
+        // 字段未重置时同一次回调重复（内容不变）不应再次发送
+        assertEquals(ImeInputAction.None, tracker.onCommitted(s + "0").action)
+        // 字段按最新哨兵重置后再敲一个 0：相同文本也必须发送
+        val fresh = tracker.currentSentinel
+        assertEquals(ImeInputAction.WriteText("0"), tracker.onCommitted(fresh + "0").action)
+    }
+
+    @Test
+    fun imeTrackerHandlesSentinelBackspaceAndStaleDeletion() {
+        val tracker = TerminalImeInputTracker()
+        val s = tracker.currentSentinel
+        assertEquals(ImeInputAction.WriteText("abc"), tracker.onCommitted(s + "abc").action)
+        // 缓冲没清时退格：字段依次变为 ab、a
+        assertEquals(ImeInputAction.DeleteBack(1), tracker.onCommitted(s + "ab").action)
+        assertEquals(ImeInputAction.DeleteBack(1), tracker.onCommitted(s + "a").action)
+        assertEquals(ImeInputAction.DeleteBack(1), tracker.onCommitted(s).action)
+        // 哨兵本身被删
+        assertEquals(ImeInputAction.DeleteBack(1), tracker.onCommitted("").action)
+        // 哨兵恢复后重新输入（即使字符和之前相同也应发送）
+        val fresh = tracker.currentSentinel
+        assertEquals(ImeInputAction.WriteText("a"), tracker.onCommitted(fresh + "a").action)
+    }
+
+    @Test
+    fun imeTrackerComposingThenCommitOnlySendsFinalText() {
+        val tracker = TerminalImeInputTracker()
+        val s = tracker.currentSentinel
+        // 组合输入期间不提交，只同步字段哨兵
+        tracker.noteComposing(s + "ni")
+        val committed = tracker.onCommitted(s + "你")
+        assertEquals(ImeInputAction.WriteText("你"), committed.action)
+        // 输入法整段替换 / 字段重置后的新词
+        val fresh = tracker.currentSentinel
+        tracker.noteComposing(fresh + "hao")
+        assertEquals(ImeInputAction.WriteText("好"), tracker.onCommitted(fresh + "好").action)
+    }
 }

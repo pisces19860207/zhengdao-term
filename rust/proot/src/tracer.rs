@@ -91,6 +91,8 @@ const NR_SETRESGID: i64 = 149;
 const NR_GETRESGID: i64 = 150;
 const NR_SETGROUPS: i64 = 159;
 const NR_PRCTL: i64 = 167;
+const NR_BIND: i64 = 200;
+const NR_CONNECT: i64 = 203;
 const NR_GETPID: i64 = 172;
 const NR_GETUID: i64 = 174;
 const NR_GETEUID: i64 = 175;
@@ -583,6 +585,73 @@ fn apply_path(regs: &mut UserPtRegs, arg_idx: usize, tr: &Option<Translated>) {
     if let Some(t) = tr {
         regs.regs[arg_idx] = t.scratch_addr;
     }
+}
+
+/// 翻译 AF_UNIX 套接字地址里的路径（bind/connect）。
+///
+/// guest 里 tmux / 各类守护进程会把 `/tmp/...`、`/run/...` 作为 sun_path；
+/// 原样交给宿主内核会因为宿主没有对应路径而返回 ENOENT。这里把 sun_path
+/// 按 rootfs 规则翻译后放进 tracee 的 scratch 槽，再改写地址指针和长度。
+/// 仅处理**路径名套接字**（sun_path[0] != 0）；抽象命名空间与空路径不碰。
+fn translate_unix_sockaddr(
+    tid: i32,
+    st: &mut TaskState,
+    rootfs: &Rootfs,
+    regs: &mut UserPtRegs,
+) -> Result<bool, i32> {
+    let addr_ptr = regs.regs[1];
+    let addr_len = regs.regs[2] as usize;
+    if addr_ptr == 0 || addr_len < 3 {
+        return Ok(false);
+    }
+    // sockaddr_un 的最大合法长度是 2 + 108；内核也只看这么多。
+    let raw = vm_read(tid, addr_ptr, addr_len.min(110)).ok_or(14i32)?;
+    if raw.len() < 3 {
+        return Ok(false);
+    }
+    if u16::from_ne_bytes([raw[0], raw[1]]) != libc::AF_UNIX as u16 {
+        return Ok(false);
+    }
+    let sun = &raw[2..];
+    if sun[0] == 0 {
+        return Ok(false);
+    }
+    let path_len = sun.iter().position(|&b| b == 0).unwrap_or(sun.len());
+    if path_len == 0 || path_len >= 108 {
+        return Ok(false);
+    }
+
+    let scratch = ensure_scratch(tid, st).ok_or(ENOENT)?;
+    let base = slot_base(tid, scratch);
+    let guest_addr = base + OFF_PATH1 as u64;
+    let mut guest_c = Vec::with_capacity(path_len + 1);
+    guest_c.extend_from_slice(&sun[..path_len]);
+    guest_c.push(0);
+    if !write_slot(tid, guest_addr, &guest_c, 4096) {
+        return Err(36);
+    }
+
+    let translated = translate_path(tid, st, rootfs, None, guest_addr, false, OFF_PATH2)?;
+    if translated.is_none() {
+        return Ok(false);
+    }
+    let host_path = read_cstring(tid, base + OFF_PATH2 as u64)?;
+    // Linux sun_path 共 108 字节（含结尾 NUL）；超过时无法塞进 sockaddr_un，交回内核按原样处理。
+    if host_path.len() > 107 {
+        return Ok(false);
+    }
+
+    let mut sock = Vec::with_capacity(2 + host_path.len() + 1);
+    sock.extend_from_slice(&(libc::AF_UNIX as u16).to_ne_bytes());
+    sock.extend_from_slice(&host_path);
+    sock.push(0);
+    let dst = base + OFF_PATH2 as u64;
+    if !write_slot(tid, dst, &sock, 4096) {
+        return Err(36);
+    }
+    regs.regs[1] = dst;
+    regs.regs[2] = sock.len() as u64;
+    Ok(true)
 }
 
 fn translate_and_apply(
@@ -1099,6 +1168,20 @@ impl Tracer {
             }
             NR_EXECVEAT => {
                 self.handle_execve(tid, st, &mut regs, true);
+                return;
+            }
+            NR_BIND | NR_CONNECT => {
+                match translate_unix_sockaddr(tid, st, &self.rootfs, &mut regs) {
+                    Ok(true) => {
+                        let _ = set_regs(tid, &regs);
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
+                            st.action = Action::Override(-(e as i64));
+                        }
+                    }
+                }
                 return;
             }
             NR_FSTAT => {

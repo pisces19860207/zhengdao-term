@@ -29,6 +29,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
@@ -90,10 +91,11 @@ fun TerminalView(
         ViewConfiguration.get(context).scaledMinimumFlingVelocity.toFloat()
     }
 
-    // 隐藏输入法字段：始终保持一个零宽哨兵在行首，退格删掉它即代表"按了删除"。
-    val imeSentinel = "\u200B"
+    // 隐藏输入法字段：行首始终保留一个零宽哨兵前缀（1–3 个 ZWSP 轮换，见 TerminalImeInputTracker），
+    // 退格删掉它即代表"按了删除"；轮换哨兵让受控值每次提交都真正变化，避免字段旧缓冲残留。
+    val imeTracker = remember { TerminalImeInputTracker() }
     var imeValue by remember {
-        mutableStateOf(TextFieldValue(imeSentinel, TextRange(imeSentinel.length)))
+        mutableStateOf(TextFieldValue(imeTracker.currentSentinel, TextRange(imeTracker.currentSentinel.length)))
     }
 
     // 光标闪烁：每次输入重置相位；速率 <= 0 表示常亮不闪。
@@ -122,6 +124,7 @@ fun TerminalView(
     Box(
         modifier = modifier
             .background(Color.Black)
+            .clipToBounds()
             .onSizeChanged { state.onViewportSize(it.width, it.height) }
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown) {
@@ -411,33 +414,33 @@ fun TerminalView(
                 val composing = newValue.composition
                 val raw = newValue.text
                 if (composing != null) {
-                    val normalized = if (raw.startsWith(imeSentinel)) {
-                        newValue
+                    val markerCount = imeTracker.leadingMarkerCount(raw)
+                    if (markerCount > 0) {
+                        imeTracker.noteComposing(raw)
+                        imeValue = newValue
                     } else {
-                        TextFieldValue(
-                            text = imeSentinel + raw,
+                        val prefix = imeTracker.currentSentinel
+                        imeValue = TextFieldValue(
+                            text = prefix + raw,
                             selection = TextRange(
-                                newValue.selection.start + imeSentinel.length,
-                                newValue.selection.end + imeSentinel.length,
+                                newValue.selection.start + prefix.length,
+                                newValue.selection.end + prefix.length,
                             ),
                             composition = TextRange(
-                                composing.start + imeSentinel.length,
-                                composing.end + imeSentinel.length,
+                                composing.start + prefix.length,
+                                composing.end + prefix.length,
                             ),
                         )
                     }
-                    imeValue = normalized
                 } else {
-                    val content = raw.replace(imeSentinel, "")
-                    if (content.isEmpty()) {
-                        if (raw.isEmpty()) {
-                            // 退格删掉了哨兵
-                            state.sendDeleteBack()
-                        }
-                    } else {
-                        state.commitText(content)
+                    val result = imeTracker.onCommitted(raw)
+                    when (val action = result.action) {
+                        is ImeInputAction.WriteText -> state.commitText(action.text)
+                        is ImeInputAction.DeleteBack -> repeat(action.count) { state.sendDeleteBack() }
+                        ImeInputAction.None -> Unit
                     }
-                    imeValue = TextFieldValue(imeSentinel, TextRange(imeSentinel.length))
+                    val sentinel = result.nextSentinel
+                    imeValue = TextFieldValue(sentinel, TextRange(sentinel.length))
                 }
             },
             modifier = Modifier

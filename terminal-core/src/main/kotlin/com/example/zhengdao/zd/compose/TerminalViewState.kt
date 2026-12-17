@@ -303,6 +303,9 @@ class TerminalViewState(
         }
     }
 
+    /** 「^C」中断键：独立直发 ETX，不经过粘滞修饰。 */
+    fun sendInterrupt() = writeRawSequence("\u0003")
+
     private fun writeRawSequence(sequence: String) {
         val activeSession = session ?: return
         emulator?.setCursorBlinkState(true)
@@ -327,7 +330,8 @@ class TerminalViewState(
 
     /**
      * 硬件键盘按下事件：特殊键直接消费；带 Ctrl/Alt/Meta 的组合键在此换算发送；
-     * 其余可打印字符返回 false 交给隐藏文本字段/输入法路径。
+     * 无修饰键的可打印字符也在这里直接发送并消费（不经过隐藏文本字段，避免连续快速按键时
+     * 受控 TextFieldValue 尚未重组导致的旧缓冲重复/丢字）；仅非文本键返回 false 交给系统。
      */
     fun handleHardwareKeyDown(keyCode: Int, metaState: Int, unicodeChar: Int): Boolean {
         if (emulator == null) return false
@@ -337,7 +341,13 @@ class TerminalViewState(
         val ctrl = (metaState and KeyEvent.META_CTRL_ON) != 0
         val alt = (metaState and KeyEvent.META_ALT_ON) != 0
         val meta = (metaState and KeyEvent.META_META_ON) != 0
-        if (!ctrl && !alt && !meta) return false
+        if (!ctrl && !alt && !meta) {
+            if (unicodeChar > 0 && !Character.isISOControl(unicodeChar)) {
+                commitText(String(Character.toChars(unicodeChar)))
+                return true
+            }
+            return false
+        }
         val shift = (metaState and KeyEvent.META_SHIFT_ON) != 0
         var codePoint = unicodeChar
         if (keyCode in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z) {
