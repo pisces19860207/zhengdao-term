@@ -248,11 +248,23 @@ fn errno() -> i32 {
 
 unsafe fn ptraced(req: c_int, pid: i32, addr: usize, data: usize) -> c_long {
     libc::ptrace(
-        req,
+        req as _,
         pid,
         addr as *mut c_void,
         data as *mut c_void,
     )
+}
+
+/// Android bionic 导出 `__errno()`，Linux glibc/musl 使用 `__errno_location()`。
+unsafe fn clear_errno() {
+    #[cfg(target_os = "android")]
+    {
+        *libc::__errno() = 0;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        *libc::__errno_location() = 0;
+    }
 }
 
 fn get_regs(pid: i32) -> Result<UserPtRegs, i32> {
@@ -345,7 +357,7 @@ fn vm_read(pid: i32, addr: u64, len: usize) -> Option<Vec<u8>> {
     let mut word_addr = start;
     while word_addr < end {
         unsafe {
-            *libc::__errno() = 0;
+            clear_errno();
         }
         let w = unsafe { ptraced(PTRACE_PEEKDATA, pid, word_addr as usize, 0) };
         if w == -1 && errno() != 0 {
