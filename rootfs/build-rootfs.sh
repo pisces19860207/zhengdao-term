@@ -51,6 +51,9 @@ UV_MIN="0.12.22"
 ARCH="arm64"
 MIRROR="http://deb.debian.org/debian"
 OUT_DIR="${1:-$(pwd)/out}"
+# 环境包 Release tag：索引里的下载地址必须与实际发布 Release 完全一致；
+# 发布端可用 ROOTFS_RELEASE_TAG 显式钉住（例如重跑同一天/跨零点构建）。
+ROOTFS_RELEASE_TAG="${ROOTFS_RELEASE_TAG:-rootfs-${DEBIAN_VERSION}-$(date -u +%Y.%m.%d)}"
 
 # ---------- 构建机自检 ----------
 if [ "$(id -u)" -ne 0 ]; then
@@ -537,6 +540,7 @@ if command -v python3 >/dev/null 2>&1 && [ -f "$MANIFEST_TOOL" ]; then
     exit 1
   fi
   PATCH_ASSET=""
+  PATCH_FROM=""
   if [ -n "$BASE_MANIFEST" ] && [ -f "$BASE_MANIFEST" ]; then
     BASE_ENV="$(python3 "$MANIFEST_TOOL" env --manifest "$BASE_MANIFEST" | sed -n 's/^env=//p')"
     if [ -z "$BASE_ENV" ]; then
@@ -545,6 +549,7 @@ if command -v python3 >/dev/null 2>&1 && [ -f "$MANIFEST_TOOL" ]; then
       echo "[5/5] 内容与上一版一致（env=$NEW_ENV），不产补丁"
     else
       PATCH_ASSET="rootfs-patch-${BASE_ENV}-to-${NEW_ENV}.tar.zst"
+      PATCH_FROM="$BASE_ENV"
       if ! PT_OUT="$(python3 "$MANIFEST_TOOL" patch --root "$ROOTFS_DIR" --base "$BASE_MANIFEST" --new "$NEW_MANIFEST" \
         --out "$OUT_DIR/$PATCH_ASSET" 2>&1)"; then
         annot "[5/5] 生成差分补丁失败（patch）：$PT_OUT"; exit 1
@@ -557,8 +562,11 @@ if command -v python3 >/dev/null 2>&1 && [ -f "$MANIFEST_TOOL" ]; then
   INDEX_ARGS=(index --new-manifest "$NEW_MANIFEST" --pkg "$OUT_DIR/$ASSET"
     --repo "${GITHUB_REPOSITORY:-pisces19860207/zhengdao-term}"
     --distro "debian-$DEBIAN_VERSION" --version "$DEBIAN_VERSION" --asset "$ASSET"
+    --tag "$ROOTFS_RELEASE_TAG"
     --out "$OUT_DIR/rootfs-index.json")
-  if [ -n "$PATCH_ASSET" ]; then INDEX_ARGS+=(--patch "$OUT_DIR/$PATCH_ASSET"); fi
+  if [ -n "$PATCH_ASSET" ]; then
+    INDEX_ARGS+=(--patch "$OUT_DIR/$PATCH_ASSET" --patch-from "$PATCH_FROM")
+  fi
   if [ -n "${BUILT_AT:-}" ]; then INDEX_ARGS+=(--built-at "$BUILT_AT"); fi
   if ! IX_OUT="$(python3 "$MANIFEST_TOOL" "${INDEX_ARGS[@]}" 2>&1)"; then
     annot "[5/5] 生成 rootfs-index.json 失败（index）：$IX_OUT"; exit 1
@@ -574,5 +582,6 @@ echo "----------------------------------------"
 echo "BUILD_OK: $OUT_DIR/$ASSET"
 echo "SHA256  : $(cat "$OUT_DIR/$ASSET.sha256")"
 echo "SIZE    : $(stat -c%s "$OUT_DIR/$ASSET") bytes"
+echo "TAG     : $ROOTFS_RELEASE_TAG"
 echo "资产目录: $OUT_DIR（完整包 + 清单 + 补丁 + rootfs-index.json 全部挂同一个 Release）"
 echo "----------------------------------------"

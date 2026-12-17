@@ -1,0 +1,121 @@
+name: RootFS Build
+
+# 手动构建并发布 Debian rootfs（默认 13.8；裁切/瘦身规则与 13.7 完全同一份 build-rootfs.sh）。
+# 触发前需在仓库 Secrets 配置 ROOTFS_INDEX_SIGNING_KEY_PEM（与 App 内置公钥配套）。
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag（留空自动生成 rootfs-13.8-YYYY.MM.DD）"
+        required: false
+        default: ""
+      base_manifest_url:
+        description: "上一版 rootfs-manifest.txt 地址（用于生成增量补丁，可留空）"
+        required: false
+        default: "https://github.com/pisces19860207/zhengdao-term/releases/download/rootfs-13.7-2026.10.28/rootfs-manifest.txt"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rootfs-build
+  cancel-in-progress: false
+
+jobs:
+  rootfs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v6
+
+      - name: 安装构建依赖
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y debootstrap qemu-user-static zstd tar curl python3
+          sudo update-binfmts --enable qemu-aarch64 || true
+
+      - name: 计算 Release tag
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="rootfs-13.8-$(date -u +%Y.%m.%d)"
+          fi
+          echo "ROOTFS_RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "本次 Release tag：$TAG"
+
+      - name: 下载 13.7 基线清单（可选）
+        run: |
+          set -euo pipefail
+          mkdir -p rootfs-base
+          if [ -n "${{ inputs.base_manifest_url }}" ]; then
+            curl -fL --retry 3 --retry-delay 2 "${{ inputs.base_manifest_url }}" \
+              -o rootfs-base/rootfs-manifest.txt
+            echo "基线清单：$(wc -c < rootfs-base/rootfs-manifest.txt) 字节"
+          else
+            echo "未提供基线清单，本次不生成增量补丁"
+          fi
+
+      - name: 构建 Debian 13.8 rootfs
+        run: |
+          set -euo pipefail
+          sudo -E env \
+            "PATH=$PATH" \
+            "GITHUB_REPOSITORY=$GITHUB_REPOSITORY" \
+            "ROOTFS_RELEASE_TAG=$ROOTFS_RELEASE_TAG" \
+            "BASE_MANIFEST=$PWD/rootfs-base/rootfs-manifest.txt" \
+            bash rootfs/build-rootfs.sh "$PWD/rootfs-out"
+
+      - name: 校验产物与体积门禁
+        run: |
+          set -euo pipefail
+          ls -lh rootfs-out
+          test -s rootfs-out/debian-13.8-base-arm64.tar.zst
+          test -s rootfs-out/debian-13.8-base-arm64.tar.zst.sha256
+          test -s rootfs-out/debian-13.8-copyright.tar.zst
+          test -s rootfs-out/rootfs-manifest.txt
+          test -s rootfs-out/rootfs-index.json
+          python3 - <<'PY'
+          import json
+          idx = json.load(open("rootfs-out/rootfs-index.json", encoding="utf-8"))
+          assert idx["distro"] == "debian-13.8", idx
+          assert idx["version"] == "13.8", idx
+          assert idx["env"], idx
+          assert idx["sha256"], idx
+          print("索引自检通过：", idx["distro"], idx["env"], idx["size"])
+          PY
+
+      - name: 签名 rootfs-index.json
+        env:
+          ROOTFS_INDEX_SIGNING_KEY_PEM: ${{ secrets.ROOTFS_INDEX_SIGNING_KEY_PEM }}
+        run: |
+          set -euo pipefail
+          python3 tools/sign-rootfs-index.py rootfs-out/rootfs-index.json
+          python3 tools/sign-rootfs-index.py --verify rootfs-out/rootfs-index.json
+          test -s rootfs-out/rootfs-index.json.sig
+
+      - name: 发布 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="$ROOTFS_RELEASE_TAG"
+          {
+            printf 'Debian 13.8 rootfs，裁剪规则与 13.7 一致。\n\n```json\n'
+            cat rootfs-out/rootfs-index.json
+            printf '```\n'
+          } > release-notes.md
+          gh release create "$TAG" \
+            rootfs-out/debian-13.8-base-arm64.tar.zst \
+            rootfs-out/debian-13.8-base-arm64.tar.zst.sha256 \
+            rootfs-out/debian-13.8-copyright.tar.zst \
+            rootfs-out/debian-13.8-copyright.tar.zst.sha256 \
+            rootfs-out/rootfs-manifest.txt \
+            rootfs-out/rootfs-manifest.txt.sha256 \
+            rootfs-out/rootfs-index.json \
+            rootfs-out/rootfs-index.json.sig \
+            $(ls rootfs-out/rootfs-patch-*.tar.zst rootfs-out/rootfs-patch-*.sha256 2>/dev/null || true) \
+            --title "Debian 13.8 rootfs ($TAG)" \
+            --notes-file release-notes.md

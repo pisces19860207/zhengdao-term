@@ -162,11 +162,12 @@ object RootfsIndexFetcher {
      * 说人话：`latest` 上是**存量资产**——新装能装上，但环境包与索引从此不会有更新，
      * 直到有人把发布链重建起来。
      *
-     * 要改指本仓新 Releases 属**功能变更**：得先在本仓把 rootfs 构建、索引生成与 Ed25519 签发跑通
-     * （签发脚本 `tools/sign-rootfs-index.py` 已在本仓；构建脚本 `rootfs/build-rootfs.sh` 已升到
-     * Debian 13.8，但 `tools/rootfs-manifest.py` 与自动发布 workflow 仍未补齐）。
-     * 直接改地址的话本仓最新 Release 上还没有 13.8 索引与签名，App 会立刻装不上环境。
-     * 当前仍指向已发布且验签通过的 `rootfs-13.7-2026.10.28`；恢复发布链另立单。
+     * 发布链重建状态（2026-12-18）：`rootfs/build-rootfs.sh` 已升到 Debian 13.8（裁剪规则与
+     * 13.7 同一套），缺失的 `tools/rootfs-manifest.py` 已补齐，并新增手动触发的
+     * `.github/workflows/rootfs.yml`（构建 → 清单/索引 → Ed25519 签发 → 发 Release）。
+     * 但本仓尚未发布并签发 13.8 的 `rootfs-index.json` 与 `.sig`，所以这里仍指向已发布且
+     * 验签通过的 `rootfs-13.7-2026.10.28`；**必须先跑通 13.8 构建发布并拿到签名索引，再改此 URL**，
+     * 否则直接改地址会让 App 取不到索引而装不上环境。
      */
     const val URL =
         "https://github.com/pisces19860207/zhengdao-term/releases/download/rootfs-13.7-2026.10.28/rootfs-index.json"
