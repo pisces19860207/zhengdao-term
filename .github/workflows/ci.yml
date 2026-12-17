@@ -260,3 +260,24 @@ jobs:
           name: zhengdao-term-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 7
+
+  # PRoot 的 tracer / loader 只在 aarch64 Unix 编译，x86_64 上的 cargo test 测不到。
+  # 用 GitHub 公共仓库的 ARM64 Linux runner 跑真实行为集成测试（不占真机）。
+  proot-integration-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v6
+
+      - name: 安装 Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 安装 busybox-static
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y busybox-static
+
+      - name: PRoot aarch64 集成测试
+        run: bash tools/proot-integration-test.sh
