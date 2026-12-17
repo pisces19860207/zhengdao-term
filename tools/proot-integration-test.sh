@@ -127,8 +127,11 @@ out="$(run_guest -w / /bin/busybox sh -c 'echo pipe-ok | cat; (echo bg-ok) & wai
 printf '%s\n' "$out" | grep -qx 'pipe-ok' || fail "管道输出缺少 pipe-ok（实际：$out）"
 printf '%s\n' "$out" | grep -qx 'bg-ok' || fail "后台子进程输出缺少 bg-ok（实际：$out）"
 
-expect_guest "alpha" -w / /bin/busybox sh -c \
-  'ln /data/target.txt /tmp/hard && ln -s /data/target.txt /tmp/soft && cat /tmp/hard && cat /tmp/soft'
+run_guest -w / /bin/busybox sh -c \
+  'ln /data/target.txt /tmp/hard && ln -s /data/target.txt /tmp/soft' \
+  || fail "guest 创建硬/软链接失败"
+expect_guest "alpha" -w / /bin/busybox cat /tmp/hard
+expect_guest "alpha" -w / /bin/busybox cat /tmp/soft
 expect_guest "/data/target.txt" -w / /bin/busybox readlink /tmp/soft
 [ -f "$ROOTFS/tmp/hard" ] || fail "guest 硬链接未落在 rootfs 内"
 [ -L "$ROOTFS/tmp/soft" ] || fail "guest 软链接未落在 rootfs 内"
