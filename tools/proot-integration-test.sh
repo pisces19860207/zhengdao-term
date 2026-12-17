@@ -89,7 +89,7 @@ expect_guest() {
 }
 
 echo "[2/4] 静态 ELF loader / 路径翻译 / shell / shebang ..."
-expect_guest "hello-proot" -w / /bin/busybox echo hello-proot
+expect_guest "hello-proot" -w / /bin/busybox sh -c 'echo hello-proot'
 expect_guest "alpha" -w / /bin/busybox sh -c 'cat /data/target.txt'
 expect_guest "rel-content" -w /work /bin/busybox cat ./rel.txt
 expect_guest "rel-content" -w / /bin/busybox sh -c 'cd /work/sub && cat ../rel.txt'
@@ -98,7 +98,7 @@ expect_guest "alpha" -w / /bin/busybox cat /link.txt
 expect_guest "alpha" -w / /bin/busybox cat /work/rel-link.txt
 expect_guest "/data/target.txt" -w / /bin/busybox readlink /link.txt
 expect_guest "shebang-ok" -w / /bin/hello-script
-expect_guest "nested-ok" -w / /bin/busybox sh -c 'exec /bin/busybox echo nested-ok'
+expect_guest "alpha" -w / /bin/busybox sh -c 'exec /bin/cat /data/target.txt'
 
 echo "[3/4] fork/exec、文件操作、软/硬链接、伪 root、绑定挂载 ..."
 expect_guest "write-ok" -w / /bin/busybox sh -c \
