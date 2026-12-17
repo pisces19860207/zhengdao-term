@@ -7,8 +7,7 @@ use crate::colors::Colors;
 use crate::emulator::{Emulator, Output};
 use crate::row::Row;
 use crate::style::{self, NORMAL};
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 struct Shared {
@@ -20,30 +19,30 @@ struct Shared {
 }
 
 struct RecordingOutput {
-    shared: Rc<RefCell<Shared>>,
+    shared: Arc<Mutex<Shared>>,
 }
 
 impl Output for RecordingOutput {
     fn write(&mut self, data: &[u8]) {
-        self.shared.borrow_mut().written.extend_from_slice(data);
+        self.shared.lock().unwrap().written.extend_from_slice(data);
     }
     fn title_changed(&mut self, old_title: Option<&str>, new_title: Option<&str>) {
-        self.shared.borrow_mut().title_changes.push((
+        self.shared.lock().unwrap().title_changes.push((
             old_title.map(|s| s.to_string()),
             new_title.map(|s| s.to_string()),
         ));
     }
     fn copy_to_clipboard(&mut self, text: &str) {
-        self.shared.borrow_mut().clipboard = Some(text.to_string());
+        self.shared.lock().unwrap().clipboard = Some(text.to_string());
     }
     fn paste_from_clipboard(&mut self) {
-        self.shared.borrow_mut().clipboard = None;
+        self.shared.lock().unwrap().clipboard = None;
     }
     fn bell(&mut self) {
-        self.shared.borrow_mut().bells += 1;
+        self.shared.lock().unwrap().bells += 1;
     }
     fn colors_changed(&mut self) {
-        self.shared.borrow_mut().colors_changed += 1;
+        self.shared.lock().unwrap().colors_changed += 1;
     }
 }
 
@@ -51,8 +50,8 @@ fn emulator_with_output(
     columns: i32,
     rows: i32,
     transcript_rows: i32,
-) -> (Emulator, Rc<RefCell<Shared>>) {
-    let shared = Rc::new(RefCell::new(Shared::default()));
+) -> (Emulator, Arc<Mutex<Shared>>) {
+    let shared = Arc::new(Mutex::new(Shared::default()));
     let em = Emulator::new(
         Box::new(RecordingOutput {
             shared: shared.clone(),
@@ -71,8 +70,8 @@ fn emulator(columns: i32, rows: i32) -> Emulator {
     emulator_with_output(columns, rows, 1000).0
 }
 
-fn written_string(shared: &Rc<RefCell<Shared>>) -> String {
-    String::from_utf8_lossy(&shared.borrow().written).into_owned()
+fn written_string(shared: &Arc<Mutex<Shared>>) -> String {
+    String::from_utf8_lossy(&shared.lock().unwrap().written).into_owned()
 }
 
 // ───────────────────────────── 光标/边距（TerminalEmulatorTest） ─────────────────────────────
@@ -369,14 +368,14 @@ fn osc52_oversized_dropped_before_clipboard() {
     let (mut em, shared) = emulator_with_output(80, 24, 1000);
     let big_payload = "A".repeat(150 * 1024);
     em.append_str(&format!("\x1b]52;c;{big_payload}\x1b\\"));
-    assert_eq!(shared.borrow().clipboard, None);
+    assert_eq!(shared.lock().unwrap().clipboard, None);
 }
 
 #[test]
 fn osc52_valid_payload_goes_to_clipboard() {
     let (mut em, shared) = emulator_with_output(80, 24, 1000);
     em.append_str("\x1b]52;c;aGVsbG8=\x1b\\");
-    assert_eq!(shared.borrow().clipboard.as_deref(), Some("hello"));
+    assert_eq!(shared.lock().unwrap().clipboard.as_deref(), Some("hello"));
 }
 
 // ───────────────────────────── 行边界（TerminalRowColumnBoundTest） ─────────────────────────────
@@ -416,7 +415,7 @@ fn title_osc_updates_and_notifies() {
     let (mut em, shared) = emulator_with_output(80, 24, 1000);
     em.append_str("\x1b]0;my-title\x07");
     assert_eq!(em.get_title(), Some("my-title"));
-    let changes = &shared.borrow().title_changes;
+    let changes = &shared.lock().unwrap().title_changes;
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].0, None);
     assert_eq!(changes[0].1.as_deref(), Some("my-title"));

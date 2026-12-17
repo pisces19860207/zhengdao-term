@@ -59,10 +59,75 @@ jobs:
       # 旧 Java 仿真器单测已按 P2 迁入 rust/term/src/tests.rs。
       - name: Rust 核心单元测试
         run: |
-          for crate in rust/core rust/pty rust/probe rust/term rust/proot; do
+          for crate in rust/core rust/pty rust/probe rust/term rust/zdjni rust/proot; do
             echo "== $crate =="
             (cd "$crate" && cargo test --quiet --locked)
           done
+
+      # 统一 JNI 桥的 Android 目标代码（term_api / pty_api / probe_api / core_api）只在
+      # target_os = "android" 下编译，主机 cargo test 覆盖不到，所以 CI 必须打一次 Android 目标。
+      - name: 安装 Android NDK r27 与 aarch64 Rust 目标
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-linux-android
+          if [ ! -d "$ANDROID_HOME/ndk/27.2.12479018" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" >/dev/null
+          fi
+
+      - name: 校验 zd_jni 交叉编译与导出符号
+        run: |
+          set -euo pipefail
+          NDK_BIN="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export NDK_BIN
+          export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android35-clang"
+          export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$NDK_BIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android35-clang"
+          export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/zd_jni_ci"
+          (cd rust/zdjni && cargo build --release --locked --target aarch64-linux-android)
+          python3 - <<'PY'
+          import os, pathlib, re, subprocess, sys
+
+          kt = pathlib.Path("native-core/src/main/kotlin/com/example/zhengdao/zdjni/ZdJni.kt").read_text(encoding="utf-8")
+          expected = set(re.findall(r"external fun (\w+)", kt))
+          rebuilt = pathlib.Path(os.environ["CARGO_TARGET_DIR"]) / "aarch64-linux-android/release/libzd_jni.so"
+          committed = pathlib.Path("native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so")
+          if not expected:
+              print("::error title=ZdJni 解析失败::ZdJni.kt 中没有找到 external 声明")
+              sys.exit(1)
+
+          def exported(path):
+              out = subprocess.check_output(
+                  [os.path.join(os.environ["NDK_BIN"], "llvm-nm"), "-D", "--defined-only", str(path)],
+                  text=True,
+              )
+              all_java = [
+                  line.split()[-1]
+                  for line in out.splitlines()
+                  if len(line.split()) >= 3 and line.split()[-1].startswith("Java_")
+              ]
+              return all_java
+
+          for label, path in (("rebuilt", rebuilt), ("committed", committed)):
+              if not path.is_file():
+                  print(f"::error title=缺少 libzd_jni.so::{label} 不存在：{path}")
+                  sys.exit(1)
+              syms = exported(path)
+              prefix = "Java_com_example_zhengdao_zdjni_ZdJni_"
+              bad = [s for s in syms if not s.startswith(prefix)]
+              names = {s[len(prefix):] for s in syms if s.startswith(prefix)}
+              if bad:
+                  print(f"::error title=旧/非法 JNI 符号::{label} 含非 ZdJni 导出：{bad[:5]}")
+                  sys.exit(1)
+              missing = sorted(expected - names)
+              extra = sorted(names - expected)
+              if missing or extra:
+                  print(f"::error title=JNI 符号不齐::{label} missing={missing} extra={extra}")
+                  sys.exit(1)
+              print(f"  · {label}: {len(syms)} 个 ZdJni 导出与 Kotlin 完全一致")
+          print("[通过] zd_jni 交叉编译通过，入库 .so 与重建产物符号一致")
+          PY
 
       # 16KB 页对齐：与主仓 tools/check-native-so.py 的判据 1 同一条，只是不依赖主仓脚本
       # （两仓不共享源码/工具链）。入库 jniLibs 均为自研 Rust 产物（CI 不编 .so，预编入库），

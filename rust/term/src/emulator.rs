@@ -77,7 +77,8 @@ const DECSET_BIT_LEFTRIGHT_MARGIN_MODE: i32 = 1 << 11;
 const DECSET_BIT_RECTANGULAR_CHANGEATTRIBUTE: i32 = 1 << 12;
 
 /// 终端输出回调（对应 Java `TerminalOutput`）。
-pub trait Output {
+/// 必须 Send：终端句柄由统一桥跨线程安全持有（JNI 回调由桥层在对象锁外派发）。
+pub trait Output: Send {
     /// 写回终端客户端（键盘/鼠标应答、标题改写、粘贴内容等）。
     fn write(&mut self, data: &[u8]);
     fn title_changed(&mut self, old_title: Option<&str>, new_title: Option<&str>);
@@ -88,7 +89,7 @@ pub trait Output {
 }
 
 /// 会话客户端回调（对应 Java `TerminalSessionClient` 中仿真器会调用的部分）。
-pub trait SessionClient {
+pub trait SessionClient: Send {
     fn cursor_style(&self) -> Option<i32> {
         None
     }
