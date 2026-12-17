@@ -90,9 +90,9 @@ run_guest() {
 
 expect_guest() {
   local expected="$1"; shift
-  local out
-  if ! out="$(run_guest "$@")"; then
-    fail "命令退出非零：$*"
+  local out errfile="$WORK/last_err"
+  if ! out="$(run_guest "$@" 2>"$errfile")"; then
+    fail "命令退出非零：$* [stderr=$(tr '\n' '|' < "$errfile")]"
   fi
   [ "$out" = "$expected" ] || fail "输出不符（期望 [$expected]，实际 [$out]）：$*"
 }
