@@ -1004,7 +1004,11 @@ mod tests {
         );
         assert!(block.contains("命中 1 处"));
         assert!(hints_search(&d, "不存在的词", 1500).is_none());
-        let outside = d.join("outside");
+        // 2026-12-17（CI #56 / 第 8 步）：原先把 outside 建在 d **里面**——它是真目录，
+        // 就算软链不被跟随也会被检索到；Windows 建不出软链所以这条在 CI 之前一直没跑，
+        // Linux 一跑就红。真要测「越界」，outside 必须在 d 之外（同级临时目录），且 d 里只剩被跳过的 b.bin。
+        let outside = std::env::temp_dir().join(format!("zd_kb_hints_outside_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&outside);
         fs::create_dir_all(&outside).unwrap();
         fs::write(outside.join("secret.txt"), "母猪").unwrap();
         let link = d.join("link_dir");
@@ -1015,6 +1019,7 @@ mod tests {
                 "软链目录不应被检索，避免越出原始目录边界"
             );
         }
+        let _ = fs::remove_dir_all(&outside);
         let _ = fs::remove_dir_all(&d);
     }
 
