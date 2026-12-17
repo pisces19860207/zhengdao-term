@@ -8,7 +8,7 @@ import com.example.zhengdao.core.TimeFormats
  * 输入回归页的**纯逻辑**（不依赖 Android，可单测）。
  *
  * 为什么要有这一页：Termux 的 `TerminalView` 把 IME 的 composition 事件自己合成上屏
- * （见 `com/termux/view/TerminalView.java` 的 `onCreateInputConnection`），社区反复报告过
+ * （见 `com/example/zhengdao/zd/view/TerminalView.java` 的 `onCreateInputConnection`），社区反复报告过
  * 「compositionend 阶段重复插入 / 丢首字符」两类事故。中文输入法是本项目的**高风险持续投入项**，
  * 所以 APK 内置这一页：进入 → 按提示输入 → 一键读终端缓冲判定，30 秒回归一轮。
  *

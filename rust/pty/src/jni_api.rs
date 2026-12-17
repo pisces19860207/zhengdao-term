@@ -2,10 +2,10 @@
 //! JNI 导出层（仅 Android 目标编译）。
 //!
 //! 符号名与现有 `com.termux.terminal.JNI` 的 4 个 `static native` 方法逐字一致：
-//! - `Java_com_termux_terminal_JNI_createSubprocess`
-//! - `Java_com_termux_terminal_JNI_setPtyWindowSize`
-//! - `Java_com_termux_terminal_JNI_waitFor`
-//! - `Java_com_termux_terminal_JNI_close`
+//! - `Java_com_example_zhengdao_zd_terminal_ZdPtyJni_createSubprocess`
+//! - `Java_com_example_zhengdao_zd_terminal_ZdPtyJni_setPtyWindowSize`
+//! - `Java_com_example_zhengdao_zd_terminal_ZdPtyJni_waitFor`
+//! - `Java_com_example_zhengdao_zd_terminal_ZdPtyJni_close`
 //! 这样 Kotlin 侧只改 `System.loadLibrary("zd_pty")`，方法声明/调用点零改动（P2 再把包迁到 zd）。
 //!
 //! 错误契约与 C 版一致：建 pty/fork 失败抛 `java/lang/RuntimeException` 并返回 -1；
@@ -42,7 +42,7 @@ fn read_string_array(env: &mut JNIEnv, arr: jobjectArray) -> Result<Vec<String>,
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_termux_terminal_JNI_createSubprocess(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdPtyJni_createSubprocess(
     mut env: JNIEnv,
     _clazz: JClass,
     cmd: JString,
@@ -90,7 +90,7 @@ pub extern "system" fn Java_com_termux_terminal_JNI_createSubprocess(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_termux_terminal_JNI_setPtyWindowSize(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdPtyJni_setPtyWindowSize(
     _env: JNIEnv,
     _clazz: JClass,
     fd: jint,
@@ -105,7 +105,7 @@ pub extern "system" fn Java_com_termux_terminal_JNI_setPtyWindowSize(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_termux_terminal_JNI_setPtyUTF8Mode(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdPtyJni_setPtyUTF8Mode(
     _env: JNIEnv,
     _clazz: JClass,
     fd: jint,
@@ -116,7 +116,7 @@ pub extern "system" fn Java_com_termux_terminal_JNI_setPtyUTF8Mode(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_termux_terminal_JNI_waitFor(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdPtyJni_waitFor(
     _env: JNIEnv,
     _clazz: JClass,
     pid: jint,
@@ -125,7 +125,7 @@ pub extern "system" fn Java_com_termux_terminal_JNI_waitFor(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_termux_terminal_JNI_close(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdPtyJni_close(
     _env: JNIEnv,
     _clazz: JClass,
     fd: jint,

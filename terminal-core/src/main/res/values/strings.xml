@@ -12,7 +12,7 @@
   那是抱朴迁出前的情况，现在这两条的引用方是终端自己的长按选区菜单）。
 -->
 <resources>
-    <!-- 终端长按菜单（com.termux.textselection.TextSelectionCursorController） -->
+    <!-- 终端长按菜单（com.example.zhengdao.zd.textselection.TextSelectionCursorController） -->
     <string name="copy_text">复制</string>
     <string name="paste_text">粘贴</string>
     <string name="text_selection_more">更多</string>

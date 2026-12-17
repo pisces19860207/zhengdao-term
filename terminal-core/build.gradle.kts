@@ -1,7 +1,7 @@
 // 第二百四十一批（终端解耦第二刀）：`:terminal-core` —— 终端内核。
 //
 // 本模块装的是**终端自己的东西**（与证道/抱朴无关）：
-//   · com.termux.**            PTY（terminal-emulator）＋ View ＋ textselection
+//   · com/example/zhengdao/zd/**  终端引擎与视图（Kotlin：zd/terminal / zd/view / zd/view/textselection）
 //   · rootfs/**                环境包下载/校验/解压/安装（RootfsInstaller 一族）
 //   · terminal/**              proot 启动（ProotLauncher）、ProotBinaries、包管理/缓存清理、
 //                              会话（SessionManager/SessionService）、体检依赖类

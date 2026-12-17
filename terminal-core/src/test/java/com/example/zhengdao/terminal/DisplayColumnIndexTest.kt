@@ -2,8 +2,8 @@
 // 可参考的官方资料清单见仓库根目录 PROVENANCE.md。
 package com.example.zhengdao.terminal
 
-import com.termux.terminal.WcWidth
-import com.termux.view.textselection.DisplayColumnIndex
+import com.example.zhengdao.zd.terminal.WcWidth
+import com.example.zhengdao.zd.view.textselection.DisplayColumnIndex
 import org.junit.Assert.assertEquals
 import org.junit.Test
 

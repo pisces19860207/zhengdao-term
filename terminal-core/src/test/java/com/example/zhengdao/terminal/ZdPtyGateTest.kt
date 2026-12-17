@@ -10,7 +10,7 @@ import java.io.File
  * P1 形态门禁：PTY JNI 已由自研 Rust（`rust/pty` → `libzd_pty.so`）接管。
  *
  * 钉住四件事，防回潮：
- * - A：`com.termux.terminal.JNI` 只加载 `zd_pty`，不再出现 `loadLibrary("termux")`；
+ * - A：`com.example.zhengdao.zd.terminal.JNI` 只加载 `zd_pty`，不再出现 `loadLibrary("termux")`；
  * - B：`:terminal-core` 不再有 CMake / `externalNativeBuild` / `ndkVersion`，`src/main/cpp` 已删；
  * - C：`jniLibs/arm64-v8a/libzd_pty.so` 存在且是 aarch64 ELF，`libtermux.so` 不存在；
  * - D：`rust/pty/src` 五个源码文件齐全，JNI 源里 5 个 `Java_com_termux_terminal_JNI_*` 符号逐字保留
@@ -52,7 +52,7 @@ class ZdPtyGateTest {
 
     @Test
     fun `门禁_JNI 只加载自研 zd_pty`() {
-        val src = read("src/main/java/com/termux/terminal/JNI.java")
+        val src = read("src/main/java/com/example/zhengdao/zd/terminal/ZdPtyJni.kt")
         assertTrue(jniLoadsZdPtyOnly(src))
     }
 
@@ -101,11 +101,11 @@ class ZdPtyGateTest {
         assertTrue("Cargo.toml 包名应为 zd_pty", File(root, "Cargo.toml").readText().contains("name = \"zd_pty\""))
         val jni = File(root, "src/jni_api.rs").readText()
         val symbols = listOf(
-            "Java_com_termux_terminal_JNI_createSubprocess",
-            "Java_com_termux_terminal_JNI_setPtyWindowSize",
-            "Java_com_termux_terminal_JNI_setPtyUTF8Mode",
-            "Java_com_termux_terminal_JNI_waitFor",
-            "Java_com_termux_terminal_JNI_close",
+            "Java_com_example_zhengdao_zd_terminal_ZdPtyJni_createSubprocess",
+            "Java_com_example_zhengdao_zd_terminal_ZdPtyJni_setPtyWindowSize",
+            "Java_com_example_zhengdao_zd_terminal_ZdPtyJni_setPtyUTF8Mode",
+            "Java_com_example_zhengdao_zd_terminal_ZdPtyJni_waitFor",
+            "Java_com_example_zhengdao_zd_terminal_ZdPtyJni_close",
         )
         val absent = symbols.filterNot { jni.contains("fn $it") }
         assertTrue("jni_api.rs 缺少导出符号：$absent", absent.isEmpty())
@@ -116,7 +116,7 @@ class ZdPtyGateTest {
     @Test
     fun `负例一_加载旧库名必须不过判据A`() {
         val regressed = """
-            package com.termux.terminal;
+            package com.example.zhengdao.zd.terminal;
             final class JNI {
                 static { System.loadLibrary("termux"); }
             }

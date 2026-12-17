@@ -50,8 +50,8 @@ import com.example.zhengdao.terminal.nextPaneCountAfterSplit
 import com.example.zhengdao.ui.AgentRepository
 import com.example.zhengdao.ui.AppState
 import com.example.zhengdao.util.HumanizeError
-import com.termux.terminal.TerminalSession
-import com.termux.view.TerminalView
+import com.example.zhengdao.zd.terminal.TerminalSession
+import com.example.zhengdao.zd.view.TerminalView
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -65,8 +65,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  *   子进程输出 → Termux 引擎（原生状态机）→ TerminalView 自绘
  * 会话归 SessionManager 进程级持有（M2：UI 关 ≠ 会话死，前台服务保活）。
  */
-class TerminalActivity : ComponentActivity(), com.termux.view.TerminalViewClient,
-    com.termux.terminal.TerminalSessionClient {
+class TerminalActivity : ComponentActivity(), com.example.zhengdao.zd.view.TerminalViewClient,
+    com.example.zhengdao.zd.terminal.TerminalSessionClient {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var termView: TerminalView
@@ -660,7 +660,7 @@ class TerminalActivity : ComponentActivity(), com.termux.view.TerminalViewClient
      *
      * ⚠️ 为什么只挪一半（2026-10-14 真机退回的教训）：`SessionManager.start()` 里的
      * `new TerminalSession(...)` 会创建 `TerminalSession$MainThreadHandler`（**无参** Handler
-     * 构造，vendored `com/termux/terminal/TerminalSession.java`），要求所在线程已
+     * 构造，vendored `com/example/zhengdao/zd/terminal/TerminalSession.java`），要求所在线程已
      * `Looper.prepare()`。上一版把整段 start() 丢后台 ⇒ 真机抛
      * `Can't create handler inside thread Thread[zd-session-start…]`，终端直接起不来
      * （黑屏、无 proot 进程）。所以分工是：**重活后台、起会话主线程**。
@@ -1096,7 +1096,7 @@ class TerminalActivity : ComponentActivity(), com.termux.view.TerminalViewClient
         runCatching {
             if (seq.length == 1) {
                 termView.inputCodePoint(
-                    com.termux.view.TerminalView.KEY_EVENT_SOURCE_SOFT_KEYBOARD,
+                    com.example.zhengdao.zd.view.TerminalView.KEY_EVENT_SOURCE_SOFT_KEYBOARD,
                     seq[0].code, false, false
                 )
             } else {
@@ -1330,7 +1330,7 @@ class TerminalActivity : ComponentActivity(), com.termux.view.TerminalViewClient
     //   上游注释原话是「某些 ROM 上 ctrl+space 没这个 workaround 不行，但在本来就能用的设备上
     //   它会把 ctrl+space 弄坏」——本项目真机不需要它，所以关掉。
     //   为什么不能"删接口"：它是 vendored Termux 的契约方法
-    //   （`app/src/main/java/com/termux/view/TerminalViewClient.java:35`，被 `TerminalImeBridge.java:226` 调用），
+    //   （`app/src/main/java/com/example/zhengdao/zd/view/TerminalViewClient.java:35`，被 `TerminalImeBridge.java:226` 调用），
     //   删掉就得改上游文件、并在 PROVENANCE 里记一笔 —— 收益为零，故保留。
     override fun shouldUseCtrlSpaceWorkaround(): Boolean = false
     override fun isTerminalViewSelected(): Boolean = true
@@ -1587,7 +1587,7 @@ class TerminalActivity : ComponentActivity(), com.termux.view.TerminalViewClient
      * 注：TUI 应用（Claude Code / Hermes 等）运行时会用自己的转义序列覆盖此样式，属正常。
      */
     override fun getTerminalCursorStyle(): Int =
-        com.termux.terminal.TerminalEmulator.TERMINAL_CURSOR_STYLE_BAR
+        com.example.zhengdao.zd.terminal.TerminalEmulator.TERMINAL_CURSOR_STYLE_BAR
     // ── 安装流程（进度走 InstallFlow：顶部横幅 + 通知栏 + RunLog；不放 2 秒 Toast）──
 
     /**

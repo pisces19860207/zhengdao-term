@@ -7,9 +7,9 @@ import android.graphics.Typeface
 import android.util.Log
 import android.view.View
 import androidx.core.content.edit
-import com.termux.terminal.TextStyle
-import com.termux.terminal.TerminalColors
-import com.termux.view.TerminalView
+import com.example.zhengdao.zd.terminal.TextStyle
+import com.example.zhengdao.zd.terminal.TerminalColors
+import com.example.zhengdao.zd.view.TerminalView
 
 /**
  * Catppuccin Mocha 的 16 个 ANSI 色（0–7 normal，8–15 bright），ARGB。

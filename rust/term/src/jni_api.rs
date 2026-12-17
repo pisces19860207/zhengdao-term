@@ -241,7 +241,7 @@ impl JniClient {
 // ───────────────────────────── 生命周期 ─────────────────────────────
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeNew(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeNew(
     env: JNIEnv,
     _class: JClass,
     output: JObject,
@@ -291,7 +291,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeNew
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeDestroy(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeDestroy(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -308,7 +308,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeDes
 // ───────────────────────────── 状态变更 ─────────────────────────────
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeAppend(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeAppend(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -328,7 +328,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeApp
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeResize(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeResize(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -346,7 +346,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeRes
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeReset(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeReset(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -359,7 +359,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeRes
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativePaste(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativePaste(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -380,7 +380,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativePas
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeSendMouseEvent(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeSendMouseEvent(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -398,7 +398,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeSen
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeUpdateClient(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeUpdateClient(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -431,7 +431,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeUpd
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeSetCursorStyle(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeSetCursorStyle(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -447,7 +447,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeSet
 // ───────────────────────────── 查询 ─────────────────────────────
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGetTitle(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetTitle(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -462,7 +462,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGet
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGetCursorRow(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetCursorRow(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -474,7 +474,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGet
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGetCursorCol(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetCursorCol(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -486,7 +486,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGet
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGetCursorStyle(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetCursorStyle(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -519,36 +519,36 @@ macro_rules! bool_query {
 }
 
 bool_query!(
-    Java_com_example_zhengdao_terminal_ZdTermNative_nativeIsAlternateBufferActive,
+    Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeIsAlternateBufferActive,
     is_alternate_buffer_active
 );
 bool_query!(
-    Java_com_example_zhengdao_terminal_ZdTermNative_nativeIsReverseVideo,
+    Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeIsReverseVideo,
     is_reverse_video
 );
 bool_query!(
-    Java_com_example_zhengdao_terminal_ZdTermNative_nativeIsCursorEnabled,
+    Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeIsCursorEnabled,
     is_cursor_enabled
 );
 bool_query!(
-    Java_com_example_zhengdao_terminal_ZdTermNative_nativeIsKeypadApplicationMode,
+    Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeIsKeypadApplicationMode,
     is_keypad_application_mode
 );
 bool_query!(
-    Java_com_example_zhengdao_terminal_ZdTermNative_nativeIsCursorKeysApplicationMode,
+    Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeIsCursorKeysApplicationMode,
     is_cursor_keys_application_mode
 );
 bool_query!(
-    Java_com_example_zhengdao_terminal_ZdTermNative_nativeIsMouseTrackingActive,
+    Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeIsMouseTrackingActive,
     is_mouse_tracking_active
 );
 bool_query!(
-    Java_com_example_zhengdao_terminal_ZdTermNative_nativeIsAutoScrollDisabled,
+    Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeIsAutoScrollDisabled,
     is_auto_scroll_disabled
 );
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGetScrollCounter(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetScrollCounter(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -560,7 +560,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGet
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeClearScrollCounter(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeClearScrollCounter(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -573,7 +573,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeCle
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeToggleAutoScrollDisabled(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeToggleAutoScrollDisabled(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -586,7 +586,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeTog
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGetTopRow(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetTopRow(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -598,7 +598,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGet
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeSetTopRow(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeSetTopRow(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -612,7 +612,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeSet
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGetSelectedText(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetSelectedText(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -631,7 +631,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGet
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGetSelectedTextEx(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetSelectedTextEx(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -655,7 +655,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGet
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGetWordAtLocation(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetWordAtLocation(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -672,7 +672,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGet
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGetActiveTranscriptRows(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetActiveTranscriptRows(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -684,7 +684,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGet
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGetActiveRows(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetActiveRows(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -696,7 +696,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGet
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGetLinkAt(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetLinkAt(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -717,7 +717,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGet
 // ───────────────────────────── 行快照（渲染/选区视图） ─────────────────────────────
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGetRowText(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetRowText(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -733,7 +733,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGet
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGetRowStyles(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetRowStyles(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -760,7 +760,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGet
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGetRowLinks(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeGetRowLinks(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -783,7 +783,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeGet
 // ───────────────────────────── 调色板 ─────────────────────────────
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeCopyColors(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeCopyColors(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -800,7 +800,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeCop
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeSetDefaultPalette(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeSetDefaultPalette(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -819,7 +819,7 @@ pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeSet
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_terminal_ZdTermNative_nativeResetColorIndex(
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeResetColorIndex(
     _env: JNIEnv,
     _class: JClass,
     handle: jlong,

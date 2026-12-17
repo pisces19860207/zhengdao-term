@@ -4,7 +4,7 @@
   与 values/strings.xml 同一批、同一理由（:app 侧的副本按 lint 结论已删）。
 -->
 <resources>
-    <!-- 终端长按菜单（com.termux.textselection.TextSelectionCursorController） -->
+    <!-- 终端长按菜单（com.example.zhengdao.zd.textselection.TextSelectionCursorController） -->
     <string name="copy_text">Copy</string>
     <string name="paste_text">Paste</string>
     <string name="text_selection_more">More</string>

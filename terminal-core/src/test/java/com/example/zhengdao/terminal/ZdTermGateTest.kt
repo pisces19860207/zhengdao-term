@@ -60,23 +60,34 @@ class ZdTermGateTest {
     }
 
     @Test
+    fun `门禁_main 源集不再有 Java 文件且无 com termux 目录`() {
+        val mainJava = File(repoRoot(), "terminal-core/src/main/java")
+        val javaFiles = mainJava.walkTopDown().filter { it.isFile && it.extension == "java" }.toList()
+        assertTrue("仍有 Java 文件：${javaFiles.map { it.name }}", javaFiles.isEmpty())
+        assertFalse("com/termux 目录应已删除", File(mainJava, "com/termux").exists())
+        val appJava = File(repoRoot(), "app/src/main/java")
+            .walkTopDown().filter { it.isFile && it.extension == "java" }.toList()
+        assertTrue("app 仍有 Java 文件：${appJava.map { it.name }}", appJava.isEmpty())
+    }
+
+    @Test
     fun `门禁_TerminalEmulator 已切到 ZdTermNative 且无旧状态机残留`() {
-        val bridge = read("terminal-core/src/main/java/com/example/zhengdao/terminal/ZdTermNative.java")
+        val bridge = read("terminal-core/src/main/java/com/example/zhengdao/zd/terminal/ZdTermNative.kt")
         assertTrue(bridge.contains("""loadLibrary("zd_term")"""))
         assertTrue(bridge.contains("nativeNew("))
         assertTrue(bridge.contains("nativeGetRowText("))
 
-        val emulator = read("terminal-core/src/main/java/com/termux/terminal/TerminalEmulator.java")
+        val emulator = read("terminal-core/src/main/java/com/example/zhengdao/zd/terminal/TerminalEmulator.kt")
         assertTrue(emulator.contains("ZdTermNative.nativeNew("))
         assertTrue(emulator.contains("ZdTermNative.nativeAppend("))
         assertFalse(
             "旧 Java VT 状态机字段不该留在 TerminalEmulator 里（应已移入 Rust）",
             emulator.contains("mEscapeState") || emulator.contains("mOSCOrDeviceControlArgs")
         )
-        val buffer = read("terminal-core/src/main/java/com/termux/terminal/TerminalBuffer.java")
+        val buffer = read("terminal-core/src/main/java/com/example/zhengdao/zd/terminal/TerminalBuffer.kt")
         assertTrue(buffer.contains("getRowSnapshot("))
         assertTrue(buffer.contains("nativeGetSelectedText("))
-        val row = read("terminal-core/src/main/java/com/termux/terminal/TerminalRow.java")
+        val row = read("terminal-core/src/main/java/com/example/zhengdao/zd/terminal/TerminalRow.kt")
         assertTrue(row.contains("fromNative("))
     }
 }

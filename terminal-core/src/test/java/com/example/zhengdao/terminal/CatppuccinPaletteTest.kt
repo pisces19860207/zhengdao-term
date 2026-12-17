@@ -2,9 +2,9 @@
 // 可参考的官方资料清单见仓库根目录 PROVENANCE.md。
 package com.example.zhengdao.terminal
 
-import com.termux.terminal.TextStyle
-import com.termux.terminal.TerminalColorScheme
-import com.termux.terminal.TerminalColors
+import com.example.zhengdao.zd.terminal.TextStyle
+import com.example.zhengdao.zd.terminal.TerminalColorScheme
+import com.example.zhengdao.zd.terminal.TerminalColors
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue

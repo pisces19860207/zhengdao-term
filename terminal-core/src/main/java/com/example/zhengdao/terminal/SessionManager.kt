@@ -15,8 +15,8 @@ import android.os.Handler
 import android.os.Looper
 import androidx.core.content.edit
 import com.example.zhengdao.core.RunLog
-import com.termux.terminal.TerminalSession
-import com.termux.terminal.TerminalSessionClient
+import com.example.zhengdao.zd.terminal.TerminalSession
+import com.example.zhengdao.zd.terminal.TerminalSessionClient
 
 /**
  * M2/M3 会话持有者（**全局单会话模型**）：pty + tmux 客户端归本进程级对象所有，
@@ -157,7 +157,7 @@ object SessionManager {
      *
      * ⚠️ **只有这一段能后台跑**：[start] 里的 `new TerminalSession(...)` 会创建
      * `TerminalSession.MainThreadHandler`（**无参** `Handler` 构造，见 vendored
-     * `com/termux/terminal/TerminalSession.java` 的字段），它要求所在线程已
+     * `com/example/zhengdao/zd/terminal/TerminalSession.java` 的字段），它要求所在线程已
      * `Looper.prepare()`。**2026-10-14 真机实测**：在后台线程调 [start] 会抛
      * `RuntimeException: Can't create handler inside thread Thread[zd-session-start…]
      * that has not called Looper.prepare()` ⇒ **起会话必须回主线程**。

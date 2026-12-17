@@ -212,7 +212,7 @@
                  常规渲染不填，背景必须由视图自身提供。
                  现在**容器与视图两处都要**（留白区由容器露出），换配色时一起变，
                  见 TerminalPrefs.applyTo()。 -->
-            <com.termux.view.TerminalView
+            <com.example.zhengdao.zd.view.TerminalView
                 android:id="@+id/terminal_native"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"

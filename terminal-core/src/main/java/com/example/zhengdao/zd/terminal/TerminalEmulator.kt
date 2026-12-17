@@ -1,0 +1,228 @@
+// 本文件原为 Termux terminal-emulator（Apache-2.0）衍生文件；2026-12-17 已改写为
+// 证道自研 Rust 终端仿真核心（rust/term → libzd_term.so）的 Kotlin JNI 薄包装。
+// 对外 API/公开字段（mRows/mColumns/mColors/常量）保持不变；仿真状态机全部在 Rust。
+package com.example.zhengdao.zd.terminal
+
+import java.lang.ref.Cleaner
+import java.util.concurrent.atomic.AtomicLong
+
+/** 终端仿真器门面（P2）：所有 VT 状态机/缓冲/颜色状态在 Rust crate `zd_term`。 */
+class TerminalEmulator(
+    session: TerminalOutput,
+    columns: Int,
+    rows: Int,
+    cellWidthPixels: Int,
+    cellHeightPixels: Int,
+    transcriptRows: Int?,
+    private var mClient: TerminalSessionClient?,
+) {
+
+    @JvmField
+    var mRows: Int = rows
+
+    @JvmField
+    var mColumns: Int = columns
+
+    @JvmField
+    val mColors: TerminalColors = TerminalColors()
+
+    private val mScreen: TerminalBuffer = TerminalBuffer(this)
+    private val mNative = AtomicLong(0)
+    private var mCursorBlinkingEnabled = false
+    private var mCursorBlinkState = false
+    /** 屏幕内容版本：append/resize/reset 递增，驱动 TerminalBuffer 行快照缓存失效。 */
+    private var mScreenVersion = 0L
+    private var cleanable: Cleaner.Cleanable? = null
+
+    init {
+        val transcript = getTerminalTranscriptRows(transcriptRows)
+        val handle = ZdTermNative.nativeNew(
+            session,
+            mClient,
+            columns,
+            rows,
+            cellWidthPixels,
+            cellHeightPixels,
+            transcript,
+            TerminalColors.COLOR_SCHEME.mDefaultColors,
+        )
+        check(handle != 0L) { "zd_term: nativeNew failed" }
+        mNative.set(handle)
+        cleanable = CLEANER.register(this, Releaser(mNative))
+        mColors.attachNative(handle)
+        mScreenVersion++
+    }
+
+    private class Releaser(private val handle: AtomicLong) : Runnable {
+        override fun run() {
+            val h = handle.getAndSet(0)
+            if (h != 0L) ZdTermNative.nativeDestroy(h)
+        }
+    }
+
+    internal fun getNativeHandle(): Long {
+        val h = mNative.get()
+        check(h != 0L) { "TerminalEmulator native handle released" }
+        return h
+    }
+
+    internal fun getScreenVersion(): Long = mScreenVersion
+
+    val screen: TerminalBuffer
+        get() = mScreen
+
+    val title: String?
+        get() = ZdTermNative.nativeGetTitle(getNativeHandle())
+
+    val cursorRow: Int
+        get() = ZdTermNative.nativeGetCursorRow(getNativeHandle())
+
+    val cursorCol: Int
+        get() = ZdTermNative.nativeGetCursorCol(getNativeHandle())
+
+    val cursorStyle: Int
+        get() = ZdTermNative.nativeGetCursorStyle(getNativeHandle())
+
+    val isAlternateBufferActive: Boolean
+        get() = ZdTermNative.nativeIsAlternateBufferActive(getNativeHandle())
+
+    val isReverseVideo: Boolean
+        get() = ZdTermNative.nativeIsReverseVideo(getNativeHandle())
+
+    val isCursorEnabled: Boolean
+        get() = ZdTermNative.nativeIsCursorEnabled(getNativeHandle())
+
+    val isKeypadApplicationMode: Boolean
+        get() = ZdTermNative.nativeIsKeypadApplicationMode(getNativeHandle())
+
+    val isCursorKeysApplicationMode: Boolean
+        get() = ZdTermNative.nativeIsCursorKeysApplicationMode(getNativeHandle())
+
+    val isMouseTrackingActive: Boolean
+        get() = ZdTermNative.nativeIsMouseTrackingActive(getNativeHandle())
+
+    val isAutoScrollDisabled: Boolean
+        get() = ZdTermNative.nativeIsAutoScrollDisabled(getNativeHandle())
+
+    fun updateTerminalSessionClient(client: TerminalSessionClient?) {
+        mClient = client
+        val h = mNative.get()
+        if (h != 0L) {
+            ZdTermNative.nativeUpdateClient(h, client)
+            setCursorBlinkState(true)
+        }
+    }
+
+    fun sendMouseEvent(mouseButton: Int, column: Int, row: Int, pressed: Boolean) {
+        ZdTermNative.nativeSendMouseEvent(getNativeHandle(), mouseButton, column, row, pressed)
+    }
+
+    fun resize(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {
+        if (mRows == rows && mColumns == columns) {
+            ZdTermNative.nativeResize(getNativeHandle(), columns, rows, cellWidthPixels, cellHeightPixels)
+            return
+        }
+        require(columns >= 2 && rows >= 2) { "rows=$rows, columns=$columns" }
+        mRows = rows
+        mColumns = columns
+        ZdTermNative.nativeResize(getNativeHandle(), columns, rows, cellWidthPixels, cellHeightPixels)
+        mScreenVersion++
+    }
+
+    fun setCursorStyle() {
+        val style = mClient?.getTerminalCursorStyle()
+        val valid = style == TERMINAL_CURSOR_STYLE_BLOCK ||
+            style == TERMINAL_CURSOR_STYLE_UNDERLINE ||
+            style == TERMINAL_CURSOR_STYLE_BAR
+        val value = if (valid) style!! else DEFAULT_TERMINAL_CURSOR_STYLE
+        val h = mNative.get()
+        if (h != 0L) ZdTermNative.nativeSetCursorStyle(h, value)
+    }
+
+    fun shouldCursorBeVisible(): Boolean {
+        if (!isCursorEnabled) return false
+        return if (mCursorBlinkingEnabled) mCursorBlinkState else true
+    }
+
+    fun setCursorBlinkingEnabled(cursorBlinkingEnabled: Boolean) {
+        mCursorBlinkingEnabled = cursorBlinkingEnabled
+    }
+
+    fun setCursorBlinkState(cursorBlinkState: Boolean) {
+        mCursorBlinkState = cursorBlinkState
+    }
+
+    fun append(buffer: ByteArray, length: Int) {
+        ZdTermNative.nativeAppend(getNativeHandle(), buffer, length)
+        mColors.syncFromNative()
+        mScreenVersion++
+    }
+
+    fun getScrollCounter(): Int = ZdTermNative.nativeGetScrollCounter(getNativeHandle())
+
+    fun clearScrollCounter() {
+        ZdTermNative.nativeClearScrollCounter(getNativeHandle())
+    }
+
+    fun toggleAutoScrollDisabled() {
+        ZdTermNative.nativeToggleAutoScrollDisabled(getNativeHandle())
+    }
+
+    fun getTopRow(): Int = ZdTermNative.nativeGetTopRow(getNativeHandle())
+
+    fun setTopRow(topRow: Int) {
+        ZdTermNative.nativeSetTopRow(getNativeHandle(), topRow)
+    }
+
+    fun reset() {
+        ZdTermNative.nativeReset(getNativeHandle())
+        mColors.syncFromNative()
+        mScreenVersion++
+    }
+
+    fun getSelectedText(x1: Int, y1: Int, x2: Int, y2: Int): String =
+        mScreen.getSelectedText(x1, y1, x2, y2)
+
+    fun paste(text: String?) {
+        if (text == null) return
+        ZdTermNative.nativePaste(getNativeHandle(), text)
+    }
+
+    override fun toString(): String = "TerminalEmulator[size=${mColumns}x${mRows}]"
+
+    companion object {
+        private val CLEANER: Cleaner = Cleaner.create()
+
+        const val MOUSE_LEFT_BUTTON = 0
+        const val MOUSE_LEFT_BUTTON_MOVED = 32
+        const val MOUSE_WHEELUP_BUTTON = 64
+        const val MOUSE_WHEELDOWN_BUTTON = 65
+        const val UNICODE_REPLACEMENT_CHAR = 0xFFFD
+
+        const val TERMINAL_TRANSCRIPT_ROWS_MIN = 100
+        const val TERMINAL_TRANSCRIPT_ROWS_MAX = 50000
+        const val DEFAULT_TERMINAL_TRANSCRIPT_ROWS = 2000
+
+        const val TERMINAL_CURSOR_STYLE_BLOCK = 0
+        const val TERMINAL_CURSOR_STYLE_UNDERLINE = 1
+        const val TERMINAL_CURSOR_STYLE_BAR = 2
+        const val DEFAULT_TERMINAL_CURSOR_STYLE = TERMINAL_CURSOR_STYLE_BLOCK
+
+        @JvmField
+        val TERMINAL_CURSOR_STYLES_LIST: Array<Int> = arrayOf(
+            TERMINAL_CURSOR_STYLE_BLOCK,
+            TERMINAL_CURSOR_STYLE_UNDERLINE,
+            TERMINAL_CURSOR_STYLE_BAR,
+        )
+
+        private fun getTerminalTranscriptRows(transcriptRows: Int?): Int {
+            if (transcriptRows == null ||
+                transcriptRows < TERMINAL_TRANSCRIPT_ROWS_MIN ||
+                transcriptRows > TERMINAL_TRANSCRIPT_ROWS_MAX
+            ) {
+                return DEFAULT_TERMINAL_TRANSCRIPT_ROWS
+            }
+            return transcriptRows
+        }
+    }
+}
