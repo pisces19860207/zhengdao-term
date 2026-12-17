@@ -59,18 +59,19 @@ chmod 0755 "$ROOTFS/bin/hello-script"
 
 printf 'bind-ok\n' > "$HOST_BIND/bound.txt"
 
-# 动态 ELF 测试：把 /bin/echo 及其 ldd 依赖按宿主绝对路径拷进 rootfs。
-# 注意 /bin/echo 在 rootfs 里已有指向 busybox 的软链；必须 rm 后用 cp -L 写成真实动态 ELF，
-# 不能 cp --parents 直接覆盖（会顺着软链把 busybox 本体覆盖成 echo）。
+# 动态 ELF 测试：把宿主 /bin/echo（动态 ELF）及其 ldd 依赖拷进 rootfs。
+# 特意放到 /opt/zd-dyn-echo，避免占用 /bin/echo 这个指向 busybox 的 applet 软链。
+DYN_ECHO="/opt/zd-dyn-echo"
 copy_host_file_to_rootfs() {
   local src="$1"
-  local dst="$ROOTFS$src"
+  local rel="${2:-$1}"
+  local dst="$ROOTFS$rel"
   rm -f "$dst"
   mkdir -p "$(dirname "$dst")"
   cp -pL "$src" "$dst"
 }
 if [ -x /bin/echo ] && command -v ldd >/dev/null 2>&1; then
-  copy_host_file_to_rootfs /bin/echo
+  copy_host_file_to_rootfs /bin/echo "$DYN_ECHO"
   ldd /bin/echo | while read -r line; do
     case "$line" in
       *"=> /"*) lib="$(printf '%s\n' "$line" | awk '{print $3}')" ;;
@@ -143,8 +144,8 @@ fi
 
 if [ "$DYNAMIC_OK" = "1" ]; then
   echo "[4/4] 动态 ELF + 解释器（PT_INTERP）..."
-  expect_guest "dyn-ok" -w / /bin/echo dyn-ok
-  expect_guest "dyn-nested" -w / /bin/busybox sh -c 'exec /bin/echo dyn-nested'
+  expect_guest "dyn-ok" -w / "$DYN_ECHO" dyn-ok
+  expect_guest "dyn-nested" -w / /bin/busybox sh -c "exec $DYN_ECHO dyn-nested"
 else
   echo "[4/4] 跳过动态 ELF 测试（缺少 /bin/echo 或 ldd）"
 fi
