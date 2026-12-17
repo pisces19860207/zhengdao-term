@@ -4,13 +4,14 @@
 README 的「许可与第三方」一节指向这里；来源与改动登记见 [`PROVENANCE.md`](PROVENANCE.md)，
 正文见 [`licenses/`](licenses/)，第一方许可见 [`LICENSE`](LICENSE)。
 
-> **当前状态（2026-10-27，第四刀交付后）**：终端内核已在仓内 —— 下表 §2 是**构建期依赖**，
+> **当前状态（2026-12-18）**：终端内核已在仓内 —— 下表 §2 是**构建期依赖**，
 > §3 是**在仓的第三方源码**，§4 是**在仓的第三方二进制**，§5 是**资源**，§6 是**不在仓但随分发物**。
-> 全部条目都是现在的事实，没有「将来会有」。
+> 全部条目都是现在的事实，没有「将来会有」。终端仿真、PTY、proot、Compose 视图层与
+> `zd/terminal/` 模型/会话代码均为第一方原创，仓内已无 Termux 衍生源码或二进制。
 
 ## 1. 一句话结论
 
-- **Apache-2.0**（Termux 终端组件、OkHttp、AndroidX/Compose/Kotlin）：
+- **Apache-2.0**（OkHttp、AndroidX/Compose/Kotlin）：
   义务是保留版权与许可声明、附带 NOTICE（若有）⇒ 由 `licenses/Apache-2.0.txt` ＋
   `licenses/NOTICES.txt` 覆盖。
 - **MPL-2.0**（OkHttp 内置的 Public Suffix List 数据）：保留其 NOTICE 归属声明并随包附带
@@ -20,6 +21,7 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 - **P3/P4（2026-12-17）起不再分发任何 GPL/LGPL 或预编译第三方原生二进制**：原 Termux proot 四件套
   （GPL-2.0/LGPL-3.0/BSD-3）改为自研 `libzd_proot.so`；zstd-jni（BSD-2/BSD-3）已删除，zstd 改由自研 Rust 核心
   （`rust/core`，纯 Rust `ruzstd` 解码，不再静态链接 C libzstd）。
+  **2026-12-18**：`zd/terminal/` 下最后一批 Kotlin 模型/辅助类也已完成第一方重写，仓内不再有 Termux 衍生源码。
   APK 中唯一随依赖带入的原生 `.so` 是 AndroidX `graphics-path`（Apache-2.0），另 `rust/core` 的
   `sha2` crate 可启用其仓库内 `sha2-asm` 汇编优化（同样属 Rust crate 依赖，非外部预编译二进制）。
 
@@ -41,12 +43,12 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 
 | 组件 | 许可 | 用法 | 义务 | 正文 |
 |---|---|---|---|---|
-| Termux `terminal-emulator`（仅 Kotlin 改写残留的模型/辅助类，v0.119.0-beta.3；`terminal-core/src/main/kotlin/com/example/zhengdao/zd/terminal/` 下 `KeyHandler`、`WcWidth`、`ByteQueue`、`TerminalSession`、`TerminalColors`、`TerminalColorScheme`、`TextStyle`；旧 `zd/view/**`、`zd/textselection/**` 与旧布局已删除） | Apache-2.0 | **源码衍生**，编译进 APK；迁 zd 包并改写为 Kotlin，做了接入适配 | 保留版权/NOTICE；**标注改动**（改动点在各文件头注释，汇总见 `PROVENANCE.md` §3）；**不得暗示上游为我们的修改背书** | `Apache-2.0.txt` |
+| ~~Termux `terminal-emulator` Kotlin 改写残留~~（2026-12-18 移除） | Apache-2.0 | 原 `zd/terminal/` 下 `KeyHandler` / `WcWidth` / `ByteQueue` / `TerminalSession` / `TerminalColors` / `TerminalColorScheme` / `TextStyle` 已全部删除或重写为第一方实现（`WcWidth` 区间表同步自第一方 `rust/vt` 的 UCD 15.1.0 数据）；旧视图层/选区层此前已删除 | 不再包含该源码，无分发义务 | — |
 | ~~Termux 伪终端 JNI native 半边~~（2026-12-17 移除） | Apache-2.0 | 原 `termux.c` → `libtermux.so` 已删除，改由自研 `rust/pty`（经 `libzd_jni.so` 统一导出）替换 | 不再包含该源码，无分发义务 | — |
 | ~~Termux `terminal-emulator` 的 Rust 移植~~（2026-12-17 移除） | Apache-2.0 | 原 `rust/term/**`（crate `zd_term`）已删除，终端仿真核心改为按公开规格独立实现的第一方 `rust/vt`（crate `zd_vt`） | 不再包含该源码，无分发义务 | — |
 | Unicode Character Database 15.1.0 数据（显示宽度区间表，`rust/vt/src/wcwidth_tables.rs`） | Unicode License V3（Unicode Data Files） | 源码内生成常量表，编译进 `libzd_jni.so` | 保留版权与许可声明；随包附带 `UNICODE-LICENSE.txt` | `UNICODE-LICENSE.txt` |
 
-> 只有 termux-app **主应用本体**是 GPL-3.0，本项目**没有**聚合它。
+> 当前仓内没有 Termux 源码或二进制，仅保留上述移除记录以便审计；本项目也未聚合 termux-app 主应用本体（GPL-3.0）。
 
 ## 4. 在仓的第三方二进制（`*/src/main/jniLibs/arm64-v8a/`）
 

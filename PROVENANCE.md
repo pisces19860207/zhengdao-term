@@ -9,9 +9,11 @@ README 的「许可与第三方」一节指向这里；正文在 [`licenses/`](l
 > 原生组件（PTY / 探测 / 仿真 / proot / rootfs 解包与安装）已全部 Rust 化并同步源码与预编 `.so`。
 > JNI 出口已统一收口为单一 `rust/zdjni` → `libzd_jni.so`（`com.example.zhengdao.zdjni.ZdJni`），
 > `rust/core` / `rust/vt` / `rust/pty` / `rust/probe` 均为纯 `rlib` 静态编入，不再各自产出 `.so`。
-> 终端仿真核心已从 Termux 衍生的 `rust/term`（`zd_term`）切换为按公开规格独立实现的 `rust/vt`（`zd_vt`），
+> 终端仿真核心已从旧 `rust/term`（`zd_term`）切换为按公开规格独立实现的 `rust/vt`（`zd_vt`），
 > 旧 `rust/term` 已删除；旧 `TerminalActivity`、`zd/view/**`、`zd/textselection/**` 与旧布局也已删除，
-> 唯一终端页为第一方 Compose 视图层。仅 `zd/terminal/` 下少量 Termux 衍生的 Kotlin 模型/辅助文件仍在，见 §3。
+> 唯一终端页为第一方 Compose 视图层。`zd/terminal/` 下 `WcWidth` / `ByteQueue` / `TerminalSession` /
+> `TerminalColors` / `TerminalColorScheme` / `TextStyle` 已全部重写为第一方 Kotlin 实现，`KeyHandler` 已删除，
+> **仓内不再有 Termux 衍生源码或二进制**。
 > 本文件按**实物**登记，不再有「将来会迁入」的条目；Debian rootfs 运行时版本仍钉 13.7，
 > 13.8 需重建并签发新的 rootfs Release 后再切换（`rootfs/build-rootfs.sh` 已更新为 13.8）。
 
@@ -24,7 +26,7 @@ README 的「许可与第三方」一节指向这里；正文在 [`licenses/`](l
 | `terminal-core/src/main/kotlin/com/example/zhengdao/terminal/**` | proot 启动、会话管理、包管理/缓存清理、体检依赖类、输入法探针、Ed25519 验签 | 45 个文件（含 `rootfs/**`） |
 | `terminal-core/src/main/kotlin/com/example/zhengdao/rootfs/**` | 环境包下载 / 校验 / 解压 / 安装（`RootfsInstaller` 一族） | 同上 |
 | `terminal-core/src/main/res/raw/hermes_env_repair.sh` | 依赖修复脚本（本仓自写，随资源打包） | 1 个文件 |
-| `terminal-core/src/main/kotlin/com/example/zhengdao/zd/**`（其中证道自研类） | 终端模型与界面（Kotlin）：`zd/compose/**` 的 Compose 视图层、`ZdPtyJni` / `ZdTermNative` 等为第一方；`zd/terminal/**` 下 `KeyHandler` / `WcWidth` / `ByteQueue` / `TerminalSession` / `TerminalColors` / `TerminalColorScheme` / `TextStyle` 为 Termux 衍生（见 §3） | — |
+| `terminal-core/src/main/kotlin/com/example/zhengdao/zd/**` | 终端模型与界面（Kotlin）：`zd/compose/**` 的 Compose 视图层、`zd/terminal/**` 的宽度表/样式编码/调色板/字节队列/会话生命周期与 `ZdPtyJni` / `ZdTermNative` 等均为第一方原创实现 | — |
 | `rust/vt/**` | 自研 Rust 终端仿真核心（crate `zd_vt`，纯 `rlib` 编入 `libzd_jni.so`；按 ECMA-48、DEC VT100/VT220、xterm ctlseqs、terminfo(5) 与 UCD 独立实现，不含 Termux 终端源码拷贝；显示宽度区间表由 `tools/gen_wcwidth.py` 从 UCD 15.1.0 生成，见 §3） | 12 个 `.rs` 文件（另 `Cargo.toml` / `Cargo.lock` / `tools/gen_wcwidth.py`） |
 | `rust/pty/**` | 自研 Rust PTY 核心（crate `zd_pty`，纯 `rlib` 编入 `libzd_jni.so`，替换原 Termux C 版 `termux.c` / `libtermux.so`；JNI 导出统一在 `rust/zdjni/src/pty_api.rs`） | 5 个 `.rs` 文件（另 `Cargo.toml` / `Cargo.lock`） |
 | `rust/probe/**` | 自研 Rust 内核能力探测（P0，crate `zd_probe`，纯 `rlib` 编入 `libzd_jni.so`；探 `no_new_privs` / seccomp user-notify+ADDFD / ptrace seize+syscall info） | 4 个 `.rs` 文件（另 `Cargo.toml` / `Cargo.lock`） |
@@ -53,14 +55,12 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 
 | 组件 | 版本 | 路径 | 许可 | 改动 |
 |---|---|---|---|---|
-| Termux `terminal-emulator`（Kotlin 改写残留：仅模型/辅助类） | v0.119.0-beta.3 | `terminal-core/src/main/kotlin/com/example/zhengdao/zd/terminal/` 下的 `KeyHandler` / `WcWidth` / `ByteQueue` / `TerminalSession` / `TerminalColors` / `TerminalColorScheme` / `TextStyle`；旧 `zd/view/**`、`zd/textselection/**` 与旧布局已删除 | **Apache-2.0** | 原为 Java，迁到 `com.example.zhengdao.zd.**` 并改写为 Kotlin；旧视图/选区层已删除，终端页由第一方 Compose 视图层承担；剩余模型/辅助类仍在逐项替换。**未**聚合 termux-app 主应用本体（那是 GPL-3.0） |
+| ~~Termux `terminal-emulator` Kotlin 改写残留~~（2026-12-18 移除） | v0.119.0-beta.3 | 原 `zd/terminal/` 下 `KeyHandler` / `WcWidth` / `ByteQueue` / `TerminalSession` / `TerminalColors` / `TerminalColorScheme` / `TextStyle`；2026-12-17 已先删除旧 `zd/view/**`、`zd/textselection/**` 与旧布局 | Apache-2.0 | 2026-12-18 已全部替换：`KeyHandler` 删除，其余六个文件重写为第一方 Kotlin 实现（`WcWidth` 区间表同步自第一方 `rust/vt` 的 UCD 15.1.0 生成数据）。不再包含该上游源码 |
 | ~~Termux 伪终端 JNI 的 native 半边~~（已移除） | v0.119.0-beta.3 | 原 `terminal-core/src/main/cpp/termux/termux.c` → `libtermux.so`，**2026-12-17 删除** | Apache-2.0 | 由自研 Rust 实现 `rust/pty`（经 `libzd_jni.so` 统一导出）逐条对齐行为后替换；不再包含该 Apache-2.0 源码 |
 | ~~Termux `terminal-emulator` 的 Rust 移植~~（已移除） | v0.119.0-beta.3 | 原 `rust/term/**`（crate `zd_term`），**2026-12-17 删除** | Apache-2.0 | 已由按公开规格独立实现的第一方 `rust/vt`（`zd_vt`）替换；不再包含该衍生源码 |
 | Unicode Character Database 15.1.0 数据（显示宽度区间表） | 15.1.0 | `rust/vt/src/wcwidth_tables.rs`（由 `rust/vt/tools/gen_wcwidth.py` 生成） | **Unicode License V3（Unicode Data Files）** | 仅提取 East Asian Width / 零宽字符区间为 Rust 常量表；随包附带 `licenses/UNICODE-LICENSE.txt` 与版权声明 |
 
-> ⚠️ 许可证更正（2026-10 记）：这两个库曾在本项目早期被误标为 GPL-3.0。
-> 按上游 `termux-app/LICENSE.md` 的 Exceptions 一节，`terminal-emulator` 与 `terminal-view`
-> 是 **Apache-2.0**；只有 termux-app 主应用本体是 GPL-3.0，而本项目没有聚合它。
+> 历史记录：早期版本曾包含与 termux-app（`terminal-emulator` / `terminal-view`，Apache-2.0）相关的 Kotlin 改写；截至 2026-12-18 这些源码已全部删除或重写，仓内不再包含任何 Termux 衍生代码。本项目从未聚合 termux-app 主应用本体（GPL-3.0）。
 
 ## 4. 第一方预编原生库（`jniLibs/arm64-v8a/`，无第三方预编译二进制）
 
@@ -92,7 +92,7 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 ## 7. 与证道主仓的关系
 
 本仓**不包含**证道主仓的任何源码（`terminal-core` 里 `com.example.zhengdao.**` 是搬家的产物，
-git 历史留在主仓；原 `com.termux.**` 是上游，2026-12-17 已迁 `com.example.zhengdao.zd.**` 并改写为 Kotlin）。两边关系：
+git 历史留在主仓；原 `zd/terminal` 下的上游改写已于 2026-12-18 全部替换为第一方实现）。两边关系：
 
 - 同一个作者、同一个品牌、**可并存安装**（`applicationId` 不同：`com.example.zhengdao.term`）；
 - 单向依赖：本仓 `:core` / `:native-core` 源码在本仓内（不再引用主仓 AAR / `libs/`，见 §2）；

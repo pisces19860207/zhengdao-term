@@ -121,7 +121,7 @@ object KnowledgeBaseHints {
      * 行缓冲。
      *
      * ⚠️ 必须由 [lineLock] 保护 —— 它**真的**会被多个线程同时碰：
-     * [onUserCodePoint] 从 Termux 引擎／IME 线程进来（本类文档明写「允许在任意线程调用」），
+     * [onUserCodePoint] 从终端引擎／IME 线程进来（本类文档明写「允许在任意线程调用」），
      * [onUserText]（粘贴）与 [onUserBackspace]（快捷键条）从主线程进来，
      * 而 `TerminalActivity.onSessionFinished` 又在**没切主线程**的地方调 [reset]
      * （`app/src/main/kotlin/com/example/zhengdao/TerminalActivity.kt:886-889`，
@@ -207,11 +207,7 @@ object KnowledgeBaseHints {
     /**
      * 回车判定。
      *
-     * ⚠️ 这里有个 Termux 的绕路（读 [com.example.zhengdao.zd.view.TerminalView] 得知，别当成笔误）：
-     * 软键盘的回车经 `sendTextToTerminal()` 时，`'\n'` 先被改成 `'\r'`(13)，紧接着
-     * 因为 `13 <= 31` 又被当成 ctrl 走了一遍 `+96` ⇒ 到 `onCodePoint` 时是
-     * **109（'m'）+ ctrlDown=true**，随后由 `inputCodePoint()` 里的 ctrl 分支还原成 13。
-     * 所以"回车"在这个回调里有两种长相：13，或 (109 && ctrlDown)。
+     * 回车判定：Compose 终端通常上报 13；保留 (109 && ctrlDown) 作为历史兼容形态。
      */
     private fun isEnter(codePoint: Int, ctrlDown: Boolean): Boolean =
         codePoint == 13 || (ctrlDown && codePoint == 109)

@@ -1,64 +1,61 @@
-// 本文件由 Termux terminal-emulator 的 TerminalColors.java（Apache-2.0，v0.119.0-beta.3）改写为 Kotlin；
-// P2 起当前调色板状态由 Rust 持有，本类保存镜像数组并把主题默认色表下发回 Rust。
+// 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 package com.example.zhengdao.zd.terminal
 
-import android.graphics.Color
-
-/** 当前终端颜色（与默认不同时）；`mCurrentColors` 供渲染层零 JNI 读取。 */
+/** 当前生效的终端调色板镜像；渲染层直接读取数组，无需逐色 JNI。 */
 class TerminalColors {
 
     @JvmField
     val mCurrentColors = IntArray(TextStyle.NUM_INDEXED_COLORS)
 
-    /** 关联的原生仿真器句柄（0 = 未关联，纯 JVM 用法）。 */
-    private var mNativeHandle: Long = 0
+    /** 关联的 Rust 仿真器句柄；0 表示纯 Kotlin/JVM 使用。 */
+    private var nativeHandle: Long = 0
 
     init {
         reset()
     }
 
     internal fun attachNative(handle: Long) {
-        mNativeHandle = handle
+        nativeHandle = handle
         syncFromNative()
     }
 
     internal fun syncFromNative() {
-        if (mNativeHandle != 0L) {
-            ZdTermNative.nativeCopyColors(mNativeHandle, mCurrentColors)
+        if (nativeHandle != 0L) {
+            ZdTermNative.nativeCopyColors(nativeHandle, mCurrentColors)
         }
     }
 
-    /** 恢复单个颜色索引到默认色。 */
+    /** 将单个槽位恢复为默认色。 */
     fun reset(index: Int) {
-        if (index < 0 || index >= TextStyle.NUM_INDEXED_COLORS) return
-        if (mNativeHandle != 0L) {
-            ZdTermNative.nativeResetColorIndex(mNativeHandle, index)
+        if (index !in 0 until TextStyle.NUM_INDEXED_COLORS) return
+        if (nativeHandle != 0L) {
+            ZdTermNative.nativeResetColorIndex(nativeHandle, index)
             syncFromNative()
         } else {
             mCurrentColors[index] = COLOR_SCHEME.mDefaultColors[index]
         }
     }
 
-    /** 恢复整张调色板到默认色（并把主题默认色表下发 Rust 作为新默认）。 */
+    /** 整张恢复默认色，并把当前配色方案重新下发为 Rust 侧默认值。 */
     fun reset() {
-        if (mNativeHandle != 0L) {
-            ZdTermNative.nativeSetDefaultPalette(mNativeHandle, COLOR_SCHEME.mDefaultColors)
+        if (nativeHandle != 0L) {
+            ZdTermNative.nativeSetDefaultPalette(nativeHandle, COLOR_SCHEME.mDefaultColors)
             syncFromNative()
         } else {
-            COLOR_SCHEME.mDefaultColors.copyInto(mCurrentColors, 0, 0, TextStyle.NUM_INDEXED_COLORS)
+            COLOR_SCHEME.mDefaultColors.copyInto(mCurrentColors)
         }
     }
 
-    /** 尝试按 XParseColor 语法解析颜色并写入指定索引（已关联仿真器时同步写回 Rust）。 */
+    /** 按 X11 颜色语法解析并写入槽位；无效颜色忽略。 */
     fun tryParseColor(intoIndex: Int, textParameter: String) {
-        if (intoIndex < 0 || intoIndex >= TextStyle.NUM_INDEXED_COLORS) return
-        val c = parse(textParameter)
-        if (c == 0) return
-        if (mNativeHandle != 0L) {
-            ZdTermNative.nativeSetColorIndex(mNativeHandle, intoIndex, c)
+        if (intoIndex !in 0 until TextStyle.NUM_INDEXED_COLORS) return
+        val color = parse(textParameter)
+        if (color == 0) return
+        if (nativeHandle != 0L) {
+            ZdTermNative.nativeSetColorIndex(nativeHandle, intoIndex, color)
             syncFromNative()
         } else {
-            mCurrentColors[intoIndex] = c
+            mCurrentColors[intoIndex] = color
         }
     }
 
@@ -67,54 +64,51 @@ class TerminalColors {
         val COLOR_SCHEME = TerminalColorScheme()
 
         /**
-         * 按 XParseColor 语法解析颜色（`#RGB`/`#RRGGBB`/`#RRRGGGBBB`/`#RRRRGGGGBBBB` 或 `rgb:r/g/b`）。
-         * 返回 0 表示失败；成功返回 `0xFFRRGGBB`。
+         * 解析 X11 颜色规格：`#` 后跟 3/6/9/12 位十六进制（每通道 1..4 位），
+         * 或 `rgb:` 后跟以 `/` 分隔的三段十六进制。
+         * 成功返回不透明 `0xFFRRGGBB`，格式错误返回 0。
          */
         @JvmStatic
         fun parse(c: String): Int {
-            return try {
-                val skipInitial: Int
-                val skipBetween: Int
-                if (c[0] == '#') {
-                    skipInitial = 1
-                    skipBetween = 0
-                } else if (c.startsWith("rgb:")) {
-                    skipInitial = 4
-                    skipBetween = 1
-                } else {
+            if (c.isEmpty()) return 0
+            val segments: List<String> = when {
+                c[0] == '#' -> {
+                    val body = c.substring(1)
+                    if (body.length % 3 != 0) return 0
+                    val width = body.length / 3
+                    if (width !in 1..4) return 0
+                    listOf(
+                        body.substring(0, width),
+                        body.substring(width, width * 2),
+                        body.substring(width * 2),
+                    )
+                }
+                c.startsWith("rgb:") -> {
+                    val parts = c.substring(4).split('/')
+                    if (parts.size != 3 || parts.any { it.length !in 1..4 }) return 0
+                    parts
+                }
+                else -> return 0
+            }
+            var rgb = 0
+            for (segment in segments) {
+                if (segment.isEmpty() || segment.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }) {
                     return 0
                 }
-                val charsForColors = c.length - skipInitial - 2 * skipBetween
-                if (charsForColors % 3 != 0) return 0
-                val componentLength = charsForColors / 3
-                val mult = 255 / (Math.pow(2.0, (componentLength * 4).toDouble()) - 1)
-                var currentPosition = skipInitial
-                val rString = c.substring(currentPosition, currentPosition + componentLength)
-                currentPosition += componentLength + skipBetween
-                val gString = c.substring(currentPosition, currentPosition + componentLength)
-                currentPosition += componentLength + skipBetween
-                val bString = c.substring(currentPosition, currentPosition + componentLength)
-                val r = (Integer.parseInt(rString, 16) * mult).toInt()
-                val g = (Integer.parseInt(gString, 16) * mult).toInt()
-                val b = (Integer.parseInt(bString, 16) * mult).toInt()
-                (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-            } catch (e: NumberFormatException) {
-                0
-            } catch (e: IndexOutOfBoundsException) {
-                0
+                val value = segment.toInt(16)
+                val max = (1 shl (4 * segment.length)) - 1
+                rgb = (rgb shl 8) or (value * 255 / max)
             }
+            return (0xFF shl 24) or rgb
         }
 
-        /** 颜色感知亮度（0..255），公式与上游一致。 */
+        /** sRGB 感知亮度（0..255）。 */
         @JvmStatic
         fun getPerceivedBrightnessOfColor(color: Int): Int {
-            return Math.floor(
-                Math.sqrt(
-                    Math.pow(Color.red(color).toDouble(), 2.0) * 0.241 +
-                        Math.pow(Color.green(color).toDouble(), 2.0) * 0.691 +
-                        Math.pow(Color.blue(color).toDouble(), 2.0) * 0.068,
-                ),
-            ).toInt()
+            val r = (color ushr 16) and 0xFF
+            val g = (color ushr 8) and 0xFF
+            val b = color and 0xFF
+            return kotlin.math.sqrt(r * r * 0.241 + g * g * 0.691 + b * b * 0.068).toInt()
         }
     }
 }

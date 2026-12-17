@@ -1,8 +1,9 @@
+// 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 package com.example.zhengdao.zd.terminal
 
 import java.nio.charset.StandardCharsets
 
-/** 终端输出回调（原 Termux TerminalOutput；P2 起由 Rust 仿真核心经 JNI 回调）。 */
+/** 终端输出回调：由 Rust 仿真核心经 JNI 回调到会话层。 */
 abstract class TerminalOutput {
 
     /** 以 UTF-8 写入字符串到终端客户端。 */

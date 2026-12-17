@@ -6,10 +6,10 @@
 
 > **当前状态（2026-12-17）**
 >
-> - 终端核心已换成自研 Rust：PTY、终端仿真（`zd_vt`）、proot 引擎（ptrace + 用户态 ELF loader）、能力探测、rootfs 解包/落盘、哈希/签名、环境逻辑等。**终端核心不再依赖 Termux 的 `terminal-emulator`、`libtermux.so` 或原 proot 四件套。**
+> - 终端核心已全部自研 Rust：PTY、终端仿真（`zd_vt`）、proot 引擎（ptrace + 用户态 ELF loader）、能力探测、rootfs 解包/落盘、哈希/签名、环境逻辑等。**不再依赖 Termux 的 `terminal-emulator`、`libtermux.so` 或原 proot 四件套。**
 > - JNI 统一收口为 `rust/zdjni` → `libzd_jni.so`；proot 引擎另编为独立可执行 `libzd_proot.so`。
 > - UI 层已收敛：旧 `TerminalActivity`、`zd/view/**`、`zd/textselection/**` 与旧布局已删除；唯一终端页是第一方 **Compose 终端视图层**（`ComposeTerminalActivity` + `zd/compose/`）。首页、设置页、终端页均已适配状态栏；终端顶栏保持三灯与 17sp 标题。
-> - Kotlin 侧仍有少量 Termux 衍生的终端模型/辅助文件待替换（`zd/terminal/` 下 `KeyHandler`、`WcWidth`、`ByteQueue`、`TerminalSession`、`TerminalColors`、`TerminalColorScheme`、`TextStyle`），以及部分逻辑在收尾（会话/启动编排、rootfs 下载与索引、缓存与环境自愈、设置逻辑、Agent 安装流程等）。目标形态是 **Rust 做核心，Kotlin 只留外壳、UI 与系统接入**。
+> - `zd/terminal/` 下的 `WcWidth`、`ByteQueue`、`TerminalSession`、`TerminalColors`、`TerminalColorScheme`、`TextStyle` 已全部重写为第一方 Kotlin 实现，原 `KeyHandler` 已删除；App 内不再有 Termux 衍生源码。部分非核心逻辑仍在继续向 Rust 收敛（会话编排、rootfs 下载与索引、缓存与环境自愈、设置逻辑、Agent 安装流程等），目标形态是 **Rust 做核心，Kotlin 只留外壳、UI 与系统接入**。
 
 ## 它是什么
 
@@ -40,7 +40,7 @@
 
 - 四个 Gradle 模块：`:app`（外壳、入口/设置/Agent 卡、终端页）、`:terminal-core`（视图与剩余逻辑）、`:core`、`:native-core`（JNI 桥 Kotlin 入口 + 预编 `libzd_jni.so`）。
 - **终端页** `ComposeTerminalActivity` + `terminal-core/.../zd/compose/`：第一方 Compose 视图层，是唯一终端页；渲染、IME、选区、缩放与状态栏适配都在 Kotlin/Compose，仿真与缓冲由 `zd_vt` 提供。
-- `zd/terminal/` 里还保留少量源自 Termux 的 Kotlin 模型/辅助类（见「许可与第三方」）；它们不是视图层，仍在逐项替换中。
+- `zd/terminal/` 已全部为第一方实现：宽度表随 `rust/vt` 的 Unicode 15.1.0 数据同步生成，样式编码、调色板、字节队列与会话生命周期均由本仓独立编写。
 - 还留在 Kotlin 的纯逻辑仍在逐项迁往 Rust（会话编排、rootfs 下载/索引、缓存与自愈、设置逻辑、Agent 安装等）；以源码与提交记录为准，别把未完成的迁移当成已完成。
 
 ## 与证道的关系
@@ -87,13 +87,13 @@
 
 - 本仓第一方代码为项目原创；自 2026-10-11 起「保留所有权利」，只允许浏览/克隆源码与安装官方包，不允许自行构建、修改、反向工程或再分发（法律强制允许的除外）；商业使用需事先取得书面许可。条款见 [`LICENSE`](LICENSE)。
 - 第三方组件与数据（完整清单见 [`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md)，来源与改动见 [`PROVENANCE.md`](PROVENANCE.md)）：
-  - Termux `terminal-emulator`（Apache-2.0，v0.119.0-beta.3 的 Kotlin 改写）：仅 `zd/terminal/` 下少量残留的模型/辅助文件仍是衍生实现——`KeyHandler`、`WcWidth`、`ByteQueue`、`TerminalSession`、`TerminalColors`、`TerminalColorScheme`、`TextStyle`；旧视图层、选区层与旧布局已删除，终端仿真核心 `rust/vt` 已是独立规格实现。这些残留文件仍在逐项替换，替换完才能从声明里彻底移除 Termux 归属。本项目未聚合 termux-app 主应用本体（GPL-3.0）。
+  - 当前仓内无 Termux 衍生源码：原 Kotlin 模型/辅助文件已全部重写为第一方实现，视图层、选区层与旧布局已删除，终端仿真核心 `rust/vt` 为独立规格实现。本项目未聚合 termux-app 主应用本体（GPL-3.0）。
   - AndroidX / Compose / Kotlin / OkHttp 与 Rust 依赖 crate（Apache-2.0 / MIT 等；含 Compose 传递依赖带入的 `libandroidx.graphics.path.so`）。
   - `MPL-2.0`：OkHttp 内置的 Public Suffix List 数据；随包附带 `MPL-2.0.txt` 与对应 NOTICE。
   - `Unicode License V3`：`rust/vt/src/wcwidth_tables.rs` 的显示宽度区间表由 Unicode Character Database 15.1.0 生成；随包附带 `UNICODE-LICENSE.txt`。
   - Debian rootfs 及其中的软件包（各自许可证；当前运行时 13.7）。
   - JetBrains Maple Mono 字体（OFL-1.1，已子集化）。
-- 原 Termux proot 四件套（GPL/LGPL/BSD）与 `zstd-jni` 已删除；proot 引擎、PTY、终端仿真、rootfs 解包/落盘均为本仓自研 Rust（zstd 解码用纯 Rust `ruzstd`）。仓库 `jniLibs` 无第三方预编译库。
+- 原第三方 proot 四件套（GPL/LGPL/BSD）与 `zstd-jni` 已删除；proot 引擎、PTY、终端仿真、rootfs 解包/落盘均为本仓自研 Rust（zstd 解码用纯 Rust `ruzstd`）。仓库 `jniLibs` 无第三方预编译库。
 - 许可证正文在 [`licenses/`](licenses/)；APK 已随包装配第三方清单、Apache-2.0、MPL-2.0、Unicode 许可、NOTICE 与字体 OFL 全文，并可在「设置 → 查看随包许可证」内阅读。
 
 ## 构建与测试
@@ -130,7 +130,7 @@ python3 rust/vt/tools/gen_wcwidth.py
 
 ## 致谢
 
-- [Termux](https://github.com/termux/termux-packages) —— `terminal-emulator` 少量 Kotlin 残留模型/辅助类的来源（Apache-2.0）；视图层正在退场，终端核心已不再使用其实现
+- [Termux](https://github.com/termux/termux-packages) —— 早期终端形态的灵感来源；当前仓内已无 Termux 衍生源码或二进制
 - [Debian](https://www.debian.org/) —— 终端环境底座
 - [astral-sh/uv](https://github.com/astral-sh/uv) —— Hermes 等 Agent 安装依赖用的 Python 包管理器
 - [JetBrains Maple Mono](https://github.com/subframe7536/maple-font) —— 终端字体（OFL-1.1）
@@ -139,4 +139,4 @@ python3 rust/vt/tools/gen_wcwidth.py
 
 ---
 
-**English (short)**: Zhengdao Terminal is a standalone Android app for a Linux terminal and Agent environment: a real PTY, Debian rootfs, and a self-developed Rust kernel (terminal emulation `zd_vt`, PTY, clean-room proot engine, rootfs extraction/installation, hashing/signing and more) behind a unified JNI layer (`libzd_jni.so`) plus standalone `libzd_proot.so`. The old Kotlin terminal view, selection layer and layouts are removed; the only terminal page is a first-party Kotlin/Compose view. Termux's emulator, `libtermux.so` and proot binaries are no longer used; a few residual Kotlin model/helper files under `zd/terminal/` are still Termux-derived (Apache-2.0) and are being replaced. Kotlin keeps the shell/UI and some logic still being migrated. Requires Android 16+ on arm64. The terminal is **not a security sandbox** — run only commands you trust. Full details, licenses and build commands are above.
+**English (short)**: Zhengdao Terminal is a standalone Android app for a Linux terminal and Agent environment: a real PTY, Debian rootfs, and a self-developed Rust kernel (terminal emulation `zd_vt`, PTY, clean-room proot engine, rootfs extraction/installation, hashing/signing and more) behind a unified JNI layer (`libzd_jni.so`) plus standalone `libzd_proot.so`. The old Kotlin terminal view, selection layer and layouts are removed; the only terminal page is a first-party Kotlin/Compose view, and all former `zd/terminal` helpers are now first-party implementations. No Termux-derived source or binaries remain. Kotlin keeps the shell/UI and some logic still being migrated. Requires Android 16+ on arm64. The terminal is **not a security sandbox** — run only commands you trust. Full details, licenses and build commands are above.

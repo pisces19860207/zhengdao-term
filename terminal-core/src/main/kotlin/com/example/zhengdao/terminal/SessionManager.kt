@@ -1,13 +1,4 @@
-// 独立开发声明：本文件为本项目原创。会话引擎为 Termux 官方
-// terminal-emulator（Apache-2.0，v0.119.0-beta.3，聚合分发见 PROVENANCE.md）。
-//
-// ⚠️ 许可证更正（2026-10-05）：此前本行误标为 GPL-3.0。经核对上游
-// termux-app-0.119.0-beta.3/LICENSE.md，"Exceptions" 一节明确写明：
-// "Terminal Emulator for Android (jackpal/Android-Terminal-Emulator) code is
-//  used which is released under Apache 2.0 license. Check terminal-view and
-//  terminal-emulator libraries."
-// 即 terminal-view / terminal-emulator 两个库为 Apache-2.0，仅 termux-app 主
-// 应用本体为 GPL-3.0（本项目未聚合主应用）。误标为 GPL 会导致闭源决策误判。
+// 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 package com.example.zhengdao.terminal
 
 import android.content.Context
@@ -19,9 +10,8 @@ import com.example.zhengdao.zd.terminal.TerminalSession
 import com.example.zhengdao.zd.terminal.TerminalSessionClient
 
 /**
- * M2/M3 会话持有者（**全局单会话模型**）：pty + tmux 客户端归本进程级对象所有，
- * 终端 UI（TerminalView）只是挂上来的视图——UI 关闭 ≠ 会话死。
- * 会话引擎 = Termux terminal-emulator（原生状态机，替代 WebView/xterm.js 架构）。
+ * M2/M3 会话持有者（**全局单会话模型**）：自研 Rust PTY + `zd_vt` 仿真核心 + tmux 客户端
+ * 归本进程级对象所有，终端 UI 只是挂上来的视图——UI 关闭 ≠ 会话死。
  *
  * 生命周期：start() 创建会话对象（进程尚未 spawn）→ 视图 attachSession →
  * 首次 updateSize 时 spawn → onEmulatorSet 回调（视图层注入 autocmd）。
@@ -139,10 +129,7 @@ object SessionManager {
     /**
      * 会话对象还在（进程已 spawn，或刚创建、即将在首次 updateSize 时 spawn）。
      *
-     * 比 [isAlive] 宽一格，因为 Termux 引擎的 isRunning 在 spawn 之前是 false
-     * （2026-10-14 复核：该前提现已成立——2026-10-12 §A #58 把引擎 `isRunning()` 改为
-     * `mShellPid > 0`，spawn 前 mShellPid=0 ⇒ false；本条 KDoc 与实现一致，
-     * 台账 §B-补-49 🟢6 对此「前提是错的」的质疑已随那次修复消解）：
+     * 比 [isAlive] 宽一格，因为 `isRunning` 只在子进程 PID > 0 时为真：
      * onNewIntent（复用实例，会立刻走一遍 attach）紧接着 onResume 又走一遍时，
      * 只认 isAlive 会把刚建好的会话当成"没有会话"，于是 kill 掉重来一次——
      * 同一句启动命令被注入两遍、正要启动的 Agent 被自己的第二次启动顶掉。
@@ -155,12 +142,10 @@ object SessionManager {
      * §B 顺序 6 / P1-3（2026-10-14）：它原先藏在 [start] 里、随 start 在主线程跑，
      * 冷启动必卡。拆出来是为了让调用方（`TerminalActivity`）能把它丢到**后台线程**。
      *
-     * ⚠️ **只有这一段能后台跑**：[start] 里的 `new TerminalSession(...)` 会创建
-     * `TerminalSession.MainThreadHandler`（**无参** `Handler` 构造，见 vendored
-     * `com/example/zhengdao/zd/terminal/TerminalSession.java` 的字段），它要求所在线程已
-     * `Looper.prepare()`。**2026-10-14 真机实测**：在后台线程调 [start] 会抛
-     * `RuntimeException: Can't create handler inside thread Thread[zd-session-start…]
-     * that has not called Looper.prepare()` ⇒ **起会话必须回主线程**。
+     * ⚠️ **只有这一段能后台跑**：[start] 里的 `TerminalSession(...)` 会创建
+     * 绑主线程 Looper 的 `Handler`（见 `TerminalSession.kt` 的 `SessionHandler`），它要求
+     * 当前线程已有 Looper。后台线程没有 `Looper.prepare()` 时创建会抛异常 ⇒
+     * **起会话必须回主线程**。
      *
      * 顺序说明：这里算 plan 发生在 [start] 的 `killInternal` **之前**（原先在之后）。
      * 两者互不依赖（plan 只读文件系统状态、kill 只动进程）⇒ 交换无副作用。
@@ -196,7 +181,7 @@ object SessionManager {
         // #10：日志**排在**前台服务之前——startForegroundService 抛异常时，
         // 「会话启动」这条必须已经落盘（以前它排在后面，抛了就什么都没有）。
         RunLog.log(
-            "会话启动（Termux 引擎）tmux=$TMUX_SESSION agent=${currentAgentId ?: "-"} " +
+            "会话启动（zd_vt + zd_pty）tmux=$TMUX_SESSION agent=${currentAgentId ?: "-"} " +
                 "isFallback=${p.isFallback} usesTmux=${p.usesTmux}"
         )
         SessionService.start(context)

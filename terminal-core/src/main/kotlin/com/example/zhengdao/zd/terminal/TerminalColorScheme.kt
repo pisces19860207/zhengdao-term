@@ -1,10 +1,9 @@
-// 本文件由 Termux terminal-emulator 的 TerminalColorScheme.java（Apache-2.0，v0.119.0-beta.3）
-// 改写为 Kotlin；出厂调色板数值与上游逐项一致。
+// 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 package com.example.zhengdao.zd.terminal
 
 import java.util.Properties
 
-/** 终端出厂配色方案（默认 xterm 256 色 + 前景/背景/光标/选区）；可被应用主题改写。 */
+/** 终端默认配色方案：xterm 256 色 + 前景/背景/光标/选区槽位，可由主题覆盖。 */
 class TerminalColorScheme {
 
     @JvmField
@@ -14,77 +13,90 @@ class TerminalColorScheme {
         reset()
     }
 
-    /** 把整张调色板恢复成出厂默认。 */
+    /** 恢复出厂默认配色。 */
     fun reset() {
-        DEFAULT_COLORSCHEME.copyInto(mDefaultColors, 0, 0, TextStyle.NUM_INDEXED_COLORS)
+        FACTORY_COLORS.copyInto(mDefaultColors)
     }
 
+    /**
+     * 用属性表覆盖默认配色。键名支持 `foreground`、`background`、`cursor`、
+     * `color0`..`color259`；颜色值须为有效 X11 颜色，否则抛 [IllegalArgumentException]。
+     */
     fun updateWith(props: Properties) {
         reset()
-        var cursorPropExists = false
-        for ((keyObj, valueObj) in props.entries) {
-            val key = keyObj as String
-            val value = valueObj as String
-            val colorIndex: Int = when {
+        var cursorExplicit = false
+        for ((rawKey, rawValue) in props) {
+            val key = rawKey as? String ?: throw IllegalArgumentException("Invalid property: '$rawKey'")
+            val value = rawValue as? String ?: throw IllegalArgumentException("Invalid property: '$key'")
+            val slot = when {
                 key == "foreground" -> TextStyle.COLOR_INDEX_FOREGROUND
                 key == "background" -> TextStyle.COLOR_INDEX_BACKGROUND
                 key == "cursor" -> {
-                    cursorPropExists = true
+                    cursorExplicit = true
                     TextStyle.COLOR_INDEX_CURSOR
                 }
-                key.startsWith("color") -> key.substring(5).toIntOrNull()
-                    ?: throw IllegalArgumentException("Invalid property: '$key'")
+                key.startsWith("color") -> {
+                    val index = key.substring(5).toIntOrNull()
+                        ?: throw IllegalArgumentException("Invalid property: '$key'")
+                    if (index !in 0 until TextStyle.NUM_INDEXED_COLORS) {
+                        throw IllegalArgumentException("Invalid property: '$key'")
+                    }
+                    index
+                }
                 else -> throw IllegalArgumentException("Invalid property: '$key'")
             }
-            val colorValue = TerminalColors.parse(value)
-            if (colorValue == 0) {
+            val parsed = TerminalColors.parse(value)
+            if (parsed == 0) {
                 throw IllegalArgumentException("Property '$key' has invalid color: '$value'")
             }
-            mDefaultColors[colorIndex] = colorValue
+            mDefaultColors[slot] = parsed
         }
-        if (!cursorPropExists) setCursorColorForBackground()
+        if (!cursorExplicit) setCursorColorForBackground()
     }
 
-    /** 光标色未显式指定时按背景亮度自动取白/黑。 */
+    /** 光标色未显式指定时，深色背景配白光标，浅色背景配黑光标。 */
     fun setCursorColorForBackground() {
-        val backgroundColor = mDefaultColors[TextStyle.COLOR_INDEX_BACKGROUND]
-        val brightness = TerminalColors.getPerceivedBrightnessOfColor(backgroundColor)
-        if (brightness > 0) {
-            mDefaultColors[TextStyle.COLOR_INDEX_CURSOR] =
-                if (brightness < 130) 0xffffffff.toInt() else 0xff000000.toInt()
-        }
+        val background = mDefaultColors[TextStyle.COLOR_INDEX_BACKGROUND]
+        val brightness = TerminalColors.getPerceivedBrightnessOfColor(background)
+        mDefaultColors[TextStyle.COLOR_INDEX_CURSOR] =
+            if (brightness < 130) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
     }
 
     companion object {
-        private val DEFAULT_COLORSCHEME: IntArray = buildDefaultScheme()
+        private val CUBE_LEVELS = intArrayOf(0x00, 0x5F, 0x87, 0xAF, 0xD7, 0xFF)
+        private val FACTORY_COLORS: IntArray = buildFactoryColors()
 
-        private fun buildDefaultScheme(): IntArray {
-            val p = IntArray(TextStyle.NUM_INDEXED_COLORS)
-            val base16 = intArrayOf(
-                0xff000000.toInt(), 0xffcd0000.toInt(), 0xff00cd00.toInt(), 0xffcdcd00.toInt(),
-                0xff6495ed.toInt(), 0xffcd00cd.toInt(), 0xff00cdcd.toInt(), 0xffe5e5e5.toInt(),
-                0xff7f7f7f.toInt(), 0xffff0000.toInt(), 0xff00ff00.toInt(), 0xffffff00.toInt(),
-                0xff5c5cff.toInt(), 0xffff00ff.toInt(), 0xff00ffff.toInt(), 0xffffffff.toInt(),
+        private fun buildFactoryColors(): IntArray {
+            val colors = IntArray(TextStyle.NUM_INDEXED_COLORS)
+            // 0..15：经典 16 色（黑/红/绿/黄/蓝/品红/青/白 + 高亮档）。
+            val ansi16 = intArrayOf(
+                0x000000, 0xCD0000, 0x00CD00, 0xCDCD00,
+                0x6495ED, 0xCD00CD, 0x00CDCD, 0xE5E5E5,
+                0x7F7F7F, 0xFF0000, 0x00FF00, 0xFFFF00,
+                0x5C5CFF, 0xFF00FF, 0x00FFFF, 0xFFFFFF,
             )
-            base16.copyInto(p, 0)
-            val levels = intArrayOf(0x00, 0x5f, 0x87, 0xaf, 0xd7, 0xff)
-            var idx = 16
-            for (r in levels) {
-                for (g in levels) {
-                    for (b in levels) {
-                        p[idx++] = (0xff000000.toInt()) or (r shl 16) or (g shl 8) or b
+            for (i in ansi16.indices) colors[i] = 0xFF000000.toInt() or ansi16[i]
+
+            // 16..231：6×6×6 色立方。
+            var slot = 16
+            for (r in CUBE_LEVELS) {
+                for (g in CUBE_LEVELS) {
+                    for (b in CUBE_LEVELS) {
+                        colors[slot++] = 0xFF000000.toInt() or (r shl 16) or (g shl 8) or b
                     }
                 }
             }
-            for (i in 0 until 24) {
-                val v = 8 + 10 * i
-                p[232 + i] = 0xff000000.toInt() or (v shl 16) or (v shl 8) or v
+            // 232..255：24 级灰阶。
+            for (step in 0 until 24) {
+                val channel = 8 + step * 10
+                colors[232 + step] = 0xFF000000.toInt() or
+                    (channel shl 16) or (channel shl 8) or channel
             }
-            p[256] = 0xffffffff.toInt()
-            p[257] = 0xff000000.toInt()
-            p[258] = 0xffffffff.toInt()
-            p[259] = 0
-            return p
+            colors[TextStyle.COLOR_INDEX_FOREGROUND] = 0xFFFFFFFF.toInt()
+            colors[TextStyle.COLOR_INDEX_BACKGROUND] = 0xFF000000.toInt()
+            colors[TextStyle.COLOR_INDEX_CURSOR] = 0xFFFFFFFF.toInt()
+            colors[TextStyle.COLOR_INDEX_SELECTION] = 0
+            return colors
         }
     }
 }

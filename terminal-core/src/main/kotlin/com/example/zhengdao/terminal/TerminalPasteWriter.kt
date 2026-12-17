@@ -1,5 +1,4 @@
-// 独立开发声明：本文件为本项目原创。会话引擎为 Termux 官方
-// terminal-emulator（Apache-2.0，v0.119.0-beta.3，聚合分发见 PROVENANCE.md）。
+// 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 package com.example.zhengdao.terminal
 
 import java.util.concurrent.Executor

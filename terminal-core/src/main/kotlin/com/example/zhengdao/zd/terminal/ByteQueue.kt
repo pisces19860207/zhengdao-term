@@ -1,104 +1,92 @@
+// 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 package com.example.zhengdao.zd.terminal
 
-/** 单生产者/单消费者的环形字节队列（Termux ByteQueue 的 Kotlin 移植）。 */
-internal class ByteQueue(size: Int) {
+/**
+ * 单生产者 / 单消费者的环形字节缓冲，用于衔接 PTY 读取线程与主线程。
+ *
+ * 关闭后已缓冲的数据仍可读完，只有“已关闭且队列为空”才对外返回 EOF（-1）；
+ * 写满时阻塞生产者，读线程消费后唤醒；关闭会同时唤醒读写双方。
+ */
+internal class ByteQueue(capacity: Int) {
 
-    private val mBuffer = ByteArray(size)
     private val lock = Object()
-    private var mHead = 0
-    private var mStoredBytes = 0
-    private var mOpen = true
+    private val storage = ByteArray(capacity.coerceAtLeast(1))
+    private var readCursor = 0
+    private var writeCursor = 0
+    private var buffered = 0
+    private var closed = false
+
+    init {
+        require(capacity > 0) { "capacity must be positive: $capacity" }
+    }
 
     fun close() {
         synchronized(lock) {
-            mOpen = false
-            lock.notify()
+            closed = true
+            lock.notifyAll()
         }
     }
 
     /** 当前已缓冲但尚未被消费的字节数（供超时诊断/测试）。 */
-    fun size(): Int = synchronized(lock) { mStoredBytes }
+    fun size(): Int = synchronized(lock) { buffered }
 
-    fun read(buffer: ByteArray, block: Boolean): Int {
+    /**
+     * 取出至多 `target.size` 个字节。
+     * @return 读取字节数；队列已关闭且无数据时返回 -1；非阻塞空队列返回 0。
+     */
+    fun read(target: ByteArray, block: Boolean): Int {
         synchronized(lock) {
-            while (mStoredBytes == 0 && mOpen) {
-                if (block) {
-                    try {
-                        lock.wait()
-                    } catch (e: InterruptedException) {
-                        // Ignore.
-                    }
-                } else {
-                    return 0
+            while (buffered == 0 && !closed) {
+                if (!block) return 0
+                try {
+                    lock.wait()
+                } catch (_: InterruptedException) {
+                    // 调用方线程被中断时继续按当前状态检查，避免吞掉关闭信号。
                 }
             }
-            // 关闭后仍必须先排空残留数据，只有“已关闭且队列为空”才是 EOF。
-            if (mStoredBytes == 0 && !mOpen) return -1
+            if (buffered == 0) return if (closed) -1 else 0
 
-            var totalRead = 0
-            val bufferLength = mBuffer.size
-            val wasFull = bufferLength == mStoredBytes
-            var length = buffer.size
-            var offset = 0
-            while (length > 0 && mStoredBytes > 0) {
-                val oneRun = minOf(bufferLength - mHead, mStoredBytes)
-                val bytesToCopy = minOf(length, oneRun)
-                System.arraycopy(mBuffer, mHead, buffer, offset, bytesToCopy)
-                mHead += bytesToCopy
-                if (mHead >= bufferLength) mHead = 0
-                mStoredBytes -= bytesToCopy
-                length -= bytesToCopy
-                offset += bytesToCopy
-                totalRead += bytesToCopy
+            var copied = 0
+            while (copied < target.size && buffered > 0) {
+                val contiguous = minOf(storage.size - readCursor, buffered, target.size - copied)
+                System.arraycopy(storage, readCursor, target, copied, contiguous)
+                readCursor = (readCursor + contiguous) % storage.size
+                buffered -= contiguous
+                copied += contiguous
             }
-            if (wasFull) lock.notify()
-            return totalRead
+            lock.notifyAll()
+            return copied
         }
     }
 
-    fun write(buffer: ByteArray, offset: Int, lengthToWrite: Int): Boolean {
-        if (lengthToWrite + offset > buffer.size) {
-            throw IllegalArgumentException("length + offset > buffer.length")
-        } else if (lengthToWrite <= 0) {
-            throw IllegalArgumentException("length <= 0")
-        }
-        var remaining = lengthToWrite
-        var srcOffset = offset
-        val bufferLength = mBuffer.size
+    /**
+     * 写入 `source[offset until offset + length]`，写满时阻塞直到有空间或队列关闭。
+     * @return 全部写入返回 true；等待期间队列被关闭返回 false。
+     */
+    fun write(source: ByteArray, offset: Int, length: Int): Boolean {
+        require(length > 0) { "length <= 0" }
+        require(offset >= 0 && offset + length <= source.size) { "length + offset > source.length" }
+
+        var remaining = length
+        var cursor = offset
         synchronized(lock) {
             while (remaining > 0) {
-                while (bufferLength == mStoredBytes && mOpen) {
+                while (buffered == storage.size && !closed) {
                     try {
                         lock.wait()
-                    } catch (e: InterruptedException) {
-                        // Ignore.
+                    } catch (_: InterruptedException) {
+                        // 与 read 相同：只按队列状态决定继续或退出。
                     }
                 }
-                if (!mOpen) return false
-                val wasEmpty = mStoredBytes == 0
-                var toWrite = minOf(remaining, bufferLength - mStoredBytes)
-                remaining -= toWrite
-                while (toWrite > 0) {
-                    var tail = mHead + mStoredBytes
-                    val oneRun: Int
-                    if (tail >= bufferLength) {
-                        // Buffer: [.............]
-                        // ________________H_______T
-                        // =>
-                        // Buffer: [.............]
-                        // ___________T____H
-                        tail -= bufferLength
-                        oneRun = mHead - tail
-                    } else {
-                        oneRun = bufferLength - tail
-                    }
-                    val bytesToCopy = minOf(oneRun, toWrite)
-                    System.arraycopy(buffer, srcOffset, mBuffer, tail, bytesToCopy)
-                    srcOffset += bytesToCopy
-                    toWrite -= bytesToCopy
-                    mStoredBytes += bytesToCopy
+                if (closed) return false
+                val chunk = minOf(remaining, storage.size - buffered)
+                repeat(chunk) {
+                    storage[writeCursor] = source[cursor++]
+                    writeCursor = (writeCursor + 1) % storage.size
                 }
-                if (wasEmpty) lock.notify()
+                buffered += chunk
+                remaining -= chunk
+                lock.notifyAll()
             }
         }
         return true

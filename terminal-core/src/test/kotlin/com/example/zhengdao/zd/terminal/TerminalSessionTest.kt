@@ -1,6 +1,4 @@
-// 独立开发声明：本文件为本项目原创。被测类是 Termux 官方 terminal-emulator
-// （Apache-2.0，v0.119.0-beta.3，聚合分发见 PROVENANCE.md）经本项目打过补丁的
-// `TerminalSession`；本测试钉的正是 2026-10-12 那处补丁（🔴2 未 spawn 就被 kill）。
+// 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 package com.example.zhengdao.zd.terminal
 
 import org.junit.Assert.assertEquals
@@ -10,13 +8,9 @@ import org.junit.Test
 /**
  * `TerminalSession` 存活判据的单测。
  *
- * `mShellPid` 的哨兵值（上游字段注释里写着、构造器也照此留默认 0）：
- * **0 = 还没启动**、-1 = 已经结束。所以 [TerminalSession.isRunning] 只在 `> 0` 时为真。
- * 旧写法 `!= -1` 把"还没 spawn"当成"在跑"，于是 `finishIfRunning()` 会执行
- * `Os.kill(0, SIGKILL)`；POSIX 里 pid 0 是**调用者自己的进程组**，等于 App 自杀。
- *
- * 钉住它不需要 Robolectric、也不需要真机：构造器不碰 Android API，
- * spawn 发生在 `updateSize` 之后 —— 一个新构造的会话天然就是"还没启动"那个状态。
+ * pid 哨兵：0 = 还没启动，-1 = 已经结束；只有 PID > 0 才算运行中。
+ * 这样 [TerminalSession.finishIfRunning] 在尚未 spawn 时不会执行 `Os.kill(0, SIGKILL)`
+ * （POSIX 中 pid 0 是调用者自己的进程组，等于 App 自杀）。
  */
 class TerminalSessionTest {
 

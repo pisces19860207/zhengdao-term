@@ -1,5 +1,5 @@
-// 本文件原为 Termux terminal-emulator（Apache-2.0）衍生文件；2026-12-17 已改写为
-// 证道自研 Rust 终端仿真核心（rust/vt）的只读行快照：文本/样式/链接由 Rust 按需灌入。
+// 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
+// 自研 Rust 终端仿真核心（rust/vt）的只读行快照：文本/样式/链接由 Rust 按需灌入。
 package com.example.zhengdao.zd.terminal
 
 /** 一行的只读快照（由 [TerminalBuffer.getRowSnapshot] 创建）。 */

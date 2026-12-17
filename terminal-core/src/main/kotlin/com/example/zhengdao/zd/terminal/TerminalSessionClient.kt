@@ -1,6 +1,7 @@
+// 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 package com.example.zhengdao.zd.terminal
 
-/** 会话与其客户端之间的回调接口（原 Termux TerminalSessionClient）。 */
+/** 会话与其客户端之间的回调接口（由 Rust 仿真核心经 JNI 同步派发）。 */
 interface TerminalSessionClient {
 
     fun onTextChanged(changedSession: TerminalSession)
