@@ -161,6 +161,10 @@ echo "---- 2.6 防硬链接报错：UV_LINK_MODE=copy 全局生效（实测坑 #
 printf 'export UV_LINK_MODE=copy\n' > /etc/profile.d/zhengdao-uv.sh
 chmod 0644 /etc/profile.d/zhengdao-uv.sh
 grep -q 'UV_LINK_MODE' /etc/environment || printf 'UV_LINK_MODE=copy\n' >> /etc/environment
+# 终端模拟器支持 24-bit 真彩色；登录 shell 也持久化声明，避免被程序降级到 256 色
+printf 'export COLORTERM=truecolor\n' > /etc/profile.d/zhengdao-color.sh
+chmod 0644 /etc/profile.d/zhengdao-color.sh
+grep -q '^COLORTERM=' /etc/environment || printf 'COLORTERM=truecolor\n' >> /etc/environment
 
 # uv 系统级配置：Android/proot 无硬链接（SELinux 拒绝 + bind 边界）。用户级
 # uv.toml 会被 hermes 的 XDG 重定向绕过，/etc/uv/uv.toml 是系统级发现路径

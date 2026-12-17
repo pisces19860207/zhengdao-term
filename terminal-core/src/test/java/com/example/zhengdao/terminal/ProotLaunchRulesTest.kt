@@ -88,15 +88,17 @@ class ProotLaunchRulesTest {
     // 「工作区」「证道」目录），插值错一位都会被抓到。
 
     @Test
-    fun `env表_12项与P3收敛后逐字节一致`() {
+    fun `env表_13项与P3收敛后逐字节一致`() {
         // P3：改用自研 libzd_proot.so 单二进制后，原 PROOT_TMP_DIR / LD_LIBRARY_PATH /
-        // PROOT_LOADER 三项（talloc/shmem/loader 定位用）已随四件套一并移除，余 12 项。
+        // PROOT_LOADER 三项（talloc/shmem/loader 定位用）已随四件套一并移除。
         // （2026-12-08：删 UV_PYTHON=/usr/bin/python3——Hermes 要 Python 3.14，
         //   钉系统 3.13 会让 uv sync 直接失败；不钉后由 uv 按 requires-python 解析）
+        // （2026-12-17：新增 COLORTERM=truecolor，启用终端 24-bit 真彩色输出）
         val expected = listOf(
             "PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             "HOME=/root",
             "TERM=xterm-256color",
+            "COLORTERM=truecolor",
             "LANG=C.UTF-8",
             "TZ=Asia/Shanghai",
             "UV_LINK_MODE=copy",
@@ -117,10 +119,10 @@ class ProotLaunchRulesTest {
     @Test
     fun `env表_TZ两种取值都随tzName原样流入`() {
         val geo = ProotLaunchRules.envEntries("Asia/Shanghai")
-        assertEquals("TZ=Asia/Shanghai", geo[4])
+        assertEquals("TZ=Asia/Shanghai", geo[5])
         val posix = ProotLaunchRules.envEntries("CST-8")
-        assertEquals("zoneinfo 缺失时退到 CST-8", "TZ=CST-8", posix[4])
-        // 其余 11 项不受 tzName 影响
+        assertEquals("zoneinfo 缺失时退到 CST-8", "TZ=CST-8", posix[5])
+        // 其余 12 项不受 tzName 影响
         assertEquals(geo - "TZ=Asia/Shanghai", posix - "TZ=CST-8")
     }
 
@@ -226,6 +228,7 @@ class ProotLaunchRulesTest {
                 "HOME=${filesDir.absolutePath}",
                 "TMPDIR=${cacheDir.absolutePath}",
                 "TERM=xterm-256color",
+                "COLORTERM=truecolor",
                 "LANG=C.UTF-8",
             ),
             plan.env.toList(),

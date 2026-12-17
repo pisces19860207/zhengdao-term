@@ -55,6 +55,9 @@ object ProotLaunchRules {
         "PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         "HOME=/root",
         "TERM=xterm-256color",
+        // 终端模拟器支持 24-bit 真彩色（SGR 38;2 / 48;2）；告知读 COLORTERM 的程序
+        // 可以输出完整 truecolor，而不是被降级到 256 色。
+        "COLORTERM=truecolor",
         "LANG=C.UTF-8",
         "TZ=$tzName",
         // 防硬链接报错双保险（实测坑 #4）：proot --link2symlink 之外，uv 也强制 copy 模式
@@ -241,6 +244,7 @@ object ProotLaunchRules {
                 "HOME=${filesDir.absolutePath}",
                 "TMPDIR=${cacheDir.absolutePath}",
                 "TERM=xterm-256color",
+                "COLORTERM=truecolor",
                 "LANG=C.UTF-8",
             ),
             isFallback = true,
