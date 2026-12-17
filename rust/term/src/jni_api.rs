@@ -835,6 +835,16 @@ pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_native
 }
 
 #[no_mangle]
+/// Kotlin: `WcWidth.nativeWcWidth(ucs) -> Int`（Unicode 15 wcwidth，0/1/2）。
+pub extern "system" fn Java_com_example_zhengdao_zd_terminal_WcWidth_nativeWcWidth(
+    _env: JNIEnv,
+    _class: JClass,
+    ucs: jint,
+) -> jint {
+    crate::wcwidth::width(ucs as u32)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_example_zhengdao_zd_terminal_ZdTermNative_nativeSetColorIndex(
     _env: JNIEnv,
     _class: JClass,

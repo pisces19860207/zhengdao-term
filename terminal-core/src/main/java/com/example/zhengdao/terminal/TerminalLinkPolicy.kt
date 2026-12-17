@@ -3,6 +3,8 @@
 
 package com.example.zhengdao.terminal
 
+import com.example.zhengdao.rust.CoreNative
+
 /**
  * 终端链接打开策略（scheme allowlist ＋ 安全确认）—— §4.6 安全层。
  *
@@ -59,7 +61,12 @@ object TerminalLinkPolicy {
      * @param url 点击的链接原文
      * @param trusted 已信任域名簿（host，建议小写；比较时统一小写，大小写不敏感）
      */
-    fun classify(url: String, trusted: Set<String> = emptySet()): Verdict = verdictFor(url, trusted)
+    fun classify(url: String, trusted: Set<String> = emptySet()): Verdict {
+        CoreNative.op("link.classify", url, trusted.joinToString("\n"))?.let { name ->
+            Verdict.entries.firstOrNull { it.name == name }?.let { return it }
+        }
+        return verdictFor(url, trusted)
+    }
 
     /**
      * 要不要弹二次确认（**纯函数**，JVM 直测）。
@@ -68,7 +75,7 @@ object TerminalLinkPolicy {
      * `false` 的"假安全"就是这么烂掉的（J1 的靶子）。
      */
     fun needsConfirm(url: String, trusted: Set<String> = emptySet()): Boolean =
-        verdictFor(url, trusted) == Verdict.CONFIRM
+        classify(url, trusted) == Verdict.CONFIRM
 
     /** 唯一判据（两个入口都调它——别在这里之外再写第二套口径）。 */
     private fun verdictFor(url: String, trusted: Set<String>): Verdict {
@@ -90,6 +97,7 @@ object TerminalLinkPolicy {
      * 不碰 `android.net.Uri`：那个是 Android stub，JVM 单测里 `scheme` 拿不到值。
      */
     fun schemeOf(url: String): String? {
+        CoreNative.op("link.scheme", url)?.let { return it.ifEmpty { null } }
         val i = url.indexOf(':')
         if (i <= 0) return null
         val s = url.substring(0, i)
@@ -105,6 +113,7 @@ object TerminalLinkPolicy {
      * authorities 的形态返回 null（调用方按 REJECT 处理）。
      */
     fun hostOf(url: String): String? {
+        CoreNative.op("link.host", url)?.let { return it.ifEmpty { null } }
         val marker = "://"
         val start = url.indexOf(marker)
         if (start < 0) return null

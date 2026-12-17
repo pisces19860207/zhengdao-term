@@ -4,6 +4,7 @@ package com.example.zhengdao.terminal
 
 import com.example.zhengdao.termcore.R
 import com.example.zhengdao.core.RunLog
+import com.example.zhengdao.rust.CoreNative
 import java.io.File
 
 /**
@@ -64,6 +65,15 @@ object ResMonitor {
         // 硬约束（审计 B4）：本函数 sleep + 全量扫 /proc，在主线程调用会掉帧甚至 ANR。
         BackgroundOnly.check("ResMonitor.measure")
         val uid = android.os.Process.myUid()
+        CoreNative.op("proc.res_sample", "/proc", uid.toString(), android.os.Process.myPid().toString(), windowMs.toString())
+            ?.let { out ->
+                if (out.isEmpty()) return null
+                val p = out.split('\t')
+                val rssMb = p.getOrNull(0)?.toIntOrNull() ?: return null
+                val cpu = p.getOrNull(1)?.toFloatOrNull() ?: return null
+                val procs = p.getOrNull(2)?.toIntOrNull() ?: return null
+                return Sample(rssMb = rssMb, cpuPct = cpu, procs = procs)
+            }
         // 剔除 App 自身：否则量到的是体检过程本身（见类注释，实测 0.0% → 报 90%）。
         val pids = excludeSelf(pidsOfUid(uid), android.os.Process.myPid())
         if (pids.isEmpty()) return null

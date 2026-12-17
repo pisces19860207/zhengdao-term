@@ -5,6 +5,7 @@
 package com.example.zhengdao.rootfs
 
 import android.content.Context
+import com.example.zhengdao.rust.CoreNative
 import java.io.File
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
@@ -79,6 +80,14 @@ object RootfsMarker {
      * 这个函数在更新检查路径上被调用，脏文件不能把设置页打崩。
      */
     fun parse(text: String): Data {
+        CoreNative.op("marker.parse", text)?.let { out ->
+            val p = out.split('\n', limit = 4)
+            val distro = p.getOrNull(0)?.ifEmpty { null }
+            val env = p.getOrNull(1)?.ifEmpty { null }
+            val at = p.getOrNull(2)?.ifEmpty { null }
+            val sha = p.getOrNull(3)?.ifEmpty { null }?.lowercase()?.takeIf { SHA_RE.matches(it) }
+            return Data(distro, env, at, sha)
+        }
         var distro: String? = null
         var env: String? = null
         var at: String? = null
@@ -116,12 +125,15 @@ object RootfsMarker {
         env: String?,
         installedAt: String?,
         archiveSha256: String? = null,
-    ): String = buildString {
+    ): String {
+        CoreNative.op("marker.render", distro, env, installedAt, archiveSha256)?.let { return it }
+        return buildString {
         if (!distro.isNullOrBlank()) append("distro=").append(distro.trim()).append('\n')
         if (!env.isNullOrBlank()) append("env=").append(env.trim()).append('\n')
         if (!archiveSha256.isNullOrBlank()) append("archive-sha256=").append(archiveSha256.trim()).append('\n')
         append("installed-by=zhengdao\n")
         if (!installedAt.isNullOrBlank()) append("installed-at=").append(installedAt.trim()).append('\n')
+        }
     }
 
     /** 读标记；文件不存在/读不动返回 null。 */

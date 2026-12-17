@@ -3,6 +3,8 @@
 
 package com.example.zhengdao.terminal
 
+import com.example.zhengdao.rust.CoreNative
+
 /**
  * 终端链接识别器（B 路径：URL 文本正则）—— §4.6 L1 识别层。
  *
@@ -53,6 +55,16 @@ object TerminalLinkScanner {
     /** 扫一行终端文本，返回全部链接命中（按出现顺序）。 */
     fun findLinks(line: String): List<LinkMatch> {
         if (line.isEmpty()) return emptyList()
+        CoreNative.op("link.scan", line)?.let { out ->
+            if (out.isEmpty()) return emptyList()
+            return out.split('\n').filter { it.isNotEmpty() }.mapNotNull { row ->
+                val p = row.split('\t', limit = 3)
+                if (p.size != 3) return@mapNotNull null
+                val s = p[0].toIntOrNull() ?: return@mapNotNull null
+                val e = p[1].toIntOrNull() ?: return@mapNotNull null
+                LinkMatch(s, e, p[2])
+            }
+        }
         return URL_PATTERN.findAll(line).mapNotNull { m ->
             val start = m.range.first
             val rawEnd = m.range.last + 1

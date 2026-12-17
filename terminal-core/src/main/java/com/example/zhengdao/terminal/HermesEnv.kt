@@ -9,6 +9,7 @@ import com.example.zhengdao.core.TimeFormats
 import org.json.JSONObject
 import java.io.File
 import com.example.zhengdao.core.ZhengdaoDirs
+import com.example.zhengdao.rust.CoreNative
 
 /**
  * Hermes 依赖环境（ERRATA E-025，2026-10-08 真机事故驱动）。
@@ -403,6 +404,9 @@ object HermesEnv {
      * 5. 只删长得像代目录（含 `venv` 或 `workspace`）的目录，`environments` 下的别的东西不碰。
      */
     fun prunableGenerations(root: File, keepExtra: Int = 1): List<File> {
+        CoreNative.op("hermes.prunable", root.absolutePath, keepExtra.toString())?.let { out ->
+            return if (out.isEmpty()) emptyList() else out.split('\n').map { File(it) }
+        }
         val out = ArrayList<File>()
         installDirs(File(root, "installs")).forEach { dir ->
             val env = readVenv(File(dir, "facts.json"))?.first ?: return@forEach
@@ -433,6 +437,13 @@ object HermesEnv {
      * 调用方删完应当再跑一次 [inspect]（`hermes -z ping` 才算真绿，见 ERRATA E-066 的教训）。
      */
     fun pruneGenerations(root: File, keepExtra: Int = 1): Pair<Int, Long> {
+        CoreNative.op("hermes.prune", root.absolutePath, keepExtra.toString())?.let { out ->
+            val p = out.split('\t')
+            val n = p.getOrNull(0)?.toIntOrNull() ?: 0
+            val freed = p.getOrNull(1)?.toLongOrNull() ?: 0L
+            if (n > 0) RunLog.log("hermes 旧依赖代清理: 删除 $n 代，释放 ${freed / 1048576}MB（Rust）")
+            return n to freed
+        }
         var n = 0
         var freed = 0L
         prunableGenerations(root, keepExtra).forEach { gen ->

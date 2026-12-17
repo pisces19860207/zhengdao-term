@@ -2,6 +2,7 @@
 // 可参考的官方资料清单见仓库根目录 PROVENANCE.md。
 package com.example.zhengdao.ui
 
+import com.example.zhengdao.rust.CoreNative
 import java.io.File
 
 /**
@@ -68,6 +69,9 @@ internal object HermesInstallScript {
 
     /** 幂等落盘：内容需要变才写。 */
     fun ensurePatched(script: File): Outcome {
+        CoreNative.op("hermes.patch_gateway", script.absolutePath)?.let { out ->
+            Outcome.entries.firstOrNull { it.name == out }?.let { return it }
+        }
         if (!script.isFile) return Outcome.NO_FILE
         val before = script.readText()
         val after = patch(before)

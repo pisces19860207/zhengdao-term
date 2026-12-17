@@ -2,6 +2,7 @@
 // 依据的公开接口：Linux procfs（/proc/<pid>/cmdline）、Android 官方文档（Process.myPid）。
 package com.example.zhengdao.terminal
 
+import com.example.zhengdao.rust.CoreNative
 import java.io.File
 
 /**
@@ -60,6 +61,9 @@ object AgentProcesses {
     fun scan(procRoot: File = File("/proc"), selfPid: Int = android.os.Process.myPid()): List<String> {
         // 硬约束（审计 B4）：读遍所有进程的 cmdline，属于重 I/O，别在主线程调。
         BackgroundOnly.check("AgentProcesses.scan")
+        CoreNative.op("proc.agent_scan", procRoot.absolutePath, selfPid.toString())?.let { out ->
+            return if (out.isEmpty()) emptyList() else out.split('\n')
+        }
         val found = ArrayList<String>()
         val dirs = procRoot.listFiles() ?: return found
         for (d in dirs) {

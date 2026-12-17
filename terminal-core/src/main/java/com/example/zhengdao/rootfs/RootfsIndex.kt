@@ -6,6 +6,7 @@ package com.example.zhengdao.rootfs
 
 import android.util.Log
 import com.example.zhengdao.core.RunLog
+import com.example.zhengdao.rust.CoreNative
 import java.util.Base64
 import com.example.zhengdao.terminal.crypto.Ed25519Verify
 
@@ -57,6 +58,43 @@ data class RootfsIndex(
 object RootfsIndexParser {
 
     fun parse(json: String): RootfsIndex? {
+        CoreNative.op("rootfs_index.parse", json)?.let { out ->
+            if (out.isEmpty()) return null
+            val p = out.split('\n', limit = 13)
+            if (p.size < 13) return null
+            fun unhex(s: String): String {
+                if (s.isEmpty()) return ""
+                val bytes = ByteArray(s.length / 2)
+                var i = 0
+                while (i + 1 < s.length) {
+                    bytes[i / 2] = s.substring(i, i + 2).toIntOrNull(16)?.toByte() ?: 0
+                    i += 2
+                }
+                return String(bytes, Charsets.UTF_8)
+            }
+            fun optHex(s: String): String? = if (s == "-") null else unhex(s)
+            val patch = if (p[8] == "1") {
+                PatchRef(
+                    from = unhex(p[9]).lowercase(),
+                    url = unhex(p[10]),
+                    sha256 = unhex(p[11]),
+                    size = p[12].toLongOrNull() ?: 0L,
+                )
+            } else {
+                null
+            }
+            return RootfsIndex(
+                schema = p[0].toIntOrNull() ?: 0,
+                distro = unhex(p[1]),
+                version = unhex(p[2]),
+                env = optHex(p[3])?.lowercase(),
+                url = unhex(p[4]),
+                sha256 = unhex(p[5]),
+                size = p[6].toLongOrNull() ?: 0L,
+                manifestUrl = optHex(p[7]),
+                patch = patch,
+            )
+        }
         val root = runCatching { JsonReader(json).readRootObject() }.getOrNull() ?: return null
         val url = root.str("url") ?: return null
 

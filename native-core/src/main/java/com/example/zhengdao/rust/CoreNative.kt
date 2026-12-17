@@ -263,6 +263,33 @@ object CoreNative {
         }
     }
 
+    /**
+     * 通用纯逻辑 / 文件系统操作入口（2026-12 第 2 轮 Rust 化）。
+     *
+     * 返回 `null` 表示 Rust 不可用或操作失败（调用方按规范 #2 回退 Kotlin 实现）；
+     * 成功返回 Rust 的字符串结果（可能为空串）。
+     */
+    fun op(
+        name: String,
+        a: String? = null,
+        b: String? = null,
+        c: String? = null,
+        d: String? = null,
+    ): String? {
+        if (!rustAvailable) return null
+        val json = runCatching { nativeOp(name, a, b, c, d) }.getOrNull() ?: return null
+        if (Regex("\"ok\":(true|false)").find(json)?.groupValues?.get(1) != "true") return null
+        return jsonStringOrNull(json, "value") ?: ""
+    }
+
+    private external fun nativeOp(
+        op: String,
+        a: String?,
+        b: String?,
+        c: String?,
+        d: String?,
+    ): String?
+
     private fun jsonBool(json: String, key: String): Boolean =
         Regex("\"$key\":(true|false)").find(json)?.groupValues?.get(1) == "true"
 

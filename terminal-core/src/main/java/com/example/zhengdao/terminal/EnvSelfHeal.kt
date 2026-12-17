@@ -5,6 +5,7 @@ package com.example.zhengdao.terminal
 import android.util.Log
 import com.example.zhengdao.core.IssueCenter
 import com.example.zhengdao.core.RunLog
+import com.example.zhengdao.rust.CoreNative
 import java.io.File
 
 /**
@@ -96,9 +97,15 @@ object EnvSelfHeal {
      * （走 VPN 时由其接管）。options 行（2026-10-06，用户路上移动网络 DNS 超时反馈）：
      * 单查询 1 秒超时、重试 3 次、多服务器轮换——移动网络丢包时快速换源，
      * 替代默认的 5 秒死等。旧版只有国际源或无重试参数时整体重写。 */
-    fun ensureDnsFiles(resolv: File, hosts: File): Boolean = try {
+    fun ensureDnsFiles(resolv: File, hosts: File): Boolean {
+        return try {
         // #4：进得来就先把上次那条记录撤下 —— 自愈是幂等的，本次没炸 = 故障不在了
         IssueCenter.resolve("selfheal-dns")
+        CoreNative.op("env.ensure_dns", resolv.absolutePath, hosts.absolutePath)?.let { out ->
+            val changed = out == "1"
+            if (changed) RunLog.log("DNS 配置已自愈（Rust：resolv.conf/hosts）")
+            return changed
+        }
         var changed = false
         // 旧版 resolv 只有国际源或无 options：升级后补齐国内源 + 重试参数
         // B-补-3（2026-10-16）：**只读一次** —— 原先连写两次 `resolv.readText()`，两次之间
@@ -146,6 +153,7 @@ object EnvSelfHeal {
             actionId = IssueCenter.ACTION_REPAIR_ENV,
         )
         false
+        }
     }
 
     /**
@@ -199,8 +207,14 @@ object EnvSelfHeal {
     /** 时区同步（用户反馈：tmux 状态栏时钟比手机慢 8 小时）：rootfs 镜像构建时
      * /etc/localtime 指向 Etc/UTC，guest 内 date/tmux 全按 UTC 显示。改指
      * Asia/Shanghai 并补 /etc/timezone；已是目标值时跳过（幂等）。 */
-    fun ensureTimezone(rootfsDir: File): Boolean = try {
+    fun ensureTimezone(rootfsDir: File): Boolean {
+        return try {
         IssueCenter.resolve("selfheal-timezone")
+        CoreNative.op("env.ensure_timezone", rootfsDir.absolutePath)?.let { out ->
+            val changed = out == "1"
+            if (changed) RunLog.log("时区已校准: Asia/Shanghai（Rust）")
+            return changed
+        }
         val localtime = File(rootfsDir, "etc/localtime")
         val wanted = "/usr/share/zoneinfo/Asia/Shanghai"
         var changed = false
@@ -226,14 +240,21 @@ object EnvSelfHeal {
             actionId = IssueCenter.ACTION_REPAIR_ENV,
         )
         false
+        }
     }
 
     /** uv 系统级配置（belt；主防护是内嵌 uv 包装器）：hermes 的 install.sh 全局
      * UV_NO_CONFIG=1 且 pm 剥 UV_* 环境变量、重定向 XDG_CONFIG_HOME——用户级
      * uv.toml 全失效。/etc/uv/uv.toml 是 uv 官方配置发现层级里的系统级路径
      * （未实测·推断，验证法：guest 内 uv --help 查 "System configuration"）。 */
-    fun ensureUvConfig(rootfsDir: File): Boolean = try {
+    fun ensureUvConfig(rootfsDir: File): Boolean {
+        return try {
         IssueCenter.resolve("selfheal-uv")
+        CoreNative.op("env.ensure_uv", rootfsDir.absolutePath)?.let { out ->
+            val changed = out == "1"
+            if (changed) RunLog.log("uv 系统级配置已重写（Rust：/etc/uv/uv.toml link-mode=copy）")
+            return changed
+        }
         val uvCfgDir = File(rootfsDir, "etc/uv")
         var changed = false
         if (uvCfgDir.isDirectory || uvCfgDir.mkdirs()) {
@@ -258,6 +279,7 @@ object EnvSelfHeal {
             actionId = IssueCenter.ACTION_REPAIR_ENV,
         )
         false
+        }
     }
 
     /** hermes 自带 uv 的包装器（**不钉版本**，2026-12-08 改）。
@@ -273,8 +295,18 @@ object EnvSelfHeal {
      * 宿主侧写文件走的是同一个 bind（filesDir/home ⇄ /root），终端里只留可读输出
      * （2026-10-07 的教训：base64 内联会被 bash 回显满屏）。
      */
-    fun ensureHermesUvWrappers(homeDir: File): Boolean = try {
+    fun ensureHermesUvWrappers(homeDir: File): Boolean {
+        return try {
         IssueCenter.resolve("selfheal-uv-wrapper")
+        CoreNative.op(
+            "env.ensure_hermes_wrappers",
+            homeDir.absolutePath,
+            HERMES_UV_WRAPPER_SCRIPT,
+        )?.let { out ->
+            val changed = out == "1"
+            if (changed) RunLog.log("hermes 内嵌 uv 包装巡检完成（Rust：link-mode=copy）")
+            return changed
+        }
         val dirs = hermesUvDirs(File(homeDir, ".hermes/tools"))
         var changed = false
         for (d in dirs) {
@@ -301,6 +333,7 @@ object EnvSelfHeal {
             actionId = IssueCenter.ACTION_OPEN_SETTINGS,
         )
         false
+        }
     }
 
     /**

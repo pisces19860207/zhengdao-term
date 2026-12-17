@@ -15,6 +15,7 @@
 //   `sharedCacheBindings`）不搬进来，避免两份实现；它们是本文件的文风样板。
 package com.example.zhengdao.terminal
 
+import com.example.zhengdao.rust.CoreNative
 import java.io.File
 
 /**
@@ -46,7 +47,9 @@ object ProotLaunchRules {
      * ⚠️ 这些字面量每条背后都有出处（真机血案/官方文档），改任何一行都要先读懂注释：
      * PATH 少了 `/root/.local/bin` ⇒ Agent 装好也 "command not found"（2026-10-07）。
      */
-    fun envEntries(tzName: String): List<String> = listOf(
+    fun envEntries(tzName: String): List<String> {
+        CoreNative.op("proot.env", tzName)?.let { return it.split('\n') }
+        return listOf(
         // ⚠️ /root/.local/bin 必须在 PATH 里（2026-10-07 真机血案）：Agent 安装器
         // （agy 官方脚本、claude 官方脚本、npm 全局装）一律把命令发布到 ~/.local/bin，
         // 而原先只有系统路径 ⇒ 装好的 agy/claude 敲出来是 "command not found"，
@@ -87,7 +90,8 @@ object ProotLaunchRules {
         // 访问 127.0.0.1 的本地服务会被错误地送去代理、形成回环。
         "NO_PROXY=localhost,127.0.0.1,::1",
         "no_proxy=localhost,127.0.0.1,::1",
-    )
+        )
+    }
 
     /**
      * proot 固定参数段（原 `:501`–`:512` 的等值搬移）：proot 本体、两个加速/容错
@@ -235,8 +239,16 @@ object ProotLaunchRules {
      * 但不是 Debian 环境。两个早返点（运行库准备失败 `:149`、rootfs 未就绪
      * `:234`）及其 IssueCenter 报告留在调用点。
      */
-    fun fallbackPlan(filesDir: File, cacheDir: File): ProotLauncher.LaunchPlan =
-        ProotLauncher.LaunchPlan(
+    fun fallbackPlan(filesDir: File, cacheDir: File): ProotLauncher.LaunchPlan {
+        CoreNative.op("proot.fallback_env", filesDir.absolutePath, cacheDir.absolutePath)?.let { out ->
+            return ProotLauncher.LaunchPlan(
+                cmd = "/system/bin/sh",
+                args = arrayOf("-l"),
+                env = out.split('\n').toTypedArray(),
+                isFallback = true,
+            )
+        }
+        return ProotLauncher.LaunchPlan(
             cmd = "/system/bin/sh",
             args = arrayOf("-l"),
             env = arrayOf(
@@ -249,6 +261,7 @@ object ProotLaunchRules {
             ),
             isFallback = true,
         )
+    }
 
     /**
      * TZ 环境变量的取值（原 `:451` 的等值搬移）：带 zoneinfo 的环境用地理名；

@@ -21,6 +21,7 @@ pub mod ed25519;
 pub mod extract;
 pub mod install;
 pub mod json;
+pub mod ops;
 pub mod sha256;
 
 #[cfg(target_os = "android")]

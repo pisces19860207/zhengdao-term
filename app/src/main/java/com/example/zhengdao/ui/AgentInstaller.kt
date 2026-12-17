@@ -8,6 +8,7 @@ import android.os.Looper
 import com.example.zhengdao.core.RunLog
 import com.example.zhengdao.core.ZhengdaoDirs
 import com.example.zhengdao.rootfs.RootfsDownloader
+import com.example.zhengdao.rust.CoreNative
 import java.io.File
 import com.example.zhengdao.terminal.Workspace
 
@@ -277,7 +278,7 @@ object AgentInstaller {
      * 在 `~/.hermes/tools/.py314bin` 放一个 `python3 -> python3.14` 的 shim 并只
      * 把该目录前置到 PATH。**不动 /usr/bin/python3**（apt 依赖它），也不影响其它会话。
      */
-    internal fun hermesPy314Prefix(): String = buildString {
+    internal fun hermesPy314Prefix(): String = CoreNative.op("hermes.py314_prefix") ?: buildString {
         fun find() = "for d in /root/.local/share/uv/python/cpython-3.14-*/bin; do " +
             "[ -x \"\$d/python3.14\" ] && PY314=\"\$d\" && break; done; "
         append("PY314=\"\"; ")
@@ -310,7 +311,8 @@ object AgentInstaller {
      *   （E-057），`--non-interactive` 下 setup 本来也要用户输入。
      * - `repository`：**仅当**盘上源码树可用而对象库已坏时跳过（见 [__zd_broken]）。
      */
-    internal fun hermesStageLadder(script: String, wrap: String): String = buildString {
+    internal fun hermesStageLadder(script: String, wrap: String): String =
+        CoreNative.op("hermes.stage_ladder", script, wrap) ?: buildString {
         append("__zd_wrap() { bash \"$wrap\"; }; ")
         // 源码树完整的最低判据：pm/runtime.py 算环境身份时必须读这几个文件（实测缺
         // pm/uv.lock 直接 FileNotFoundError）。2026-12-16 真机：partial clone/checkout
@@ -357,7 +359,9 @@ object AgentInstaller {
      * 启动巡检与安装前跑，**这一份在每个阶段前由 guest 自己跑**（pm 会在阶段中途把
      * shim 覆盖回真二进制，宿主侧来不及）。内容用 heredoc 内联同一个 shim，避免两处漂移。
      */
-    internal fun hermesUvWrapScript(): String = buildString {
+    internal fun hermesUvWrapScript(): String =
+        CoreNative.op("hermes.uv_wrap_script", com.example.zhengdao.terminal.EnvSelfHeal.HERMES_UV_WRAPPER_SCRIPT)
+            ?: buildString {
         append("#!/bin/sh\n")
         append("# zhengdao: 阶段前重新包 hermes 自带的 uv（pm 会按 pm/lock.json 的哈希把 shim 覆盖回真二进制）\n")
         append("for d in /root/.hermes/tools/uv-*; do\n")

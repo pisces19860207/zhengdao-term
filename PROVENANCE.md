@@ -65,9 +65,9 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 |---|---|---|---|
 | `terminal-core/.../libzd_pty.so` | `rust/pty` | 543128 | `230d5f1e14fba17859f340850fd4df7e5138cf01d10595ea327e257acdb51420` |
 | `terminal-core/.../libzd_probe.so` | `rust/probe` | 474104 | `9f07aac9d064990ad348009ff2cb9a9cbb12cb54599f26615a930d0485874cee` |
-| `terminal-core/.../libzd_term.so` | `rust/term` | 816896 | `362056bdeb9f2d37727574d8479e51e3e545aad9339a431d249f51f69b98d349` |
+| `terminal-core/.../libzd_term.so` | `rust/term` | 817272 | `53d5b063878ac804d4ee4eab7790dff120df005210727f3f5fd30395590600a6` |
 | `terminal-core/.../libzd_proot.so` | `rust/proot` | 653696 | `ff0825baababc5428ebadb329eea4e4830f07b5281aa0acd4e99ad9bf128288a` |
-| `native-core/.../libzhengdao_core.so` | `rust/core` | 1252592 | `a10d256c30c3c90c406cf59872b2cd85eebd01dbe09044803f301fbe385fe22a` |
+| `native-core/.../libzhengdao_core.so` | `rust/core` | 1453432 | `31cb42bed4e118d9f4aa3392a10f02f3117542429d474ac0f78fae1537d0ccf1` |
 
 > **P3/P4（2026-12-17）**：原 Termux proot 四件套（GPL-2.0/LGPL-3.0/BSD-3）与 `libzstd-jni` 已整体删除。
 > `rust/core` 的 zstd 解码改为纯 Rust `ruzstd`（不再有 zstd crate / 静态 C libzstd）；

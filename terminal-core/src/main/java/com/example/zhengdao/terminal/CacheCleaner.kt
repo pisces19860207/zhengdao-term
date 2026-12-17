@@ -7,6 +7,7 @@ import com.example.zhengdao.core.RunLog
 import com.example.zhengdao.core.PathGuard
 import java.io.File
 import com.example.zhengdao.core.ZhengdaoDirs
+import com.example.zhengdao.rust.CoreNative
 
 /**
  * 缓存清理（P4，2026-10-06；**二档 2026-10-07 落地**；**「Agent 包缓存」直删 2026-10-09 落地**）。
@@ -349,6 +350,9 @@ esac
         now: Long,
         minAgeMs: Long = TEMP_MIN_AGE_MS,
     ): List<File> {
+        CoreNative.op("fs.stale_temps", tmp.absolutePath, now.toString(), minAgeMs.toString())?.let { out ->
+            return if (out.isEmpty()) emptyList() else out.split('\n').map { File(it) }
+        }
         val list = tmp.listFiles() ?: return emptyList()
         return list.filter {
             it.isFile && isStaleTempName(it.name) && now - it.lastModified() >= minAgeMs
@@ -504,6 +508,15 @@ esac
      */
     fun deleteTreeCounted(root: File): DeleteStat {
         if (!root.exists()) return DeleteStat(0, 0, 0L)
+        CoreNative.op("fs.delete_tree_counted", root.absolutePath)?.let { out ->
+            fun g(k: String): Long =
+                Regex("\"$k\":(\\d+)").find(out)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+            return DeleteStat(
+                files = g("files").toInt(),
+                dirs = g("dirs").toInt(),
+                bytes = g("bytes"),
+            )
+        }
         var files = 0
         var dirs = 0
         var bytes = 0L
@@ -566,6 +579,9 @@ esac
      * 对一个展示给用户看的占用数字来说，宁可少报也不虚报。
      */
     fun fileLengths(dir: File): Long {
+        CoreNative.op("fs.file_lengths", dir.absolutePath)?.let { out ->
+            return out.toLongOrNull() ?: 0L
+        }
         val entries = try {
             dir.listFiles()
         } catch (_: Throwable) {

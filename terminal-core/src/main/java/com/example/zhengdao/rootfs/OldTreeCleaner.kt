@@ -103,6 +103,11 @@ object OldTreeCleaner {
     fun deleteTree(root: File): Boolean {
         val path = root.toPath()
         if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return true
+        if (com.example.zhengdao.rust.CoreNative.isRustAvailable()) {
+            // Rust 递归删除：不跟随符号链接、删前补目录写位、一边删一边统计。
+            com.example.zhengdao.terminal.CacheCleaner.deleteTreeCounted(root)
+            return !Files.exists(path, LinkOption.NOFOLLOW_LINKS)
+        }
         return runCatching {
             Files.walkFileTree(
                 path,

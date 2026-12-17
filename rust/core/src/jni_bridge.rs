@@ -385,6 +385,38 @@ pub extern "system" fn Java_com_example_zhengdao_rust_CoreNative_nativeReadFirst
     }
 }
 
+/// Kotlin: `CoreNative.nativeOp(op, a, b, c, d) -> String?`
+///
+/// 通用纯逻辑/文件系统操作入口。成功 `{"ok":true,"value":"..."}`；失败 `{"ok":false,"error":"..."}`。
+/// 任何 panic 都被 catch_unwind 拦住，绝不跨 FFI。
+#[no_mangle]
+pub extern "system" fn Java_com_example_zhengdao_rust_CoreNative_nativeOp(
+    mut env: JNIEnv,
+    _class: JClass,
+    op: JString,
+    a: JString,
+    b: JString,
+    c: JString,
+    d: JString,
+) -> jni::sys::jstring {
+    let result = (|| -> Result<String, String> {
+        let op_s = req_string(&mut env, &op, "op")?;
+        let a_s = opt_string(&mut env, &a)?;
+        let b_s = opt_string(&mut env, &b)?;
+        let c_s = opt_string(&mut env, &c)?;
+        let d_s = opt_string(&mut env, &d)?;
+        let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::ops::dispatch(&op_s, a_s.as_deref(), b_s.as_deref(), c_s.as_deref(), d_s.as_deref())
+        }))
+        .map_err(|_| "Rust op panic".to_string())??;
+        Ok(format!(
+            "{{\"ok\":true,\"value\":\"{}\"}}",
+            crate::json::json_escape(&dispatched)
+        ))
+    })();
+    to_json(&mut env, result)
+}
+
 /// 统一把结果封成 JSON 字符串交给 Kotlin（失败也绝不 panic 跨 FFI）。
 ///
 /// 失败分支走 [`crate::json::error_json`]（P2-18：消息必须转义，否则 Kotlin 侧

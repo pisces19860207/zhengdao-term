@@ -63,6 +63,16 @@ object RootfsDelta {
      * - 实际删除行数**少于**声明数（补丁下载被截断的典型征兆）。
      */
     fun parsePatchInfo(text: String): PatchInfo? {
+        CoreNative.op("patchinfo.parse", text)?.let { out ->
+            if (out.isEmpty()) return null
+            val lines = out.split('\n')
+            if (lines.size < 2) return null
+            return PatchInfo(
+                base = lines[0].lowercase(),
+                new = lines[1].lowercase(),
+                deletes = lines.drop(2).filter { it.isNotEmpty() },
+            )
+        }
         val lines = text.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
         if (lines.isEmpty() || lines.first() != HEADER) return null
 
@@ -101,6 +111,9 @@ object RootfsDelta {
      * 不在这里做越界判定——那是 [deletePath] 的职责（它拿得到 rootDir）。
      */
     fun parseDeletes(lines: List<String>): List<String> {
+        CoreNative.op("patchinfo.parse_deletes", lines.joinToString("\n"))?.let { out ->
+            return if (out.isEmpty()) emptyList() else out.split('\n')
+        }
         val out = LinkedHashSet<String>()
         for (raw in lines) {
             val line = raw.trim()
@@ -227,6 +240,7 @@ object RootfsDelta {
      * `RootfsInstaller.extractEntry`），否则会改到正在被 proot 使用的旧环境。
      */
     internal fun cloneTree(src: File, dst: File) {
+        if (CoreNative.op("fs.clone_tree", src.absolutePath, dst.absolutePath) != null) return
         if (Files.isSymbolicLink(src.toPath())) {
             val link = runCatching { Files.readSymbolicLink(src.toPath()) }.getOrNull()
             dst.parentFile?.mkdirs()
@@ -295,6 +309,7 @@ object RootfsDelta {
         require(targetPath != rootPath && targetPath.startsWith(rootPath + File.separator)) {
             "删除路径越界: $rel"
         }
+        if (CoreNative.op("fs.delete_relative", rootDir.absolutePath, cleaned) != null) return
         if (target.exists() && !target.deleteRecursively()) {
             throw RootfsInstaller.InstallFailed("删除失败: $rel")
         }
