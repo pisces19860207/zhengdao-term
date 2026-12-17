@@ -1835,3 +1835,138 @@ fn read_argv(pid: i32, argv_addr: u64) -> Result<Vec<Vec<u8>>, i32> {
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TwoPages {
+        base: *mut u8,
+        page: usize,
+        total: usize,
+    }
+
+    impl TwoPages {
+        fn new() -> Self {
+            let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+            assert!(page >= 4096);
+            let total = page * 2;
+            let base = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    total,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                    -1,
+                    0,
+                )
+            };
+            assert_ne!(base, libc::MAP_FAILED, "mmap failed");
+            Self {
+                base: base as *mut u8,
+                page,
+                total,
+            }
+        }
+
+        fn protect_second_none(&self) {
+            let r = unsafe {
+                libc::mprotect(
+                    self.base.add(self.page) as *mut libc::c_void,
+                    self.page,
+                    libc::PROT_NONE,
+                )
+            };
+            assert_eq!(r, 0, "mprotect failed");
+        }
+
+        fn addr(&self, offset: usize) -> u64 {
+            unsafe { self.base.add(offset) as u64 }
+        }
+    }
+
+    impl Drop for TwoPages {
+        fn drop(&mut self) {
+            unsafe {
+                libc::munmap(self.base as *mut libc::c_void, self.total);
+            }
+        }
+    }
+
+    fn self_pid() -> i32 {
+        std::process::id() as i32
+    }
+
+    fn write_bytes(addr: u64, data: &[u8]) {
+        unsafe {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), addr as *mut u8, data.len());
+        }
+    }
+
+    #[test]
+    fn vm_read_keeps_partial_bytes_before_unreadable_page() {
+        let pages = TwoPages::new();
+        pages.protect_second_none();
+        let addr = pages.addr(pages.page - 8);
+        write_bytes(addr, b"abcdefg\0");
+
+        let got = vm_read(self_pid(), addr, 128).expect("partial read should succeed");
+        assert_eq!(got, b"abcdefg\0");
+    }
+
+    #[test]
+    fn read_cstring_terminated_at_last_byte_before_unreadable_page() {
+        let pages = TwoPages::new();
+        pages.protect_second_none();
+
+        let addr = pages.addr(pages.page - 8);
+        write_bytes(addr, b"edge-ok\0");
+        assert_eq!(read_cstring(self_pid(), addr).unwrap(), b"edge-ok");
+
+        // 字符串为空且 NUL 恰在最后一字节，同样不能跨入不可读页误报 EFAULT。
+        let empty = pages.addr(pages.page - 1);
+        write_bytes(empty, &[0u8]);
+        assert_eq!(read_cstring(self_pid(), empty).unwrap(), b"");
+    }
+
+    #[test]
+    fn read_cstring_crosses_two_readable_pages() {
+        let pages = TwoPages::new();
+        let addr = pages.addr(pages.page - 4);
+        write_bytes(addr, b"cross-page\0");
+        assert_eq!(read_cstring(self_pid(), addr).unwrap(), b"cross-page");
+    }
+
+    #[test]
+    fn read_cstring_without_nul_is_efault_not_silent_truncation() {
+        let pages = TwoPages::new();
+        pages.protect_second_none();
+        let addr = pages.addr(pages.page - 6);
+        write_bytes(addr, b"no-nul");
+        assert_eq!(read_cstring(self_pid(), addr), Err(14));
+        assert_eq!(vm_read(self_pid(), pages.addr(pages.page), 16), None);
+    }
+
+    #[test]
+    fn read_cstring_after_unmap_is_efault() {
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        let base = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                page,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(base, libc::MAP_FAILED);
+        let addr = (base as usize + page - 8) as u64;
+        write_bytes(addr, b"gone-ok\0");
+        assert_eq!(read_cstring(self_pid(), addr).unwrap(), b"gone-ok");
+        unsafe {
+            libc::munmap(base, page);
+        }
+        assert_eq!(read_cstring(self_pid(), addr), Err(14));
+    }
+}

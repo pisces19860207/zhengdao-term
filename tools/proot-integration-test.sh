@@ -26,8 +26,8 @@ for p in /bin/busybox /usr/bin/busybox; do
 done
 [ -n "$BUSYBOX" ] || fail "缺少 busybox-static（请先 apt-get install -y busybox-static）"
 
-echo "[1/4] 构建原生 aarch64 zd_proot ..."
-(cd rust/proot && cargo build --release --locked)
+echo "[1/4] 运行 aarch64 单元测试（页边界内存读取）并构建原生 zd_proot ..."
+(cd rust/proot && cargo test --lib --locked && cargo build --release --locked)
 PROOT="$ROOT/rust/proot/target/release/zd_proot"
 [ -x "$PROOT" ] || fail "未生成 $PROOT"
 
