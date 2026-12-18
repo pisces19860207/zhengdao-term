@@ -20,19 +20,11 @@ import com.example.zhengdao.rootfs.RootfsInstaller
 object ProotLauncher {
 
     /**
-     * 默认 RootFS 下载地址（**本仓** `zhengdao-term` 的 Release `rootfs-13.7-2026.10.28`）。
-     *
-     * ⚠️ 2026-12-08 更正注释：这段注释原本写的是"地址里的 `zhengdao`（证道主仓）…未动 URL"，
-     * 但常量**早已改指本仓**（与 [com.example.zhengdao.rootfs.RootfsIndexFetcher.URL] 同口径），
-     * 注释与实物不一致、会把下一个人引到"还没改指"的错误结论上。
-     *
-     * 仍然成立的部分：包是 2026-10-23 挂上主仓 `latest` 的**存量包**；发布端已于 2026-10-28 断开
-     * （主仓 `d698ea03` 让「要不要重建 RootFS」恒 `false`，`c331db18` 又删掉 `build.yml` 里
-     * 构建／签名／`gh release upload latest` 那 8 步）；构建脚本 `rootfs/build-rootfs.sh` 现在只在本仓，
-     * 而本仓 `ci.yml` 没有一步跑它 ⇒ 这个包**不会有更新**。
+     * 默认 RootFS 下载地址（**本仓** `zhengdao-term` 的 Release `rootfs-13.8-2026.12.18`，
+     * 与 [com.example.zhengdao.rootfs.RootfsIndexFetcher.URL] 同口径）。
      */
     const val DEFAULT_ROOTFS_URL =
-        "https://github.com/pisces19860207/zhengdao-term/releases/download/rootfs-13.7-2026.10.28/debian-13.7-base-arm64.tar.zst"
+        "https://github.com/pisces19860207/zhengdao-term/releases/download/rootfs-13.8-2026.12.18/debian-13.8-base-arm64.tar.zst"
 
     /**
      * 一次启动的完整计划。

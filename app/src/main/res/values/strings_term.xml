@@ -84,6 +84,7 @@
     <string name="term_settings_env_archive_value">%1$s（不联网）</string>
     <string name="term_settings_env_archive_missing">没有本地安装包</string>
     <string name="term_settings_env_refresh">刷新</string>
+    <string name="term_settings_check_update">检查环境更新</string>
     <string name="term_settings_env_hint">重装只换系统层（rootfs），home 里的文件与配置保留。</string>
     <string name="term_settings_reinstall">重装 / 修复环境</string>
     <string name="term_settings_reinstall_title">重装环境？</string>

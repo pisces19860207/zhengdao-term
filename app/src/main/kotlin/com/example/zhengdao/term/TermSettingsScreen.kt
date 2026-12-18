@@ -241,6 +241,21 @@ internal fun TermSettingsScreen(onBack: () -> Unit) {
             OutlinedButton(onClick = { refreshEnv() }, enabled = !envBusy) {
                 Text(stringResource(R.string.term_settings_env_refresh))
             }
+            OutlinedButton(
+                enabled = !envBusy,
+                onClick = {
+                    if (RootfsInstaller.isInstalling()) {
+                        notice = Notice(R.string.term_settings_reinstall_busy)
+                    } else {
+                        context.startActivity(
+                            Intent(context, com.example.zhengdao.ComposeTerminalActivity::class.java)
+                                .putExtra(com.example.zhengdao.EXTRA_CHECK_ENV_UPDATE, true),
+                        )
+                    }
+                },
+            ) {
+                Text(stringResource(R.string.term_settings_check_update))
+            }
             Button(
                 // 快照还没到就不知道有没有本地包，先禁着（否则会误报"没有安装包"）。
                 enabled = !envBusy && env != null,

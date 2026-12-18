@@ -88,6 +88,7 @@
     <string name="term_settings_env_archive_value">%1$s (no network)</string>
     <string name="term_settings_env_archive_missing">No local package</string>
     <string name="term_settings_env_refresh">Refresh</string>
+    <string name="term_settings_check_update">Check for environment updates</string>
     <string name="term_settings_env_hint">Reinstalling replaces the system layer (rootfs) only; files and settings in home are kept.</string>
     <string name="term_settings_reinstall">Reinstall / repair environment</string>
     <string name="term_settings_reinstall_title">Reinstall the environment?</string>

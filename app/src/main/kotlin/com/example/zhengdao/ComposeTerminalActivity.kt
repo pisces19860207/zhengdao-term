@@ -75,6 +75,7 @@ import com.example.zhengdao.core.RunLog
 import com.example.zhengdao.rootfs.RootfsDownloader
 import com.example.zhengdao.rootfs.RootfsIndexFetcher
 import com.example.zhengdao.rootfs.RootfsInstaller
+import com.example.zhengdao.rootfs.RootfsMarker
 import com.example.zhengdao.term.R
 import com.example.zhengdao.terminal.EdgeSwipeTracker
 import com.example.zhengdao.terminal.KnowledgeBaseHints
@@ -169,6 +170,7 @@ class ComposeTerminalActivity : ComponentActivity() {
     private var pendingAgentId: String? = null
     private var pendingPrefill: String? = null
     private var routed = false
+    private var envUpdatePending = false
     private val sessionStartGate = com.example.zhengdao.terminal.SessionStartGate()
     private val installPromptShown = AtomicBoolean(false)
     private val autoInstallTried = AtomicBoolean(false)
@@ -221,7 +223,10 @@ class ComposeTerminalActivity : ComponentActivity() {
             adoptFile = com.example.zhengdao.core.ZhengdaoDirs::adoptFile,
         )
         SessionManager.init(applicationContext)
-        if (savedInstanceState == null) readRequestFromIntent(intent)
+        if (savedInstanceState == null) {
+            readRequestFromIntent(intent)
+            envUpdatePending = intent.getBooleanExtra(EXTRA_CHECK_ENV_UPDATE, false)
+        }
 
         applyTerminalAppearance()
         installEdgeSwipeToClose()
@@ -294,7 +299,12 @@ class ComposeTerminalActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         installSessionCallbacks()
-        ensureStartedAndAttach()
+        if (envUpdatePending) {
+            envUpdatePending = false
+            checkEnvUpdate()
+        } else {
+            ensureStartedAndAttach()
+        }
         startNetWatch()
         val staleFailures = netWatch.failureCount
         if (staleFailures > 0) {
@@ -726,7 +736,7 @@ class ComposeTerminalActivity : ComponentActivity() {
                         startActivityForResult(
                             Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                                 addCategory(Intent.CATEGORY_OPENABLE)
-                                type = "*/*"
+                                type = "*${'/'}*"
                             }, 2001,
                         )
                     } catch (t: Throwable) {
@@ -986,6 +996,25 @@ class ComposeTerminalActivity : ComponentActivity() {
         }, "zd-install-download").apply { isDaemon = true }.start()
     }
 
+    /** 设置页「检查环境更新」：先对比已装 env 与签名索引，已是最新就直接回到终端，不重装。 */
+    private fun checkEnvUpdate() {
+        Thread({
+            val idx = (RootfsIndexFetcher.fetch() as? RootfsIndexFetcher.FetchResult.Ok)?.index
+            val installed = RootfsMarker.installedEnv(this)
+            val latest = idx?.env?.trim()?.lowercase().orEmpty()
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (latest.isNotEmpty() && installed.equals(latest, ignoreCase = true)) {
+                    Toast.makeText(this, "当前环境已是最新（${idx?.distro ?: "debian"}）", Toast.LENGTH_LONG).show()
+                    ensureStartedAndAttach()
+                } else {
+                    SessionManager.kill(this)
+                    startInstall(com.example.zhengdao.terminal.ProotLauncher.DEFAULT_ROOTFS_URL)
+                }
+            }
+        }, "zd-check-update").apply { isDaemon = true }.start()
+    }
+
     private fun relaunchDebian() {
         SessionManager.kill(this)
         mainHandler.post {
@@ -1016,6 +1045,7 @@ private const val EDGE_SWIPE_WIDTH_DP = 56f
 private const val EDGE_SWIPE_TRIGGER_DP = 40f
 private const val EDGE_SWIPE_SLOP_DP = 80f
 private const val EXTRA_TERMINAL_PREFILL = "prefill_cmd"
+internal const val EXTRA_CHECK_ENV_UPDATE = "check_env_update"
 
 private const val TRAFFIC_LIGHTS_HELP =
     "● 红点：关掉这个页面（命令还在后台跑，回来接着用）\n" +
