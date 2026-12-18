@@ -1109,12 +1109,12 @@ private fun ComposeTerminalScreen(
     if (pendingDanger != null) {
         AlertDialog(
             onDismissRequest = { state.cancelDangerousCommand() },
-            title = { Text("危险命令确认") },
+            title = { Text("危险命令提示") },
             text = {
                 Text(
                     "检测到高风险命令：\n\n$pendingDanger\n\n" +
                         (state.pendingDangerousReason ?: "可能造成数据丢失") +
-                        "\n\n确定要执行吗？",
+                        "\n\n这是按命令文本做的粗略提示，不是完整的命令解析器（脚本、别名、变量拼接可能绕过）。确定要执行吗？",
                 )
             },
             confirmButton = {

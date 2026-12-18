@@ -192,13 +192,18 @@ private fun TaskCenterTab() {
         }
     }
 
-    LaunchedEffect(Unit) {
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(owner) {
         while (true) {
-            refresh()
-            delay(2500)
+            // 只在界面前台可见时轮询 /proc；退到后台就停下来，避免工作台留在后台还每 2.5 秒扫一次进程。
+            if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                refresh()
+                delay(2500)
+            } else {
+                delay(15_000)
+            }
         }
     }
-    val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
         val obs = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) refresh() }
         owner.lifecycle.addObserver(obs)
@@ -518,23 +523,38 @@ private fun FilesAndServicesTab() {
     var portText by remember { mutableStateOf("") }
     var pendingExport by remember { mutableStateOf<File?>(null) }
 
+    // 目录边界一律按「规范化后的真实路径」判断：软链接指到 /root 之外时直接不展示，
+    // 避免 `File.isDirectory` 跟随符号链接把浏览/导出带出私有目录。
+    fun isInsideBase(f: File): Boolean = runCatching {
+        val base = baseDir.canonicalFile
+        val real = f.canonicalFile
+        real.path == base.path || real.path.startsWith(base.path + File.separator)
+    }.getOrDefault(false)
+
     fun refreshDir() {
         scope.launch {
             entries = withContext(Dispatchers.IO) {
-                currentDir.listFiles()?.sortedWith(
-                    compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() },
-                ) ?: emptyList()
+                currentDir.listFiles()
+                    ?.filter { isInsideBase(it) }
+                    ?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
+                    ?: emptyList()
             }
         }
     }
     LaunchedEffect(currentDir) { refreshDir() }
 
-    LaunchedEffect(Unit) {
+    val portsOwner = LocalLifecycleOwner.current
+    LaunchedEffect(portsOwner) {
         while (true) {
-            ports = withContext(Dispatchers.IO) {
-                runCatching { WorkbenchNative.listeningPorts() }.getOrDefault(emptyList())
+            // 端口扫描同样跟生命周期走：后台不扫，省电也省 /proc。
+            if (portsOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                ports = withContext(Dispatchers.IO) {
+                    runCatching { WorkbenchNative.listeningPorts() }.getOrDefault(emptyList())
+                }
+                delay(5000)
+            } else {
+                delay(15_000)
             }
-            delay(5000)
         }
     }
 
@@ -600,11 +620,11 @@ private fun FilesAndServicesTab() {
             OutlinedButton(
                 onClick = {
                     val parent = currentDir.parentFile
-                    if (parent != null && parent.absolutePath.startsWith(baseDir.absolutePath)) {
+                    if (parent != null && isInsideBase(parent)) {
                         currentDir = parent
                     }
                 },
-                enabled = currentDir.absolutePath != baseDir.absolutePath,
+                enabled = currentDir.canonicalPath != baseDir.canonicalPath,
                 modifier = Modifier.weight(1f),
             ) { Text("上级", fontSize = 13.sp) }
             OutlinedButton(
@@ -634,10 +654,16 @@ private fun FilesAndServicesTab() {
                     .fillMaxWidth()
                     .clickable {
                         if (f.isDirectory) {
-                            currentDir = f
-                        } else {
+                            if (isInsideBase(f)) {
+                                currentDir = f
+                            } else {
+                                notice = "该目录指向 /root 之外，已阻止进入"
+                            }
+                        } else if (isInsideBase(f)) {
                             pendingExport = f
                             exportLauncher.launch(f.name)
+                        } else {
+                            notice = "该文件指向 /root 之外，已阻止导出"
                         }
                     }
                     .padding(vertical = 8.dp),

@@ -44,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.zhengdao.zdjni.ZdJni
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -66,6 +68,8 @@ import org.json.JSONObject
 
 private const val SCENE_W = 480
 private const val SCENE_H = 640
+/// 预览刷新下限间隔：GPU 回读 + JNI 传递较贵，拖动时约 12 fps 足够看清。
+private const val MIN_RENDER_INTERVAL_MS = 80L
 
 private val SKIN_COLORS = intArrayOf(
     0xFFF1C7A8.toInt(),
@@ -137,6 +141,9 @@ internal fun Scene3DWorkbench() {
     var pitch by remember { mutableStateOf(8f) }
     var zoom by remember { mutableStateOf(1.0f) }
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
+    // 预览用 ImageBitmap：底层 Bitmap 复用同一块内存，每帧换成新的 ImageBitmap 包装以触发重绘，
+    // 避免拖动旋转时每帧新分配 480×640×4 ≈ 1.2MB 的位图。
+    var preview by remember { mutableStateOf<ImageBitmap?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     var renderInfo by remember { mutableStateOf<String?>(null) }
@@ -184,6 +191,7 @@ internal fun Scene3DWorkbench() {
     }
 
     LaunchedEffect(Unit) {
+        var lastRenderAt = 0L
         snapshotFlow {
             RenderRequest(
                 scene = SceneKey(
@@ -201,9 +209,14 @@ internal fun Scene3DWorkbench() {
                 zoom = zoom,
             )
         }.conflate().collect { req ->
+            // 拖动时限制到约 12 fps：GPU 回读 + JNI 传输不便宜，中间帧交给 conflate 丢弃。
+            val since = System.currentTimeMillis() - lastRenderAt
+            if (since in 0 until MIN_RENDER_INTERVAL_MS) delay(MIN_RENDER_INTERVAL_MS - since)
             val result = withContext(Dispatchers.Default) { renderer.render(req) }
+            lastRenderAt = System.currentTimeMillis()
             result.bitmap?.let { bmp ->
                 bitmap = bmp
+                preview = bmp.asImageBitmap()
                 error = null
             }
             result.error?.let { error = it }
@@ -251,10 +264,10 @@ internal fun Scene3DWorkbench() {
                 },
             contentAlignment = Alignment.Center,
         ) {
-            val bmp = bitmap
-            if (bmp != null) {
+            val shown = preview
+            if (shown != null) {
                 Image(
-                    bitmap = bmp.asImageBitmap(),
+                    bitmap = shown,
                     contentDescription = "3D 预览",
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Fit,
@@ -267,7 +280,7 @@ internal fun Scene3DWorkbench() {
                     modifier = Modifier.padding(16.dp),
                 )
             }
-            if (error != null && bmp != null) {
+            if (error != null && shown != null) {
                 Text(
                     text = error ?: "",
                     color = Color(0xFFFF8A80),
@@ -519,6 +532,59 @@ internal fun Scene3DWorkbench() {
                 modifier = Modifier.weight(1f),
             ) { Text("保存截图", fontSize = 12.sp) }
         }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        notice = "正在生成定妆三视图…"
+                        val scene = SceneKey(
+                            kind = kind,
+                            modelPath = modelPath,
+                            outfit = outfit,
+                            skin = SKIN_COLORS[skinIndex],
+                            cloth = CLOTH_COLORS[clothIndex],
+                            height = heightScale,
+                            build = buildScale,
+                            style = style,
+                        )
+                        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+                        val saved = withContext(Dispatchers.Default) {
+                            runCatching {
+                                val out = mutableListOf<String>()
+                                for ((label, y) in listOf("front" to 0f, "side" to 90f, "back" to 180f)) {
+                                    val r = renderer.render(RenderRequest(scene, y, 4f, 1.02f))
+                                    val bmp = r.bitmap ?: return@runCatching out
+                                    val dest = uniqueFile(modelDir(), "turnaround-$stamp-$label.png")
+                                    dest.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                                    out.add(dest.name)
+                                }
+                                out
+                            }.getOrDefault(emptyList())
+                        }
+                        notice = if (saved.size == 3) {
+                            "定妆三视图已保存到 /root/3d/：${saved.joinToString("、")}"
+                        } else {
+                            "定妆三视图保存失败"
+                        }
+                        // 三视图渲染会覆盖复用的帧缓冲，这里按用户当前视角补一帧回来。
+                        val restore = withContext(Dispatchers.Default) {
+                            renderer.render(RenderRequest(scene, yaw, pitch, zoom))
+                        }
+                        restore.bitmap?.let {
+                            bitmap = it
+                            preview = it.asImageBitmap()
+                        }
+                        scanTick++
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            ) { Text("定妆三视图", fontSize = 12.sp) }
+        }
 
         notice?.let {
             Text(
@@ -604,6 +670,8 @@ private class Scene3DRenderer(private val width: Int, private val height: Int) {
     private var handle = 0L
     private var lastKey: SceneKey? = null
 
+    private var frameBmp: Bitmap? = null
+
     @Synchronized
     fun render(req: RenderRequest): RenderResult {
         if (!ZdJni.available) return RenderResult(null, "3D 渲染组件未加载（libzd_jni.so 不可用）", null)
@@ -646,7 +714,8 @@ private class Scene3DRenderer(private val width: Int, private val height: Int) {
         }
         val info = ZdJni.nativeSceneInfo(handle)
         return try {
-            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            // 复用同一块 Bitmap 内存，避免拖动时反复分配 1.2MB 位图。
+            val bmp = frameBmp ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { frameBmp = it }
             bmp.copyPixelsFromBuffer(ByteBuffer.wrap(bytes))
             RenderResult(bmp, null, info)
         } catch (t: Throwable) {

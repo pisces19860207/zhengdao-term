@@ -9,7 +9,13 @@
 use crate::math::{Mat4, Vec3};
 use crate::mesh::{TriMesh, Vertex};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+/// 导入上限：不可信模型可能用超大文件/超大顶点数把手机内存打满，这里一律拒绝。
+const MAX_MODEL_BYTES: u64 = 96 * 1024 * 1024;
+const MAX_EXTERNAL_BUFFER_BYTES: u64 = 96 * 1024 * 1024;
+const MAX_VERTICES: usize = 2_000_000;
+const MAX_INDICES: usize = 8_000_000;
 
 // ───────────────────────────── 极简 JSON 解析 ─────────────────────────────
 
@@ -379,8 +385,14 @@ fn load_buffers(doc: &Json, glb_bin: Option<Vec<u8>>, dir: &Path) -> Result<Vec<
                 let b64 = rest.split_once(',').map(|(_, x)| x).ok_or_else(|| "data URI 缺少逗号".to_string())?;
                 base64_decode(b64)?
             } else {
-                let rel = percent_decode(uri);
-                let path: PathBuf = dir.join(rel);
+                let path = resolve_external(dir, uri)?;
+                let size = fs::metadata(&path).map_err(|e| format!("读取外部 buffer 元信息失败: {e}"))?.len();
+                if size > MAX_EXTERNAL_BUFFER_BYTES {
+                    return Err(format!(
+                        "外部 buffer 过大（{size} 字节，上限 {MAX_EXTERNAL_BUFFER_BYTES}）: {}",
+                        path.display()
+                    ));
+                }
                 fs::read(&path).map_err(|e| format!("读取外部 buffer 失败 {}: {e}", path.display()))?
             }
         } else if i == 0 {
@@ -395,6 +407,36 @@ fn load_buffers(doc: &Json, glb_bin: Option<Vec<u8>>, dir: &Path) -> Result<Vec<
         out.push(data);
     }
     Ok(out)
+}
+
+/// 解析 glTF 里外部 buffer 的相对 URI：只允许相对路径，规范化后必须仍在模型目录内。
+/// 拒绝绝对路径、`..`、盘符与非普通组件，避免不可信模型把读取范围拽到模型目录之外。
+fn resolve_external(dir: &Path, uri: &str) -> Result<PathBuf, String> {
+    let rel = percent_decode(uri);
+    let rel = rel.trim();
+    if rel.is_empty() {
+        return Err("外部 buffer 的 URI 为空".to_string());
+    }
+    let p = Path::new(rel);
+    if p.is_absolute() {
+        return Err(format!("外部 buffer 不允许绝对路径：{rel}"));
+    }
+    for comp in p.components() {
+        match comp {
+            Component::Normal(_) | Component::CurDir => {}
+            _ => return Err(format!("外部 buffer 路径不允许包含上级目录或根组件：{rel}")),
+        }
+    }
+    let base = dir.canonicalize().map_err(|e| format!("模型目录不可用 {}: {e}", dir.display()))?;
+    let target = base.join(p);
+    let real = target.canonicalize().map_err(|e| format!("读取外部 buffer 失败 {}: {e}", target.display()))?;
+    if !real.starts_with(&base) {
+        return Err(format!("外部 buffer 越出模型目录：{rel}"));
+    }
+    if !real.is_file() {
+        return Err(format!("外部 buffer 不是普通文件：{}", real.display()));
+    }
+    Ok(real)
 }
 
 fn percent_decode(s: &str) -> String {
@@ -422,6 +464,7 @@ fn percent_decode(s: &str) -> String {
 struct ViewInfo {
     buffer: usize,
     offset: usize,
+    len: usize,
     stride: Option<usize>,
 }
 
@@ -431,6 +474,7 @@ fn view_of(doc: &Json, view_idx: usize) -> Result<ViewInfo, String> {
     Ok(ViewInfo {
         buffer: v.get("buffer").and_then(Json::as_usize).ok_or_else(|| "bufferView 缺少 buffer".to_string())?,
         offset: v.get("byteOffset").and_then(Json::as_usize).unwrap_or(0),
+        len: v.get("byteLength").and_then(Json::as_usize).ok_or_else(|| "bufferView 缺少 byteLength".to_string())?,
         stride: v.get("byteStride").and_then(Json::as_usize),
     })
 }
@@ -457,14 +501,34 @@ fn read_vec3(doc: &Json, buffers: &[Vec<u8>], accessor_idx: usize) -> Result<Vec
     let view = view_of(doc, view_idx)?;
     let acc_off = acc.get("byteOffset").and_then(Json::as_usize).unwrap_or(0);
     let buf = buffers.get(view.buffer).ok_or_else(|| format!("buffer[{}] 不存在", view.buffer))?;
+    if count > MAX_VERTICES {
+        return Err(format!("顶点数 {count} 超过上限 {MAX_VERTICES}"));
+    }
     let stride = view.stride.unwrap_or(12).max(12);
-    let start = view.offset + acc_off;
+    let start = view
+        .offset
+        .checked_add(acc_off)
+        .ok_or_else(|| "accessor 偏移溢出".to_string())?;
+    let view_end = view
+        .offset
+        .checked_add(view.len)
+        .ok_or_else(|| "bufferView 范围溢出".to_string())?;
+    if view_end > buf.len() {
+        return Err(format!("bufferView 越界：止于 {view_end}，buffer 只有 {}", buf.len()));
+    }
+    // 严格用 checked 运算核对 accessor 的末端，不允许越过所属 bufferView。
+    let end = count
+        .saturating_sub(1)
+        .checked_mul(stride)
+        .and_then(|v| start.checked_add(v))
+        .and_then(|v| v.checked_add(12))
+        .ok_or_else(|| "accessor 范围溢出".to_string())?;
+    if count > 0 && end > view_end {
+        return Err(format!("accessor 越出 bufferView：需要到 {end}，视图止于 {view_end}"));
+    }
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let p = start + i * stride;
-        if p + 12 > buf.len() {
-            return Err(format!("accessor 数据越界：第 {i} 个顶点 @{p}"));
-        }
         let x = f32::from_le_bytes([buf[p], buf[p + 1], buf[p + 2], buf[p + 3]]);
         let y = f32::from_le_bytes([buf[p + 4], buf[p + 5], buf[p + 6], buf[p + 7]]);
         let z = f32::from_le_bytes([buf[p + 8], buf[p + 9], buf[p + 10], buf[p + 11]]);
@@ -487,14 +551,33 @@ fn read_indices(doc: &Json, buffers: &[Vec<u8>], accessor_idx: usize) -> Result<
     let view = view_of(doc, view_idx)?;
     let acc_off = acc.get("byteOffset").and_then(Json::as_usize).unwrap_or(0);
     let buf = buffers.get(view.buffer).ok_or_else(|| format!("buffer[{}] 不存在", view.buffer))?;
+    if count > MAX_INDICES {
+        return Err(format!("索引数 {count} 超过上限 {MAX_INDICES}"));
+    }
     let stride = view.stride.unwrap_or(size).max(size);
-    let start = view.offset + acc_off;
+    let start = view
+        .offset
+        .checked_add(acc_off)
+        .ok_or_else(|| "accessor 偏移溢出".to_string())?;
+    let view_end = view
+        .offset
+        .checked_add(view.len)
+        .ok_or_else(|| "bufferView 范围溢出".to_string())?;
+    if view_end > buf.len() {
+        return Err(format!("bufferView 越界：止于 {view_end}，buffer 只有 {}", buf.len()));
+    }
+    let end = count
+        .saturating_sub(1)
+        .checked_mul(stride)
+        .and_then(|v| start.checked_add(v))
+        .and_then(|v| v.checked_add(size))
+        .ok_or_else(|| "索引 accessor 范围溢出".to_string())?;
+    if count > 0 && end > view_end {
+        return Err(format!("索引 accessor 越出 bufferView：需要到 {end}，视图止于 {view_end}"));
+    }
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let p = start + i * stride;
-        if p + size > buf.len() {
-            return Err(format!("索引数据越界：第 {i} 项 @{p}"));
-        }
         let v = match ct {
             5121 => buf[p] as u32,
             5123 => u16::from_le_bytes([buf[p], buf[p + 1]]) as u32,
@@ -661,6 +744,10 @@ pub fn load_gltf_mesh(path: &str) -> Result<TriMesh, String> {
     if !file.is_file() {
         return Err(format!("模型文件不存在: {trimmed}"));
     }
+    let model_size = fs::metadata(file).map_err(|e| format!("读取模型元信息失败: {e}"))?.len();
+    if model_size > MAX_MODEL_BYTES {
+        return Err(format!("模型文件过大（{model_size} 字节，上限 {MAX_MODEL_BYTES}）"));
+    }
     let bytes = fs::read(file).map_err(|e| format!("读取模型失败: {e}"))?;
     let (doc, glb_bin) = if bytes.len() >= 4 && &bytes[0..4] == b"glTF" {
         parse_glb(&bytes).map_err(|e| format!("GLB 解析失败: {e}"))?
@@ -695,6 +782,13 @@ pub fn load_gltf_mesh(path: &str) -> Result<TriMesh, String> {
     }
     if mesh.indices.is_empty() {
         return Err("模型里没有可渲染的三角网格".to_string());
+    }
+    if mesh.vertices.len() > MAX_VERTICES || mesh.indices.len() > MAX_INDICES {
+        return Err(format!(
+            "模型规模过大（顶点 {} / 索引 {}，上限 {MAX_VERTICES} / {MAX_INDICES}）",
+            mesh.vertices.len(),
+            mesh.indices.len()
+        ));
     }
     mesh.normalize_height(1.8);
     Ok(mesh)
@@ -756,5 +850,37 @@ mod tests {
     fn base64_decodes_data_uri_payload() {
         let out = base64_decode("AQIDBA==").unwrap();
         assert_eq!(out, vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn external_buffer_must_stay_inside_model_dir() {
+        let dir = std::env::temp_dir().join("zd_scene3d_path_guard");
+        let inner = dir.join("models");
+        let _ = fs::create_dir_all(&inner);
+        fs::write(dir.join("outside.bin"), [0u8; 12]).unwrap();
+        fs::write(inner.join("inside.bin"), [0u8; 12]).unwrap();
+
+        // 合法相对路径可以解析
+        let ok = resolve_external(&inner, "inside.bin").unwrap();
+        assert!(ok.starts_with(inner.canonicalize().unwrap()));
+
+        // 上级目录、绝对路径、URL 编码的 ../ 一律拒绝
+        for bad in ["../outside.bin", "%2e%2e/outside.bin", "/etc/passwd", "sub/../../outside.bin"] {
+            assert!(resolve_external(&inner, bad).is_err(), "应拒绝 {bad}");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn accessor_beyond_buffer_view_is_rejected() {
+        // bufferView 只有 12 字节，却声明 3 个 VEC3 顶点（需要 36 字节）→ 必须报错而不是越界读
+        let doc = parse_json(
+            br#"{"buffers":[{"byteLength":12}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":12}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}]}"#,
+        )
+        .unwrap();
+        let buffers = vec![vec![0u8; 12]];
+        let err = read_vec3(&doc, &buffers, 0).unwrap_err();
+        assert!(err.contains("越出 bufferView"), "错误信息应指出越界：{err}");
     }
 }

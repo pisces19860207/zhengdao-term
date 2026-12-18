@@ -532,12 +532,26 @@ impl SceneRenderer {
             return Err(format!("非法视口尺寸 {width}x{height}"));
         }
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-        }))
-        .ok_or_else(|| "没有可用的 GPU 图形适配器（需要 Vulkan）".to_string())?;
+        // 依次尝试：独显级 → 省电级 → 软件/兜底适配器。
+        // 全都拿不到就明确报错，由上层禁用 3D 工作台，终端主体功能不受影响。
+        let mut adapter = None;
+        for (pref, fallback) in [
+            (wgpu::PowerPreference::HighPerformance, false),
+            (wgpu::PowerPreference::LowPower, false),
+            (wgpu::PowerPreference::LowPower, true),
+        ] {
+            adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: pref,
+                compatible_surface: None,
+                force_fallback_adapter: fallback,
+            }));
+            if adapter.is_some() {
+                break;
+            }
+        }
+        let adapter = adapter.ok_or_else(|| {
+            "没有可用的 GPU 图形适配器（Vulkan / 兜底适配器均不可用）；3D 工作台暂不可用，终端功能不受影响".to_string()
+        })?;
         let (device, queue) = pollster::block_on(adapter.request_device(
             &wgpu::DeviceDescriptor {
                 label: Some("zd-scene3d-device"),

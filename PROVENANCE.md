@@ -31,7 +31,7 @@ README 的「许可与第三方」一节指向这里；正文在 [`licenses/`](l
 | `rust/pty/**` | 自研 Rust PTY 核心（crate `zd_pty`，纯 `rlib` 编入 `libzd_jni.so`，替换原 Termux C 版 `termux.c` / `libtermux.so`；JNI 导出统一在 `rust/zdjni/src/pty_api.rs`） | 5 个 `.rs` 文件（另 `Cargo.toml` / `Cargo.lock`） |
 | `rust/probe/**` | 自研 Rust 内核能力探测（P0，crate `zd_probe`，纯 `rlib` 编入 `libzd_jni.so`；探 `no_new_privs` / seccomp user-notify+ADDFD / ptrace seize+syscall info） | 4 个 `.rs` 文件（另 `Cargo.toml` / `Cargo.lock`） |
 | `rust/proot/**` | 自研 Clean-room Rust proot 引擎（P3，crate `zd_proot` + 可执行 → 预编 `jniLibs/arm64-v8a/libzd_proot.so`；ptrace 系统调用翻译 + 用户态 ELF loader + 路径/rootfs/bind 映射 + `-0` 伪 root + `--link2symlink`；scratch 槽位与 `MAX_ARG_STRLEN` 按系统页大小动态计算） | 7 个 `.rs` 文件（另 `Cargo.toml` / `Cargo.lock`） |
-| `rust/scene3d/**` | 自研 Rust 3D 渲染核心（crate `zhengdao_scene3d`，纯 `rlib` 编入 `libzd_jni.so`；第一方 `Vec3/Mat4` 数学、程序化人体基模/换装/体型调节、第一方 Loop 细分曲面与高模/LOD 分层、XPBD 垂坠布料、写实向程序化人体、第一方程序化环境/BRDF LUT/皮肤预积分 LUT、Cook-Torrance PBR + split-sum IBL + 阴影 + 预积分皮肤/屏幕空间可分离 SSS + 皮肤双叶高光/毛孔血色噪声法线、眼睛角膜 Fresnel 反光与虹膜/瞳孔层次、hair cards 发片、ACES 色调映射 + FXAA 近似抗锯齿、第一方极简 GLB/glTF 2.0 静态网格解析；仅底层 GPU 抽象借用 `wgpu`，不依赖 glam/gltf/serde；JNI 导出在 `rust/zdjni/src/scene_api.rs`） | 9 个 `.rs` 文件（另 `Cargo.toml` / `Cargo.lock`） |
+| `rust/scene3d/**` | 自研 Rust 3D 渲染核心（crate `zhengdao_scene3d`，纯 `rlib` 编入 `libzd_jni.so`；第一方 `Vec3/Mat4` 数学、程序化人体基模/换装/体型调节、第一方 Loop 细分曲面与高模/LOD 分层、XPBD 垂坠布料、写实向程序化人体、第一方程序化环境/BRDF LUT/皮肤预积分 LUT、Cook-Torrance PBR + split-sum IBL + 阴影 + 预积分皮肤/屏幕空间可分离 SSS + 皮肤双叶高光/毛孔血色噪声法线、眼睛角膜 Fresnel 反光与虹膜/瞳孔层次、hair cards 发片、ACES 色调映射 + FXAA 近似抗锯齿、模型导入的路径边界与规模上限校验（相对 URI + canonicalize 目录校验 + accessor/bufferView 边界检查）；仅底层 GPU 抽象借用 `wgpu`，不依赖 glam/gltf/serde；JNI 导出在 `rust/zdjni/src/scene_api.rs`） | 9 个 `.rs` 文件（另 `Cargo.toml` / `Cargo.lock`） |
 | `terminal-core/build.gradle.kts`、`app/build.gradle.kts`、`gradle/**` | 工程配置 | — |
 | `README.md`、`LICENSE`、`PROVENANCE.md`、`THIRD-PARTY-LICENSES.md`、`licenses/` | 文档与许可证正文 | — |
 
@@ -72,7 +72,7 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 | 文件 | 模块/来源 | 字节 | SHA256（小写） |
 |---|---|---|---|
 | `terminal-core/.../libzd_proot.so` | `rust/proot` | 664144 | `2f25e176861d75c69a467d3b348de4497953336803bd7ef17a894e816698bdb7` |
-| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d`） | 6893032 | `3e2a7855f0e82e75f26db40b123e9ac8ca70f28d1c9b4520075dc2766655e258` |
+| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d`） | 6897208 | `5c50d269d5591abdde0ad2a3fec8656b5334998a0cdd42f0fe5585f1d65066b9` |
 
 > **P3/P4（2026-12-17）**：原 Termux proot 四件套（GPL-2.0/LGPL-3.0/BSD-3）与 `libzstd-jni` 已整体删除。
 > `rust/core` 的 zstd 解码改为纯 Rust `ruzstd`（不再有 zstd crate / 静态 C libzstd）；
