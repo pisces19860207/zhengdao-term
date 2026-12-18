@@ -4,10 +4,11 @@
 
 它从 [证道](https://github.com/pisces19860207/zhengdao) 拆出，是一个独立 App：不依赖抱朴，也不由抱朴接管。
 
-> **当前状态（2026-12-18）**
+> **当前状态（2026-12-19）**
 >
 > - **定型 / 维护模式**：Rust 核心与 Kotlin/Compose 界面已收口，3D 工作台完成真机验收并冻结；后续除非使用中发现问题，不再规划新功能。
-> - **维护期修复**：proot fork/SIGSTOP 交接补登记、seccomp-SIGSYS 模拟后 syscall 状态复位、`SO_PEERCRED` 在伪 root 下改写 uid/gid、首次开终端 tmux `ENOENT` 修复。
+> - **维护期 proot 修复（0.1.18）**：fork/SIGSTOP 交接补登记、seccomp-SIGSYS 模拟后 syscall 状态复位、`SO_PEERCRED` 在伪 root 下改写 uid/gid，修复 hermes 停在 tracing stop、首次开终端 tmux `ENOENT` 与 `unsafe_control_peer`。
+> - **安全 / 稳定性加固（0.1.19，T8–T11 四轮审查 60 项）**：proot/probe 23 项（scratch 槽位独占、ELF 映射防覆盖与溢出、clone 子状态竞态、ptrace sysinfo 探测等）；core/pty/vt 16 项（tar 硬链路径穿越、wait/exec 错误路径、copy_tree 保留硬链与 mtime、越界软链拒绝等）；core/zdjni/vt 14 项（JSON 深度、JNI 数组与 docx/b64 上限、句柄重入与 panic 失效、知识库扫描上限等）；ChatGPT 审查 7 项（syscall 替换失败 fail-closed、glTF 外部 buffer TOCTOU/预算、JNI 总预算、Bitmap 所有权、scratch 握手解耦、rootfs 复制/解包语义报告）。`libzd_jni.so` 6,952,984 B，`libzd_proot.so` 685,664 B。
 > - 终端核心已全部自研 Rust：PTY、终端仿真（`zd_vt`）、proot 引擎（ptrace + 用户态 ELF loader）、能力探测、rootfs 解包/落盘、哈希/签名、环境逻辑等。**不再依赖 Termux 的 `terminal-emulator`、`libtermux.so` 或原 proot 四件套。**
 > - JNI 统一收口为 `rust/zdjni` → `libzd_jni.so`；proot 引擎另编为独立可执行 `libzd_proot.so`。
 > - UI 层已收敛：旧 `TerminalActivity`、`zd/view/**`、`zd/textselection/**` 与旧布局已删除；唯一终端页是第一方 **Compose 终端视图层**（`ComposeTerminalActivity` + `zd/compose/`）。首页、设置页、终端页均已适配状态栏；终端顶栏保持三灯与 17sp 标题。

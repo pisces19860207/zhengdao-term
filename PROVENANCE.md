@@ -192,3 +192,5 @@ git 历史留在主仓；原 `zd/terminal` 下的上游改写已于 2026-12-18 �
 4. **v0.1.17 正式发版（2026-12-18）**：`versionCode` 18 / `versionName` `0.1.17`，tag 与 GitHub Release 由维护者发布；
    此前过程中产生的 `v0.1.14`–`v0.1.16` 只是未挂 GitHub Release 的临时 tag，已清理（对应提交仍在 main 历史中）。
    3D 线冻结后终端转入定型 / 维护模式。
+5. **v0.1.18 维护修复（2026-12-18）**：修复 proot fork/SIGSTOP 子进程交接、seccomp-SIGSYS 模拟后的 syscall 状态复位与伪 root 下 `SO_PEERCRED` uid/gid，对应 hermes tracing stop、首次开终端 tmux ENOENT 与 `unsafe_control_peer`。
+6. **v0.1.19 审查加固发版（2026-12-19）**：合并 T8–T11 四轮审查的 60 项安全 / 稳定性加固（proot/probe 23、core/pty/vt 16、core/zdjni/vt 14、ChatGPT 审查 7），`versionCode` 20 / `versionName` `0.1.19`；当前入库 `libzd_proot.so` 685,664 B / `585c5b63…4e1e`、`libzd_jni.so` 6,952,984 B / `66404447…5cca`，与 `ProotBinaries.PINNED` / PROVENANCE 一致。
