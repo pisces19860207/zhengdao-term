@@ -11,7 +11,7 @@
 use crate::load_gltf_mesh;
 use crate::math::{Mat4, Vec3};
 use crate::mesh::{build_human, HumanSpec, TriMesh, Vertex};
-use crate::realistic::build_realistic_human;
+use crate::realistic::{build_realistic_human, build_realistic_human_lod};
 use crate::textures::{build_brdf_lut, build_env_mips, build_skin_lut, pad_rows, ENV_H, ENV_MIPS, ENV_W};
 use std::mem::size_of;
 use std::time::Instant;
@@ -136,70 +136,194 @@ fn shadow_factor(world_pos: vec3<f32>, ndl: f32) -> f32 {
     return lit / 9.0;
 }
 
+fn hash31(p: vec3<f32>) -> f32 {
+    return fract(sin(dot(p, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453);
+}
+
+fn vnoise(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let n000 = hash31(i);
+    let n100 = hash31(i + vec3<f32>(1.0, 0.0, 0.0));
+    let n010 = hash31(i + vec3<f32>(0.0, 1.0, 0.0));
+    let n110 = hash31(i + vec3<f32>(1.0, 1.0, 0.0));
+    let n001 = hash31(i + vec3<f32>(0.0, 0.0, 1.0));
+    let n101 = hash31(i + vec3<f32>(1.0, 0.0, 1.0));
+    let n011 = hash31(i + vec3<f32>(0.0, 1.0, 1.0));
+    let n111 = hash31(i + vec3<f32>(1.0, 1.0, 1.0));
+    let x00 = mix(n000, n100, u.x);
+    let x10 = mix(n010, n110, u.x);
+    let x01 = mix(n001, n101, u.x);
+    let x11 = mix(n011, n111, u.x);
+    return mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z);
+}
+
+fn fbm3(p: vec3<f32>) -> f32 {
+    var v = 0.0;
+    var a = 0.5;
+    var q = p;
+    for (var i: i32 = 0; i < 3; i = i + 1) {
+        v += a * vnoise(q);
+        q = q * 2.03 + vec3<f32>(17.3, 9.1, 5.7);
+        a *= 0.5;
+    }
+    return v;
+}
+
+fn spec_term(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, rough: f32, f0: vec3<f32>) -> vec3<f32> {
+    let ndv = max(dot(n, v), 1e-4);
+    let nl = max(dot(n, l), 0.0);
+    let h = normalize(l + v);
+    let ndh = max(dot(n, h), 0.0);
+    let vdh = max(dot(v, h), 0.0);
+    let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - vdh, 5.0);
+    let d = d_ggx(ndh, rough);
+    let g = g1_schlick(ndv, rough) * g1_schlick(nl + 1e-4, rough) / (4.0 * ndv * nl + 1e-4);
+    return fresnel * (d * g) * nl;
+}
+
+fn aces(x: vec3<f32>) -> vec3<f32> {
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
     let n_geo = normalize(in.normal);
     let v = normalize(u.eye.xyz - in.world_pos);
-    // 双面布料/薄壳：背面的几何法线翻向观察者。
-    let n = select(-n_geo, n_geo, dot(n_geo, v) >= 0.0);
+    // 双面布料/发片：背面的几何法线翻向观察者。
+    let n_base = select(-n_geo, n_geo, dot(n_geo, v) >= 0.0);
     let l = normalize(u.light.xyz);
 
     // 经典低模分支：与旧版 Lambert + Blinn 高光一致，用于前后对比 / LOD。
     if (u.params.x < 0.5) {
-        let nl = max(dot(n, l), 0.0);
+        let ndl = max(dot(n_base, l), 0.0);
         let h = normalize(l + v);
-        let spec = pow(max(dot(n, h), 0.0), 28.0) * 0.22;
-        let rim = pow(1.0 - max(dot(n, v), 0.0), 2.4) * 0.18;
-        let base = in.color.rgb * (0.30 + 0.75 * nl);
+        let spec = pow(max(dot(n_base, h), 0.0), 28.0) * 0.22;
+        let rim = pow(1.0 - max(dot(n_base, v), 0.0), 2.4) * 0.18;
+        let base = in.color.rgb * (0.30 + 0.75 * ndl);
         let rgb = min(base + vec3<f32>(spec + rim), vec3<f32>(1.0));
         return vec4<f32>(rgb, 0.0);
     }
 
-    let base = in.color.rgb;
-    let rough = clamp(in.material.x, 0.05, 1.0);
+    let mat_kind = in.material.z;
+    let is_skin = abs(mat_kind - 1.0) < 0.5;
+    let is_eye = abs(mat_kind - 2.0) < 0.5;
+    let is_hair = mat_kind > 2.5;
+    let skin = select(0.0, 1.0, is_skin);
+    let rough = clamp(in.material.x, 0.02, 1.0);
     let metallic = clamp(in.material.y, 0.0, 1.0);
-    let skin = clamp(in.material.z, 0.0, 1.0);
     let curvature = clamp(in.material.w, 0.0, 1.0);
+
+    var base = in.color.rgb;
+    var n = n_base;
+
+    if (is_skin) {
+        // ① 皮肤颜色细节：低频血色斑驳 + 局部充血 + 高频毛孔色差。
+        let mott = fbm3(in.world_pos * 21.0);
+        let blood = smoothstep(0.32, 0.86, fbm3(in.world_pos * 8.0 + vec3<f32>(3.7, 1.3, 8.2)));
+        let pore = fbm3(in.world_pos * 170.0);
+        base = base * (0.90 + 0.10 * mott);
+        base = mix(base, base * vec3<f32>(1.10, 0.70, 0.60) + vec3<f32>(0.010, 0.0, 0.0), blood * 0.14);
+        base = base * (0.96 + 0.08 * pore);
+        // ② 毛孔微法线：用 3D 噪声高度场求切向梯度，扰动法线。
+        let pw = in.world_pos * 165.0;
+        let eps = 0.42;
+        let h0 = fbm3(pw);
+        let gx = fbm3(pw + vec3<f32>(eps, 0.0, 0.0)) - h0;
+        let gy = fbm3(pw + vec3<f32>(0.0, eps, 0.0)) - h0;
+        let gz = fbm3(pw + vec3<f32>(0.0, 0.0, eps)) - h0;
+        let g = vec3<f32>(gx, gy, gz);
+        let gt = g - n * dot(g, n);
+        n = normalize(n - gt * 0.85);
+    } else if (is_hair) {
+        // 发丝：沿着高度拉长的条纹噪声，调制底色与高光。
+        let strand = vnoise(vec3<f32>(in.world_pos.x * 92.0, in.world_pos.y * 15.0, in.world_pos.z * 92.0));
+        let strand2 = vnoise(vec3<f32>(in.world_pos.x * 170.0, in.world_pos.y * 26.0, in.world_pos.z * 170.0 + 4.0));
+        let st = clamp(strand * 0.65 + strand2 * 0.35, 0.0, 1.0);
+        base = base * (0.50 + 0.95 * st);
+    }
+
     let ndl_raw = dot(n, l);
-
-    // ① pre-integrated skin diffuse：法线按曲率做高斯预积分，避免皮肤明暗交界过硬。
-    let lut_u = clamp(ndl_raw * 0.5 + 0.5, 0.0, 1.0);
-    let skin_pre = textureSampleLevel(skin_lut, lut_sampler, vec2<f32>(lut_u, curvature), 0.0).r;
-    let diffuse_nl = mix(max(ndl_raw, 0.0), skin_pre, skin);
     let nl_pos = max(ndl_raw, 0.0);
-
-    // ③ Cook-Torrance 直接光。
     let ndv = max(dot(n, v), 1e-4);
-    let h = normalize(l + v);
-    let ndh = max(dot(n, h), 0.0);
-    let vdh = max(dot(v, h), 0.0);
-    let f0 = mix(vec3<f32>(0.04), base, metallic);
-    let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - vdh, 5.0);
-    let d = d_ggx(ndh, rough);
-    let g = g1_schlick(ndv, rough) * g1_schlick(max(ndl_raw, 0.0) + 1e-4, rough) / (4.0 * ndv * nl_pos + 1e-4);
-    let spec = fresnel * (d * g);
-    let sh = shadow_factor(in.world_pos, nl_pos);
-    let light_col = vec3<f32>(1.0, 0.95, 0.88) * 1.45;
-    let diffuse = (base * (1.0 - metallic)) / PI;
-    let direct = (diffuse * diffuse_nl + spec * nl_pos) * light_col * sh;
 
-    // ③ split-sum IBL：程序化预滤波环境（各 mip 对应 roughness）+ 数值 BRDF LUT。
+    // ① pre-integrated skin diffuse：法线按曲率做高斯预积分，避免明暗交界过硬。
+    let lut_u = clamp(dot(n_base, l) * 0.5 + 0.5, 0.0, 1.0);
+    let skin_pre = textureSampleLevel(skin_lut, lut_sampler, vec2<f32>(lut_u, curvature), 0.0).r;
+    let diffuse_nl = mix(nl_pos, max(skin_pre, 0.0), skin);
+    let sh = shadow_factor(in.world_pos, max(nl_pos, 0.0));
+    let light_col = vec3<f32>(1.0, 0.95, 0.88) * 1.50;
+
     let r_dir = reflect(-v, n);
-    let env_diff = textureSampleLevel(env_tex, env_sampler, env_uv(n), 5.0).rgb;
+    let env_diff = textureSampleLevel(env_tex, env_sampler, env_uv(n_base), 5.0).rgb;
     let prefiltered = textureSampleLevel(env_tex, env_sampler, env_uv(r_dir), rough * ENV_MAX_MIP).rgb;
     let brdf = textureSampleLevel(brdf_lut, lut_sampler, vec2<f32>(ndv, rough), 0.0).rg;
-    let spec_ibl = prefiltered * (f0 * brdf.x + vec3<f32>(brdf.y)) * (1.0 - 0.25 * rough);
-    let diffuse_ibl = env_diff * base * (1.0 - metallic) * 0.92;
-    let ambient = (diffuse_ibl + spec_ibl) * u.params.w;
-    var colour = direct + ambient;
 
-    // ② 次表面散射的解析近似（红光在暗侧透出）；屏幕空间模糊在后续可分离 pass 叠加。
-    let sss_tint = vec3<f32>(1.0, 0.34, 0.22);
-    let back_scatter = pow(clamp(1.0 - ndl_raw, 0.0, 1.0), 2.5) * (0.35 + 0.65 * diffuse_nl);
-    colour += sss_tint * (skin * back_scatter * 0.085 * (0.55 + 0.45 * sh));
+    var colour = vec3<f32>(0.0, 0.0, 0.0);
 
-    let toned = colour / (1.0 + colour * 0.42) * 1.22;
-    return vec4<f32>(clamp(toned, vec3<f32>(0.0), vec3<f32>(1.0)), skin);
+    if (is_eye) {
+        // ③ 眼睛：眼白/虹膜/瞳孔有独立层次；湿表面用强 Fresnel 环境反射 + 锐利高光模拟角膜反光。
+        let sclera = base.r > 0.5;
+        if (sclera) {
+            let vein = smoothstep(0.70, 0.94, fbm3(in.world_pos * 230.0));
+            base = mix(base, vec3<f32>(0.58, 0.24, 0.20), vein * 0.20);
+        }
+        let eye_rough = max(rough, 0.025);
+        let f0 = vec3<f32>(0.04);
+        let fp = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
+        let env_sharp = textureSampleLevel(env_tex, env_sampler, env_uv(reflect(-v, n_base)), 0.35).rgb;
+        let direct_diff = base * (0.30 + 0.70 * diffuse_nl) * (1.0 / PI);
+        let spec_eye = spec_term(n, v, l, eye_rough, f0);
+        let ambient_eye = base * env_diff * (0.55 - 0.25 * skin);
+        colour = direct_diff * light_col * sh
+            + spec_eye * light_col * sh * 2.6
+            + env_sharp * vec3<f32>(fp) * 1.55
+            + ambient_eye * u.params.w;
+        colour += vec3<f32>(0.015, 0.013, 0.012) * pow(max(dot(reflect(-l, n), v), 0.0), 90.0);
+    } else if (is_hair) {
+        // ⑤ hair cards / 发帽：拉长噪声条纹 + 锐利发丝高光 + 较柔的环境反射。
+        let direct_spec = spec_term(n, v, l, max(rough * 0.55, 0.12), vec3<f32>(0.055, 0.045, 0.038));
+        let h = normalize(l + v);
+        let sheen = pow(max(dot(n, h), 0.0), 46.0) * 0.20;
+        let direct = (base * (1.0 - metallic) / PI * diffuse_nl + direct_spec + vec3<f32>(0.24, 0.17, 0.11) * sheen * diffuse_nl) * light_col * sh;
+        let f0 = vec3<f32>(0.05, 0.045, 0.04);
+        let spec_ibl = prefiltered * (f0 * brdf.x + vec3<f32>(brdf.y)) * (1.0 - 0.35 * rough);
+        let diffuse_ibl = env_diff * base * 0.95;
+        colour = direct + (diffuse_ibl + spec_ibl) * u.params.w * 0.85;
+    } else {
+        // ③ Cook-Torrance 直接光（布料/鞋/皮肤）。
+        let f0 = mix(vec3<f32>(0.04), base, metallic);
+        let direct_spec = spec_term(n, v, l, rough, f0);
+        // ② 皮肤双叶高光：宽叶（roughness 0.46）+ 窄叶（油脂/汗液 sheen，roughness 0.42*rough）。
+        var spec_total = direct_spec;
+        if (is_skin) {
+            let rough2 = clamp(rough * 0.42, 0.09, 0.34);
+            spec_total += spec_term(n, v, l, rough2, vec3<f32>(0.035)) * 0.42;
+        }
+        let diffuse = (base * (1.0 - metallic)) / PI;
+        let direct = (diffuse * diffuse_nl + spec_total) * light_col * sh;
+
+        // ③ split-sum IBL：程序化预滤波环境（各 mip 对应 roughness）+ 数值 BRDF LUT。
+        let spec_ibl = prefiltered * (f0 * brdf.x + vec3<f32>(brdf.y)) * (1.0 - 0.25 * rough);
+        let diffuse_ibl = env_diff * base * (1.0 - metallic) * 0.92;
+        let ambient = (diffuse_ibl + spec_ibl) * u.params.w;
+        colour = direct + ambient;
+
+        // ② 次表面散射解析近似（红光在暗侧/薄处透出）；屏幕空间模糊在后续可分离 pass 叠加。
+        let sss_tint = vec3<f32>(1.0, 0.34, 0.22);
+        let back_scatter = pow(clamp(1.0 - ndl_raw, 0.0, 1.0), 2.3) * (0.35 + 0.65 * diffuse_nl);
+        let rim = pow(1.0 - ndv, 3.0) * 0.10;
+        colour += sss_tint * (skin * (back_scatter * 0.105 + rim) * (0.55 + 0.45 * sh));
+    }
+
+    let toned = aces(colour * 1.05);
+    return vec4<f32>(toned, skin);
 }
 "#;
 
@@ -251,17 +375,39 @@ fn fs_blur_v(in: PostOut) -> @location(0) vec4<f32> {
     return blur_mask(uv, vec2<f32>(0.0, 1.0));
 }
 
+fn luma(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.299, 0.587, 0.114));
+}
+
 @fragment
 fn fs_composite(in: PostOut) -> @location(0) vec4<f32> {
     let dims = vec2<f32>(textureDimensions(tex_a));
     let uv = in.pos.xy / dims;
+    let texel = 1.0 / dims;
     let scene = textureSampleLevel(tex_a, samp, uv, 0.0);
     let sss = textureSampleLevel(tex_b, samp, uv, 0.0);
     let mask = clamp(scene.a, 0.0, 1.0);
     let skin_avg = sss.rgb / max(sss.a, 1e-4);
     let smoothed = mix(scene.rgb, skin_avg, 0.28 * mask);
-    let dark = 1.0 - clamp(dot(scene.rgb, vec3<f32>(0.3333, 0.3333, 0.3333)), 0.0, 1.0);
-    let col = smoothed + vec3<f32>(0.030, 0.010, 0.006) * mask * dark;
+    let dark = 1.0 - clamp(luma(scene.rgb), 0.0, 1.0);
+    let col0 = smoothed + vec3<f32>(0.030, 0.010, 0.006) * mask * dark;
+
+    // ④ 近似 FXAA：5 抽头邻域亮度对比，边缘处按方向混合抑制锯齿。
+    let n = textureSampleLevel(tex_a, samp, uv + vec2<f32>(0.0, -texel.y), 0.0).rgb;
+    let s = textureSampleLevel(tex_a, samp, uv + vec2<f32>(0.0, texel.y), 0.0).rgb;
+    let e = textureSampleLevel(tex_a, samp, uv + vec2<f32>(texel.x, 0.0), 0.0).rgb;
+    let w = textureSampleLevel(tex_a, samp, uv + vec2<f32>(-texel.x, 0.0), 0.0).rgb;
+    let lc = luma(col0);
+    let ln = luma(n);
+    let ls = luma(s);
+    let le = luma(e);
+    let lw = luma(w);
+    let lmin = min(lc, min(min(ln, ls), min(le, lw)));
+    let lmax = max(lc, max(max(ln, ls), max(le, lw)));
+    let contrast = lmax - lmin;
+    let avg = (col0 + n + s + e + w) * 0.2;
+    let edge = smoothstep(0.05, 0.22, contrast);
+    let col = mix(col0, avg, edge * 0.62);
     return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
 "#;
@@ -867,6 +1013,8 @@ impl SceneRenderer {
             };
             if options.human_style <= 0 {
                 build_human(&spec)
+            } else if options.human_style == 2 {
+                build_realistic_human_lod(&spec, 1)
             } else {
                 build_realistic_human(&spec)
             }
@@ -911,8 +1059,9 @@ impl SceneRenderer {
     /// 面数/耗时读数，供 Compose 3D 工作台显示（移动端性能可观测）。
     pub fn stats_json(&self) -> String {
         format!(
-            "{{\"ok\":true,\"vertices\":{},\"triangles\":{},\"build_ms\":{:.2},\"render_ms\":{:.2},\"style\":{}}}",
-            self.vertex_count, self.triangle_count, self.last_build_ms, self.last_render_ms, self.options.human_style
+            "{{\"ok\":true,\"vertices\":{},\"triangles\":{},\"build_ms\":{:.2},\"render_ms\":{:.2},\"style\":{},\"lod\":{}}}",
+            self.vertex_count, self.triangle_count, self.last_build_ms, self.last_render_ms, self.options.human_style,
+            if self.options.human_style == 2 { 1 } else { 0 }
         )
     }
 

@@ -21,5 +21,5 @@ pub mod textures;
 
 pub use gltf_min::load_gltf_mesh;
 pub use mesh::{build_human, HumanSpec, TriMesh, Vertex};
-pub use realistic::build_realistic_human;
+pub use realistic::{build_realistic_human, build_realistic_human_lod};
 pub use renderer::{SceneOptions, SceneRenderer};

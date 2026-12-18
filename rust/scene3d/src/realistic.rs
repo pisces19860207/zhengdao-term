@@ -7,10 +7,14 @@ use super::math::Vec3;
 use super::mesh::{argb_to_rgba, cylinder, disc, ellipsoid, HumanSpec, TriMesh, Vertex};
 use super::subdiv::loop_subdivide;
 
+// 材质约定：material = [roughness, metallic, 类别, curvature]；
+// 类别 0=布料/鞋，1=皮肤，2=眼睛，3=头发（由第一方 WGSL 着色器分流）。
 const SKIN_MAT: [f32; 4] = [0.46, 0.0, 1.0, 0.34];
-const CLOTH_MAT: [f32; 4] = [0.86, 0.0, 0.0, 0.0];
-const HAIR_MAT: [f32; 4] = [0.40, 0.0, 0.0, 0.0];
-const EYE_MAT: [f32; 4] = [0.10, 0.0, 0.0, 0.0];
+const CLOTH_MAT: [f32; 4] = [0.84, 0.0, 0.0, 0.0];
+const HAIR_MAT: [f32; 4] = [0.34, 0.0, 3.0, 0.0];
+const EYE_SCLERA_MAT: [f32; 4] = [0.18, 0.0, 2.0, 0.0];
+const EYE_IRIS_MAT: [f32; 4] = [0.045, 0.0, 2.0, 0.0];
+const EYE_PUPIL_MAT: [f32; 4] = [0.02, 0.0, 2.0, 0.0];
 const SHOE_MAT: [f32; 4] = [0.52, 0.0, 0.0, 0.0];
 
 fn scale_color(c: [f32; 4], k: f32) -> [f32; 4] {
@@ -138,9 +142,9 @@ fn torso_radii(y: f32) -> (f32, f32) {
     (last.1, last.2)
 }
 
-fn torso_mesh(skin: [f32; 4]) -> TriMesh {
-    let nu = 14usize;
-    let nv = 13usize;
+fn torso_mesh(skin: [f32; 4], detail: u32) -> TriMesh {
+    let nu = if detail >= 2 { 18usize } else { 14usize };
+    let nv = if detail >= 2 { 16usize } else { 13usize };
     let mut rings = Vec::with_capacity(nv);
     let u = Vec3::X;
     let v = Vec3::new(0.0, 0.0, -1.0);
@@ -167,7 +171,7 @@ fn torso_mesh(skin: [f32; 4]) -> TriMesh {
         skin,
         SKIN_MAT,
     );
-    loop_subdivide(&raw, 1)
+    loop_subdivide(&raw, detail.clamp(1, 2) as usize)
 }
 
 fn capsule_mesh(a: Vec3, b: Vec3, ra: f32, rb: f32, color: [f32; 4], mat: [f32; 4], subdiv: usize) -> TriMesh {
@@ -218,7 +222,7 @@ fn sample_path(points: &[Vec3], radii: &[f32], t: f32) -> (Vec3, f32, Vec3) {
 }
 
 /// 沿折线中心线放样一条连续的肢体（无接缝），再 Loop 细分一次。
-fn limb_loft(points: &[Vec3], radii: &[f32], nu: usize, per_seg: usize, color: [f32; 4], mat: [f32; 4]) -> TriMesh {
+fn limb_loft(points: &[Vec3], radii: &[f32], nu: usize, per_seg: usize, color: [f32; 4], mat: [f32; 4], detail: u32) -> TriMesh {
     let mut stations: Vec<(Vec3, f32, Vec3)> = Vec::new();
     let segs = points.len() - 1;
     for k in 0..segs {
@@ -248,48 +252,98 @@ fn limb_loft(points: &[Vec3], radii: &[f32], nu: usize, per_seg: usize, color: [
         color,
         mat,
     );
-    loop_subdivide(&raw, 1)
+    loop_subdivide(&raw, detail.clamp(1, 2) as usize)
 }
 
-fn head_mesh(skin: [f32; 4]) -> (TriMesh, Vec3) {
+fn head_mesh(skin: [f32; 4], detail: u32) -> (TriMesh, Vec3) {
     let head = Vec3::new(0.0, 1.675, 0.0);
+    let hi = detail >= 2;
     let mut m = TriMesh::default();
-    m.append(&mat_ellipsoid(head, Vec3::new(0.112, 0.135, 0.118), skin, SKIN_MAT, 8, 10));
+    m.append(&mat_ellipsoid(head, Vec3::new(0.112, 0.135, 0.118), skin, SKIN_MAT, if hi { 12 } else { 8 }, if hi { 16 } else { 10 }));
     // 下颌、鼻、耳、唇：示意性的解剖块，细分后融合为柔和轮廓。
-    m.append(&mat_ellipsoid(Vec3::new(0.0, 1.622, 0.028), Vec3::new(0.086, 0.070, 0.090), skin, SKIN_MAT, 6, 8));
-    m.append(&mat_ellipsoid(Vec3::new(0.0, 1.662, 0.114), Vec3::new(0.019, 0.030, 0.026), skin, SKIN_MAT, 5, 8));
+    m.append(&mat_ellipsoid(Vec3::new(0.0, 1.622, 0.028), Vec3::new(0.086, 0.070, 0.090), skin, SKIN_MAT, if hi { 9 } else { 6 }, if hi { 12 } else { 8 }));
+    m.append(&mat_ellipsoid(Vec3::new(0.0, 1.662, 0.114), Vec3::new(0.019, 0.030, 0.026), skin, SKIN_MAT, if hi { 8 } else { 5 }, if hi { 12 } else { 8 }));
+    // 颧骨与眉弓：让脸部有起伏，不是一颗光滑鸡蛋。
+    for sx in [-1.0f32, 1.0] {
+        m.append(&mat_ellipsoid(
+            head + Vec3::new(sx * 0.062, 0.010, 0.084),
+            Vec3::new(0.036, 0.028, 0.030),
+            skin,
+            SKIN_MAT,
+            6,
+            10,
+        ));
+        m.append(&mat_ellipsoid(
+            head + Vec3::new(sx * 0.045, 0.047, 0.100),
+            Vec3::new(0.032, 0.012, 0.016),
+            skin,
+            SKIN_MAT,
+            5,
+            10,
+        ));
+    }
     for sx in [-1.0f32, 1.0] {
         m.append(&mat_ellipsoid(
             head + Vec3::new(sx * 0.112, 0.002, -0.012),
             Vec3::new(0.020, 0.038, 0.017),
             skin,
             SKIN_MAT,
-            5,
-            8,
+            if hi { 7 } else { 5 },
+            if hi { 10 } else { 8 },
         ));
     }
+    // 下唇 + 上唇：肤色略深，形状更接近嘴部。
     m.append(&mat_ellipsoid(
-        Vec3::new(0.0, 1.627, 0.108),
-        Vec3::new(0.031, 0.008, 0.012),
-        scale_color(skin, 0.80),
+        Vec3::new(0.0, 1.625, 0.108),
+        Vec3::new(0.031, 0.007, 0.012),
+        scale_color(skin, 0.78),
         SKIN_MAT,
-        4,
-        8,
+        if hi { 6 } else { 4 },
+        if hi { 10 } else { 8 },
     ));
-    (loop_subdivide(&m, 1), head)
+    m.append(&mat_ellipsoid(
+        Vec3::new(0.0, 1.635, 0.110),
+        Vec3::new(0.027, 0.006, 0.010),
+        scale_color(skin, 0.86),
+        SKIN_MAT,
+        if hi { 6 } else { 4 },
+        if hi { 10 } else { 8 },
+    ));
+    (loop_subdivide(&m, detail.clamp(1, 2) as usize), head)
 }
 
-fn add_face_details(out: &mut TriMesh, head: Vec3) {
-    let white = [0.72, 0.69, 0.64, 1.0];
-    let iris = [0.055, 0.032, 0.018, 1.0];
+fn add_face_details(out: &mut TriMesh, head: Vec3, detail: u32) {
+    let hi = detail >= 2;
+    let white = [0.80, 0.77, 0.72, 1.0];
+    let iris_outer = [0.070, 0.040, 0.020, 1.0];
+    let iris_inner = [0.205, 0.105, 0.045, 1.0];
+    let pupil = [0.008, 0.008, 0.010, 1.0];
     for sx in [-1.0f32, 1.0] {
         let eye = head + Vec3::new(sx * 0.044, 0.017, 0.105);
-        out.append(&mat_ellipsoid(eye, Vec3::new(0.019, 0.013, 0.012), white, EYE_MAT, 6, 8));
+        // 眼白（湿表面，roughness 低，由眼睛着色分支加强角膜 Fresnel 反光）。
+        out.append(&mat_ellipsoid(eye, Vec3::new(0.019, 0.013, 0.012), white, EYE_SCLERA_MAT, if hi { 9 } else { 6 }, if hi { 12 } else { 8 }));
+        // 虹膜外环（深色）→ 虹膜内环（琥珀色）→ 瞳孔，形成径向颜色层次。
         out.append(&mat_ellipsoid(
-            eye + Vec3::new(sx * 0.002, 0.0, 0.010),
-            Vec3::new(0.0085, 0.0085, 0.006),
-            iris,
-            EYE_MAT,
+            eye + Vec3::new(sx * 0.002, 0.0, 0.0102),
+            Vec3::new(0.0088, 0.0088, 0.0058),
+            iris_outer,
+            EYE_IRIS_MAT,
+            if hi { 8 } else { 5 },
+            if hi { 12 } else { 8 },
+        ));
+        out.append(&mat_ellipsoid(
+            eye + Vec3::new(sx * 0.002, 0.0, 0.0122),
+            Vec3::new(0.0061, 0.0061, 0.0040),
+            iris_inner,
+            EYE_IRIS_MAT,
+            if hi { 7 } else { 4 },
+            if hi { 10 } else { 6 },
+        ));
+        out.append(&mat_ellipsoid(
+            eye + Vec3::new(sx * 0.002, 0.0, 0.0140),
+            Vec3::new(0.0028, 0.0028, 0.0022),
+            pupil,
+            EYE_PUPIL_MAT,
             5,
             8,
         ));
@@ -305,47 +359,177 @@ fn add_face_details(out: &mut TriMesh, head: Vec3) {
     }
 }
 
-fn hand_mesh(sx: f32, skin: [f32; 4]) -> TriMesh {
+/// 第一方 hair cards：在头皮椭球上按经度/高度分布一束束下垂的扁平发片（每片 4 段折线 + 锥形宽度）。
+/// 不读取任何贴图；发丝层次与高光由后面 WGSL 的发丝噪声/各向异性高光补充。
+fn hair_cards(hair_color: [f32; 4], detail: u32) -> TriMesh {
     let mut m = TriMesh::default();
-    let palm = Vec3::new(sx * 0.334, 0.858, 0.048);
-    m.append(&mat_ellipsoid(palm, Vec3::new(0.043, 0.068, 0.036), skin, SKIN_MAT, 6, 8));
-    for (k, zoff) in [-0.028f32, -0.010, 0.008, 0.026].iter().enumerate() {
-        let base = Vec3::new(sx * 0.334, 0.810, 0.048 + zoff);
-        let tip = Vec3::new(sx * (0.330 + k as f32 * 0.002), 0.752, 0.046 + zoff * 1.12);
-        m.append(&capsule_mesh(base, tip, 0.0105, 0.0080, skin, SKIN_MAT, 0));
+    let center = Vec3::new(0.0, 1.700, 0.0);
+    let rx = 0.118f32;
+    let ry = 0.126f32;
+    let rz = 0.124f32;
+    let layers = if detail >= 2 { 5usize } else { 2usize };
+    let per_layer = if detail >= 2 { 34usize } else { 18usize };
+    let mut seed = 0x1234_5678u32;
+    let mut rnd = || -> f32 {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        ((seed >> 8) & 0xffff) as f32 / 65535.0
+    };
+    for layer in 0..layers {
+        let layer_t = layer as f32 / (layers.max(2) - 1) as f32;
+        let rows = if layer == 0 { 3 } else { 4 };
+        for k in 0..per_layer {
+            let phi = (k as f32 + 0.5 + (rnd() - 0.5) * 0.45) / per_layer as f32 * std::f32::consts::TAU;
+            let top = 0.10 + rnd() * 0.18;
+            let front = phi.sin().max(0.0);
+            // 前额发际线高一些，露出脸；后脑/两侧可以垂到耳后。
+            let max_theta = 0.92 + 0.62 * (1.0 - front) + 0.10 * rnd();
+            let theta = top + (max_theta - top) * (0.28 + 0.72 * layer_t);
+            let dir = Vec3::new(theta.sin() * phi.cos(), theta.cos(), theta.sin() * phi.sin());
+            let root = center + Vec3::new(dir.x * rx, dir.y * ry, dir.z * rz) * 0.98;
+            let outward = Vec3::new(dir.x / rx, dir.y / ry, dir.z / rz).normalize_or_zero();
+            let swirl = Vec3::new(-phi.sin(), 0.0, phi.cos());
+            let len = (0.055 + 0.075 * (1.0 - layer_t) + 0.03 * rnd()) * if front > 0.5 { 0.72 } else { 1.0 };
+            // 发片贴着头皮向下垂：沿椭球切向的下坡方向，而不是向外飞。
+            let down = Vec3::new(0.0, -1.0, 0.0);
+            let mut down_tan = down - outward * down.dot(outward);
+            if down_tan.length_squared() < 0.01 {
+                down_tan = swirl;
+            }
+            down_tan = down_tan.normalize_or_zero();
+            let side = down_tan.cross(outward).normalize_or_zero();
+            let width0 = 0.006 + 0.007 * rnd();
+            let shade = 0.72 + 0.46 * rnd();
+            let col = [hair_color[0] * shade, hair_color[1] * shade, hair_color[2] * shade, 1.0];
+            let base = m.vertices.len() as u32;
+            for r in 0..rows {
+                let t = r as f32 / (rows - 1) as f32;
+                let wave = 0.004 * (t * 4.0 + k as f32 * 1.3 + layer as f32).sin() * t;
+                let p = root
+                    + down_tan * (len * t)
+                    + side * wave
+                    + outward * (0.009 * (t * 3.14159).sin() + 0.003 * (t * 6.0 + k as f32).sin().abs() - 0.004 * t * t);
+                let w = width0 * (1.0 - 0.86 * t);
+                for s in [-1.0f32, 1.0] {
+                    m.vertices.push(Vertex::with_material(p + side * (w * s), Vec3::Y, col, HAIR_MAT));
+                }
+                if r > 0 {
+                    let a = base + ((r - 1) * 2) as u32;
+                    m.indices.extend_from_slice(&[a, a + 1, a + 2, a + 1, a + 3, a + 2]);
+                }
+            }
+        }
     }
-    // 拇指
-    m.append(&capsule_mesh(
-        Vec3::new(sx * 0.300, 0.850, 0.070),
-        Vec3::new(sx * 0.288, 0.805, 0.082),
-        0.013,
-        0.0095,
+    m.recompute_normals();
+    m
+}
+
+fn hair_cap_mesh(hair_color: [f32; 4], detail: u32) -> TriMesh {
+    let hi = detail >= 2;
+    let cap = mat_ellipsoid(
+        Vec3::new(0.0, 1.725, -0.018),
+        Vec3::new(0.118, 0.092, 0.118),
+        hair_color,
+        HAIR_MAT,
+        if hi { 10 } else { 6 },
+        if hi { 16 } else { 10 },
+    );
+    loop_subdivide(&cap, if hi { 1 } else { 0 })
+}
+
+fn hand_mesh(sx: f32, skin: [f32; 4], detail: u32) -> TriMesh {
+    let hi = detail >= 2;
+    let mut m = TriMesh::default();
+    let palm = Vec3::new(sx * 0.336, 0.858, 0.048);
+    m.append(&mat_ellipsoid(palm, Vec3::new(0.043, 0.068, 0.036), skin, SKIN_MAT, if hi { 8 } else { 6 }, if hi { 12 } else { 8 }));
+    for (k, zoff) in [-0.028f32, -0.010, 0.008, 0.026].iter().enumerate() {
+        let base = Vec3::new(sx * 0.334, 0.812, 0.048 + zoff);
+        let mid = Vec3::new(sx * (0.334 + k as f32 * 0.001), 0.782, 0.047 + zoff * 1.06);
+        let tip = Vec3::new(sx * (0.331 + k as f32 * 0.002), 0.748, 0.046 + zoff * 1.12);
+        m.append(&limb_loft(&[base, mid, tip], &[0.0110, 0.0096, 0.0074], if hi { 8 } else { 6 }, if hi { 3 } else { 2 }, skin, SKIN_MAT, 0));
+    }
+    // 拇指：两段指骨 + 大鱼际
+    m.append(&mat_ellipsoid(
+        Vec3::new(sx * 0.300, 0.848, 0.058),
+        Vec3::new(0.025, 0.032, 0.024),
+        skin,
+        SKIN_MAT,
+        5,
+        8,
+    ));
+    m.append(&limb_loft(
+        &[
+            Vec3::new(sx * 0.300, 0.850, 0.070),
+            Vec3::new(sx * 0.292, 0.826, 0.080),
+            Vec3::new(sx * 0.284, 0.800, 0.084),
+        ],
+        &[0.014, 0.012, 0.0092],
+        if hi { 8 } else { 6 },
+        2,
         skin,
         SKIN_MAT,
         0,
     ));
-    m
+    // 指甲：指尖背侧小块，颜色比皮肤略亮。
+    for (k, zoff) in [-0.028f32, -0.010, 0.008, 0.026].iter().enumerate() {
+        m.append(&mat_ellipsoid(
+            Vec3::new(sx * (0.331 + k as f32 * 0.002), 0.760, 0.040 + zoff * 1.12),
+            Vec3::new(0.0055, 0.010, 0.0072),
+            scale_color(skin, 1.14),
+            SKIN_MAT,
+            4,
+            8,
+        ));
+    }
+    loop_subdivide(&m, if hi { 1 } else { 0 })
 }
 
-fn foot_mesh(sx: f32, skin: [f32; 4]) -> TriMesh {
+fn foot_mesh(sx: f32, skin: [f32; 4], detail: u32) -> TriMesh {
+    let hi = detail >= 2;
     let mut m = TriMesh::default();
     m.append(&mat_ellipsoid(
         Vec3::new(sx * 0.10, 0.060, 0.048),
         Vec3::new(0.054, 0.048, 0.118),
         skin,
         SKIN_MAT,
-        5,
-        8,
+        if hi { 8 } else { 6 },
+        if hi { 12 } else { 8 },
     ));
     m.append(&mat_ellipsoid(
         Vec3::new(sx * 0.10, 0.046, 0.140),
         Vec3::new(0.050, 0.033, 0.062),
         skin,
         SKIN_MAT,
-        4,
-        8,
+        if hi { 7 } else { 5 },
+        if hi { 10 } else { 8 },
     ));
-    loop_subdivide(&m, 1)
+    // 脚踝 + 五根脚趾
+    m.append(&limb_loft(
+        &[
+            Vec3::new(sx * 0.10, 0.135, 0.0),
+            Vec3::new(sx * 0.10, 0.085, 0.010),
+            Vec3::new(sx * 0.10, 0.055, 0.030),
+        ],
+        &[0.046, 0.042, 0.050],
+        if hi { 8 } else { 6 },
+        2,
+        skin,
+        SKIN_MAT,
+        0,
+    ));
+    for (k, zoff) in [0.0f32, -0.022, -0.040, -0.056, -0.070].iter().enumerate() {
+        let len = 0.028 - k as f32 * 0.003;
+        m.append(&capsule_mesh(
+            Vec3::new(sx * (0.10 - k as f32 * 0.006), 0.038, 0.168 + 0.005 * (k as f32)),
+            Vec3::new(sx * (0.10 - k as f32 * 0.006), 0.032, 0.168 + len),
+            0.0105 - k as f32 * 0.001,
+            0.0088 - k as f32 * 0.0008,
+            skin,
+            SKIN_MAT,
+            0,
+        ));
+        let _ = zoff;
+    }
+    loop_subdivide(&m, if hi { 1 } else { 0 })
 }
 
 fn arm_points(sx: f32) -> ([Vec3; 3], [f32; 3]) {
@@ -622,13 +806,20 @@ fn shoe_mesh(sx: f32, outfit: i32) -> TriMesh {
 
 /// 写实向程序化人体：细分素体 + 面部小体 + XPBD 衣服/裤子/兜帽。
 pub fn build_realistic_human(spec: &HumanSpec) -> TriMesh {
+    build_realistic_human_lod(spec, 2)
+}
+
+/// `detail`: 2 = 高模（Loop 2 次 + 高密度基网格 + hair cards），1 = LOD（Loop 1 次 + 少量 hair cards）。
+pub fn build_realistic_human_lod(spec: &HumanSpec, detail: u32) -> TriMesh {
+    let detail = detail.clamp(1, 2);
+    let hi = detail >= 2;
     let skin = argb_to_rgba(spec.skin);
     let cloth = argb_to_rgba(spec.cloth);
     let cloth_dark = scale_color(cloth, 0.72);
     let hair = [0.032, 0.022, 0.016, 1.0];
 
     let mut b = TriMesh::default();
-    b.append(&torso_mesh(skin));
+    b.append(&torso_mesh(skin, detail));
     b.append(&capsule_mesh(
         Vec3::new(0.0, 1.455, 0.0),
         Vec3::new(0.0, 1.565, 0.006),
@@ -636,31 +827,22 @@ pub fn build_realistic_human(spec: &HumanSpec) -> TriMesh {
         0.054,
         skin,
         SKIN_MAT,
-        1,
+        if hi { 2 } else { 1 },
     ));
 
-    let (head_shell, head_center) = head_mesh(skin);
+    let (head_shell, head_center) = head_mesh(skin, detail);
     b.append(&head_shell);
-    add_face_details(&mut b, head_center);
-    b.append(&loop_subdivide(
-        &mat_ellipsoid(
-            Vec3::new(0.0, 1.735, -0.016),
-            Vec3::new(0.121, 0.096, 0.122),
-            hair,
-            HAIR_MAT,
-            6,
-            10,
-        ),
-        1,
-    ));
+    add_face_details(&mut b, head_center, detail);
+    b.append(&hair_cap_mesh(hair, detail));
+    b.append(&hair_cards(hair, detail));
 
     for sx in [-1.0f32, 1.0] {
         let (ap, ar) = arm_points(sx);
-        b.append(&limb_loft(&ap, &ar, 8, 4, skin, SKIN_MAT));
-        b.append(&hand_mesh(sx, skin));
+        b.append(&limb_loft(&ap, &ar, if hi { 10 } else { 8 }, if hi { 6 } else { 4 }, skin, SKIN_MAT, detail));
+        b.append(&hand_mesh(sx, skin, detail));
         let (lp, lr) = leg_points(sx);
-        b.append(&limb_loft(&lp, &lr, 8, 5, skin, SKIN_MAT));
-        b.append(&foot_mesh(sx, skin));
+        b.append(&limb_loft(&lp, &lr, if hi { 10 } else { 8 }, if hi { 7 } else { 5 }, skin, SKIN_MAT, detail));
+        b.append(&foot_mesh(sx, skin, detail));
     }
 
     let torso_cols = torso_colliders();
@@ -763,6 +945,11 @@ mod tests {
         assert!(base.vertices.iter().any(|v| v.material[2] > 0.5));
         // 服装材质标记
         assert!(dressed.vertices.iter().any(|v| v.material[2] < 0.05));
+        // 高模 / LOD 面数分层，且眼睛(2)与头发(3)材质类别存在
+        let lod = build_realistic_human_lod(&spec(3), 1);
+        assert!(base.indices.len() > lod.indices.len(), "高模面数应高于 LOD");
+        assert!(base.vertices.iter().any(|v| (v.material[2] - 2.0).abs() < 0.1), "应有眼睛材质");
+        assert!(base.vertices.iter().any(|v| (v.material[2] - 3.0).abs() < 0.1), "应有头发材质");
     }
 
     #[test]

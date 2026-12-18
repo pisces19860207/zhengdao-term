@@ -93,7 +93,7 @@ private data class SceneKey(
     val cloth: Int,
     val height: Float,
     val build: Float,
-    // 0 = 经典低模（旧网格 + 旧光照）；1 = 写实（Loop 细分 + XPBD 布料 + PBR/IBL/SSS/阴影）。
+    // 0 = 经典低模；1 = 写实高模（Loop 2 次 + 高密度皮肤细节 + hair cards + PBR/SSS/眼睛/ACES/FXAA）；2 = 写实 LOD（Loop 1 次，低端机用）。
     val style: Int,
 )
 
@@ -312,7 +312,7 @@ internal fun Scene3DWorkbench() {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                listOf(1 to "写实渲染", 0 to "经典低模").forEach { (idx, label) ->
+                listOf(1 to "写实高模", 2 to "写实 LOD", 0 to "经典低模").forEach { (idx, label) ->
                     val selected = style == idx
                     Box(
                         modifier = Modifier
@@ -529,7 +529,7 @@ internal fun Scene3DWorkbench() {
             )
         }
         Text(
-            text = "3D 核心：Rust wgpu + 第一方数学与 GLB 解析；写实模式自研 Loop 细分、XPBD 布料、Cook-Torrance PBR + 程序化 IBL + 阴影与皮肤 SSS（无外部模型/贴图）。照片转 3D 与人体换装走本地程序化基模；Agent 可用脚本生成 GLB 放进 /root/3d/，这里刷新即可加载。",
+            text = "3D 核心：Rust wgpu + 第一方数学与 GLB 解析；写实模式自研 Loop 细分、XPBD 布料、Cook-Torrance PBR + 程序化 IBL + 阴影、双叶高光与皮肤 SSS、毛孔/血色噪声法线、角膜反光与虹膜层次、hair cards、ACES 色调映射与 FXAA（无外部模型/贴图）。高模 / LOD 可切换；Agent 可用脚本生成 GLB 放进 /root/3d/，这里刷新即可加载。",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 10.sp,
             modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
