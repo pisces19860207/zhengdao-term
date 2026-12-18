@@ -105,6 +105,9 @@ pub fn extract_pipeline_skip(
     fs::create_dir_all(target_dir).map_err(ExtractError::Io)?;
 
     // 1) 流式读归档 + 同步算 SHA256（一遍完成，不再整读第二遍）
+    // D1 已知权衡：为了「SHA 不匹配时一条都不落盘」，必须先完整哈希再打开解压，
+    // 归档因此被顺序读两遍（200MB 包约多 200MB 磁盘读）。这是有意的安全换性能取舍，
+    // 不改成边解边算再删树——那会在校验失败时先把未信任内容写进目标目录。
     let mut file = fs::File::open(archive).map_err(ExtractError::Io)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 256 * 1024];
@@ -143,7 +146,7 @@ pub fn extract_pipeline_skip(
     // 但成员可能最终没落盘（越界硬链被拒、前向硬链二阶段没补上）——空归档兜底若只看
     // entries，这些形状会被当成"装好了"，兜底失效。
     let mut written = 0u64;
-    let mut pending_hardlinks: Vec<(String, String)> = Vec::new(); // (link_path, target_in_archive)
+    let mut pending_hardlinks: Vec<(String, PathBuf)> = Vec::new(); // (link_path, 已归一的树内源路径)
 
     for entry in tar.entries().map_err(|e| ExtractError::BadArchive(format!("tar: {e}")))? {
         let mut entry = entry.map_err(ExtractError::Io)?;
@@ -191,17 +194,21 @@ pub fn extract_pipeline_skip(
                     fs::create_dir_all(parent).map_err(ExtractError::Io)?;
                 }
                 prepare_target(&target, false)?;
+                // linkname 按 tar 规范是**相对链接所在目录**的路径（也可能是绝对路径，
+                // 按 guest 根解释）。落盘前先判它没跑出解压根 —— 加固-1（E-085）：
+                // 解出来的软链会被同一份包的后续成员或 guest 内程序跟随，越界链接
+                // 等于一条写出环境目录的通道。与 Kotlin 版 `PathGuard.linkStaysInside` 对拍。
+                // 越界在**所有平台**都整包报错（不再静默空文件占位，也不因 Windows 跳过判定）。
+                let link = entry.link_name().map_err(ExtractError::Io)?.unwrap_or_default();
+                if !link_stays_inside(target_dir, &target, &link) {
+                    return Err(ExtractError::BadArchive(format!(
+                        "压缩包含越界符号链接: {name} -> {}",
+                        link.to_string_lossy()
+                    )));
+                }
                 #[cfg(unix)]
                 {
-                    // linkname 按 tar 规范是**相对链接所在目录**的路径（也可能是绝对路径，
-                    // 按 guest 根解释）。落盘前先判它没跑出解压根 —— 加固-1（E-085）：
-                    // 解出来的软链会被同一份包的后续成员或 guest 内程序跟随，越界链接
-                    // 等于一条写出环境目录的通道。与 Kotlin 版 `PathGuard.linkStaysInside` 对拍。
-                    let link = entry.link_name().map_err(ExtractError::Io)?.unwrap_or_default();
-                    if !link_stays_inside(target_dir, &target, &link) {
-                        // 越界：不建链接，空文件占位（与"建不出来"同一条退路，环境仍可用）
-                        fs::write(&target, b"").map_err(ExtractError::Io)?;
-                    } else if std::os::unix::fs::symlink(&link, &target).is_err() {
+                    if std::os::unix::fs::symlink(&link, &target).is_err() {
                         // 个别 symlink 建不出来不致命：空文件占位（与 Kotlin 版语义对齐）
                         fs::write(&target, b"").map_err(ExtractError::Io)?;
                     }
@@ -223,21 +230,12 @@ pub fn extract_pipeline_skip(
                     .to_string_lossy()
                     .trim_start_matches("./")
                     .to_string();
-                // §B 顺序 20（2026-10-12）：**源路径也要在树内**（与 Kotlin 版
-                // `PathGuard.linkStaysInside` 对拍）。落盘走的是 `fs::copy`（不是真硬链），
-                // 所以「相对路径 `../..` 逃出解压根」「形如 `/../../etc/passwd` 的绝对路径」
-                // 这类 linkName 的后果是：把树外文件的内容复制进环境目录。
-                // 绝对路径按 guest 根解释 ⇒ `/etc/passwd` 本身合法，只有带 `..` 逃出才拒。
-                // 越界则跳过该成员 —— 与「源还没解出来」同一条退路。
-                if !link_stays_inside(target_dir, &target, Path::new(&link_target)) {
+                // A1：硬链 linkname 按 tar 规范相对**归档根**（不是链接所在目录），
+                // 必须用与软链不同的判据：相对解压根归一后仍须在根内，绝对形式按 guest 根解释。
+                // 判定走 normalize_lexical 且直接产出落盘用源路径，避免「判一个路径、用另一个路径」。
+                let Some(src) = resolve_hardlink_source(target_dir, Path::new(&link_target)) else {
                     continue;
-                }
-                // R-03（第⑬刀）：绝对 linkname 按 guest 根（= 解压根）解释 —— link_stays_inside
-                // 已用绝对形式判过界，但 join 前必须剥掉开头的 '/'：`target_dir.join("/etc/x")`
-                // 会把基底整个换掉（Unix 上变成真的宿主 /etc/x；Windows 上落到当前盘符根），
-                // 旧代码就这样把宿主文件的内容复制进环境目录。
-                let link_rel = link_target.trim_start_matches('/').to_string();
-                let src = target_dir.join(&link_rel);
+                };
                 if let Some(parent) = target.parent() {
                     fs::create_dir_all(parent).map_err(ExtractError::Io)?;
                 }
@@ -250,7 +248,7 @@ pub fn extract_pipeline_skip(
                     bytes_written += fs::copy(&src, &target).map_err(ExtractError::Io)?;
                     written += 1;
                 } else {
-                    pending_hardlinks.push((name.clone(), link_rel));
+                    pending_hardlinks.push((name.clone(), src));
                 }
             }
             tar::EntryType::Fifo | tar::EntryType::Char | tar::EntryType::Block => {
@@ -274,13 +272,14 @@ pub fn extract_pipeline_skip(
     }
 
     // 4) 二阶段：补齐前向硬链接
-    for (link_path, src_name) in &pending_hardlinks {
-        let src = target_dir.join(src_name);
-        let dst = target_dir.join(link_path);
-        // §B 顺序 20：登记时已验过一遍，这里再验一遍防「登记 → 使用」之间的漂移
-        if !link_stays_inside(target_dir, &dst, Path::new(src_name)) {
+    let root_norm = normalize_lexical(target_dir);
+    for (link_path, src) in &pending_hardlinks {
+        // §B 顺序 20：登记时已验过一遍，这里再验一遍防「登记 → 使用」之间的漂移。
+        // 源路径已由 resolve_hardlink_source 归一，必须仍在解压根内。
+        if !src.starts_with(&root_norm) {
             continue;
         }
+        let dst = target_dir.join(link_path);
         if src.is_file() {
             // R-02（第⑬刀）：同主循环，写前先删目标防写穿
             prepare_target(&dst, false)?;
@@ -378,6 +377,34 @@ fn normalize_lexical(p: &Path) -> PathBuf {
     out
 }
 
+/// 硬链接目标（tar 里 linkname 相对**归档根**）归一成树内绝对路径；越界返回 None。
+///
+/// A1：不能复用软链的 [`link_stays_inside`]（它的 base 是链接所在目录）。
+/// 绝对形式按 guest 根（= 解压根）解释：跳过 RootDir 后从根起算。
+fn resolve_hardlink_source(root: &Path, link: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    if link.as_os_str().is_empty() {
+        return None;
+    }
+    let root_norm = normalize_lexical(root);
+    let mut src = root_norm.clone();
+    for c in link.components() {
+        match c {
+            Component::RootDir => {}
+            Component::ParentDir => {
+                src.pop();
+            }
+            Component::CurDir => {}
+            other => src.push(other.as_os_str()),
+        }
+    }
+    if src != root_norm && src.starts_with(&root_norm) {
+        Some(src)
+    } else {
+        None
+    }
+}
+
 /// 软链 linkname 是否落在解压根内（**加固-1**，2026-10-10 / E-085）。
 ///
 /// tar 规范里 linkname 有两种合法写法：相对**链接所在目录**（`libfoo.so.1`，Debian 里的绝大多数），
@@ -461,11 +488,11 @@ fn prepare_target(target: &Path, want_dir: bool) -> Result<(), ExtractError> {
             if meta.file_type().is_dir() {
                 if !want_dir {
                     fs::remove_dir_all(lookup).map_err(ExtractError::Io)?;
-                    wait_path_gone(lookup);
+                    ensure_path_gone(lookup)?;
                 }
             } else {
                 fs::remove_file(lookup).map_err(ExtractError::Io)?;
-                wait_path_gone(lookup);
+                ensure_path_gone(lookup)?;
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -477,14 +504,22 @@ fn prepare_target(target: &Path, want_dir: bool) -> Result<(), ExtractError> {
     Ok(())
 }
 
-/// Windows 上删除文件后句柄释放可能滞后，同一路径立刻改类型创建会短暂报 AlreadyExists；
-/// Unix/Android 上第一次检查就已消失，不会进入等待。
-fn wait_path_gone(path: &Path) {
+/// 删除后等待路径真正消失；500ms 超时仍存在则返回错误（不再硬着头皮继续创建，
+/// 避免后续 AlreadyExists 变成误导性错误）。
+fn ensure_path_gone(path: &Path) -> Result<(), ExtractError> {
     for _ in 0..50 {
         if fs::symlink_metadata(path).is_err() {
-            return;
+            return Ok(());
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if fs::symlink_metadata(path).is_err() {
+        Ok(())
+    } else {
+        Err(ExtractError::Io(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("目标路径删除后仍被占用: {}", path.display()),
+        )))
     }
 }
 

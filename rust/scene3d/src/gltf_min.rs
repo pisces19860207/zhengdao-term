@@ -14,6 +14,9 @@ use std::path::{Component, Path, PathBuf};
 /// 导入上限：不可信模型可能用超大文件/超大顶点数把手机内存打满，这里一律拒绝。
 const MAX_MODEL_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_EXTERNAL_BUFFER_BYTES: u64 = 64 * 1024 * 1024;
+/// 总 buffer 上限 192 MiB：所有 buffer 在分配前累计核对，超限直接拒绝。
+/// 它是单次导入的峰值内存上限（顶点/索引/JSON 还另有各自上限）；真机（可用内存约 3.8GB 时）
+/// 探针可 malloc + memset 写满 192 MiB 并通过校验，但未在 gltf 导入满载路径上实测峰值。
 const MAX_TOTAL_BUFFER_BYTES: usize = 192 * 1024 * 1024;
 const MAX_BUFFERS: usize = 32;
 const MAX_VERTICES: usize = 2_000_000;

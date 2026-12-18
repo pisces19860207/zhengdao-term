@@ -337,7 +337,8 @@ class TerminalSession(
         drainOutputToEmulator()
 
         var notice = "\r\n[Process completed"
-        if (exitCode > 0) notice += " (code $exitCode)"
+        if (exitCode == Int.MIN_VALUE) notice += " (wait failed)"
+        else if (exitCode > 0) notice += " (code $exitCode)"
         else if (exitCode < 0) notice += " (signal ${-exitCode})"
         notice += " - press Enter]"
         val bytes = notice.toByteArray(StandardCharsets.UTF_8)

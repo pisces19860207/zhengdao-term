@@ -7,7 +7,7 @@
 //! - TIOCSWINSZ 设初始行列 + 像素（列×单元格宽、行×单元格高，u16 截断）；
 //! - fork：子进程解除被 Android JVM 屏蔽的信号 → close(ptm) → setsid() → open(pts) →
 //!   dup2 到 0/1/2 → 关掉 >2 的 fd（保留 /proc/self/fd 的 dirfd）→ 设环境 →
-//!   chdir(cwd)（失败只告警不退出）→ execve(预解析路径, argv, envp)（失败写 stderr 后 _exit(1)）。
+//!   chdir(cwd)（失败写 stderr 后 _exit(1)，不在继承 cwd 里硬跑）→ execve(预解析路径, argv, envp)（失败写 stderr 后 _exit(1)）。
 //!
 //! ⚠️ fork 后子进程里**只调 libc 的异步信号安全函数**：不分配不析构不取锁（JVM 进程是多线程的，
 //!    在子进程里碰 Rust 分配器/锁可能死锁）。可执行文件路径、argv/envp、错误提示在 fork 前备好；
@@ -72,19 +72,15 @@ fn c_string(s: &str) -> io::Result<CString> {
     CString::new(s).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "string contains NUL"))
 }
 
+/// 只在调用方给的 `env_vars` 里找 PATH；没有就返回 None（**不回退宿主 PATH** ——
+/// Android 上宿主 PATH 含 /system/bin，会把 guest 同名命令解析到宿主 toybox）。
 fn env_path(env_vars: &[String]) -> Option<String> {
-    let mut found = None;
     for e in env_vars {
         if let Some(v) = e.strip_prefix("PATH=") {
-            found = Some(v.to_string());
-            break;
+            return Some(v.to_string());
         }
     }
-    if found.is_some() {
-        return found;
-    }
-    // 空环境语义下没有 PATH；兼容未显式传 PATH 的旧调用方，回退到宿主 PATH。
-    std::env::var("PATH").ok()
+    None
 }
 
 /// fork 前按 execvp 语义解析可执行文件路径（含 '/' 直接用；否则查 PATH）。
@@ -123,6 +119,23 @@ fn resolve_executable(cmd: &str, env_vars: &[String]) -> io::Result<CString> {
     c_string(cmd)
 }
 
+/// 从 `/proc/self/fd` 里的目录项名解析 fd；纯数字才算，溢出/非数字返回 None（绝不 panic）。
+fn parse_fd_name(name: &[u8]) -> Option<i32> {
+    let mut fd: i32 = 0;
+    let mut any = false;
+    for &b in name {
+        if b == 0 {
+            break;
+        }
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        any = true;
+        fd = fd.checked_mul(10)?.checked_add((b - b'0') as i32)?;
+    }
+    if any { Some(fd) } else { None }
+}
+
 /// fork 后的子进程里关闭除 0/1/2 与内部目录 fd 以外的所有 fd。
 /// 直接用 open/getdents64/close（不经 opendir/malloc），避免在子进程里触碰堆或 stdio 锁。
 unsafe fn close_extra_fds() {
@@ -144,29 +157,16 @@ unsafe fn close_extra_fds() {
         let n = n as usize;
         let mut off = 0usize;
         while off + 19 <= n {
-            if off + 19 > n {
-                break;
-            }
             // linux_dirent64: u64 d_ino; i64 d_off; u16 d_reclen; u8 d_type; char d_name[];
             let reclen = u16::from_ne_bytes([buf[off + 16], buf[off + 17]]) as usize;
             if reclen == 0 || off + reclen > n {
                 break;
             }
             let name = &buf[off + 19..off + reclen];
-            let mut fd: i32 = 0;
-            let mut valid = true;
-            for &b in name {
-                if b == 0 {
-                    break;
+            if let Some(fd) = parse_fd_name(name) {
+                if fd > 2 && fd != dir_fd {
+                    libc::close(fd);
                 }
-                if !b.is_ascii_digit() {
-                    valid = false;
-                    break;
-                }
-                fd = fd * 10 + (b - b'0') as i32;
-            }
-            if valid && fd > 2 && fd != dir_fd {
-                libc::close(fd);
             }
             off += reclen;
         }
@@ -315,6 +315,7 @@ pub fn spawn(
 
         if libc::chdir(c_cwd.as_ptr()) != 0 {
             let _ = libc::write(2, chdir_err.as_ptr() as *const libc::c_void, chdir_err.len());
+            libc::_exit(1);
         }
 
         let argv_arg = if argv_has {
@@ -354,17 +355,25 @@ pub fn set_utf8_mode(fd: RawFd) {
     }
 }
 
-/// 对应 C `waitFor`：阻塞等子进程；退出返回退出码，被信号杀返回负信号号，其他 0。
+/// 对应 C `waitFor`：阻塞等子进程；退出返回退出码，被信号杀返回负信号号，
+/// 其他状态 0；`waitpid` 失败（如 ECHILD，已被别处回收）返回 [`winsize::WAIT_FAILED`]，
+/// 不再把 status=0 冒充成"正常退出 0"。
 pub fn wait_for(pid: libc::pid_t) -> i32 {
     let mut status: libc::c_int = 0;
     loop {
         let r = unsafe { libc::waitpid(pid, &mut status, 0) };
-        if r == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
-            continue;
+        if r == -1 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return winsize::WAIT_FAILED;
         }
-        break;
+        if r > 0 {
+            return winsize::decode_wait_status(status);
+        }
+        return winsize::WAIT_FAILED;
     }
-    winsize::decode_wait_status(status)
 }
 
 /// 对应 C `close`：关闭 fd。
@@ -383,6 +392,55 @@ mod tests {
     fn resolve_executable_with_slash_keeps_path() {
         let c = resolve_executable("/bin/sh", &[]).unwrap();
         assert_eq!(c.to_str().unwrap(), "/bin/sh");
+    }
+
+    #[test]
+    fn resolve_executable_without_path_does_not_use_host_path() {
+        // 空环境没有 PATH：不许回退宿主 PATH 去搜 /usr/bin/sh
+        assert_eq!(env_path(&[]), None);
+        let c = resolve_executable("sh", &[]).unwrap();
+        assert_eq!(c.to_str().unwrap(), "sh");
+    }
+
+    #[test]
+    fn parse_fd_name_rejects_overflow_and_garbage() {
+        assert_eq!(parse_fd_name(b"12\0"), Some(12));
+        assert_eq!(parse_fd_name(b"999999999999999999999\0"), None);
+        assert_eq!(parse_fd_name(b"1a\0"), None);
+        assert_eq!(parse_fd_name(b"\0"), None);
+    }
+
+    #[test]
+    fn wait_for_reaped_child_returns_wait_failed_not_zero() {
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0, "fork failed");
+        if pid == 0 {
+            unsafe { libc::_exit(3) };
+        }
+        let mut st: libc::c_int = 0;
+        let r = unsafe { libc::waitpid(pid, &mut st, 0) };
+        assert_eq!(r, pid);
+        assert_eq!(wait_for(pid), crate::winsize::WAIT_FAILED);
+    }
+
+    #[test]
+    fn spawn_chdir_failure_exits_nonzero() {
+        let shell = if cfg!(target_os = "android") { "/system/bin/sh" } else { "/bin/sh" };
+        let env = vec!["PATH=/system/bin:/system/xbin:/usr/bin:/bin".to_string()];
+        let p = spawn(shell, "/definitely/not/a/dir", &["sh".to_string()], &env, 24, 80, 8, 16)
+            .expect("fork 本身应成功");
+        let (fd, pid) = p.into_raw();
+        // 排空 pty 输出（子进程会写 chdir 失败提示后 _exit(1)）
+        let mut buf = [0u8; 256];
+        loop {
+            let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+            if n <= 0 {
+                break;
+            }
+        }
+        let code = wait_for(pid);
+        close_fd(fd);
+        assert_eq!(code, 1, "chdir 失败应在继承 cwd 里硬跑之前就 _exit(1)");
     }
 
     #[test]

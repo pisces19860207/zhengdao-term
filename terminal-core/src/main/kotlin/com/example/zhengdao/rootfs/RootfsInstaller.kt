@@ -299,7 +299,13 @@ object RootfsInstaller {
             trace.log(true)
             // 根外副本（2026-12-08）：把"本次装的是哪个包"记到 rootfs 外面
             rootfsDir.parentFile?.let { filesDir ->
-                if (!com.example.zhengdao.rust.CoreNative.writeLastArchiveSha(filesDir, shaForMarker)) {
+                val wroteLast = try {
+                    com.example.zhengdao.rust.CoreNative.writeLastArchiveSha(filesDir, shaForMarker)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "根外副本写入失败（不影响安装，只是下次重装少一条兜底校验值）", t)
+                    false
+                }
+                if (!wroteLast) {
                     Log.w(TAG, "根外副本未写入（不影响安装，只是下次重装少一条兜底校验值）")
                 }
             }

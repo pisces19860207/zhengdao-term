@@ -354,7 +354,11 @@ impl Parser {
                     _ => {}
                 }
             }
-            State::Osc | State::Dcs | State::SkipString => unreachable!(),
+            State::Osc | State::Dcs | State::SkipString => {
+                // 字符串状态由 feed_byte 前段的分流处理，正常不可达；
+                // 但这里吃的是不可信终端字节流，绝不使用 unreachable!() panic，直接忽略。
+                debug_assert!(false, "string state should be handled before main dispatch");
+            }
         }
     }
 }

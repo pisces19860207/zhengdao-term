@@ -219,10 +219,13 @@ object CoreNative {
         requireOk(json)
     }
 
-    /** 写根外副本 `<filesDir>/.zhengdao-last-archive-sha256`（Rust）；形态不对或写失败返回 false。 */
+    /**
+     * 写根外副本 `<filesDir>/.zhengdao-last-archive-sha256`（Rust）。
+     * 形态不对或为 null 返回 false；**写盘失败抛异常**（不再静默吞成 false）。
+     */
     fun writeLastArchiveSha(filesDir: java.io.File, sha256: String?): Boolean {
         if (!rustAvailable) return false
-        return runCatching { nativeWriteLastArchiveSha(filesDir.absolutePath, sha256) }.getOrDefault(false)
+        return nativeWriteLastArchiveSha(filesDir.absolutePath, sha256)
     }
 
     /** 原子换树（Rust）。失败抛 IllegalStateException（message 为 Rust 原样文案）。 */

@@ -17,7 +17,7 @@
 //   Java 只收 JSON 摘要 + 限频进度事件。
 use crate::callback::report_progress;
 use crate::error::ZdError;
-use crate::jni_support::to_json_raw;
+use crate::jni_support::{throw_runtime, to_json_raw};
 use zhengdao_core::extract::{extract_pipeline_skip, Progress};
 
 use jni::objects::{JByteArray, JClass, JString};
@@ -295,19 +295,28 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeWriteLastArch
     files_dir: JString,
     sha256: JString,
 ) -> jni::sys::jboolean {
-    let ok = (|| -> Result<bool, String> {
+    let outcome = (|| -> Result<bool, ZdError> {
         let dir = req_string(&mut env, &files_dir, "filesDir")?;
         let sha = opt_string(&mut env, &sha256)?;
-        Ok(zhengdao_core::install::write_last_archive_sha(
+        zhengdao_core::install::write_last_archive_sha(
             std::path::Path::new(&dir),
             sha.as_deref(),
-        ))
-    })()
-    .unwrap_or(false);
-    if ok {
-        jni::sys::JNI_TRUE
-    } else {
-        jni::sys::JNI_FALSE
+        )
+        .map_err(|e| ZdError::internal(e.to_string()))
+    })();
+    match outcome {
+        Ok(ok) => {
+            if ok {
+                jni::sys::JNI_TRUE
+            } else {
+                jni::sys::JNI_FALSE
+            }
+        }
+        Err(e) => {
+            // I/O 失败不再静默吞成 false：让上层显式处理（调用方仍可捕获后继续安装）。
+            throw_runtime(&mut env, e);
+            jni::sys::JNI_FALSE
+        }
     }
 }
 

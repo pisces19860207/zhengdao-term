@@ -9,12 +9,17 @@
 /// (unsigned short)(rows * cell_height) };` 等价：乘积用 i32 计算后**截断**成 u16
 /// （不是 saturating——真实终端尺寸不会溢出，但保持与 C 相同的截断行为便于对拍）。
 pub fn encode(rows: i32, cols: i32, cell_width: i32, cell_height: i32) -> (u16, u16, u16, u16) {
+    // 行列与单元格尺寸统一先钳到非负：负数输入下行列 0、像素也必须 0，不能出现
+    // cols=-2 × cell=8 → wrapping_mul 变成 65520 的自相矛盾结果。
     let row = (rows.max(0) as u32 & 0xFFFF) as u16;
     let col = (cols.max(0) as u32 & 0xFFFF) as u16;
-    let xpixel = cols.wrapping_mul(cell_width) as u16;
-    let ypixel = rows.wrapping_mul(cell_height) as u16;
+    let xpixel = cols.max(0).wrapping_mul(cell_width.max(0)) as u16;
+    let ypixel = rows.max(0).wrapping_mul(cell_height.max(0)) as u16;
     (row, col, xpixel, ypixel)
 }
+
+/// `waitpid` 失败（ECHILD/EINVAL 等）时的返回值：与退出码 0..=255、负信号号都不冲突。
+pub const WAIT_FAILED: i32 = i32::MIN;
 
 /// `waitpid` 的 raw status → JNI `waitFor` 的返回值。
 ///
@@ -47,6 +52,9 @@ mod tests {
         assert_eq!(encode(24, 80, 8, 16), (24, 80, 640, 384));
         assert_eq!(encode(49, 31, 20, 40), (49, 31, 620, 1960));
         assert_eq!(encode(0, 0, 10, 10), (0, 0, 0, 0));
+        // 负数与 0 钳制一致：像素不能变成 655xx
+        assert_eq!(encode(-2, -2, 8, 16), (0, 0, 0, 0));
+        assert_eq!(encode(24, 80, -8, -16), (24, 80, 0, 0));
     }
 
     #[test]
@@ -79,5 +87,7 @@ mod tests {
         // 0x7f 在 WIFSIGNALED 也为假（(0x7f & 0x7f) == 0x7f，WIFSIGNALED 定义 (s&0x7f)+1>>1 >0 仅当 low!=0x7f）。
         assert_eq!(decode_wait_status(0x7f), 0); // stopped
         assert_eq!(decode_wait_status((5 << 8) | 0x7f), 0);
+        // waitpid 失败哨兵不与退出码 0..=255 / 负信号号冲突
+        assert_eq!(WAIT_FAILED, i32::MIN);
     }
 }

@@ -66,7 +66,15 @@ fn add_mod(a: &BigUint, b: &BigUint, p: &BigUint) -> BigUint {
 }
 
 fn sub_mod(a: &BigUint, b: &BigUint, p: &BigUint) -> BigUint {
-    ((a + p) - b) % p
+    // 先各自 mod p，保证 am < p、bm < p；若 am < bm 用 am + (p - bm)，
+    // 任何输入都不会触发 BigUint 减法下溢 panic（绝不 panic 跨 FFI 契约）。
+    let am = a % p;
+    let bm = b % p;
+    if am >= bm {
+        am - bm
+    } else {
+        am + (p - bm)
+    }
 }
 
 fn mul_mod(a: &BigUint, b: &BigUint, p: &BigUint) -> BigUint {
@@ -345,6 +353,14 @@ mod tests {
     /// 本项目的信任根是固化在 APK 里的公钥（32 字节非退化值），攻击者只能控制 R/S，
     /// 无法把 A 换成小阶点 ⇒ 该路径不可达；这里把它固定成断言，
     /// 是为了哪天有人"顺手换实现"时能立刻看见语义漂移（详见 ERRATA E-051）。
+    #[test]
+    fn sub_mod_任意大数不下溢panic() {
+        let p = num_bigint::BigUint::from(101u32);
+        // 旧实现 (a+p)-b 在 b > a+p 时会让 BigUint 减法 panic；新实现先 mod 再减。
+        assert_eq!(super::sub_mod(&num_bigint::BigUint::from(1u32), &num_bigint::BigUint::from(1000u32), &p), num_bigint::BigUint::from(11u32));
+        assert_eq!(super::sub_mod(&num_bigint::BigUint::from(0u32), &num_bigint::BigUint::from(0u32), &p), num_bigint::BigUint::from(0u32));
+    }
+
     #[test]
     fn 全零退化输入_朴素判定式通过_已知边界() {
         assert!(verify(&[0u8; 32], &[0u8; 64], b"x"));

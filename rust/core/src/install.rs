@@ -145,12 +145,23 @@ pub fn write_marker_file(
     Ok(marker_sha)
 }
 
-/// 写根外副本 `<dir>/.zhengdao-last-archive-sha256`；形态不对或写失败返回 false（不抛）。
-pub fn write_last_archive_sha(dir: &Path, sha256: Option<&str>) -> bool {
+/// 写根外副本 `<dir>/.zhengdao-last-archive-sha256`。
+///
+/// 返回：
+/// - `Ok(true)` 写入成功；
+/// - `Ok(false)` sha 形态不合法或为 `None`（按约定什么都不写，不是 I/O 失败）；
+/// - `Err(_)` 写盘失败——不再静默返回 false，调用方必须显式处理（该值是增量补丁的基线依据）。
+pub fn write_last_archive_sha(dir: &Path, sha256: Option<&str>) -> Result<bool, InstallError> {
     let Some(v) = valid_sha64(sha256) else {
-        return false;
+        return Ok(false);
     };
-    fs::write(dir.join(LAST_ARCHIVE_NAME), format!("{v}\n")).is_ok()
+    fs::write(dir.join(LAST_ARCHIVE_NAME), format!("{v}\n")).map_err(|e| {
+        InstallError::Message(format!(
+            "写根外 sha256 副本失败：{}（{e}）",
+            dir.join(LAST_ARCHIVE_NAME).display()
+        ))
+    })?;
+    Ok(true)
 }
 
 /// 递归删除：目录走 `remove_dir_all`，文件/软链直接删；路径不存在视为成功。
@@ -172,8 +183,33 @@ fn remove_tree_best_effort(path: &Path) {
     let _ = remove_tree(path);
 }
 
+/// 保留 mtime/atime（best-effort；失败不致命）。
+fn apply_times(src_md: &fs::Metadata, dst: &Path) {
+    let (Ok(modified), Ok(accessed)) = (src_md.modified(), src_md.accessed()) else {
+        return;
+    };
+    let times = fs::FileTimes::new()
+        .set_modified(modified)
+        .set_accessed(accessed);
+    if let Ok(f) = fs::File::open(dst) {
+        let _ = f.set_times(times);
+    }
+}
+
+#[cfg(unix)]
+type HardLinks = std::collections::HashMap<(u64, u64), PathBuf>;
+#[cfg(not(unix))]
+#[derive(Default)]
+struct HardLinks;
+
 /// 复制整棵树（rename 失败时的退路；不跟随软链）。
+/// 保留权限、mtime，并在 Unix 上按 (dev, ino) 还原硬链接关系（不再把硬链接拆成独立副本）。
 fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
+    let mut links = HardLinks::default();
+    copy_tree_inner(src, dst, &mut links)
+}
+
+fn copy_tree_inner(src: &Path, dst: &Path, links: &mut HardLinks) -> io::Result<()> {
     let md = fs::symlink_metadata(src)?;
     let ft = md.file_type();
     if ft.is_symlink() {
@@ -195,7 +231,7 @@ fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
         fs::create_dir_all(dst)?;
         for entry in fs::read_dir(src)? {
             let entry = entry?;
-            copy_tree(&entry.path(), &dst.join(entry.file_name()))?;
+            copy_tree_inner(&entry.path(), &dst.join(entry.file_name()), links)?;
         }
         #[cfg(unix)]
         {
@@ -203,18 +239,40 @@ fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
             let mode = md.permissions().mode();
             let _ = fs::set_permissions(dst, fs::Permissions::from_mode(mode));
         }
+        apply_times(&md, dst);
         Ok(())
     } else if ft.is_file() {
         if let Some(parent) = dst.parent() {
             fs::create_dir_all(parent)?;
         }
         let _ = fs::remove_file(dst);
+        #[cfg(unix)]
+        let mut hardlink_key: Option<(u64, u64)> = None;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if md.nlink() > 1 {
+                let key = (md.dev(), md.ino());
+                if let Some(first) = links.get(&key) {
+                    // 同一 inode 的后续硬链接：直接链到已复制好的第一份，共享内容与 mtime。
+                    fs::hard_link(first, dst)?;
+                    return Ok(());
+                }
+                hardlink_key = Some(key);
+            }
+        }
+        let _ = links;
         fs::copy(src, dst)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = md.permissions().mode();
             let _ = fs::set_permissions(dst, fs::Permissions::from_mode(mode));
+        }
+        apply_times(&md, dst);
+        #[cfg(unix)]
+        if let Some(key) = hardlink_key {
+            links.insert(key, dst.to_path_buf());
         }
         Ok(())
     } else {
@@ -290,6 +348,9 @@ pub fn swap_dirs(tmp_dir: &Path, rootfs_dir: &Path, defer_old: bool) -> Result<S
 }
 
 /// 启动时清理中断残局（tmp + rootfs.old；不碰现有 rootfs）。
+///
+/// **调用方必须已持有安装锁**（与 [`swap_dirs`] 同一契约；Kotlin `RootfsInstaller.cleanupPartial`
+/// 用进程内 CAS 锁保证）。无锁并发调用会删掉正在写入的 `rootfs.tmp`。
 pub fn cleanup_partial(files_dir: &Path) -> CleanupOutcome {
     let tmp = files_dir.join(TMP_NAME);
     let tmp_existed = tmp.exists();
@@ -405,7 +466,7 @@ mod tests {
         assert_eq!(wrote.as_deref(), Some(sha.as_str()));
         let out = swap_dirs(&tmp, &rootfs, true).unwrap();
         assert!(out.old_tree.is_none(), "原本没有旧环境");
-        assert!(write_last_archive_sha(&root, Some(&sha)));
+        assert!(write_last_archive_sha(&root, Some(&sha)).unwrap());
         assert_eq!(
             fs::read_to_string(rootfs.join(MARKER_NAME)).unwrap(),
             format!("distro=debian-13.7\nenv=0123456789abcdef\narchive-sha256={sha}\ninstalled-by=zhengdao\n")
@@ -444,11 +505,51 @@ mod tests {
     }
 
     #[test]
+    fn 复制树保留mtime() {
+        let root = scratch("copytime");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        fs::create_dir_all(&src).unwrap();
+        let f = src.join("a.txt");
+        fs::write(&f, b"hello").unwrap();
+        let want = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        let times = fs::FileTimes::new().set_modified(want).set_accessed(want);
+        fs::File::options().write(true).open(&f).unwrap().set_times(times).unwrap();
+        copy_tree(&src, &dst).unwrap();
+        let got = fs::metadata(dst.join("a.txt")).unwrap().modified().unwrap();
+        assert_eq!(got, want);
+        let _ = remove_tree(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 复制树保留硬链接() {
+        use std::os::unix::fs::MetadataExt;
+        let root = scratch("copyhard");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        fs::create_dir_all(&src).unwrap();
+        let a = src.join("a");
+        let b = src.join("b");
+        fs::write(&a, b"shared").unwrap();
+        fs::hard_link(&a, &b).unwrap();
+        copy_tree(&src, &dst).unwrap();
+        let ma = fs::metadata(dst.join("a")).unwrap();
+        let mb = fs::metadata(dst.join("b")).unwrap();
+        assert_eq!((ma.dev(), ma.ino()), (mb.dev(), mb.ino()), "硬链接关系应保留");
+        assert_eq!(fs::read(dst.join("b")).unwrap(), b"shared");
+        let _ = remove_tree(&root);
+    }
+
+    #[test]
     fn 根外副本_形态不对不写() {
         let root = scratch("lastsha");
-        assert!(!write_last_archive_sha(&root, Some("deadbeef")));
-        assert!(!write_last_archive_sha(&root, None));
+        assert!(!write_last_archive_sha(&root, Some("deadbeef")).unwrap());
+        assert!(!write_last_archive_sha(&root, None).unwrap());
         assert!(!root.join(LAST_ARCHIVE_NAME).exists());
+        // 写盘失败必须是 Err，不再静默 false
+        let missing = root.join("no-such-dir");
+        assert!(write_last_archive_sha(&missing, Some(&"a".repeat(64))).is_err());
         let _ = remove_tree(&root);
     }
 

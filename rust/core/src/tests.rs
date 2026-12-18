@@ -425,6 +425,53 @@ fn 硬链接源越界_不落盘() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// A1：硬链 linkname 相对归档根，不能用软链语义（相对链接所在目录）判。
+/// 形状：entry name = x/link，linkname = ../evil；树外存在 ../evil 文件。
+/// 旧判据 base=root/x 吸收 .. 得 root/evil（放行），实际 src=root/../evil（树外）→ 复制泄漏。
+#[test]
+fn 硬链接_linkname相对归档根_不能借软链语义穿越() {
+    let dir = std::env::temp_dir().join(format!("zext_hardlink_a1_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("evil"), b"SECRET-OUTSIDE").unwrap();
+
+    let zst = dir.join("hl.tar");
+    let mut raw = Vec::new();
+    raw.extend(ustar_entry("x/ok.txt", b'0', "", b"ok"));
+    raw.extend(ustar_entry("x/link", b'1', "../evil", b""));
+    raw.extend(std::iter::repeat(0u8).take(1024));
+    fs::write(&zst, &raw).unwrap();
+
+    let out = dir.join("out");
+    extract_pipeline(&zst, &out, None, &mut |_| {}).unwrap();
+    assert!(out.join("x/ok.txt").is_file());
+    assert!(!out.join("x/link").exists(), "借 ../ 逃出解压根的硬链不得落盘");
+    assert_eq!(fs::read(dir.join("evil")).unwrap(), b"SECRET-OUTSIDE");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// B6：越界软链必须显式报错，不能静默放空普通文件占位。
+#[test]
+fn 越界软链_整包报错不静默占位() {
+    let dir = std::env::temp_dir().join(format!("zext_symlink_b6_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let tar_path = dir.join("sym.tar");
+    let mut raw = Vec::new();
+    raw.extend(ustar_entry("data/ok.txt", b'0', "", b"ok"));
+    raw.extend(ustar_entry("data/esc", b'2', "../../../etc/passwd", b""));
+    raw.extend(std::iter::repeat(0u8).take(1024));
+    fs::write(&tar_path, &raw).unwrap();
+
+    let out = dir.join("out");
+    let err = extract_pipeline(&tar_path, &out, None, &mut |_| {}).unwrap_err();
+    match err {
+        ExtractError::BadArchive(msg) => assert!(msg.contains("越界符号链接"), "{msg}"),
+        e => panic!("应为 BadArchive，实际 {e:?}"),
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// 第⑬刀 R-04：EmptyArchive 兜底必须按「实际写出的成员数」判，不能按「解析到的成员数」。
 ///
 /// 归档里唯一成员是被拒的越界硬链时：entries=1（解析到了）但 written=0（什么都没落盘）。
