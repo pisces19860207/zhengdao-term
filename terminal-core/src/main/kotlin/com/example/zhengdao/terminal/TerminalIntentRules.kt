@@ -1,6 +1,8 @@
 // 独立开发声明：本文件为本项目原创。
 package com.example.zhengdao.terminal
 
+import com.example.zhengdao.rust.CoreNative
+
 /**
  * 一次「进终端请求」：要执行的命令 ＋ 它点名要进的 agent。
  *
@@ -28,6 +30,16 @@ data class TerminalRequest(
  * @param agentIdRaw Intent 里的 `agent_id` 原值（可空、可空白）。
  */
 fun deriveTerminalRequest(autocmdRaw: String?, agentIdRaw: String?): TerminalRequest {
+    val flags = CoreNative.op("term.request_flags", autocmdRaw, agentIdRaw)
+    if (flags != null) {
+        val parts = flags.split('\t')
+        val hasCmd = parts.getOrNull(0) == "1"
+        val hasAgent = parts.getOrNull(1) == "1"
+        return TerminalRequest(
+            cmd = if (hasCmd) autocmdRaw else null,
+            agentId = if (hasAgent) agentIdRaw else null,
+        )
+    }
     val cmd = autocmdRaw?.takeIf { it.isNotBlank() }
     return TerminalRequest(
         cmd = cmd,

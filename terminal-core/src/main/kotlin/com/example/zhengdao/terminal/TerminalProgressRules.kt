@@ -1,6 +1,8 @@
 // 独立开发声明：本文件为本项目原创。
 package com.example.zhengdao.terminal
 
+import com.example.zhengdao.rust.CoreNative
+
 /**
  * 安装包下载进度的**分档**规则（纯逻辑，可单测）。
  *
@@ -23,5 +25,7 @@ package com.example.zhengdao.terminal
  *   比较去重、再 `.toInt()` 交给 `installStatus`（与原签名的类型一致）。
  */
 fun downloadPercentBucket(done: Long, total: Long): Long {
+    CoreNative.op("term.progress_percent", done.toString(), total.toString())
+        ?.toLongOrNull()?.let { return it }
     return (done * 100 / total).coerceIn(0, 100)
 }

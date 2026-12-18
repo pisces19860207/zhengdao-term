@@ -1,6 +1,7 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 package com.example.zhengdao.term
 
+import com.example.zhengdao.rust.CoreNative
 import java.io.File
 import java.util.Locale
 
@@ -32,8 +33,10 @@ object TermSettingsLogic {
     private const val MB = 1024.0 * 1024.0
 
     /** 人类可读体积：`12.3 MB`（一位小数）。体积只在这里换算一次，界面不各自拼字符串。 */
-    fun formatMb(bytes: Long): String =
-        String.format(Locale.US, "%.1f MB", bytes / MB)
+    fun formatMb(bytes: Long): String {
+        CoreNative.op("settings.format_mb", bytes.toString())?.let { return it }
+        return String.format(Locale.US, "%.1f MB", bytes / MB)
+    }
 
     /**
      * 从 `sources.list` 正文里取第一条 `deb` 行的 URI（只读展示用）。
@@ -44,6 +47,7 @@ object TermSettingsLogic {
      */
     fun firstDebUri(sourcesList: String?): String? {
         if (sourcesList.isNullOrBlank()) return null
+        CoreNative.op("settings.first_deb_uri", sourcesList)?.let { return it.ifEmpty { null } }
         for (raw in sourcesList.lineSequence()) {
             val line = raw.substringBefore('#').trim()
             if (!line.startsWith("deb ")) continue
@@ -62,6 +66,7 @@ object TermSettingsLogic {
     /** 从 `pip.conf` 正文里取 `index-url`（只读展示用）。 */
     fun firstIndexUrl(pipConf: String?): String? {
         if (pipConf.isNullOrBlank()) return null
+        CoreNative.op("settings.first_index_url", pipConf)?.let { return it.ifEmpty { null } }
         for (raw in pipConf.lineSequence()) {
             val line = raw.substringBefore('#').trim()
             val i = line.indexOf('=')
@@ -81,6 +86,7 @@ object TermSettingsLogic {
      * 这类细节写错一条，apt 就整段失效；照抄环境里那份、只换主机最安全。
      */
     fun aptSourcesWithMirror(original: String, mirror: String): String {
+        CoreNative.op("settings.apt_sources_with_mirror", original, mirror)?.let { return it }
         val m = mirror.trim().trimEnd('/')
         if (m.isEmpty()) return original
         // 镜像值会直接写进 sources.list：含换行就能注入新的 `deb` 行（指向攻击者控制的源）。
@@ -122,6 +128,7 @@ object TermSettingsLogic {
      * 环境本体——派工单 §1 S4 明确「不写进 rootfs 里改文件」。
      */
     fun upsertManagedBlock(profile: String, body: String): String {
+        CoreNative.op("settings.upsert_managed_block", profile, body)?.let { return it }
         val block = "$BLOCK_BEGIN\n$body\n$BLOCK_END"
         val without = removeManagedBlock(profile).trimEnd('\n')
         return if (without.isEmpty()) "$block\n" else "$without\n$block\n"
@@ -129,6 +136,7 @@ object TermSettingsLogic {
 
     /** 去掉托管块（保留块外全部内容）。 */
     fun removeManagedBlock(profile: String): String {
+        CoreNative.op("settings.remove_managed_block", profile)?.let { return it }
         val lines = profile.split("\n")
         val out = ArrayList<String>(lines.size)
         var inside = false
@@ -144,6 +152,7 @@ object TermSettingsLogic {
 
     /** 托管块正文：只导出用户真的填了的项；两项都空 ⇒ 空串（= 不写块）。 */
     fun envBody(aptMirror: String?, pipIndex: String?): String {
+        CoreNative.op("settings.env_body", aptMirror, pipIndex)?.let { return it }
         val lines = ArrayList<String>(4)
         val apt = aptMirror?.trim().orEmpty()
         val pip = pipIndex?.trim().orEmpty()
@@ -168,8 +177,10 @@ object TermSettingsLogic {
      * 一个"值"、不会变成"命令"。值里若本身含单引号，按 POSIX 的 `'\''` 写法拼接
      * （先关引号、用反斜杠转义一个引号、再开引号）。
      */
-    fun shellSingleQuote(value: String): String =
-        "'" + value.replace("'", "'\\''") + "'"
+    fun shellSingleQuote(value: String): String {
+        CoreNative.op("settings.shell_single_quote", value)?.let { return it }
+        return "'" + value.replace("'", "'\\''") + "'"
+    }
 
     /**
      * 值能否安全地写进**按行管理**的文本（`~/.profile` 托管块 / `sources.list`）。
@@ -177,8 +188,12 @@ object TermSettingsLogic {
      * 含换行或控制字符的值必须拒掉：托管块是按行识别 BEGIN/END 的，一个多行值里只要
      * 有一行恰好等于结束标记，整块就再也删不掉了；`sources.list` 同理会被注入新的 `deb` 行。
      */
-    fun isSingleLineValue(value: String): Boolean =
-        value.isNotEmpty() && value.none { it == '\n' || it == '\r' || it.code < 0x20 || it.code == 0x7F }
+    fun isSingleLineValue(value: String): Boolean {
+        CoreNative.op("settings.is_single_line_value", value)?.let { return it == "1" }
+        return value.isNotEmpty() && value.none {
+            it == '\n' || it == '\r' || it.code < 0x20 || it.code == 0x7F
+        }
+    }
 }
 
 /** 重装/修复环境的判定结果（负例②：没有二次确认就不能进 [Proceed]）。 */
@@ -203,11 +218,25 @@ object ReinstallGate {
      * @param archiveBytes 本地安装包字节数；null/0 = 没有
      * @param confirmed 用户是否已在这个对话框里点过「确认重装」
      */
-    fun decide(installing: Boolean, archiveBytes: Long?, confirmed: Boolean): Decision = when {
-        installing -> Decision.Busy
-        archiveBytes == null || archiveBytes <= 0L -> Decision.NoLocalArchive
-        !confirmed -> Decision.NeedConfirm
-        else -> Decision.Proceed
+    fun decide(installing: Boolean, archiveBytes: Long?, confirmed: Boolean): Decision {
+        val rust = CoreNative.op(
+            "settings.reinstall_decision",
+            if (installing) "1" else "0",
+            archiveBytes?.toString() ?: "",
+            if (confirmed) "1" else "0",
+        )
+        when (rust) {
+            "busy" -> return Decision.Busy
+            "no_local" -> return Decision.NoLocalArchive
+            "need_confirm" -> return Decision.NeedConfirm
+            "proceed" -> return Decision.Proceed
+        }
+        return when {
+            installing -> Decision.Busy
+            archiveBytes == null || archiveBytes <= 0L -> Decision.NoLocalArchive
+            !confirmed -> Decision.NeedConfirm
+            else -> Decision.Proceed
+        }
     }
 }
 

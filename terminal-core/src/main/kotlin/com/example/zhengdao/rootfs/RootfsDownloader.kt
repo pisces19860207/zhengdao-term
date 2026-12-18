@@ -6,6 +6,7 @@
 package com.example.zhengdao.rootfs
 
 import android.util.Log
+import com.example.zhengdao.rust.CoreNative
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -57,6 +58,8 @@ object RootfsDownloader {
      * 末源超时这三条会重试同一 URL 的路径都走它。
      */
     fun backoffDelayMs(retryIndex: Int): Long {
+        CoreNative.op("rootfs.backoff_delay_ms", retryIndex.toString())?.toLongOrNull()
+            ?.let { return it }
         if (retryIndex < 0) return 0L
         var delay = RETRY_BASE_DELAY_MS
         repeat(retryIndex) { delay = minOf(delay * 2, RETRY_MAX_DELAY_MS) }
@@ -100,6 +103,15 @@ object RootfsDownloader {
             minBps: Long = MIN_BYTES_PER_SEC,
             graceMs: Long = GRACE_MS,
         ): Boolean {
+            val rust = CoreNative.op(
+                "rootfs.speed_abort",
+                elapsedMs.toString(),
+                transferredBytes.toString(),
+                if (hasFallback) "1" else "0",
+                "$minBps,$graceMs",
+            )
+            if (rust == "1") return true
+            if (rust == "0") return false
             if (!hasFallback) return false
             if (elapsedMs < graceMs) return false
             val bps = transferredBytes * 1000 / elapsedMs
@@ -179,6 +191,10 @@ object RootfsDownloader {
      * @param objectStoreBase 桶公开域（末尾不带 /，如 https://cdn.example.com/zhengdao）
      */
     fun withObjectStorage(url: String, objectStoreBase: String): List<String> {
+        val transformed = CoreNative.op("rootfs.object_storage_url", url, objectStoreBase)
+        if (transformed != null) {
+            return if (transformed.isEmpty()) listOf(url) else listOf(transformed, url)
+        }
         val base = objectStoreBase.trim().trimEnd('/')
         if (base.isEmpty()) return listOf(url)
         return listOf("$base/${url.substringAfterLast('/')}", url)

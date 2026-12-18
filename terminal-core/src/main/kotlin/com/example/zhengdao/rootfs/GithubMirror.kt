@@ -2,6 +2,8 @@
 // 可参考的官方资料清单见仓库根目录 PROVENANCE.md。
 package com.example.zhengdao.rootfs
 
+import com.example.zhengdao.rust.CoreNative
+
 /**
  * GitHub 加速镜像策略（2026-10-11 新增）——**全项目唯一的镜像表**。
  *
@@ -48,6 +50,9 @@ object GithubMirror {
      * 既有用例见 `UrlTransformTest`）。
      */
     fun candidates(url: String, chain: List<String> = DOWNLOAD_CHAIN): List<String> {
+        CoreNative.op("rootfs.github_candidates", url, chain.joinToString("\n"))?.let { out ->
+            return out.split('\n')
+        }
         if (!url.startsWith(GITHUB_PREFIX)) return listOf(url)
         val mirrored = chain.filterNot { url.startsWith(it) }.map { "$it$url" }
         return listOf(url) + mirrored

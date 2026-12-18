@@ -28,6 +28,7 @@ pub mod ops;
 pub mod prootrules;
 pub mod pure;
 pub mod rootfscache;
+pub mod rules;
 pub mod sha256;
 pub mod storageaudit;
 

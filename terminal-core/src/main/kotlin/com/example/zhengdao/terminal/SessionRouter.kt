@@ -1,6 +1,8 @@
 // 独立开发声明：本文件为本项目原创。可参考的官方资料清单见仓库根目录 PROVENANCE.md。
 package com.example.zhengdao.terminal
 
+import com.example.zhengdao.rust.CoreNative
+
 /**
  * 「全局单会话」模型的**路由决策**（用户 2026-10-07 定稿）。
  *
@@ -42,22 +44,34 @@ object SessionRouter {
         requestIsLaunch: Boolean,
         currentAgentId: String?,
         hasSession: Boolean,
-    ): Action = when {
-        // 1. 只是"打开终端"（逍遥 tab / 通知栏 / 怡然点「安装中」去看进度）
-        //    —— 用户要的是**看现在这一屏**，任何重启都会毁掉他正要看的东西。
-        !requestHasCommand -> Action.KEEP_SESSION
+    ): Action {
+        val flags = listOf(
+            if (requestHasCommand) "1" else "0",
+            if (requestIsLaunch) "1" else "0",
+            if (hasSession) "1" else "0",
+        ).joinToString(",")
+        when (CoreNative.op("session.route", flags, requestAgentId.orEmpty(), currentAgentId.orEmpty())) {
+            "KEEP_SESSION" -> return Action.KEEP_SESSION
+            "ATTACH_CURRENT" -> return Action.ATTACH_CURRENT
+            "REPLACE_SESSION" -> return Action.REPLACE_SESSION
+        }
+        return when {
+            // 1. 只是"打开终端"（逍遥 tab / 通知栏 / 怡然点「安装中」去看进度）
+            //    —— 用户要的是**看现在这一屏**，任何重启都会毁掉他正要看的东西。
+            !requestHasCommand -> Action.KEEP_SESSION
 
-        // 2. 同一个 Agent 再点一次启动 —— 接回去，聊到一半的上下文原样保留。
-        //    hasSession 是必要条件：会话已经死了（App 被杀过）就没有可接的东西，
-        //    必须走重启那条路。
-        requestIsLaunch &&
-            !requestAgentId.isNullOrBlank() &&
-            requestAgentId == currentAgentId &&
-            hasSession -> Action.ATTACH_CURRENT
+            // 2. 同一个 Agent 再点一次启动 —— 接回去，聊到一半的上下文原样保留。
+            //    hasSession 是必要条件：会话已经死了（App 被杀过）就没有可接的东西，
+            //    必须走重启那条路。
+            requestIsLaunch &&
+                !requestAgentId.isNullOrBlank() &&
+                requestAgentId == currentAgentId &&
+                hasSession -> Action.ATTACH_CURRENT
 
-        // 3. 其余全部换掉：换 Agent、安装、清理/卸载命令、会话已死。
-        //    维护类命令（清理缓存 / 卸载）也走这条：它们绝不能被打进一个正在跑的
-        //    Agent 的交互界面里（会变成发给那个 Agent 的输入），而单会话又只容得下一个。
-        else -> Action.REPLACE_SESSION
+            // 3. 其余全部换掉：换 Agent、安装、清理/卸载命令、会话已死。
+            //    维护类命令（清理缓存 / 卸载）也走这条：它们绝不能被打进一个正在跑的
+            //    Agent 的交互界面里（会变成发给那个 Agent 的输入），而单会话又只容得下一个。
+            else -> Action.REPLACE_SESSION
+        }
     }
 }

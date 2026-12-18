@@ -98,6 +98,10 @@ class TerminalViewState(
     var inputTick: Int by mutableIntStateOf(0)
         private set
 
+    /** 非输入法通道（快捷键条/硬件键）发生输入时递增，供 Compose 视图重置隐藏输入框上下文。 */
+    var externalImeResetEpoch: Int by mutableIntStateOf(0)
+        private set
+
     /** 回调：仿真器重建（首次 spawn / 尺寸变化）后通知宿主。 */
     var onEmulatorSet: (() -> Unit)? = null
 
@@ -309,6 +313,7 @@ class TerminalViewState(
     /** 快捷键条：单字符走码点通道（应用粘滞修饰），多字节转义序列直接写 pty。 */
     fun sendKeyBarInput(sequence: String) {
         if (sequence.isEmpty()) return
+        externalImeResetEpoch++
         if (sequence.length == 1) {
             sendCodePoint(sequence[0].code)
         } else {
@@ -372,6 +377,12 @@ class TerminalViewState(
      * 受控 TextFieldValue 尚未重组导致的旧缓冲重复/丢字）；仅非文本键返回 false 交给系统。
      */
     fun handleHardwareKeyDown(keyCode: Int, metaState: Int, unicodeChar: Int): Boolean {
+        val handled = handleHardwareKeyDownInner(keyCode, metaState, unicodeChar)
+        if (handled) externalImeResetEpoch++
+        return handled
+    }
+
+    private fun handleHardwareKeyDownInner(keyCode: Int, metaState: Int, unicodeChar: Int): Boolean {
         if (emulator == null) return false
         // 硬件回车/退格单独喂行缓冲：回车仍受粘滞 Ctrl 守卫，退格不受影响。
         if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {

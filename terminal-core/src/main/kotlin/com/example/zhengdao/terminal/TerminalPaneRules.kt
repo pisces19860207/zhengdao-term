@@ -1,6 +1,8 @@
 // 独立开发声明：本文件为本项目原创。
 package com.example.zhengdao.terminal
 
+import com.example.zhengdao.rust.CoreNative
+
 /**
  * tmux 分屏块数的客户端计数规则（纯逻辑，可单测）。
  *
@@ -19,8 +21,10 @@ package com.example.zhengdao.terminal
 
 /** 点绿点分屏之后的新块数：已知 n（≥1）→ n+1；未知（≤0）→ 2。 */
 fun nextPaneCountAfterSplit(current: Int): Int =
-    if (current > 0) current + 1 else 2
+    CoreNative.op("term.pane_next_split", current.toString())?.toIntOrNull()
+        ?: if (current > 0) current + 1 else 2
 
 /** 点黄点关掉当前分屏之后的块数：n（≥2）→ n-1；否则收敛到 1。 */
 fun nextPaneCountAfterClose(current: Int): Int =
-    if (current > 1) current - 1 else 1
+    CoreNative.op("term.pane_next_close", current.toString())?.toIntOrNull()
+        ?: if (current > 1) current - 1 else 1

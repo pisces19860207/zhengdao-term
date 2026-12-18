@@ -334,20 +334,27 @@ class TerminalComposeRulesTest {
         assertEquals(ImeInputAction.WriteText("h"), tracker.onCommitted(s + "ech").action)
         assertEquals(ImeInputAction.WriteText("o"), tracker.onCommitted(s + "echo").action)
         assertEquals(ImeInputAction.None, tracker.onCommitted(s + "echo").action)
-        // 下一帧字段按最新哨兵重置后，哪怕内容与旧前缀相同也按新提交处理
-        val fresh = tracker.currentSentinel
-        assertEquals(ImeInputAction.WriteText("x"), tracker.onCommitted(fresh + "x").action)
+        // 字段保留前文上下文，继续输入只发送新增字符
+        val cont = tracker.onCommitted(s + "echox")
+        assertEquals(ImeInputAction.WriteText("x"), cont.action)
+        assertEquals("隐藏字段要保留前文给英文联想", s + "echox", cont.fieldText)
+        // 显式重置后字段清空，下一个词从头写入
+        val fresh = tracker.reset()
+        assertTrue("重置时轮换哨兵", fresh != s)
+        assertEquals(ImeInputAction.WriteText("y"), tracker.onCommitted(fresh + "y").action)
     }
 
     @Test
-    fun imeTrackerKeepsRepeatedCharsAcrossResetAndIgnoresStaleDuplicates() {
+    fun imeTrackerKeepsRepeatedCharsAcrossCommits() {
         val tracker = TerminalImeInputTracker()
         val s = tracker.currentSentinel
         assertEquals(ImeInputAction.WriteText("0"), tracker.onCommitted(s + "0").action)
-        // 字段未重置时同一次回调重复（内容不变）不应再次发送
+        // 字段未变化时同一次回调重复不应再次发送
         assertEquals(ImeInputAction.None, tracker.onCommitted(s + "0").action)
-        // 字段按最新哨兵重置后再敲一个 0：相同文本也必须发送
-        val fresh = tracker.currentSentinel
+        // 字段保留缓冲后再敲一个 0：只发送新增的那个 0
+        assertEquals(ImeInputAction.WriteText("0"), tracker.onCommitted(s + "00").action)
+        // 重置后再敲 0 也必须发送
+        val fresh = tracker.reset()
         assertEquals(ImeInputAction.WriteText("0"), tracker.onCommitted(fresh + "0").action)
     }
 
@@ -360,10 +367,11 @@ class TerminalComposeRulesTest {
         assertEquals(ImeInputAction.DeleteBack(1), tracker.onCommitted(s + "ab").action)
         assertEquals(ImeInputAction.DeleteBack(1), tracker.onCommitted(s + "a").action)
         assertEquals(ImeInputAction.DeleteBack(1), tracker.onCommitted(s).action)
-        // 哨兵本身被删
+        // 哨兵本身被删：字段清空后再按一次退格
         assertEquals(ImeInputAction.DeleteBack(1), tracker.onCommitted("").action)
+        assertEquals(ImeInputAction.None, tracker.onCommitted(s).action)
         // 哨兵恢复后重新输入（即使字符和之前相同也应发送）
-        val fresh = tracker.currentSentinel
+        val fresh = tracker.reset()
         assertEquals(ImeInputAction.WriteText("a"), tracker.onCommitted(fresh + "a").action)
     }
 
@@ -375,9 +383,32 @@ class TerminalComposeRulesTest {
         tracker.noteComposing(s + "ni")
         val committed = tracker.onCommitted(s + "你")
         assertEquals(ImeInputAction.WriteText("你"), committed.action)
-        // 输入法整段替换 / 字段重置后的新词
-        val fresh = tracker.currentSentinel
-        tracker.noteComposing(fresh + "hao")
-        assertEquals(ImeInputAction.WriteText("好"), tracker.onCommitted(fresh + "好").action)
+        assertEquals(s + "你", committed.fieldText)
+        // 字段保留已提交的“你”，下一段拼音在它后面组合、提交时只发新增汉字
+        tracker.noteComposing(s + "你hao")
+        assertEquals(ImeInputAction.WriteText("好"), tracker.onCommitted(s + "你好").action)
+    }
+
+    @Test
+    fun imeTrackerSupportsEnglishSuggestionReplacementAndNewlineReset() {
+        val tracker = TerminalImeInputTracker()
+        val s = tracker.currentSentinel
+        assertEquals(ImeInputAction.WriteText("t"), tracker.onCommitted(s + "t").action)
+        assertEquals(ImeInputAction.WriteText("e"), tracker.onCommitted(s + "te").action)
+        assertEquals(ImeInputAction.WriteText("h"), tracker.onCommitted(s + "teh").action)
+        // 输入法点候选把 teh 改成 the：只退掉旧后缀 eh、写入 he
+        assertEquals(
+            ImeInputAction.ReplaceSuffix(2, "he"),
+            tracker.onCommitted(s + "the").action,
+        )
+        // 联想加空格：纯追加
+        assertEquals(ImeInputAction.WriteText(" "), tracker.onCommitted(s + "the ").action)
+        // 换行后自动清空字段上下文并轮换哨兵
+        val nl = tracker.onCommitted(s + "the \n")
+        assertEquals(ImeInputAction.WriteText("\n"), nl.action)
+        assertTrue(nl.nextSentinel != s)
+        assertEquals(nl.nextSentinel, nl.fieldText)
+        // 新行从空上下文开始，不会把上一行旧词当成前缀
+        assertEquals(ImeInputAction.WriteText("p"), tracker.onCommitted(nl.nextSentinel + "p").action)
     }
 }

@@ -437,13 +437,28 @@ fn vm_write(pid: i32, addr: u64, data: &[u8]) -> bool {
     true
 }
 
+/// 单条 execve argv 字符串上限（Linux MAX_ARG_STRLEN = 32 页）。
+/// 不能用 PATH_MAX(4096)：Hermes 启动脚本会把约 7.7KB 的引导程序整个放进 `-c` 参数，
+/// 之前误判为 ENAMETOOLONG（“File name too long”）导致 hermes 直接起不来。
+const MAX_ARG_STRLEN: usize = 128 * 1024;
+
+/// 路径用 cstring：Linux 路径上限 PATH_MAX = 4096。
 fn read_cstring(pid: i32, addr: u64) -> Result<Vec<u8>, i32> {
+    read_cstring_limit(pid, addr, 4096, 36)
+}
+
+/// argv 用 cstring：允许长参数（内核上限 128KB），超限按内核语义返回 E2BIG。
+fn read_arg_cstring(pid: i32, addr: u64) -> Result<Vec<u8>, i32> {
+    read_cstring_limit(pid, addr, MAX_ARG_STRLEN, 7)
+}
+
+fn read_cstring_limit(pid: i32, addr: u64, limit: usize, overflow_errno: i32) -> Result<Vec<u8>, i32> {
     if addr == 0 {
         return Err(14); // EFAULT
     }
     let mut out = Vec::new();
     let mut off = 0u64;
-    while out.len() < 4096 {
+    while out.len() < limit {
         let chunk = vm_read(pid, addr + off, 128).ok_or(14i32)?;
         if chunk.is_empty() {
             break;
@@ -455,8 +470,8 @@ fn read_cstring(pid: i32, addr: u64) -> Result<Vec<u8>, i32> {
         out.extend_from_slice(&chunk);
         off += chunk.len() as u64;
     }
-    if out.len() >= 4096 {
-        Err(36) // ENAMETOOLONG
+    if out.len() >= limit {
+        Err(overflow_errno)
     } else {
         Ok(out)
     }
@@ -1914,7 +1929,7 @@ fn read_argv(pid: i32, argv_addr: u64) -> Result<Vec<Vec<u8>>, i32> {
         if ptr == 0 {
             break;
         }
-        out.push(read_cstring(pid, ptr)?);
+        out.push(read_arg_cstring(pid, ptr)?);
     }
     Ok(out)
 }
@@ -2018,6 +2033,15 @@ mod tests {
         let addr = pages.addr(pages.page - 4);
         write_bytes(addr, b"cross-page\0");
         assert_eq!(read_cstring(self_pid(), addr).unwrap(), b"cross-page");
+    }
+
+    #[test]
+    fn read_arg_cstring_accepts_long_argv_beyond_path_max() {
+        let mut s = vec![b'a'; 8000];
+        s.push(0);
+        assert_eq!(read_arg_cstring(self_pid(), s.as_ptr() as u64).unwrap().len(), 8000);
+        // 同一条字符串当路径仍按 PATH_MAX 报 ENAMETOOLONG。
+        assert_eq!(read_cstring(self_pid(), s.as_ptr() as u64), Err(36));
     }
 
     #[test]

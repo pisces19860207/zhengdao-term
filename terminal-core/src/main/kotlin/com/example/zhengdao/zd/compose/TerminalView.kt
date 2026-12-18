@@ -91,11 +91,19 @@ fun TerminalView(
         ViewConfiguration.get(context).scaledMinimumFlingVelocity.toFloat()
     }
 
-    // 隐藏输入法字段：行首始终保留一个零宽哨兵前缀（1–3 个 ZWSP 轮换，见 TerminalImeInputTracker），
-    // 退格删掉它即代表"按了删除"；轮换哨兵让受控值每次提交都真正变化，避免字段旧缓冲残留。
+    // 隐藏输入法字段：保留最近提交文本（前缀 1–3 个零宽哨兵，见 TerminalImeInputTracker），
+    // 让英文键盘能看到当前词/前文做联想与纠错；提交后按 diff 只发送增量或整词替换。
     val imeTracker = remember { TerminalImeInputTracker() }
     var imeValue by remember {
         mutableStateOf(TextFieldValue(imeTracker.currentSentinel, TextRange(imeTracker.currentSentinel.length)))
+    }
+    fun resetImeField() {
+        val fresh = imeTracker.reset()
+        imeValue = TextFieldValue(fresh, TextRange(fresh.length))
+    }
+    val externalImeReset = state.externalImeResetEpoch
+    LaunchedEffect(externalImeReset) {
+        if (externalImeReset != 0) resetImeField()
     }
 
     // 光标闪烁：每次输入重置相位；速率 <= 0 表示常亮不闪。
@@ -437,10 +445,13 @@ fun TerminalView(
                     when (val action = result.action) {
                         is ImeInputAction.WriteText -> state.commitText(action.text)
                         is ImeInputAction.DeleteBack -> repeat(action.count) { state.sendDeleteBack() }
+                        is ImeInputAction.ReplaceSuffix -> {
+                            repeat(action.deleteBack) { state.sendDeleteBack() }
+                            state.commitText(action.text)
+                        }
                         ImeInputAction.None -> Unit
                     }
-                    val sentinel = result.nextSentinel
-                    imeValue = TextFieldValue(sentinel, TextRange(sentinel.length))
+                    imeValue = TextFieldValue(result.fieldText, TextRange(result.fieldText.length))
                 }
             },
             modifier = Modifier
@@ -477,6 +488,7 @@ fun TerminalView(
                             val text = state.readClipboardText()
                             if (text.isNotEmpty()) {
                                 state.emulator?.paste(text)
+                                resetImeField()
                             }
                         }
                         state.clearSelection()
