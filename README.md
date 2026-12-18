@@ -6,6 +6,7 @@
 
 > **当前状态（2026-12-18）**
 >
+> - **定型 / 维护模式**：Rust 核心与 Kotlin/Compose 界面已收口，3D 工作台完成真机验收并冻结；后续除非使用中发现问题，不再规划新功能。
 > - 终端核心已全部自研 Rust：PTY、终端仿真（`zd_vt`）、proot 引擎（ptrace + 用户态 ELF loader）、能力探测、rootfs 解包/落盘、哈希/签名、环境逻辑等。**不再依赖 Termux 的 `terminal-emulator`、`libtermux.so` 或原 proot 四件套。**
 > - JNI 统一收口为 `rust/zdjni` → `libzd_jni.so`；proot 引擎另编为独立可执行 `libzd_proot.so`。
 > - UI 层已收敛：旧 `TerminalActivity`、`zd/view/**`、`zd/textselection/**` 与旧布局已删除；唯一终端页是第一方 **Compose 终端视图层**（`ComposeTerminalActivity` + `zd/compose/`）。首页、设置页、终端页均已适配状态栏；终端顶栏保持三灯与 17sp 标题。
@@ -115,7 +116,7 @@
 ./gradlew :app:testDebugUnitTest :terminal-core:testDebugUnitTest
 
 # Rust 核心单测
-for crate in rust/core rust/pty rust/probe rust/vt rust/zdjni rust/proot; do
+for crate in rust/core rust/pty rust/probe rust/vt rust/zdjni rust/proot rust/scene3d; do
   (cd "$crate" && cargo test --quiet --locked)
 done
 

@@ -13,7 +13,7 @@
     <string name="term_close_terminal_cd">关闭终端</string>
     <string name="term_first_run">首次使用需要下载运行环境：下载约 326MB，解压后占约 1.5–2GB。\n建议在 WiFi 下进行；支持断点续传，中断可重试。\n提示：也可以手动把安装包放到 Download/证道 文件夹，重启 App 即可免下载安装。</string>
     <string name="term_first_run_need_grant">首次使用需要下载运行环境：下载约 326MB，解压后占约 1.5–2GB。\n建议先点「授权存储」——授权后把安装包放进 Download/证道 文件夹，以后重装 App 无需重新下载。</string>
-    <string name="term_install_title">安装运行环境（Debian 13.7）</string>
+    <string name="term_install_title">安装运行环境（Debian 13.8）</string>
     <string name="term_key_ctrl">CTRL</string>
     <string name="term_key_del">DEL</string>
     <string name="term_key_down">↓</string>

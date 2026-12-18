@@ -70,7 +70,7 @@ APK 内另有 AndroidX 传递依赖带入的 `libandroidx.graphics.path.so`（Ap
 
 | 组件 | 许可 | 形态 | 义务 |
 |---|---|---|---|
-| Debian 13.7 rootfs（13.8 包待重建并签发新 Release） | 各 Debian 包各自许可 | **运行时下载**（或用户自备缓存包），不进 git | 不修改其内容、不重打包；随包附带其 `/usr/share/doc/*/copyright`；本仓只做下载/校验/解压 |
+| Debian 13.8 rootfs（当前运行时包；13.7 仅作增量补丁基线） | 各 Debian 包各自许可 | **运行时下载**（或用户自备缓存包），不进 git | 不修改其内容、不重打包；随包附带其 `/usr/share/doc/*/copyright`；本仓只做下载/校验/解压 |
 
 ## 7. 义务怎么落地（含**尚未落地**的部分）
 

@@ -295,7 +295,13 @@ object AppState {
     /** 状态卡折叠态的一行摘要。 */
     fun summaryLine(ctx: Context): String {
         val installedCount = agents(ctx).count { it.installed }
-        val env = if (rootfsInstalled(ctx)) "Debian 13.7 已安装" else "环境未安装"
+        val env = if (rootfsInstalled(ctx)) {
+            val label = runCatching {
+                com.example.zhengdao.rootfs.RootfsMarker.read(File(ctx.filesDir, "rootfs"))
+                    ?.distro?.removePrefix("debian-")
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "13.8"
+            "Debian $label 已安装"
+        } else "环境未安装"
         return "Android ${Build.VERSION.RELEASE} · ${Build.SUPPORTED_ABIS.firstOrNull() ?: "未知"} · $env · $installedCount 个 Agent"
     }
 }

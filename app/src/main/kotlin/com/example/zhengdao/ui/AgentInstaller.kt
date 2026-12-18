@@ -272,7 +272,7 @@ object AgentInstaller {
      *
      * 背景（2026-12-08 真机）：Hermes v0.23.6 的 `pm/environment.py` 自己设
      * `UV_PYTHON=sys.executable` + `UV_PYTHON_DOWNLOADS=never`，而系统 `python3`
-     * 是 Debian 13.7 自带的 3.13.5 ⇒ 对 `requires-python ==3.14.*` 必然失败，
+     * 是 Debian 13.8 自带的 Python 3.13.x ⇒ 对 `requires-python ==3.14.*` 必然失败，
      * 且 `unset UV_PYTHON` / `UV_PYTHON=3.14` 都会被它覆盖。
      * 做法：优先用 uv 已装好的 3.14；没有就 `uv python install 3.14` 一次；然后
      * 在 `~/.hermes/tools/.py314bin` 放一个 `python3 -> python3.14` 的 shim 并只

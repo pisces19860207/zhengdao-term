@@ -13,7 +13,7 @@
     <string name="term_close_terminal_cd">Close terminal</string>
     <string name="term_first_run">First run needs the runtime downloaded: about 326 MB to download, 1.5–2 GB on disk after extraction.\nWi-Fi recommended; resumable, so an interruption can be retried.\nTip: you can also place the installer into the Download/证道 folder manually and restart the app to install without downloading.</string>
     <string name="term_first_run_need_grant">First run needs the runtime downloaded: about 326 MB to download, 1.5–2 GB on disk after extraction.\nTap \"Grant storage\" first — after granting, put the installer into the Download/证道 folder and reinstalling the app won\'t need another download.</string>
-    <string name="term_install_title">Install the runtime (Debian 13.7)</string>
+    <string name="term_install_title">Install the runtime (Debian 13.8)</string>
     <string name="term_key_ctrl">CTRL</string>
     <string name="term_key_del">DEL</string>
     <string name="term_key_down">↓</string>

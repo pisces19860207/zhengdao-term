@@ -52,7 +52,7 @@ PROVENANCE.md 与 licenses/）：
   · Unicode License V3 —— Unicode Character Database 15.1.0 显示宽度区间表（随包附 UNICODE-LICENSE.txt）
   · Apache-2.0 / MIT —— Rust 依赖 crate（ruzstd、tar、flate2、sha2、num-bigint、jni、libc 等，详见 Cargo.lock）
   · SIL OFL 1.1 —— 终端默认字体 JetBrains Maple Mono（已子集化）
-  · Debian GNU/Linux 13.7 rootfs —— 各包各自许可（作为 Release 资产分发）
+  · Debian GNU/Linux 13.8 rootfs —— 各包各自许可（作为 Release 资产分发；13.7 仅作增量补丁基线）
 
 旧第三方原生组件（含原 proot 四件套与 zstd-jni）已于 P3/P4 退役删除；
 现 proot 引擎、PTY、终端仿真与 rootfs 解包/落盘均为本仓自研 Rust 实现。
