@@ -197,7 +197,7 @@ internal fun Scene3DWorkbench() {
                             throw t
                         }
                         try {
-                            if (!looksLikeGltf(tmp)) throw IOException("所选文件不像 GLB/glTF（开头既不是 glTF 也不是 JSON）")
+                            if (!looksLikeGltf(tmp)) throw IOException("格式初检未过：文件开头既不是 glTF 也不是 JSON（语义校验在加载时由 3D 核心完成）")
                             if (!tmp.renameTo(dest)) throw IOException("落盘失败（临时文件改名未成功）")
                         } catch (t: Throwable) {
                             tmp.delete()
@@ -243,6 +243,8 @@ internal fun Scene3DWorkbench() {
                 zoom = zoom,
             )
         }.conflate().collect { req ->
+            // 定妆四视图进行中：暂停预览刷新，避免两个任务抢同一场景导致参数漂移。
+            if (renderer.isExclusive()) return@collect
             // 拖动时限制到约 12 fps：GPU 回读 + JNI 传输不便宜，中间帧交给 conflate 丢弃。
             val since = System.currentTimeMillis() - lastRenderAt
             if (since in 0 until MIN_RENDER_INTERVAL_MS) delay(MIN_RENDER_INTERVAL_MS - since)
@@ -553,8 +555,8 @@ internal fun Scene3DWorkbench() {
             }
             OutlinedButton(
                 onClick = {
-                    // 取渲染器里的稳定帧，而不是可能正被下一帧改写的预览位图。
-                    val current = renderer.snapshot() ?: bitmap
+                    // 只接受渲染器在锁内拷出的稳定帧；UI 状态里的位图可能正被下一帧改写。
+                    val current = renderer.snapshot()
                     if (current == null) {
                         notice = "还没有渲染出画面"
                     } else {
@@ -564,11 +566,22 @@ internal fun Scene3DWorkbench() {
                             val saved = withContext(Dispatchers.IO) {
                                 runCatching {
                                     val dest = uniqueFile(modelDir(), name)
-                                    dest.outputStream().use { out -> current.compress(Bitmap.CompressFormat.PNG, 100, out) }
+                                    val tmp = File(dest.parentFile, ".${dest.name}.part")
+                                    try {
+                                        compressPng(current, tmp)
+                                        if (!tmp.renameTo(dest)) throw IOException("落盘失败")
+                                    } catch (t: Throwable) {
+                                        tmp.delete()
+                                        throw t
+                                    }
                                     dest
-                                }.getOrNull()
+                                }
                             }
-                            notice = if (saved != null) "截图已保存：/root/3d/${saved.name}" else "截图保存失败"
+                            notice = if (saved.isSuccess) {
+                                "截图已保存：/root/3d/${saved.getOrThrow().name}"
+                            } else {
+                                "截图保存失败：${saved.exceptionOrNull()?.message}"
+                            }
                         }
                     }
                 },
@@ -597,47 +610,59 @@ internal fun Scene3DWorkbench() {
                         )
                         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
                         val saved = withContext(Dispatchers.Default) {
-                            runCatching {
-                                val staged = mutableListOf<Pair<File, File>>()
-                                try {
-                                    for ((label, y) in TURNAROUND_VIEWS) {
-                                        val r = renderer.render(RenderRequest(scene, y, TURNAROUND_PITCH, TURNAROUND_ZOOM))
-                                        val bmp = r.bitmap ?: error("$label 视角渲染失败：${r.error ?: "没有画面"}")
-                                        val dest = uniqueFile(modelDir(), "turnaround-$stamp-$label.png")
-                                        val tmp = File(dest.parentFile, ".${dest.name}.part")
-                                        tmp.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                                        staged.add(tmp to dest)
+                            // 生成期间锁住预览渲染：否则用户中途改服装/肤色会把场景换掉，
+                            // 后面的视角就拍到另一套角色，四视图不再成套。
+                            renderer.beginExclusive()
+                            try {
+                                runCatching {
+                                    val staged = mutableListOf<Pair<File, File>>()
+                                    val committed = mutableListOf<File>()
+                                    try {
+                                        for ((label, y) in TURNAROUND_VIEWS) {
+                                            val r = renderer.render(RenderRequest(scene, y, TURNAROUND_PITCH, TURNAROUND_ZOOM))
+                                            val bmp = r.bitmap ?: error("$label 视角渲染失败：${r.error ?: "没有画面"}")
+                                            val dest = uniqueFile(modelDir(), "turnaround-$stamp-$label.png")
+                                            val tmp = File(dest.parentFile, ".${dest.name}.part")
+                                            compressPng(bmp, tmp)
+                                            staged.add(tmp to dest)
+                                        }
+                                        // 参数存档：以后拿这组数值就能复现同一套定妆图。
+                                        val meta = JSONObject().apply {
+                                            put("created", stamp)
+                                            put("kind", kind)
+                                            put("model_path", modelPath)
+                                            put("outfit", outfit)
+                                            put("skin_argb", SKIN_COLORS[skinIndex])
+                                            put("cloth_argb", CLOTH_COLORS[clothIndex])
+                                            put("height", heightScale.toDouble())
+                                            put("build", buildScale.toDouble())
+                                            put("style", style)
+                                            put("views", TURNAROUND_VIEWS.joinToString(",") { it.first })
+                                            put("yaw_deg", TURNAROUND_VIEWS.joinToString(",") { it.second.toString() })
+                                            put("pitch_deg", TURNAROUND_PITCH.toDouble())
+                                            put("zoom", TURNAROUND_ZOOM.toDouble())
+                                            put("scene_px", "${SCENE_W}x${SCENE_H}")
+                                        }
+                                        val metaDest = uniqueFile(modelDir(), "turnaround-$stamp.json")
+                                        val metaTmp = File(metaDest.parentFile, ".${metaDest.name}.part")
+                                        metaTmp.writeText(meta.toString(2))
+                                        if (metaTmp.length() <= 0L) throw IOException("参数存档写入为空")
+                                        staged.add(metaTmp to metaDest)
+                                        // 五份产物全部落成临时文件后再统一改名；
+                                        // 任一改名失败就把已改名的正式文件一起删掉，绝不留半套。
+                                        for ((tmp, dest) in staged) {
+                                            if (!tmp.renameTo(dest)) throw IOException("落盘失败：${dest.name}")
+                                            committed.add(dest)
+                                        }
+                                        committed.map { it.name }
+                                    } catch (t: Throwable) {
+                                        staged.forEach { (tmp, _) -> tmp.delete() }
+                                        committed.forEach { it.delete() }
+                                        throw t
                                     }
-                                    // 参数存档：以后拿这组数值就能复现同一套定妆图。
-                                    val meta = JSONObject().apply {
-                                        put("created", stamp)
-                                        put("kind", kind)
-                                        put("model_path", modelPath)
-                                        put("outfit", outfit)
-                                        put("skin_argb", SKIN_COLORS[skinIndex])
-                                        put("cloth_argb", CLOTH_COLORS[clothIndex])
-                                        put("height", heightScale.toDouble())
-                                        put("build", buildScale.toDouble())
-                                        put("style", style)
-                                        put("views", TURNAROUND_VIEWS.joinToString(",") { it.first })
-                                        put("yaw_deg", TURNAROUND_VIEWS.joinToString(",") { it.second.toString() })
-                                        put("pitch_deg", TURNAROUND_PITCH.toDouble())
-                                        put("zoom", TURNAROUND_ZOOM.toDouble())
-                                        put("scene_px", "${SCENE_W}x${SCENE_H}")
-                                    }
-                                    val metaDest = uniqueFile(modelDir(), "turnaround-$stamp.json")
-                                    val metaTmp = File(metaDest.parentFile, ".${metaDest.name}.part")
-                                    metaTmp.writeText(meta.toString(2))
-                                    staged.add(metaTmp to metaDest)
-                                    // 四张图 + 参数档全部写成临时文件后再统一改名：中途失败不会留下半套定妆图。
-                                    for ((tmp, dest) in staged) {
-                                        if (!tmp.renameTo(dest)) throw IOException("落盘失败：${dest.name}")
-                                    }
-                                    staged.map { it.second.name }
-                                } catch (t: Throwable) {
-                                    staged.forEach { (tmp, _) -> tmp.delete() }
-                                    throw t
                                 }
+                            } finally {
+                                renderer.endExclusive()
                             }
                         }
                         val names = saved.getOrNull()
@@ -703,6 +728,21 @@ private fun Swatch(argb: Int, selected: Boolean, onClick: () -> Unit) {
             )
             .clickable(onClick = onClick),
     )
+}
+
+/// 把位图压成 PNG 落到指定文件：`Bitmap.compress` 失败只体现在返回值上，
+/// 所以这里必须检查 Boolean 与落地字节数，空文件/失败一律抛错，别把坏图当成功。
+private fun compressPng(bmp: Bitmap, dest: File) {
+    val ok = runCatching { dest.outputStream().use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 100, out) } }
+        .getOrDefault(false)
+    if (!ok) {
+        dest.delete()
+        throw IOException("PNG 压缩失败：${dest.name}")
+    }
+    if (dest.length() <= 0L) {
+        dest.delete()
+        throw IOException("PNG 落盘为空：${dest.name}")
+    }
 }
 
 private fun displayName(context: Context, uri: Uri): String? {
@@ -776,11 +816,26 @@ private class Scene3DRenderer(private val width: Int, private val height: Int) {
     private var handle = 0L
     private var lastKey: SceneKey? = null
 
-    // 三块帧缓冲轮流写：UI 正在显示的那一帧不会再被紧接着的下一帧踩到，
-    // 避免拖动时出现半新半旧的撕裂；每块仍是复用内存，不会每帧分配 1.2MB。
+    // 三块帧缓冲轮流写。给 UI 的仍是写入中的那块（不做每帧 copy，省 1.2MB 分配），
+    // 安全性靠窗口差：写回同一块需要 3 × 80ms ≈ 240ms，而 Compose 读取像素只占一帧绘制（≤16ms），
+    // 因此正常刷新下不会被踩。若真机压测仍见撕裂，再改成"交付不可变帧快照"而不是继续加缓冲数。
     private val frames = arrayOfNulls<Bitmap>(3)
     private var frameIdx = 0
     private val lock = Any()
+
+    // 定妆四视图独占标记：期间预览渲染循环让路，保证五份产物来自同一套角色参数。
+    @Volatile
+    private var exclusive = false
+
+    fun beginExclusive() {
+        exclusive = true
+    }
+
+    fun endExclusive() {
+        exclusive = false
+    }
+
+    fun isExclusive(): Boolean = exclusive
 
     fun render(req: RenderRequest): RenderResult = synchronized(lock) {
         if (!ZdJni.available) return RenderResult(null, "3D 渲染组件未加载（libzd_jni.so 不可用）", null)
@@ -846,6 +901,7 @@ private class Scene3DRenderer(private val width: Int, private val height: Int) {
     }
 
     fun close() = synchronized(lock) {
+        exclusive = false
         if (handle != 0L) {
             ZdJni.nativeSceneDestroy(handle)
             handle = 0L

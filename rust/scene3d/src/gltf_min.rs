@@ -324,17 +324,27 @@ fn parse_glb(bytes: &[u8]) -> Result<(Json, Option<Vec<u8>>), String> {
     if version != 2 {
         return Err(format!("不支持的 GLB 版本 {version}（只支持 glTF 2.0）"));
     }
-    let total = (u32_le(bytes, 8) as usize).min(bytes.len());
+    // 声明长度必须自洽：太小说明头部伪造，太大说明文件被截断；块末端一律不得超过声明长度。
+    let declared = u32_le(bytes, 8) as usize;
+    if declared < 12 {
+        return Err(format!("GLB 声明长度非法（{declared} < 12 字节头）"));
+    }
+    if declared > bytes.len() {
+        return Err(format!(
+            "GLB 声明长度 {declared} 超过实际文件长度 {}（截断或伪造）",
+            bytes.len()
+        ));
+    }
     let mut pos = 12usize;
     let mut json: Option<Json> = None;
     let mut bin: Option<Vec<u8>> = None;
-    while pos + 8 <= total {
+    while pos + 8 <= declared {
         let chunk_len = u32_le(bytes, pos) as usize;
         let chunk_type = u32_le(bytes, pos + 4);
         let start = pos + 8;
         let end = start.checked_add(chunk_len).ok_or_else(|| "GLB 块长度溢出".to_string())?;
-        if end > bytes.len() {
-            return Err("GLB 块数据截断".to_string());
+        if end > declared {
+            return Err(format!("GLB 块末端 {end} 超出声明长度 {declared}（畸形文件）"));
         }
         let data = &bytes[start..end];
         match chunk_type {
@@ -389,42 +399,95 @@ fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// buffer 来源：预扫描阶段只记来源和长度，不碰数据，避免"先读进来再拒绝"。
+#[derive(Clone, Copy)]
+enum BufKind {
+    Inline,
+    DataUri,
+    File,
+    Empty,
+}
+
 fn load_buffers(doc: &Json, glb_bin: Option<Vec<u8>>, dir: &Path) -> Result<Vec<Vec<u8>>, String> {
-    let mut out = Vec::new();
     let buffers = doc.get("buffers").map(Json::as_arr).unwrap_or(&[]);
     if buffers.len() > MAX_BUFFERS {
         return Err(format!("buffer 数量 {} 超过上限 {MAX_BUFFERS}", buffers.len()));
     }
-    let mut total_bytes = 0usize;
+
+    // ── 第一阶段：只看元信息（文件大小 / base64 编码长度 / byteLength 声明），
+    //    估算总字节数并核对预算。超限就在分配之前拒绝，不会先读 64MB 再丢弃。
+    let mut plan: Vec<(usize, BufKind, usize, Option<PathBuf>)> = Vec::with_capacity(buffers.len());
+    let mut planned_total = 0usize;
     for (i, b) in buffers.iter().enumerate() {
-        let data = if let Some(uri) = b.get("uri").and_then(Json::as_str) {
-            if let Some(rest) = uri.strip_prefix("data:") {
-                let b64 = rest.split_once(',').map(|(_, x)| x).ok_or_else(|| "data URI 缺少逗号".to_string())?;
-                // base64 解码约膨胀 3/4，先按编码长度估上限，避免先解出一大块再判断。
-                if b64.len() / 4 * 3 > MAX_EXTERNAL_BUFFER_BYTES as usize {
-                    return Err(format!("data URI buffer[{i}] 过大（编码长度 {}）", b64.len()));
+        let need = b.get("byteLength").and_then(Json::as_usize).unwrap_or(0);
+        let uri = b.get("uri").and_then(Json::as_str);
+        let (kind, est, path) = match uri {
+            Some(u) => {
+                if let Some(rest) = u.strip_prefix("data:") {
+                    let b64 = rest
+                        .split_once(',')
+                        .map(|(_, x)| x)
+                        .ok_or_else(|| "data URI 缺少逗号".to_string())?;
+                    // base64 原文 ≈ 编码长度 × 3/4，取上界估算，先比预算再解码。
+                    (BufKind::DataUri, (b64.len() / 4) * 3 + 3, None)
+                } else {
+                    let p = resolve_external(dir, u)?;
+                    let size = fs::metadata(&p)
+                        .map_err(|e| format!("读取外部 buffer 元信息失败: {e}"))?
+                        .len() as usize;
+                    (BufKind::File, size, Some(p))
                 }
-                let decoded = base64_decode(b64)?;
-                if decoded.len() as u64 > MAX_EXTERNAL_BUFFER_BYTES {
-                    return Err(format!("data URI buffer[{i}] 解码后过大（{} 字节）", decoded.len()));
-                }
-                decoded
-            } else {
-                let path = resolve_external(dir, uri)?;
-                let size = fs::metadata(&path).map_err(|e| format!("读取外部 buffer 元信息失败: {e}"))?.len();
-                if size > MAX_EXTERNAL_BUFFER_BYTES {
-                    return Err(format!(
-                        "外部 buffer 过大（{size} 字节，上限 {MAX_EXTERNAL_BUFFER_BYTES}）: {}",
-                        path.display()
-                    ));
-                }
-                fs::read(&path).map_err(|e| format!("读取外部 buffer 失败 {}: {e}", path.display()))?
             }
-        } else if i == 0 {
-            glb_bin.clone().ok_or_else(|| "GLB 引用内置 BIN 块但文件缺失".to_string())?
-        } else {
-            Vec::new()
+            None if i == 0 => (
+                BufKind::Inline,
+                glb_bin.as_ref().map(|v| v.len()).unwrap_or(0),
+                None,
+            ),
+            None => (BufKind::Empty, 0, None),
         };
+        let est = est.max(need);
+        if est > MAX_EXTERNAL_BUFFER_BYTES as usize {
+            return Err(format!(
+                "buffer[{i}] 预计 {est} 字节，超过单块上限 {MAX_EXTERNAL_BUFFER_BYTES}（读取前拒绝）"
+            ));
+        }
+        planned_total =
+            planned_total.checked_add(est).ok_or_else(|| "buffer 总字节数溢出".to_string())?;
+        if planned_total > MAX_TOTAL_BUFFER_BYTES {
+            return Err(format!(
+                "buffer 预计累计 {planned_total} 字节，超过上限 {MAX_TOTAL_BUFFER_BYTES}（读取前拒绝）"
+            ));
+        }
+        plan.push((i, kind, need, path));
+    }
+
+    // ── 第二阶段：真正取数据。长度仍逐块核对，防止两次探测之间文件被替换。
+    let mut out = Vec::with_capacity(plan.len());
+    let mut total_bytes = 0usize;
+    for (i, kind, need, path) in plan {
+        let data = match kind {
+            BufKind::Inline => glb_bin
+                .clone()
+                .ok_or_else(|| "GLB 引用内置 BIN 块但文件缺失".to_string())?,
+            BufKind::DataUri => {
+                let u = buffers[i].get("uri").and_then(Json::as_str).unwrap_or("");
+                let b64 = u
+                    .strip_prefix("data:")
+                    .and_then(|r| r.split_once(','))
+                    .map(|(_, x)| x)
+                    .ok_or_else(|| "data URI 缺少逗号".to_string())?;
+                base64_decode(b64)?
+            }
+            BufKind::File => fs::read(path.as_ref().unwrap())
+                .map_err(|e| format!("读取外部 buffer 失败 {}: {e}", path.unwrap().display()))?,
+            BufKind::Empty => Vec::new(),
+        };
+        if data.len() > MAX_EXTERNAL_BUFFER_BYTES as usize {
+            return Err(format!(
+                "buffer[{i}] 实得 {} 字节，超过单块上限 {MAX_EXTERNAL_BUFFER_BYTES}",
+                data.len()
+            ));
+        }
         total_bytes = total_bytes
             .checked_add(data.len())
             .ok_or_else(|| "buffer 总字节数溢出".to_string())?;
@@ -433,7 +496,6 @@ fn load_buffers(doc: &Json, glb_bin: Option<Vec<u8>>, dir: &Path) -> Result<Vec<
                 "所有 buffer 累计 {total_bytes} 字节，超过上限 {MAX_TOTAL_BUFFER_BYTES}"
             ));
         }
-        let need = b.get("byteLength").and_then(Json::as_usize).unwrap_or(0);
         if data.len() < need {
             return Err(format!("buffer[{i}] 长度不足：需要 {need}，实得 {}", data.len()));
         }
@@ -980,5 +1042,52 @@ mod tests {
         p.budget = 3;
         let err = p.parse_value(0).unwrap_err();
         assert!(err.contains("值数量超过上限"), "{err}");
+    }
+
+    #[test]
+    fn buffer_budget_is_planned_before_reading() {
+        // 四块各声明 50MB（单块没超 64MB 上限），累计 200MB 超 192MB：
+        // 必须在读取/解码之前就拒绝，且不产生任何大块分配。
+        let one = format!(
+            "{{\"byteLength\":{},\"uri\":\"data:application/octet-stream;base64,\"}}",
+            50 * 1024 * 1024
+        );
+        let doc = parse_json(
+            format!(r#"{{"buffers":[{}]}}"#, (0..4).map(|_| one.as_str()).collect::<Vec<_>>().join(","))
+                .as_bytes(),
+        )
+        .unwrap();
+        let err = load_buffers(&doc, None, Path::new(".")).unwrap_err();
+        assert!(err.contains("预计累计"), "应在读取前按预估拒绝：{err}");
+    }
+
+    #[test]
+    fn single_buffer_over_limit_is_planned_before_reading() {
+        let doc = parse_json(
+            br#"{"buffers":[{"byteLength":0,"uri":"data:application/octet-stream;base64,"},{"byteLength":73400320,"uri":"data:application/octet-stream;base64,"}]}"#,
+        )
+        .unwrap();
+        // 70MB 单块：est 取 max(实际 0, 声明 70MB) → 未读数据即拒绝
+        let err = load_buffers(&doc, None, Path::new(".")).unwrap_err();
+        assert!(err.contains("单块上限"), "{err}");
+    }
+
+    #[test]
+    fn glb_declared_length_must_match_file() {
+        let mut bytes = triangle_glb();
+        // 声明长度大于实际文件长度（截断/伪造）→ 必须拒绝
+        let inflated = (bytes.len() + 4096) as u32;
+        bytes[8..12].copy_from_slice(&inflated.to_le_bytes());
+        let err = parse_glb(&bytes).unwrap_err();
+        assert!(err.contains("声明长度"), "{err}");
+    }
+
+    #[test]
+    fn glb_chunk_must_not_exceed_declared_length() {
+        let mut bytes = triangle_glb();
+        // 头里只声明 12 字节（不含任何块），但文件里真有块数据 → 块会超出声明长度
+        bytes[8..12].copy_from_slice(&12u32.to_le_bytes());
+        let err = parse_glb(&bytes).unwrap_err();
+        assert!(err.contains("缺少 JSON 块") || err.contains("超出声明长度"), "{err}");
     }
 }
