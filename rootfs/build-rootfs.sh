@@ -309,7 +309,8 @@ echo "[剔GPU] 剔除后落盘体积: $(du -smx / 2>/dev/null | awk '{print $1}'
 
 STEP="2.9 版本断言"
 echo "---- 2.9 版本断言（构建即验收，漂移即失败）----"
-GLIBC_VER="$(ldd --version | head -n1 | awk '{print $NF}')"
+# 不用 `| head -n1`：pipefail 下 head 读完首行就退出，ldd 继续写会被 SIGPIPE 杀掉（exit 141）。
+GLIBC_VER="$(ldd --version | awk 'NR==1{print $NF}')"
 PY_VER="$(python3 --version | awk '{print $2}')"
 NODE_VER="$(node --version)"
 UV_VER="$(uv --version | awk '{print $2}')"
@@ -369,7 +370,7 @@ echo "---- 2.10 清理（控制落盘体积）----"
 # 这里再兜一层默认值，让本 heredoc 被单独抽出来跑（本地复现 / 只审这一段）时也能过。
 # ⚠️ 默认值必须与外层 `UV_MIN="0.12.22"` 是同一份，改一处就要改两处。
 UV_MIN="${UV_MIN:-0.12.22}"
-version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]; }
+version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | awk 'NR==1{first=$0} END{print first}')" = "$2" ]; }
 version_ge "$UV_VER" "$UV_MIN" || {
   annot "[断言失败] uv=${UV_VER}，期望 ≥ ${UV_MIN}（该版本起支持 /etc/uv/uv.toml 系统级配置）"
   exit 1
