@@ -75,6 +75,9 @@ impl Val {
 struct Parser<'a> {
     s: &'a [u8],
     i: usize,
+    /// 与 `ops.rs::JsonParser` 保持同一上限：facts.json 在 guest 内可写，
+    /// 不能让它用十万层嵌套把栈打爆（递归爆栈是 abort，catch_unwind 拦不住）。
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -178,11 +181,16 @@ impl<'a> Parser<'a> {
         }
     }
     fn object(&mut self) -> Option<Val> {
+        self.depth += 1;
+        if self.depth > 32 {
+            return None;
+        }
         self.expect(b'{')?;
         let mut items = Vec::new();
         self.skip_ws();
         if self.peek() == Some(b'}') {
             self.i += 1;
+            self.depth -= 1;
             return Some(Val::Obj(items));
         }
         loop {
@@ -197,6 +205,7 @@ impl<'a> Parser<'a> {
                 b',' => self.i += 1,
                 b'}' => {
                     self.i += 1;
+                    self.depth -= 1;
                     return Some(Val::Obj(items));
                 }
                 _ => return None,
@@ -204,11 +213,16 @@ impl<'a> Parser<'a> {
         }
     }
     fn array(&mut self) -> Option<Val> {
+        self.depth += 1;
+        if self.depth > 32 {
+            return None;
+        }
         self.expect(b'[')?;
         let mut items = Vec::new();
         self.skip_ws();
         if self.peek() == Some(b']') {
             self.i += 1;
+            self.depth -= 1;
             return Some(Val::Arr(items));
         }
         loop {
@@ -218,6 +232,7 @@ impl<'a> Parser<'a> {
                 b',' => self.i += 1,
                 b']' => {
                     self.i += 1;
+                    self.depth -= 1;
                     return Some(Val::Arr(items));
                 }
                 _ => return None,
@@ -236,7 +251,7 @@ pub fn missing_registered_packages(facts_json: &Path) -> Vec<(String, String)> {
     let Ok(text) = std::fs::read_to_string(facts_json) else {
         return Vec::new();
     };
-    let mut p = Parser { s: text.as_bytes(), i: 0 };
+    let mut p = Parser { s: text.as_bytes(), i: 0, depth: 0 };
     let Some(root) = p.value() else {
         return Vec::new();
     };
@@ -312,6 +327,23 @@ mod tests {
             assert!(note(k).is_some());
         }
         assert!(note("NOPE").is_none());
+    }
+
+    #[test]
+    fn deeply_nested_json_is_rejected_at_depth_limit_not_stack_overflow() {
+        // 33 层即拒绝；十万层也必须快速返回 None，而不是递归爆栈 abort。
+        let at_limit = format!("{}{}", "[".repeat(32), "]".repeat(32));
+        let mut ok = Parser { s: at_limit.as_bytes(), i: 0, depth: 0 };
+        assert!(ok.value().is_some());
+        let over = format!("{}{}", "[".repeat(33), "]".repeat(33));
+        let mut bad = Parser { s: over.as_bytes(), i: 0, depth: 0 };
+        assert!(bad.value().is_none());
+        let mut deep = String::with_capacity(200_000);
+        for _ in 0..100_000 {
+            deep.push('[');
+        }
+        let mut p = Parser { s: deep.as_bytes(), i: 0, depth: 0 };
+        assert!(p.value().is_none());
     }
 
     #[test]

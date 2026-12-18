@@ -16,8 +16,11 @@ pub fn opt_string(env: &mut JNIEnv, s: &JString) -> Result<Option<String>, ZdErr
     if s.is_null() {
         return Ok(None);
     }
+    // Java String 是 UTF-16，天然表达不了非法路径字节；这里用 jni 的 JavaStr→String
+    // （内部按 modified UTF-8/CESU-8 正确还原补充平面字符，仅孤立代理项会变成 U+FFFD），
+    // 不用 CStr::to_string_lossy（会把 CESU-8 代理对当非法 UTF-8 拆成两个替换符）。
     env.get_string(s)
-        .map(|v| Some(v.to_string_lossy().into_owned()))
+        .map(|v| Some(String::from(v)))
         .map_err(|e| ZdError::invalid_arg(format!("读取字符串失败: {e}")))
 }
 
@@ -33,7 +36,8 @@ pub fn read_string_array(env: &mut JNIEnv, arr: jobject_array_t) -> Result<Vec<S
     let len = env
         .get_array_length(&array)
         .map_err(|e| ZdError::internal(format!("GetArrayLength failed: {e}")))?;
-    let mut out = Vec::with_capacity(len.max(0) as usize);
+    // 不按不可信的 len 直接预分配：超大数组的 len×24B 可能直接分配失败 abort。
+    let mut out = Vec::with_capacity(initial_array_capacity(len));
     for i in 0..len {
         let obj = env
             .get_object_array_element(&array, i)
@@ -44,6 +48,26 @@ pub fn read_string_array(env: &mut JNIEnv, arr: jobject_array_t) -> Result<Vec<S
         );
     }
     Ok(out)
+}
+
+/// 数组结果集的初始预分配上限：真实长度仍由循环逐项读取决定，只限制一次性预分配。
+const INITIAL_ARRAY_CAPACITY_LIMIT: usize = 4096;
+
+fn initial_array_capacity(len: jint) -> usize {
+    len.max(0).min(INITIAL_ARRAY_CAPACITY_LIMIT as jint) as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initial_array_capacity_is_bounded() {
+        assert_eq!(initial_array_capacity(-1), 0);
+        assert_eq!(initial_array_capacity(10), 10);
+        assert_eq!(initial_array_capacity(4096), 4096);
+        assert_eq!(initial_array_capacity(i32::MAX), INITIAL_ARRAY_CAPACITY_LIMIT);
+    }
 }
 
 pub type jobject_array_t = jni::sys::jobjectArray;
@@ -78,6 +102,11 @@ pub fn to_op_json(env: &mut JNIEnv, result: Result<String, ZdError>) -> jstring 
 }
 
 /// 拦截 panic 并转成 `ZdError::Panic`，绝不跨 FFI。
+///
+/// 注意：`AssertUnwindSafe` 只保证 panic 不穿过 FFI，不做回滚——闭包执行到一半 panic 时，
+/// 已经写下的状态仍留原处。会修改共享对象不变量的入口必须自己保证“panic 后对象失效”：
+/// 例如 [`crate::handles::HandleTable::with`] 捕获到闭包 panic 会先摘除该句柄再继续 unwind，
+/// 后续访问只会看到无效句柄，而不是半更新状态。
 pub fn guard<R>(f: impl FnOnce() -> Result<R, ZdError>) -> Result<R, ZdError> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(ZdError::panic()))
 }

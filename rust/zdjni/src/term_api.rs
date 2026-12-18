@@ -440,7 +440,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativePaste(
 ) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         let text_str = match env.get_string(&text) {
-            Ok(s) => s.to_string_lossy().into_owned(),
+            Ok(s) => String::from(s),
             Err(_) => {
                 clear_pending(&mut env);
                 return;

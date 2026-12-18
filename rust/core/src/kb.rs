@@ -16,6 +16,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const MAX_SCAN: usize = 2000;
+/// 扫描时目录访问/待访问栈的硬上限：目录再多也不会让显式栈无界增长（每项几十字节）。
+const MAX_SCAN_DIRS: usize = 10_000;
 const MAX_FILES: usize = 800;
 const MAX_FILE_CHARS: usize = 2 * 1024 * 1024;
 const MAX_TOTAL_CHARS: usize = 16 * 1024 * 1024;
@@ -151,11 +153,13 @@ fn count_raw(base: &Path) -> usize {
         return 0;
     }
     let mut n = 0usize;
+    let mut dirs = 0usize;
     let mut stack = vec![base.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        if n >= MAX_SCAN {
+        if n >= MAX_SCAN || dirs >= MAX_SCAN_DIRS {
             break;
         }
+        dirs += 1;
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for entry in rd.flatten() {
             if n >= MAX_SCAN {
@@ -167,7 +171,9 @@ fn count_raw(base: &Path) -> usize {
             }
             let Ok(meta) = fs::symlink_metadata(&p) else { continue };
             if meta.is_dir() {
-                stack.push(p);
+                if stack.len() < MAX_SCAN_DIRS {
+                    stack.push(p);
+                }
             } else if meta.is_file() {
                 n += 1;
             }
@@ -177,20 +183,29 @@ fn count_raw(base: &Path) -> usize {
 }
 
 fn scan_raw(base: &Path) -> (Vec<Item>, bool) {
+    scan_raw_with_limits(base, MAX_SCAN, MAX_SCAN_DIRS)
+}
+
+fn scan_raw_with_limits(base: &Path, max_files: usize, max_dirs: usize) -> (Vec<Item>, bool) {
     let mut out = Vec::new();
     if !base.is_dir() {
         return (out, false);
     }
     let mut stack = vec![base.to_path_buf()];
     let mut truncated = false;
-    while let Some(dir) = stack.pop() {
-        if out.len() >= MAX_SCAN {
+    let mut dirs_seen = 0usize;
+    'outer: while let Some(dir) = stack.pop() {
+        // 达到文件数或目录数上限都标记截断；max_files/max_dirs 为 0 的边界也成立。
+        if out.len() >= max_files || dirs_seen >= max_dirs {
+            truncated = true;
             break;
         }
+        dirs_seen += 1;
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for entry in rd.flatten() {
-            if out.len() >= MAX_SCAN {
-                break;
+            if out.len() >= max_files {
+                truncated = true;
+                break 'outer;
             }
             let p = entry.path();
             if is_symlink(&p) {
@@ -198,6 +213,10 @@ fn scan_raw(base: &Path) -> (Vec<Item>, bool) {
             }
             let Ok(meta) = fs::symlink_metadata(&p) else { continue };
             if meta.is_dir() {
+                if stack.len() >= max_dirs {
+                    truncated = true;
+                    break 'outer;
+                }
                 stack.push(p);
             } else if meta.is_file() {
                 let rel = p
@@ -213,9 +232,9 @@ fn scan_raw(base: &Path) -> (Vec<Item>, bool) {
                     size: meta.len(),
                     mtime: mtime_ms(&meta),
                 });
-                if out.len() >= MAX_SCAN {
+                if out.len() >= max_files {
                     truncated = true;
-                    break;
+                    break 'outer;
                 }
             }
         }
@@ -906,6 +925,25 @@ mod tests {
         let sig = out.lines().nth(1).unwrap();
         let out2 = rebuild_index(&raw, &idx, "/workspace", "2026-12-17 12:01", sig, true).unwrap();
         assert!(out2.starts_with("SKIP\n"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn scan_raw_marks_truncated_on_zero_limit_and_dir_limit() {
+        let d = tmp_dir("scanfiles");
+        let raw = d.join("raw");
+        fs::create_dir_all(raw.join("sub")).unwrap();
+        fs::write(raw.join("a.txt"), b"a").unwrap();
+        fs::write(raw.join("b.txt"), b"b").unwrap();
+        let (items, trunc) = scan_raw_with_limits(&raw, 0, MAX_SCAN_DIRS);
+        assert!(items.is_empty(), "0 文件上限应返回空");
+        assert!(trunc, "0 文件上限也必须标记截断");
+        let (items, trunc) = scan_raw_with_limits(&raw, 1, MAX_SCAN_DIRS);
+        assert_eq!(items.len(), 1);
+        assert!(trunc);
+        let (items, trunc) = scan_raw_with_limits(&raw, MAX_SCAN, 1);
+        assert!(trunc, "目录上限为 1 时发现子目录应标记截断");
+        assert!(items.len() <= 2);
         let _ = fs::remove_dir_all(&d);
     }
 

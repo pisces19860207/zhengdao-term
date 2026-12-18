@@ -9,6 +9,9 @@ use std::io::Read;
 
 const DOCUMENT_XML: &str = "word/document.xml";
 const MAX_ENTRY_BYTES: usize = 32 * 1024 * 1024;
+const MAX_DOCX_BYTES: usize = 40 * 1024 * 1024;
+/// base64 文本本身的硬上限（约 64MB）：先挡住超长输入，解码后还会再按 `MAX_DOCX_BYTES` 截断校验。
+const MAX_B64_INPUT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TEXT_CHARS: usize = 200_000;
 
 fn le_u16(b: &[u8], off: usize) -> Option<u16> {
@@ -118,7 +121,8 @@ pub fn unescape_xml(s: &str) -> String {
     let mut i = 0;
     while i < s.len() {
         if b[i] != b'&' {
-            let ch = s[i..].chars().next().unwrap();
+            // i 恒在字符边界（i += ch.len_utf8()），不满足时按损坏输入直接结束，不 panic。
+            let Some(ch) = s[i..].chars().next() else { break };
             out.push(ch);
             i += ch.len_utf8();
             continue;
@@ -205,22 +209,22 @@ fn normalize(s: &str) -> String {
     let mut lines: Vec<String> = Vec::new();
     for line in unified.split('\n') {
         let mut collapsed = String::with_capacity(line.len());
-        let chars: Vec<char> = line.chars().collect();
-        let mut i = 0;
-        while i < chars.len() {
-            if chars[i] == ' ' || chars[i] == '\t' {
-                let start = i;
-                while i < chars.len() && (chars[i] == ' ' || chars[i] == '\t') {
-                    i += 1;
+        // 直接流式折叠连续空格/制表符，不再为每行 collect 一份 Vec<char>（避免 4 倍内存放大）。
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == ' ' || c == '\t' {
+                let mut run = 1usize;
+                while matches!(chars.peek(), Some(' ' | '\t')) {
+                    chars.next();
+                    run += 1;
                 }
-                if i - start >= 2 {
+                if run >= 2 {
                     collapsed.push(' ');
                 } else {
-                    collapsed.push(chars[start]);
+                    collapsed.push(c);
                 }
             } else {
-                collapsed.push(chars[i]);
-                i += 1;
+                collapsed.push(c);
             }
         }
         let trimmed = collapsed.trim_end_matches(char::is_whitespace).to_string();
@@ -266,15 +270,20 @@ pub fn extract(bytes: &[u8]) -> String {
 
 pub fn extract_file(path: &str) -> Result<String, String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("读取 docx 元数据失败: {e}"))?;
-    if meta.len() > 40 * 1024 * 1024 {
+    if meta.len() > MAX_DOCX_BYTES as u64 {
         return Err("docx 文件超过 40MB 上限".to_string());
     }
     let bytes = std::fs::read(path).map_err(|e| format!("读取 docx 失败: {e}"))?;
     Ok(extract(&bytes))
 }
 
-fn decode_b64(input: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+fn decode_b64(input: &str, max_bytes: usize) -> Option<Vec<u8>> {
+    if input.len() > MAX_B64_INPUT_BYTES {
+        return None;
+    }
+    // 预分配同时受输入长度与输出上限约束：超大输入不会先放大出一大块 Vec。
+    let cap = (input.len() * 3 / 4).min(max_bytes.saturating_add(1));
+    let mut out = Vec::with_capacity(cap);
     let mut buf = 0u32;
     let mut bits = 0u32;
     for ch in input.bytes() {
@@ -293,7 +302,11 @@ fn decode_b64(input: &str) -> Option<Vec<u8>> {
         bits += 6;
         if bits >= 8 {
             bits -= 8;
-            out.push(((buf >> bits) & 0xFF) as u8);
+            let byte = ((buf >> bits) & 0xFF) as u8;
+            if out.len() >= max_bytes {
+                return None;
+            }
+            out.push(byte);
         }
     }
     Some(out)
@@ -302,7 +315,12 @@ fn decode_b64(input: &str) -> Option<Vec<u8>> {
 pub fn dispatch(op: &str, a: Option<&str>, _b: Option<&str>, _c: Option<&str>, _d: Option<&str>) -> Option<Result<String, String>> {
     match op {
         "docx.extract_b64" => Some((|| {
-            let bytes = decode_b64(a.unwrap_or("")).ok_or_else(|| "docx base64 解码失败".to_string())?;
+            let raw = a.unwrap_or("");
+            if raw.len() > MAX_B64_INPUT_BYTES {
+                return Err("docx base64 输入超过上限".to_string());
+            }
+            let bytes = decode_b64(raw, MAX_DOCX_BYTES)
+                .ok_or_else(|| "docx base64 解码失败或解码后超过 40MB 上限".to_string())?;
             Ok(extract(&bytes))
         })()),
         "docx.extract_file" => Some((|| {
@@ -413,7 +431,21 @@ mod tests {
 
     #[test]
     fn base64_decodes_standard_payload() {
-        assert_eq!(decode_b64("aGVsbG8=").unwrap(), b"hello");
-        assert!(decode_b64("!!").is_none());
+        assert_eq!(decode_b64("aGVsbG8=", MAX_DOCX_BYTES).unwrap(), b"hello");
+        assert!(decode_b64("!!", MAX_DOCX_BYTES).is_none());
+        // 解码输出超过上限必须拒绝（9 字节 payload，上限 8）。
+        let nine = "QUFB".repeat(3);
+        assert!(decode_b64(&nine, 8).is_none());
+        assert_eq!(decode_b64(&nine, 9).unwrap().len(), 9);
+        // 40MB 文档对应的 base64 文本必须落在输入上限内。
+        assert!(MAX_B64_INPUT_BYTES >= (MAX_DOCX_BYTES / 3 + 1) * 4);
+    }
+
+    #[test]
+    fn normalize_collapses_whitespace_runs_without_char_vec() {
+        assert_eq!(normalize("a  b\t\tc"), "a b c");
+        assert_eq!(normalize("a b\tc"), "a b\tc");
+        assert_eq!(normalize("  a\t \n\nb  "), "a\n\nb");
+        assert_eq!(normalize("中文  测试\t表"), "中文 测试\t表");
     }
 }

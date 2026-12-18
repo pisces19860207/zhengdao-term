@@ -56,11 +56,9 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeSha256File(
     path: JString,
 ) -> jni::sys::jstring {
     let result = (|| -> Result<String, String> {
-        let p: String = env
-            .get_string(&path)
-            .map_err(|e| e.to_string())?
-            .to_string_lossy()
-            .to_string();
+        let p: String = String::from(
+            env.get_string(&path).map_err(|e| e.to_string())?,
+        );
         zhengdao_core::sha256::sha256_file_hex(std::path::Path::new(&p)).map_err(|e| e.to_string())
     })();
 
@@ -120,7 +118,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeDirSizeBytes(
     path: JString,
 ) -> jni::sys::jlong {
     let p: String = match env.get_string(&path) {
-        Ok(s) => s.to_string_lossy().to_string(),
+        Ok(s) => String::from(s),
         Err(_) => return -1,
     };
     // u64 超过 i64::MAX 在现实中不可能（那是 8 EB），直接饱和转换。
@@ -171,11 +169,9 @@ fn read_skip_names(env: &mut JNIEnv, skip_names: &JString) -> Result<Vec<String>
     if skip_names.is_null() {
         return Ok(Vec::new());
     }
-    let joined = env
-        .get_string(skip_names)
-        .map_err(|e| e.to_string())?
-        .to_string_lossy()
-        .to_string();
+    let joined = String::from(
+        env.get_string(skip_names).map_err(|e| e.to_string())?,
+    );
     Ok(joined
         .split('\n')
         .filter(|s| !s.is_empty())
@@ -191,25 +187,18 @@ fn extract_impl(
     expected_sha: &JString,
     skip_names: &[String],
 ) -> Result<String, String> {
-    let archive: String = env
-        .get_string(archive_path)
-        .map_err(|e| e.to_string())?
-        .to_string_lossy()
-        .to_string();
-    let target: String = env
-        .get_string(target_dir)
-        .map_err(|e| e.to_string())?
-        .to_string_lossy()
-        .to_string();
+    let archive: String = String::from(
+        env.get_string(archive_path).map_err(|e| e.to_string())?,
+    );
+    let target: String = String::from(
+        env.get_string(target_dir).map_err(|e| e.to_string())?,
+    );
     let sha: Option<String> = if expected_sha.is_null() {
         None
     } else {
-        Some(
-            env.get_string(expected_sha)
-                .map_err(|e| e.to_string())?
-                .to_string_lossy()
-                .to_string(),
-        )
+        Some(String::from(
+            env.get_string(expected_sha).map_err(|e| e.to_string())?,
+        ))
     };
 
     let mut last_entries = 0u64;

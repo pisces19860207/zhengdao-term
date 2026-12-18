@@ -1473,17 +1473,28 @@ fn read_venv_env(facts: &Path) -> Option<String> {
     opt_str(field(venv, "environment"))
 }
 
-fn host_file_for_guest(env: &str, root: &Path) -> PathBuf {
+/// 把 guest 侧环境路径映射回宿主路径。`env` 来自 guest 可写的 facts.json，属于不可信输入：
+/// 只接受 `/root` 或 `/root/...`，且逐段拒绝 `..`；不合法返回 `None`（调用方跳过本次清理判断），
+/// 不能把任意宿主路径塞进 keep 集合造成漏删或越界读目录。
+fn host_file_for_guest(env: &str, root: &Path) -> Option<PathBuf> {
     let norm = env.replace('\\', "/");
-    if norm == "/root" {
-        return root.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| root.to_path_buf());
+    if norm.contains('\0') {
+        return None;
     }
-    if let Some(rel) = norm.strip_prefix("/root/") {
-        if let Some(home) = root.parent() {
-            return home.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+    if norm == "/root" {
+        return root.parent().map(|p| p.to_path_buf());
+    }
+    let rel = norm.strip_prefix("/root/")?;
+    let home = root.parent()?;
+    let mut out = home.to_path_buf();
+    for comp in rel.split('/') {
+        match comp {
+            "" | "." => continue,
+            ".." => return None,
+            c => out.push(c),
         }
     }
-    PathBuf::from(env)
+    Some(out)
 }
 
 fn canonical(p: &Path) -> String {
@@ -1512,9 +1523,11 @@ fn prunable_generations(root: &Path, keep_extra: i32) -> Vec<PathBuf> {
         let Ok(erd) = fs::read_dir(&envs_dir) else { continue };
         let gens: Vec<PathBuf> = erd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
         let mut keep = HashSet::new();
-        if let Some(parent) = host_file_for_guest(&env, root).parent() {
-            keep.insert(canonical(parent));
-        }
+        let Some(parent) = host_file_for_guest(&env, root).and_then(|p| p.parent().map(|p| p.to_path_buf())) else {
+            // 环境路径不合法（穿越/非 /root）：跳过整个安装目录的清理判断，不把可疑路径当 keep。
+            continue;
+        };
+        keep.insert(canonical(&parent));
         let mut sorted = gens.clone();
         sorted.sort_by(|a, b| {
             let mt = fs::metadata(b).and_then(|m| m.modified()).ok();
@@ -1825,6 +1838,22 @@ mod tests {
         assert_eq!(st.bytes, 11);
         assert!(!base.join("a").exists());
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn host_file_for_guest_rejects_traversal_and_foreign_paths() {
+        let root = Path::new("/data/rootfs/root");
+        let home = root.parent().unwrap();
+        assert_eq!(
+            host_file_for_guest("/root/installs/a/environments/g1", root),
+            Some(home.join("installs").join("a").join("environments").join("g1"))
+        );
+        assert_eq!(host_file_for_guest("/root", root), Some(home.to_path_buf()));
+        assert_eq!(host_file_for_guest("/root/./a//b", root), Some(home.join("a").join("b")));
+        assert!(host_file_for_guest("/root/../../etc", root).is_none());
+        assert!(host_file_for_guest("/root/a/../../../b", root).is_none());
+        assert!(host_file_for_guest("/etc/passwd", root).is_none());
+        assert!(host_file_for_guest("/root/a\0b", root).is_none());
     }
 
     #[test]

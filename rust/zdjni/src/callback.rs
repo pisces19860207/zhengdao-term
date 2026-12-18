@@ -5,9 +5,11 @@
 //! - 回调失败统一清 pending exception（E-022 教训）；
 //! - 进度回调统一指向 `com/example/zhengdao/zdjni/ZdJni.onProgress`。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-use jni::objects::JValue;
+use jni::objects::{GlobalRef, JValue};
 use jni::JNIEnv;
 use jni::JavaVM;
 
@@ -37,22 +39,54 @@ pub fn with_env<R>(
     }
 }
 
-static PROGRESS_DISABLED: AtomicBool = AtomicBool::new(false);
+/// 失败后的冷却时间：到点后放行一次半开重试，成功即恢复；仍失败则重新计时。
+/// 不再是“一次瞬时失败就永久禁用”。
+const PROGRESS_RETRY_AFTER: Duration = Duration::from_secs(2);
+
+static PROGRESS_CLOCK: OnceLock<Instant> = OnceLock::new();
+/// 0 表示未熔断；非 0 表示在该单调毫秒时间点之后允许半开重试。
+static PROGRESS_RETRY_AT_MS: AtomicU64 = AtomicU64::new(0);
+/// 缓存 `ZdJni` 类的全局引用，避免高频进度回调每次都 `find_class`。
+static PROGRESS_CLASS: Mutex<Option<GlobalRef>> = Mutex::new(None);
+
+fn progress_now_ms() -> u64 {
+    PROGRESS_CLOCK
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_millis()
+        .min(u64::MAX as u128) as u64
+}
+
+fn progress_suppressed() -> bool {
+    let retry_at = PROGRESS_RETRY_AT_MS.load(Ordering::Relaxed);
+    retry_at != 0 && progress_now_ms() < retry_at
+}
+
+fn progress_class(env: &mut JNIEnv) -> jni::errors::Result<GlobalRef> {
+    let mut cached = PROGRESS_CLASS.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(cls) = cached.as_ref() {
+        return Ok(cls.clone());
+    }
+    let local = env.find_class("com/example/zhengdao/zdjni/ZdJni")?;
+    let global = env.new_global_ref(&local)?;
+    *cached = Some(global.clone());
+    Ok(global)
+}
 
 pub fn reset_progress_callback() {
-    PROGRESS_DISABLED.store(false, Ordering::Relaxed);
+    PROGRESS_RETRY_AT_MS.store(0, Ordering::Relaxed);
 }
 
 pub fn report_progress(env: &mut JNIEnv, entries: u64, name: &str) {
-    if PROGRESS_DISABLED.load(Ordering::Relaxed) {
+    if progress_suppressed() {
         return;
     }
     let result = (|| -> jni::errors::Result<()> {
-        let cls = env.find_class("com/example/zhengdao/zdjni/ZdJni")?;
+        let cls = progress_class(env)?;
         let jentries = env.new_string(format!("{entries}"))?;
         let jname = env.new_string(name)?;
         env.call_static_method(
-            cls,
+            &cls,
             "onProgress",
             "(Ljava/lang/String;Ljava/lang/String;)V",
             &[JValue::Object(&jentries), JValue::Object(&jname)],
@@ -60,7 +94,13 @@ pub fn report_progress(env: &mut JNIEnv, entries: u64, name: &str) {
         Ok(())
     })();
     if result.is_err() {
-        PROGRESS_DISABLED.store(true, Ordering::Relaxed);
+        let retry_at = progress_now_ms()
+            .saturating_add(PROGRESS_RETRY_AFTER.as_millis() as u64)
+            .max(1);
+        PROGRESS_RETRY_AT_MS.store(retry_at, Ordering::Relaxed);
         let _ = env.exception_clear();
+    } else {
+        // 半开重试成功（或正常成功）：解除熔断。
+        PROGRESS_RETRY_AT_MS.store(0, Ordering::Relaxed);
     }
 }
