@@ -33,8 +33,20 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y debootstrap qemu-user-static zstd tar curl python3
+          # Ubuntu 26.04 起 qemu-user-static 为虚包：静态二进制在 qemu-user，binfmt 注册在 qemu-user-binfmt。
+          sudo apt-get install -y debootstrap qemu-user qemu-user-binfmt zstd tar curl python3
+          if [ ! -e /usr/bin/qemu-aarch64-static ] && [ -x /usr/bin/qemu-aarch64 ]; then
+            sudo ln -s /usr/bin/qemu-aarch64 /usr/bin/qemu-aarch64-static
+          fi
+          sudo systemctl restart systemd-binfmt || true
           sudo update-binfmts --enable qemu-aarch64 || true
+          if [ ! -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
+            sudo modprobe binfmt_misc || true
+            sudo mkdir -p /proc/sys/fs/binfmt_misc
+            sudo mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc || true
+            sudo sh -c 'cat /usr/lib/binfmt.d/qemu-aarch64.conf > /proc/sys/fs/binfmt_misc/register'
+          fi
+          test -e /proc/sys/fs/binfmt_misc/qemu-aarch64
 
       - name: 计算 Release tag
         run: |

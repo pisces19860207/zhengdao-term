@@ -15,7 +15,7 @@
 #
 # 构建机要求：
 #   - arm64 构建机：单阶段直接构建
-#   - x86_64 构建机：自动走 qemu-user-static 两阶段交叉构建
+#   - x86_64 构建机：自动走 qemu-user 两阶段交叉构建
 #   - 磁盘可用空间 ≥ 5GB；能访问 deb.debian.org / deb.nodesource.com / github.com
 #   - 本脚本为 POSIX 换行符（LF）；若从 Windows 传输后执行报错，先执行
 #     sed -i 's/\r$//' build-rootfs.sh
@@ -71,11 +71,20 @@ if [ "$HOST_ARCH" != "aarch64" ] && [ "$HOST_ARCH" != "x86_64" ]; then
   annot "[错误] 不支持的构建机架构: $HOST_ARCH（需要 arm64 或 x86_64）"
   exit 1
 fi
+QEMU_AARCH64_BIN=""
 if [ "$HOST_ARCH" = "x86_64" ]; then
-  command -v qemu-aarch64-static >/dev/null 2>&1 || {
-    annot "[错误] x86_64 构建机需要 qemu-user-static（apt install qemu-user-static）"
+  # Ubuntu 26.04 起 qemu-user-static 拆包：静态二进制改由 qemu-user 提供，文件名为
+  # qemu-aarch64（不再带 -static 后缀）；旧发行版仍用 qemu-aarch64-static，两者都兼容。
+  for candidate in qemu-aarch64-static qemu-aarch64; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+      QEMU_AARCH64_BIN="$(command -v "$candidate")"
+      break
+    fi
+  done
+  if [ -z "$QEMU_AARCH64_BIN" ]; then
+    annot "[错误] x86_64 构建机需要 qemu-user（apt install qemu-user qemu-user-binfmt）"
     exit 1
-  }
+  fi
 fi
 
 ROOTFS_DIR="$(mktemp -d /tmp/zhengdao-rootfs.XXXXXX)"
@@ -94,7 +103,8 @@ if [ "$HOST_ARCH" = "x86_64" ]; then
   # 交叉构建：第一阶段只解包，第二阶段在 qemu 里于 chroot 内完成
   debootstrap --arch="$ARCH" --variant=minbase --foreign \
     --include=ca-certificates "$DEBIAN_RELEASE" "$ROOTFS_DIR" "$MIRROR"
-  cp /usr/bin/qemu-aarch64-static "$ROOTFS_DIR/usr/bin/"
+  cp "$QEMU_AARCH64_BIN" "$ROOTFS_DIR/usr/bin/qemu-aarch64-static"
+  cp "$QEMU_AARCH64_BIN" "$ROOTFS_DIR/usr/bin/qemu-aarch64"
   chroot "$ROOTFS_DIR" /debootstrap/debootstrap --second-stage
 else
   debootstrap --arch="$ARCH" --variant=minbase \
@@ -405,7 +415,7 @@ sha256sum "$ZDDOC"
 rm -rf /usr/share/doc/* /usr/share/man/* /usr/share/info/*
 # 构建残留清理（2026-10-08 瘦身取证，见 docs/milestones/证道-环境包瘦身与压缩方案-2026-10-08.md §4 A）：
 # 下面这些只有**构建期**才用得到，运行时没有任何东西引用它们（合计约 13 MB 落盘 / 3.8 MB 包体积）。
-rm -f  /usr/bin/qemu-aarch64-static   # 只在 debootstrap --foreign 引导期做跨架构 chroot 用
+rm -f  /usr/bin/qemu-aarch64-static /usr/bin/qemu-aarch64   # 只在 debootstrap --foreign 引导期做跨架构 chroot 用
 rm -rf /usr/share/gitweb              # git 自带的 CGI 样例，环境里没有 web 服务
 rm -rf /var/cache/debconf/*           # debconf 缓存，装完即失效（保留目录本身）
 rm -rf /var/log/*                     # 清内容、保留目录（系统与 App 仍需可写日志目录）

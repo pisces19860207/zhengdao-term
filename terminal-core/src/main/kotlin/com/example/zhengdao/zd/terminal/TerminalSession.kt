@@ -212,7 +212,7 @@ class TerminalSession(
     }
 
     /** 启动失败回滚：终止子进程、关闭资源、销毁仿真器并通知客户端。 */
-    private fun rollbackStartup(createdEmulator: TerminalEmulator?, pid: Int, cause: Exception) {
+    internal fun rollbackStartup(createdEmulator: TerminalEmulator?, pid: Int, cause: Exception) {
         startupError = cause.message ?: cause.javaClass.simpleName
         Logger.logStackTraceWithMessage(client, LOG_TAG, "Failed to initialize terminal session", cause)
         mainHandler.removeCallbacksAndMessages(null)
@@ -299,13 +299,25 @@ class TerminalSession(
         if (fd > 0) ZdPtyJni.close(fd)
     }
 
+    /** 测试可观察的输出旁路；生产路径恒为 null，不影响仿真器写入。 */
+    internal var outputObserver: ((ByteArray, Int) -> Unit)? = null
+
+    private fun appendToEmulator(buffer: ByteArray, count: Int) {
+        emulatorRef?.append(buffer, count)
+        outputObserver?.invoke(buffer, count)
+    }
+
+    /** 仅单测使用：向 PTY→主线程队列注入一段输出。 */
+    internal fun enqueuePtyOutputForTest(bytes: ByteArray): Boolean =
+        ptyToSession.write(bytes, 0, bytes.size)
+
     private fun drainOutputToEmulator(): Int {
         val buffer = mainHandler.receiveBuffer
         var total = 0
         while (true) {
             val count = ptyToSession.read(buffer, false)
             if (count <= 0) break
-            emulatorRef?.append(buffer, count)
+            appendToEmulator(buffer, count)
             total += count
         }
         return total
@@ -329,7 +341,7 @@ class TerminalSession(
         else if (exitCode < 0) notice += " (signal ${-exitCode})"
         notice += " - press Enter]"
         val bytes = notice.toByteArray(StandardCharsets.UTF_8)
-        emulatorRef?.append(bytes, bytes.size)
+        appendToEmulator(bytes, bytes.size)
         notifyScreenUpdate()
         client?.onSessionFinished(this)
     }
@@ -372,6 +384,37 @@ class TerminalSession(
         }
     }
 
+    internal fun onReaderReachedEof() {
+        readerReachedEof = true
+        maybeFinishSession()
+    }
+
+    internal fun onProcessExited(exitCode: Int) {
+        processExited = true
+        pendingExitCode = exitCode
+        if (!readerReachedEof) {
+            // 后台进程可能仍占用 PTY 从端，设置兜底超时避免会话永远不结束。
+            mainHandler.removeMessages(MSG_FORCE_FINISH)
+            mainHandler.sendEmptyMessageDelayed(MSG_FORCE_FINISH, EXIT_EOF_TIMEOUT_MS)
+        }
+        maybeFinishSession()
+    }
+
+    internal fun onForceFinishTimeout() {
+        if (readerReachedEof || resourcesCleaned) return
+        forcedEofTimeoutCount++
+        val pendingBytes = ptyToSession.size()
+        Logger.logWarn(
+            client,
+            LOG_TAG,
+            "PTY reader did not reach EOF within ${EXIT_EOF_TIMEOUT_MS}ms; " +
+                "forcing session finish (timeoutCount=$forcedEofTimeoutCount, " +
+                "pendingBytes=$pendingBytes)",
+        )
+        readerReachedEof = true
+        maybeFinishSession()
+    }
+
     @SuppressLint("HandlerLeak")
     private inner class SessionHandler : Handler(Looper.getMainLooper()) {
         val receiveBuffer = ByteArray(64 * 1024)
@@ -381,33 +424,9 @@ class TerminalSession(
             if (drainOutputToEmulator() > 0) notifyScreenUpdate()
             when (msg.what) {
                 MSG_NEW_INPUT -> Unit
-                MSG_INPUT_EOF -> {
-                    readerReachedEof = true
-                    maybeFinishSession()
-                }
-                MSG_PROCESS_EXITED -> {
-                    processExited = true
-                    pendingExitCode = msg.obj as Int
-                    if (!readerReachedEof) {
-                        // 后台进程可能仍占用 PTY 从端，设置兜底超时避免会话永远不结束。
-                        removeMessages(MSG_FORCE_FINISH)
-                        sendEmptyMessageDelayed(MSG_FORCE_FINISH, EXIT_EOF_TIMEOUT_MS)
-                    }
-                    maybeFinishSession()
-                }
-                MSG_FORCE_FINISH -> if (!readerReachedEof) {
-                    forcedEofTimeoutCount++
-                    val pendingBytes = ptyToSession.size()
-                    Logger.logWarn(
-                        client,
-                        LOG_TAG,
-                        "PTY reader did not reach EOF within ${EXIT_EOF_TIMEOUT_MS}ms; " +
-                            "forcing session finish (timeoutCount=$forcedEofTimeoutCount, " +
-                            "pendingBytes=$pendingBytes)",
-                    )
-                    readerReachedEof = true
-                    maybeFinishSession()
-                }
+                MSG_INPUT_EOF -> onReaderReachedEof()
+                MSG_PROCESS_EXITED -> onProcessExited(msg.obj as Int)
+                MSG_FORCE_FINISH -> onForceFinishTimeout()
             }
         }
     }
