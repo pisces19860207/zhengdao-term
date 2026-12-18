@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -82,11 +84,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             TermTheme {
                 var showSettings by remember { mutableStateOf(false) }
-                var showAgents by remember { mutableStateOf(false) }
                 var showWorkbench by remember { mutableStateOf(false) }
-                // 返回键先给设置页 / Agent 安装卡 / 工作台（同一 Activity 里的一屏），再谈退出。
+                // 返回键先给设置页 / 工作台（同一 Activity 里的一屏），再谈退出。
                 if (showSettings) BackHandler { showSettings = false }
-                if (showAgents) BackHandler { showAgents = false }
                 if (showWorkbench) BackHandler { showWorkbench = false }
                 Surface(
                     Modifier
@@ -96,22 +96,17 @@ class MainActivity : ComponentActivity() {
                 ) {
                     when {
                         showSettings -> TermSettingsScreen(onBack = { showSettings = false })
-                        showAgents -> AgentCardsScreen(onBack = { showAgents = false })
                         showWorkbench -> WorkbenchScreen(
                             onBack = { showWorkbench = false },
-                            onOpenAgents = {
+                            onOpenSettings = {
                                 showWorkbench = false
-                                showAgents = true
-                            },
-                            onOpenTerminal = {
-                                startActivity(Intent(this, com.example.zhengdao.ComposeTerminalActivity::class.java))
+                                showSettings = true
                             },
                         )
                         else -> EntryScreen(
                             onGrant = ::openAllFilesAccessSettings,
                             onOpenTerminal = { startActivity(Intent(this, com.example.zhengdao.ComposeTerminalActivity::class.java)) },
                             onOpenSettings = { showSettings = true },
-                            onOpenAgents = { showAgents = true },
                             onOpenWorkbench = { showWorkbench = true },
                         )
                     }
@@ -142,7 +137,6 @@ private fun EntryScreen(
     onGrant: () -> Unit,
     onOpenTerminal: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenAgents: () -> Unit,
     onOpenWorkbench: () -> Unit,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -173,7 +167,8 @@ private fun EntryScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 32.dp, vertical = 48.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 32.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -220,19 +215,10 @@ private fun EntryScreen(
         }
 
         OutlinedButton(
-            onClick = onOpenAgents,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 12.dp),
-        ) {
-            Text(stringResource(R.string.entry_action_agents))
-        }
-
-        OutlinedButton(
             onClick = onOpenWorkbench,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 8.dp),
+                .padding(top = 12.dp),
         ) {
             Text(stringResource(R.string.entry_action_workbench))
         }

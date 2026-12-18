@@ -51,15 +51,12 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.zhengdao.ComposeTerminalActivity
-import com.example.zhengdao.EXTRA_CHECK_ENV_UPDATE
 import com.example.zhengdao.core.EnvironmentScope
 import com.example.zhengdao.terminal.ProotBinaries
 import com.example.zhengdao.terminal.SessionManager
 import com.example.zhengdao.terminal.SessionService
 import com.example.zhengdao.terminal.TerminalPrefs
 import com.example.zhengdao.terminal.WorkbenchNative
-import com.example.zhengdao.ui.AppState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -75,17 +72,16 @@ import java.util.Locale
  * - 任务：会话保活开关 + 电池优化白名单 + 本应用 UID 进程列表（Rust `proc.snapshot`）
  * - 环境：环境快照/自检 + 配置快照导出/导入（设置、字号、配色、镜像覆盖）
  * - 文件/服务：应用私有区文件浏览（对应 guest `/root`）与 SAF 导入导出 + 本机监听端口
- * - AI：已安装 Agent 快捷启动、剪贴板落盘到 `/root/import/` 供任意工具读取
+ * - Agent：Agent 安装卡（安装/启动）、剪贴板落盘到 `/root/import/` 供任意工具读取
  */
 @Composable
 fun WorkbenchScreen(
     onBack: () -> Unit,
-    onOpenAgents: () -> Unit,
-    onOpenTerminal: () -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
     val context = LocalContext.current
     var tab by remember { mutableStateOf(0) }
-    val tabs = listOf("任务", "环境", "文件/服务", "AI")
+    val tabs = listOf("任务", "环境", "文件/服务", "Agent")
 
     Column(
         modifier = Modifier
@@ -149,9 +145,9 @@ fun WorkbenchScreen(
         Spacer(Modifier.height(8.dp))
         when (tab) {
             0 -> TaskCenterTab()
-            1 -> EnvironmentTab()
+            1 -> EnvironmentTab(onOpenSettings = onOpenSettings)
             2 -> FilesAndServicesTab()
-            else -> AiToolsTab(onOpenAgents = onOpenAgents, onOpenTerminal = onOpenTerminal)
+            else -> AgentToolsTab()
         }
     }
 }
@@ -313,7 +309,7 @@ private fun TaskCenterTab() {
 // ───────────────────────────── 环境管理 ─────────────────────────────
 
 @Composable
-private fun EnvironmentTab() {
+private fun EnvironmentTab(onOpenSettings: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var snapshot by remember { mutableStateOf(TermSettingsActions.snapshot(context)) }
@@ -448,18 +444,9 @@ private fun EnvironmentTab() {
                 Text("刷新自检", fontSize = 13.sp)
             }
             OutlinedButton(
-                onClick = {
-                    if (!snapshot.installed) {
-                        Toast.makeText(context, "环境还没安装，先打开终端完成安装", Toast.LENGTH_SHORT).show()
-                    } else {
-                        val intent = Intent(context, ComposeTerminalActivity::class.java).apply {
-                            putExtra(EXTRA_CHECK_ENV_UPDATE, true)
-                        }
-                        context.startActivity(intent)
-                    }
-                },
+                onClick = onOpenSettings,
                 modifier = Modifier.weight(1f),
-            ) { Text("检查环境更新", fontSize = 13.sp) }
+            ) { Text("环境维护与更新", fontSize = 13.sp) }
         }
 
         SectionTitle("配置快照")
@@ -746,34 +733,13 @@ private fun FilesAndServicesTab() {
     }
 }
 
-// ───────────────────────────── 通用 AI 工具 ─────────────────────────────
+// ───────────────────────────── Agent 与 AI 工具 ─────────────────────────────
 
 @Composable
-private fun AiToolsTab(onOpenAgents: () -> Unit, onOpenTerminal: () -> Unit) {
+private fun AgentToolsTab() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var agents by remember { mutableStateOf(emptyList<AppState.AgentInfo>()) }
     var notice by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(Unit) {
-        agents = withContext(Dispatchers.IO) {
-            runCatching { AppState.agents(context) }.getOrDefault(emptyList())
-        }
-    }
-    val owner = LocalLifecycleOwner.current
-    DisposableEffect(owner) {
-        val obs = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                scope.launch {
-                    agents = withContext(Dispatchers.IO) {
-                        runCatching { AppState.agents(context) }.getOrDefault(emptyList())
-                    }
-                }
-            }
-        }
-        owner.lifecycle.addObserver(obs)
-        onDispose { owner.lifecycle.removeObserver(obs) }
-    }
 
     Column(
         modifier = Modifier
@@ -781,63 +747,10 @@ private fun AiToolsTab(onOpenAgents: () -> Unit, onOpenTerminal: () -> Unit) {
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 4.dp),
     ) {
-        SectionTitle("已安装的 Agent（通用，不限 Hermes）")
-        val installed = agents.filter { it.installed }
-        if (installed.isEmpty()) {
-            Text(
-                text = "还没有安装 Agent。去「Agent 安装卡」挑一个装上；装好后这里可以直接启动。",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 12.sp,
-            )
-        }
-        installed.forEach { a ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = a.name,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        text = listOfNotNull(a.installedVersion?.let { "v$it" }, a.launchCmd.takeIf { it.isNotBlank() })
-                            .joinToString(" · "),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                TextButton(
-                    onClick = {
-                        val intent = Intent(context, ComposeTerminalActivity::class.java).apply {
-                            putExtra("agent_id", a.id)
-                            putExtra("autocmd", a.launchCmd)
-                        }
-                        context.startActivity(intent)
-                    },
-                ) { Text("启动", fontSize = 13.sp) }
-            }
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedButton(onClick = onOpenAgents, modifier = Modifier.weight(1f)) {
-                Text("Agent 安装卡", fontSize = 13.sp)
-            }
-            OutlinedButton(onClick = onOpenTerminal, modifier = Modifier.weight(1f)) {
-                Text("打开终端", fontSize = 13.sp)
-            }
-        }
+        SectionTitle("Agent 安装卡（通用，所有用户）")
+        AgentCardsContent()
 
+        Spacer(Modifier.height(16.dp))
         SectionTitle("AI 助手快捷输入")
         Text(
             text = "把手机剪贴板里的文字存到 /root/import/，任何在终端里运行的工具（Agent、脚本、Python）都能直接读取；文件页也能把文件导出给其他 App。",

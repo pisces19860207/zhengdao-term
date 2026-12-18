@@ -55,8 +55,32 @@ import kotlinx.coroutines.delay
  */
 @Composable
 internal fun AgentCardsScreen(onBack: () -> Unit) {
-    val context = LocalContext.current
     BackHandler { onBack() }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) {
+                Text(stringResource(R.string.agent_cards_back))
+            }
+            Text(
+                text = stringResource(R.string.agent_cards_title),
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+        }
+        AgentCardsContent()
+    }
+}
+
+/** 可嵌入工作台等页面的纯卡片内容（不含返回栏与滚动容器）。 */
+@Composable
+internal fun AgentCardsContent() {
+    val context = LocalContext.current
 
     var tick by remember { mutableIntStateOf(0) }
     val owner = LocalLifecycleOwner.current
@@ -96,23 +120,9 @@ internal fun AgentCardsScreen(onBack: () -> Unit) {
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 20.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) {
-                Text(stringResource(R.string.agent_cards_back))
-            }
-            Text(
-                text = stringResource(R.string.agent_cards_title),
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-        }
-
         if (!envInstalled) {
             Text(
                 text = stringResource(R.string.agent_cards_env_hint),
