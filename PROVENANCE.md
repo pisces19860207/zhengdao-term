@@ -14,8 +14,9 @@ README 的「许可与第三方」一节指向这里；正文在 [`licenses/`](l
 > 唯一终端页为第一方 Compose 视图层。`zd/terminal/` 下 `WcWidth` / `ByteQueue` / `TerminalSession` /
 > `TerminalColors` / `TerminalColorScheme` / `TextStyle` 已全部重写为第一方 Kotlin 实现，`KeyHandler` 已删除，
 > **仓内不再有 Termux 衍生源码或二进制**。
-> 本文件按**实物**登记，不再有「将来会迁入」的条目；Debian rootfs 运行时版本仍钉 13.7，
-> 13.8 需重建并签发新的 rootfs Release 后再切换（`rootfs/build-rootfs.sh` 已更新为 13.8）。
+> 本文件按**实物**登记，不再有「将来会迁入」的条目；Debian rootfs 运行时版本已是 **13.8**
+> （签名索引 `rootfs-13.8-2026.12.18` 发布于本仓 Releases，见 §8.4 改订三），
+> 13.7 只作为增量补丁的 `from` 版本存在；构建脚本 `rootfs/build-rootfs.sh` 同为 13.8。
 
 ## 1. 第一方代码（本项目原创，保留所有权利）
 
@@ -88,7 +89,7 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 
 | 东西 | 形态 | 说明 |
 |---|---|---|
-| Debian 13.7 rootfs（13.8 包待重建并签发新 Release） | **运行时下载**（或用户自备本地缓存包），进 `Download/证道` 与私有目录，**不进 git** | 各 Debian 包各自许可，随包附带其 `/usr/share/doc/*/copyright`；本仓不重打包、不修改其内容 |
+| Debian 13.8 rootfs（当前运行时包；13.7 仅作增量补丁的 `from` 版本） | **运行时下载**（或用户自备本地缓存包），进 `Download/证道` 与私有目录，**不进 git**；发布链见 §8.4 | 各 Debian 包各自许可，随包附带其 `/usr/share/doc/*/copyright`；本仓不重打包、不修改其内容 |
 
 ## 7. 与证道主仓的关系
 
@@ -111,7 +112,8 @@ git 历史留在主仓；原 `zd/terminal` 下的上游改写已于 2026-12-18 �
    **16KB 页对齐**硬判（`.github/workflows/ci.yml` 的「入库 .so 门禁」步骤，
    `PT_LOAD.p_align >= 0x4000`）。
 
-4. **环境包的发布链现在是断的**（2026-10-28 实测，第二百六十批登记）：主仓 `d698ea03`（08:31）把「本次要不要
+4. **环境包的发布链现在是断的**（2026-10-28 实测，第二百六十批登记；**本节末尾「改订三」已于
+   2026-12-18 闭合此条，下面原文保留作过程记录**）：主仓 `d698ea03`（08:31）把「本次要不要
    重建 RootFS」改成恒 `false`，`c331db18`（09:34）又删掉主仓 `build.yml` 里构建 → Ed25519 签名 →
    `gh release upload latest` 那 8 个步骤；构建脚本本仓接手了（`rootfs/build-rootfs.sh`），但**没有任何
    workflow 跑它**（`.github/workflows/ci.yml` 只有编译／单测／两道门禁），签发脚本 `tools/sign-rootfs-index.py`
@@ -140,3 +142,53 @@ git 历史留在主仓；原 `zd/terminal` 下的上游改写已于 2026-12-18 �
    - 主仓 `v2.2.1`（固定版本那条）：8 件、`updated_at` 2026-10-23T13:53Z，其中 rootfs 只有 **7 件**——
      **没有 `rootfs-index.json.sig`**。⇒ 签名资产只在 `latest` 上有，这两条不是同一套文件，登记时别合并成一个数。
    在 ①②③ 走完之前，§8.4 这条不许读成「已解决」；上面 11:41 那遍已经把「本仓一件 rootfs 都没有」这句**作废**了——现在有 7 件，但 App 还取不到（缺 `.sig`、且索引内直链没改），所以结论没变：**能装 ≠ 更新链在**。B-T7 的「别真改 URL」红线仍在，本批没动那个字面量。
+
+**改订三（2026-12-18，rootfs 发布链闭合）**：上面 ①②③ 三步**已全部落地**，本节结论从「断／待补」改为
+**「已闭合：更新链在」**。上面 2026-10-28 的两遍读数**原样保留**，只做取代、不抹旧账。本轮实测：
+
+- **本仓 Release `rootfs-13.8-2026.12.18`**（id `487363324`、`published` 2026-12-18T03:46:22Z、`prerelease=false`）
+  **10 件资产**：`debian-13.8-base-arm64.tar.zst` 202,684,097 B（digest `aef1b664…98f3d14`）＋ `.sha256`、
+  `debian-13.8-copyright.tar.zst` 325,956 B ＋ `.sha256`、`rootfs-manifest.txt` 2,116,996 B ＋ `.sha256`、
+  `rootfs-index.json` 808 B、`rootfs-index.json.sig` 88 B、
+  **增量补丁** `rootfs-patch-f29b58512d083c96-to-04c641b0f3ec4825.tar.zst` 59,568,025 B ＋ `.sha256`
+  （digest 取自 GitHub asset API 的 `digest` 字段，未本机重算 200 MB）。
+- **① 索引内直链已指本仓**：取回的 808 B 索引里 `schema: 2`、`distro: debian-13.8`、`version: 13.8`、
+  `env: 04c641b0f3ec4825`，`url` / `manifestUrl` / `patch.url` 三条**全部**是
+  `github.com/pisces19860207/zhengdao-term/releases/download/rootfs-13.8-2026.12.18/…`，
+  不再有主仓 `…/zhengdao/releases/download/latest/…`；索引里的 base `sha256` 与上条 API digest 逐字符相同。
+- **② 已重新签发**：`rootfs-index.json.sig`（88 B base64 → 64 B 签名）**本机跑命令实测**——
+  用 APK 内置公钥 `RootfsIndex.kt:183` `INDEX_SIGNING_PUBKEY_B64 = o504TEF3…gxxk=`，
+  与仓内纯标准库实现 `tools/sign-rootfs-index.py::verify()`（RFC 8032，无第三方依赖）验签 ⇒ **VERIFY = True**。
+  上一轮登记的「`tools/sign-rootfs-index.py` 两仓查无此件」现已作废：**本仓有此件，16,749 B**。
+- **③ App 侧索引 URL 已改指本仓**：`RootfsIndex.kt:171` =
+  `https://github.com/pisces19860207/zhengdao-term/releases/download/rootfs-13.8-2026.12.18/rootfs-index.json`。
+  原 B-T7 的「本批别动那个字面量」红线，按 2026-10-28 裁定（发布链在本仓重建）由本次收尾执行完毕。
+- **流水线在跑**：`.github/workflows/rootfs.yml`（手动 `workflow_dispatch`）共 5 次运行 —— #5 **success**
+  （head `b9ede0b`，2026-12-18T03:46:25Z，与上面 `published` 时间吻合 ⇒ 这条 Release 就是它产出的）；
+  #2 / #3 / #4 曾失败，分别由 `8202f8a`（Ubuntu 26.04 构建依赖）、`5fc0329`（13.8 断言 SIGPIPE）、
+  `a1679b1`（索引生成缺 `json` import）、`b9ede0b`（签名步骤输出目录属主）修掉。
+  主 App 侧 CI 也已连绿：`ci.yml` #115 / #116 / #117 全 **success**（含 3D 加固两个提交）。
+- **主仓侧仍按裁定冻结**：主仓 `latest` 与 `v2.2.1` 的旧 rootfs 资产**一件没删**（老版本 App 仍按老 URL 取包）。
+
+⇒ 于是 §8.4 那句「能装 ≠ 更新链在」现在可以正面说了：**能装，且更新链在**。
+仍未覆盖的只有两件事：rootfs 流水线是**手动触发**（不是 push 自动跑），以及**真机端走增量补丁
+（`RootfsDelta`）到 13.8 的端到端**本轮未复测——资产与索引都在、App 能验签，但没在设备上跑完一次
+「旧版本 → 打补丁 → 版本号变 13.8」的实测。这两条记在下面 §8.5。
+
+## 8.5 收尾后仍挂着的事（2026-12-18 登记，别当已完成）
+
+1. **rootfs 真机端到端未复测**：索引（808 B）、`.sig`（88 B）、base 与增量 patch 资产都在本仓 Release 上，
+   App 侧公钥验签本机实测通过（§8.4 改订三），但没有在设备上跑完一次
+   「旧环境 → `RootfsDelta` 打补丁 → `etc/zhengdao-rootfs.info` 的 distro 变 `debian-13.8`」的全流程。
+   下一次真机接上时优先补这一条。
+2. **rootfs 流水线是手动触发**：`.github/workflows/rootfs.yml` 靠 `workflow_dispatch`，不是 push 自动跑
+   （有意如此——一次构建要拉 Debian 包并压 200 MB，不该每次 push 都来一遍）。要定期更新环境包，
+   得有人手动点，或另加调度。
+3. **3D 工作台按用户指示冻结**（2026-12-18：「3D 的事以后再说」）：v0.1.16 已交付写实管线与四轮审查加固，
+   本仓此后**不再往 3D 堆新功能**。下次若要接续，缺口清单见
+   [`docs/验收-3D工作台-2026-12-18.md`](docs/验收-3D工作台-2026-12-18.md) 第五节，主要是：
+   定妆视图改正交相机、角色参数存档的读档回填入口、Mali / PowerVR 与低内存机型的 GPU 兼容矩阵、
+   长时间渲染的发热降频与内存曲线、以及帧缓冲撕裂若真机复现时改「交付不可变帧快照」的显式帧所有权。
+4. **本轮未做发版**：仓库只推 `main`，`versionCode` 仍 17 / `versionName` 仍 `0.1.16`，
+   Releases 停在 `v0.1.13`（设计如此：Release 资产由维护者按发版提示词自行发布）。
+   本地那个 release APK 只用于真机验收，未上传。
