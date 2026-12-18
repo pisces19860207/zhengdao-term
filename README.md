@@ -4,7 +4,7 @@
 
 它从 [证道](https://github.com/pisces19860207/zhengdao) 拆出，是一个独立 App：不依赖抱朴，也不由抱朴接管。
 
-> **当前状态（2026-12-17）**
+> **当前状态（2026-12-18）**
 >
 > - 终端核心已全部自研 Rust：PTY、终端仿真（`zd_vt`）、proot 引擎（ptrace + 用户态 ELF loader）、能力探测、rootfs 解包/落盘、哈希/签名、环境逻辑等。**不再依赖 Termux 的 `terminal-emulator`、`libtermux.so` 或原 proot 四件套。**
 > - JNI 统一收口为 `rust/zdjni` → `libzd_jni.so`；proot 引擎另编为独立可执行 `libzd_proot.so`。
@@ -14,7 +14,7 @@
 ## 它是什么
 
 - **真 PTY**：PTY 与终端仿真核心由自研 Rust 实现，vim / htop / tmux 这类全屏程序可正常运行。
-- **真 Debian**：首次在 App 内下载 Debian rootfs（约 200 MB，需联网），之后 `apt` 可用。当前运行时环境包为 **Debian 13.7**；`rootfs/build-rootfs.sh` 已跟进 13.8，待新环境包重建并签发后切换。
+- **真 Debian**：首次在 App 内下载 Debian rootfs（约 200 MB，需联网），之后 `apt` 可用。当前运行时环境包为 **Debian 13.7**；`rootfs/build-rootfs.sh` 已跟进 13.8，待新环境包重建并签发后切换。环境更新支持增量补丁（命中基线时走 `RootfsDelta`，失败自动回退全量）。
 - **免 root**：自研 Rust proot 引擎 `zd_proot` 把 rootfs 映射进来——不需要 root、不需要 Termux、不需要 Shizuku。
 - **单会话 tmux**：固定一个 tmux 会话 `zhengdao`，分屏在 tmux 内进行；离开终端页不结束会话（前台服务保活）。App 进程若被系统杀掉，会话也随之结束，重进是全新会话。
 - **Agent 安装卡**：Hermes / Claude Code / Codex / AGY CLI 都**不是预装**，点了安装才有；安装进度与报错在终端可见，失败可重试。
@@ -26,7 +26,7 @@
 | crate / 目录 | 产物 | 负责 |
 |---|---|---|
 | `rust/zdjni` | `libzd_jni.so` | 统一 JNI 桥 `ZdJni`：参数转换、模块调度、统一错误、资源句柄、回调；静态编入 core / vt / pty / probe |
-| `rust/core` | 静态库（`rlib`） | 纯 Rust 核心：SHA-256、Ed25519 验签、tar/zstd 解包（`ruzstd`）、rootfs 落盘安装、目录统计、ops、Git 加速、知识库索引、存储审计等 |
+| `rust/core` | 静态库（`rlib`） | 纯 Rust 核心：SHA-256、Ed25519 验签、tar/zstd 解包（`ruzstd`）、rootfs 落盘安装、目录统计、ops、Git 加速、知识库与 `.docx` 正文解析、缓存判定、终端视图层纯算法（`pure.rs`）、存储审计等 |
 | `rust/vt` | 静态库（`rlib`） | 终端仿真核心 `zd_vt`：按 ECMA-48 / DEC VT100 / VT220 / xterm ctlseqs / terminfo / UCD 公开规格独立实现；parser、emulator、buffer、row、termcap、wcwidth、真彩色、256 色、组合字符 |
 | `rust/pty` | 静态库（`rlib`） | 自研 PTY 核心 `zd_pty`，替换原 Termux `libtermux.so` |
 | `rust/proot` | `libzd_proot.so`（独立可执行） | clean-room 自研 Rust proot 引擎 `zd_proot`：ptrace 系统调用翻译、路径/bind 映射、用户态 ELF loader、伪 root、`--link2symlink` |
@@ -41,7 +41,7 @@
 - 四个 Gradle 模块：`:app`（外壳、入口/设置/Agent 卡、终端页）、`:terminal-core`（视图与剩余逻辑）、`:core`、`:native-core`（JNI 桥 Kotlin 入口 + 预编 `libzd_jni.so`）。
 - **终端页** `ComposeTerminalActivity` + `terminal-core/.../zd/compose/`：第一方 Compose 视图层，是唯一终端页；渲染、IME、选区、缩放与状态栏适配都在 Kotlin/Compose，仿真与缓冲由 `zd_vt` 提供。
 - `zd/terminal/` 已全部为第一方实现：宽度表随 `rust/vt` 的 Unicode 15.1.0 数据同步生成，样式编码、调色板、字节队列与会话生命周期均由本仓独立编写。
-- 还留在 Kotlin 的纯逻辑仍在逐项迁往 Rust（会话编排、rootfs 下载/索引、缓存与自愈、设置逻辑、Agent 安装等）；以源码与提交记录为准，别把未完成的迁移当成已完成。
+- 剩余 Kotlin 逻辑以平台编排与接入为主（会话编排、rootfs 下载/索引、设置逻辑、Agent 安装等）；可明显下沉的纯逻辑已基本迁完，不再规划大规模迁移。
 
 ## 与证道的关系
 
