@@ -4,7 +4,10 @@
 //   以上均为公开标准，实现只用 JDK 自带的 java.util.zip 与 javax.xml。
 package com.example.zhengdao.core.doc
 
+import com.example.zhengdao.rust.CoreNative
 import java.io.ByteArrayInputStream
+import java.io.File
+import java.util.Base64
 import java.util.zip.ZipInputStream
 
 /**
@@ -55,9 +58,17 @@ object DocxTextExtractor {
      */
     fun extract(bytes: ByteArray): String {
         if (bytes.isEmpty()) return ""
+        CoreNative.op("docx.extract_b64", Base64.getEncoder().encodeToString(bytes))?.let { return it }
         val xml = readDocumentXml(bytes) ?: return ""
         if (xml.isBlank()) return ""
         return xmlToText(xml)
+    }
+
+    /** 直接从文件路径走 Rust（避免大文件在 JVM 再走一遍 base64）；Rust 不可用时回退本地字节读取。 */
+    fun extractFile(file: File): String {
+        if (!file.isFile || file.length() > MAX_DOCX_BYTES) return ""
+        CoreNative.op("docx.extract_file", file.absolutePath)?.let { return it }
+        return runCatching { extract(file.readBytes()) }.getOrDefault("")
     }
 
     /** 解 zip，只取 `word/document.xml`（其余条目一律不解压，省内存与时间）。 */

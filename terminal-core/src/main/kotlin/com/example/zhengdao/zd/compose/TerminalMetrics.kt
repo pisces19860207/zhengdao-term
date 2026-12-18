@@ -3,6 +3,7 @@ package com.example.zhengdao.zd.compose
 
 import android.graphics.Paint
 import android.graphics.Typeface
+import com.example.zhengdao.rust.CoreNative
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -57,6 +58,8 @@ class TerminalMetrics(
         /** 水平像素 → 列号（0 起；不钳制，调用方按列数收敛）。 */
         @JvmStatic
         fun columnForX(x: Float, cellWidth: Float): Int {
+            CoreNative.op("term.metrics_column_for_x", x.toString(), cellWidth.toString())
+                ?.toIntOrNull()?.let { return it }
             if (cellWidth <= 0f || x.isNaN()) return 0
             return floor(x / cellWidth).toInt().coerceAtLeast(0)
         }
@@ -64,6 +67,8 @@ class TerminalMetrics(
         /** 垂直像素 → 相对视口的行号（0 起；不钳制）。 */
         @JvmStatic
         fun rowForY(y: Float, lineSpacing: Int): Int {
+            CoreNative.op("term.metrics_row_for_y", y.toString(), lineSpacing.toString())
+                ?.toIntOrNull()?.let { return it }
             if (lineSpacing <= 0 || y.isNaN()) return 0
             return floor(y / lineSpacing).toInt().coerceAtLeast(0)
         }
@@ -71,6 +76,8 @@ class TerminalMetrics(
         /** 视口像素 → 列数（与 [TerminalMetrics.columnsFor] 同式，供单测直接用）。 */
         @JvmStatic
         fun columnsForWidth(widthPx: Int, cellWidth: Float, minColumns: Int = MIN_COLUMNS): Int {
+            CoreNative.op("term.metrics_columns_for_width", widthPx.toString(), cellWidth.toString(), minColumns.toString())
+                ?.toIntOrNull()?.let { return it }
             if (cellWidth <= 0f) return minColumns
             return max(minColumns, floor(widthPx / cellWidth).toInt())
         }
@@ -78,6 +85,8 @@ class TerminalMetrics(
         /** 视口像素 → 行数（与 [TerminalMetrics.rowsFor] 同式，供单测直接用）。 */
         @JvmStatic
         fun rowsForHeight(heightPx: Int, lineSpacing: Int, minRows: Int = MIN_ROWS): Int {
+            CoreNative.op("term.metrics_rows_for_height", heightPx.toString(), lineSpacing.toString(), minRows.toString())
+                ?.toIntOrNull()?.let { return it }
             if (lineSpacing <= 0) return minRows
             return max(minRows, heightPx / lineSpacing)
         }

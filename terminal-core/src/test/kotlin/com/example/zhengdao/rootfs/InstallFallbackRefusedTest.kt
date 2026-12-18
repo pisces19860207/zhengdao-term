@@ -212,6 +212,26 @@ class InstallFallbackRefusedTest {
         )
     }
 
+    @Test
+    fun `门禁：增量补丁已接入联网安装路径，失败后无缝回退全量`() {
+        val delta = SrcRoots.find("src/main/kotlin/com/example/zhengdao/rootfs/RootfsDelta.kt").readText()
+        assertTrue("RootfsDelta 需要提供 tryUpdateFromIndex 生产入口", delta.contains("fun tryUpdateFromIndex("))
+        assertFalse("RootfsDelta 不应再是死代码", delta.contains("目前是死代码"))
+        val appSrc = listOf(
+            File("../app/src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt"),
+            File("app/src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt"),
+        ).firstOrNull { it.isFile }?.readText()
+            ?: error("找不到 ComposeTerminalActivity.kt")
+        assertTrue(
+            "联网安装必须先尝试增量补丁",
+            appSrc.contains("RootfsDelta.tryUpdateFromIndex("),
+        )
+        val deltaAt = appSrc.indexOf("RootfsDelta.tryUpdateFromIndex(")
+        val fallbackAt = appSrc.indexOf("val expectedSha = allow.sha256", deltaAt)
+        assertTrue("增量失败后必须继续走全量下载安装", fallbackAt > deltaAt)
+        assertTrue("增量成功分支应直接结束安装线程", appSrc.contains("if (updated) {"))
+    }
+
     /** 取 [from] 到 [to] 之间那一段（两端都必须在，找不到就直接失败，别静默断言空气）。 */
     private fun sliceBetween(text: String, from: String, to: String): String {
         val i = text.indexOf(from)

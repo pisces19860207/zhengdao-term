@@ -1,6 +1,8 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 package com.example.zhengdao.zd.compose
 
+import com.example.zhengdao.rust.CoreNative
+
 /**
  * 终端选区（锚点 + 焦点），坐标为缓冲区外部行号（可为负，表示回滚区）与列号（0 起）。
  *
@@ -49,6 +51,18 @@ object TerminalSelectionRules {
     @JvmStatic
     fun rowRange(bounds: SelectionBounds?, externalRow: Int, columns: Int): IntRange? {
         if (bounds == null || columns <= 0) return null
+        CoreNative.op(
+            "term.selection_row_range",
+            "${bounds.y1},${bounds.x1},${bounds.y2},${bounds.x2},$externalRow,$columns",
+        )?.let { out ->
+            if (out.isEmpty()) return null
+            val parts = out.split(',')
+            if (parts.size == 2) {
+                val start = parts[0].toIntOrNull()
+                val end = parts[1].toIntOrNull()
+                if (start != null && end != null) return start..end
+            }
+        }
         if (externalRow < bounds.y1 || externalRow > bounds.y2) return null
         val rawStart = if (externalRow == bounds.y1) bounds.x1 else 0
         val rawEnd = if (externalRow == bounds.y2) bounds.x2 else columns - 1
@@ -64,6 +78,18 @@ object TerminalSelectionRules {
     @JvmStatic
     fun handleColumns(bounds: SelectionBounds?, externalRow: Int, columns: Int): IntArray? {
         if (bounds == null || columns <= 0) return null
+        CoreNative.op(
+            "term.selection_handles",
+            "${bounds.y1},${bounds.x1},${bounds.y2},${bounds.x2},$externalRow,$columns",
+        )?.let { out ->
+            if (out.isEmpty()) return null
+            val parts = out.split('\t')
+            if (parts.size == 2) {
+                val start = parts[0].toIntOrNull()
+                val end = parts[1].toIntOrNull()
+                if (start != null && end != null) return intArrayOf(start, end)
+            }
+        }
         val startCol = if (externalRow == bounds.y1) bounds.x1.coerceIn(0, columns - 1) else -1
         val endCol = if (externalRow == bounds.y2) bounds.x2.coerceIn(0, columns - 1) else -1
         if (startCol < 0 && endCol < 0) return null

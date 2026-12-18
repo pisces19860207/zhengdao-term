@@ -17,6 +17,7 @@
 //! 一律走平台实现，调用方无感知）。
 
 pub mod dirsize;
+pub mod docx;
 pub mod ed25519;
 pub mod extract;
 pub mod gitaccel;
@@ -25,6 +26,7 @@ pub mod json;
 pub mod kb;
 pub mod ops;
 pub mod prootrules;
+pub mod pure;
 pub mod rootfscache;
 pub mod sha256;
 pub mod storageaudit;

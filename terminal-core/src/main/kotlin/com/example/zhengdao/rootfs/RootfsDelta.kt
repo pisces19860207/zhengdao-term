@@ -15,14 +15,10 @@ import java.nio.file.StandardCopyOption
 /**
  * 环境包**增量**更新（协议 §6）。
  *
- * ⚠️ **2026-12-08 复核：本对象目前是死代码——生产路径上没有任何调用点。**
- * 全仓只有测试（`InstallFallbackRefusedTest` 读本文件源码做门禁）与注释引用它；
- * `TerminalActivity` 的两条安装路径（`startInstall` / `startInstallFromFile`）都只走全量包。
- * 也就是说 README 里"差分更新"那句**尚未实现**，别读成已接线。要接线需同时补：
- *   ① 索引里 `patches` 的选取与下载（`RootfsCache.deltaFor` / `cleanupDelta` 已就位）；
- *   ② `RootfsInstaller` 侧的"增量失败 ⇒ 回退全量"编排；
- *   ③ 端到端单测。
- * 保留本文件是为了不丢这套已验证过的算法，不是"已经生效的功能"。
+ * 生产入口是 [tryUpdateFromIndex]：`ComposeTerminalActivity.startInstall` 拿到验签索引后，
+ * 若已装 env 命中 `patch.from` 就优先下载补丁并调用 [apply]；任一步失败记录原因后
+ * 返回 false，由调用方无缝回退全量下载安装。补丁文件走 [RootfsCache.deltaFor] /
+ * [RootfsCache.cleanupDelta] 管理；安装锁由 [RootfsInstaller.withInstallLock] 统一持有。
  *
  * 端侧算法（顺序即安全性）：
  * 1. **前置校验**：本地标记 `env` 必须等于补丁基线，否则 [BaseMismatch]（**动任何文件之前**）；
@@ -144,6 +140,74 @@ object RootfsDelta {
     /** [canApply] 的纯函数内核（便于 JVM 单测）。 */
     fun canApplyTo(installedEnv: String?, patch: PatchRef): Boolean =
         !installedEnv.isNullOrBlank() && installedEnv.equals(patch.from, ignoreCase = true)
+
+    /**
+     * 生产编排：从验签索引尝试增量更新。
+     *
+     * 返回 true = 增量已成功落位（新树就绪、旧树已交后台清理、补丁缓存已清）；
+     * 返回 false = 不适合增量或任何一步失败（已有日志、临时目录已清），调用方应走全量安装。
+     * 绝不抛出失败给调用方——增量是加速路径，全量才是兜底。
+     */
+    fun tryUpdateFromIndex(
+        context: Context,
+        index: RootfsIndex,
+        onStatus: (text: String, percent: Int) -> Unit = { _, _ -> },
+        onEntry: (String) -> Unit = {},
+    ): Boolean {
+        val patch = index.patch ?: return false
+        if (!canApply(context, patch)) {
+            Log.i(TAG, "已装环境不匹配补丁基线（installed=${RootfsMarker.installedEnv(context) ?: "-"}, from=${patch.from}），走全量")
+            return false
+        }
+        val patchFile = RootfsCache.deltaFor(context, patch.url)
+        return try {
+            val alreadyCached = patchFile.isFile &&
+                runCatching { RootfsDownloader.verifySha256(patchFile, patch.sha256) }.isSuccess
+            if (!alreadyCached) {
+                val mb = if (patch.size > 0) patch.size / (1024 * 1024) else 0
+                onStatus(if (mb > 0) "下载增量补丁（约 ${mb} MB）…" else "下载增量补丁…", -1)
+                var lastPercent = -1L
+                RootfsDownloader.download(
+                    urls = RootfsDownloader.withMirrorFallback(patch.url),
+                    dest = patchFile,
+                    shaUrls = emptyList(),
+                ) { done, total ->
+                    if (total > 0) {
+                        val percent = (done * 100 / total).coerceIn(0, 100)
+                        if (percent != lastPercent) {
+                            lastPercent = percent
+                            onStatus(
+                                "下载增量补丁 $percent%（${done / (1024 * 1024)}/${total / (1024 * 1024)} MB）",
+                                percent.toInt(),
+                            )
+                        }
+                    }
+                }
+            } else {
+                onStatus("检测到已下载的完整增量补丁，跳过下载", -1)
+            }
+            RootfsDownloader.verifySha256(patchFile, patch.sha256)
+            val info = readPatchInfo(patchFile)
+                ?: throw IllegalStateException("补丁元数据缺失或损坏")
+            if (!info.base.equals(patch.from, ignoreCase = true)) {
+                throw BaseMismatch("补丁元数据基线 ${info.base} 与索引 from=${patch.from} 不一致")
+            }
+            val indexEnv = index.env?.trim()?.lowercase()
+            if (!indexEnv.isNullOrEmpty() && !info.new.equals(indexEnv, ignoreCase = true)) {
+                throw IllegalStateException("补丁目标版本 ${info.new} 与索引 env=$indexEnv 不一致")
+            }
+            onStatus("开始应用增量补丁（${info.base} → ${info.new}）…", -1)
+            apply(context, patchFile, info, onEntry, expectedSha256 = patch.sha256)
+            RootfsCache.cleanupDelta(context, patchFile)
+            Log.i(TAG, "增量更新成功：${info.base} → ${info.new}")
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "增量更新失败，将回退全量：${t.message}", t)
+            runCatching { com.example.zhengdao.core.RunLog.log("增量更新失败，回退全量：${t.message}") }
+            runCatching { RootfsCache.cleanupDelta(context, patchFile) }
+            false
+        }
+    }
 
     /**
      * 公开入口：按真实目录（`<filesDir>/rootfs`、`<filesDir>/rootfs.tmp`）应用补丁。

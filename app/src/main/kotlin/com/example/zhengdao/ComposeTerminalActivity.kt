@@ -910,6 +910,20 @@ class ComposeTerminalActivity : ComponentActivity() {
                 }
                 val allow = gate as com.example.zhengdao.rootfs.InstallGate.Allow
                 val idx = allow.index
+                if (idx != null) {
+                    val updated = com.example.zhengdao.rootfs.RootfsDelta.tryUpdateFromIndex(
+                        context = appContext,
+                        index = idx,
+                        onStatus = { text, percent -> installStatus(text, percent) },
+                    )
+                    if (updated) {
+                        runCatching { com.example.zhengdao.rootfs.RootfsCache.pruneKeep(appContext) }
+                        com.example.zhengdao.ui.RootfsState.markInstalled()
+                        finishInstall("增量更新完成！")
+                        relaunchDebian()
+                        return@Thread
+                    }
+                }
                 val expectedSha = allow.sha256
                 var needDownload = true
                 if (archive.isFile) {

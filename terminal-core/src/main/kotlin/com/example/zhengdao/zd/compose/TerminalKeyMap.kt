@@ -2,6 +2,7 @@
 package com.example.zhengdao.zd.compose
 
 import android.view.KeyEvent
+import com.example.zhengdao.rust.CoreNative
 
 /**
  * 硬件键盘特殊键 → 终端转义序列（xterm 口径）。
@@ -42,6 +43,13 @@ object TerminalKeyMap {
         cursorAppMode: Boolean = false,
         keypadAppMode: Boolean = false,
     ): String? {
+        CoreNative.op(
+            "term.key_sequence",
+            keyCode.toString(),
+            metaState.toString(),
+            if (cursorAppMode) "1" else "0",
+            if (keypadAppMode) "1" else "0",
+        )?.let { out -> return out.ifEmpty { null } }
         val shift = (metaState and KeyEvent.META_SHIFT_ON) != 0
         val ctrl = (metaState and KeyEvent.META_CTRL_ON) != 0
         val alt = (metaState and KeyEvent.META_ALT_ON) != 0

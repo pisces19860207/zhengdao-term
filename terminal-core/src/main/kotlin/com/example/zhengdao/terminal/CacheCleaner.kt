@@ -196,12 +196,26 @@ object CacheCleaner {
     }
 
     /** 判定（纯函数）：**忙优先** —— 正在装东西时哪怕堆了 10 GB 也不清。 */
-    fun autoVerdict(due: Boolean, totalMb: Long, busyReason: String?): AutoVerdict =
-        when {
+    fun autoVerdict(due: Boolean, totalMb: Long, busyReason: String?): AutoVerdict {
+        CoreNative.op(
+            "cache.verdict",
+            if (due) "1" else "0",
+            totalMb.toString(),
+            busyReason ?: "",
+        )?.let { out ->
+            return when {
+                out.startsWith("busy\t") -> AutoVerdict.Busy(out.substringAfter('\t'))
+                out == "not_due" -> AutoVerdict.NotDue
+                out.startsWith("clean\t") -> AutoVerdict.Clean(out.substringAfter('\t').toLongOrNull() ?: totalMb)
+                else -> AutoVerdict.Clean(totalMb)
+            }
+        }
+        return when {
             busyReason != null -> AutoVerdict.Busy(busyReason)
             !due -> AutoVerdict.NotDue
             else -> AutoVerdict.Clean(totalMb)
         }
+    }
 
     /**
      * 一档清理项：`(显示名, 命令)`。
@@ -335,6 +349,7 @@ esac
      * `opencode` 子目录、`.zhengdao-banner-pending`（启动横幅）。
      */
     fun isStaleTempName(name: String): Boolean {
+        CoreNative.op("fs.is_stale_temp_name", name)?.let { return it == "1" }
         if (name.startsWith("mat-debug-") && name.endsWith(".log")) return true
         if (!name.startsWith(".") || !name.endsWith(".so")) return false
         val core = name.substring(1, name.length - 3)
