@@ -27,6 +27,7 @@ fn read_options(
     cloth: jint,
     height: jfloat,
     build: jfloat,
+    human_style: jint,
 ) -> Result<SceneOptions, ZdError> {
     let kind_s = opt_string(env, kind)?.unwrap_or_else(|| "human".to_string());
     let model_s = opt_string(env, model_path)?.unwrap_or_default();
@@ -38,6 +39,7 @@ fn read_options(
         cloth_color: cloth as i32,
         height_scale: height,
         build_scale: build,
+        human_style: human_style as i32,
     })
 }
 
@@ -54,10 +56,11 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeSceneCreate(
     cloth: jint,
     height_scale: jfloat,
     build_scale: jfloat,
+    human_style: jint,
 ) -> jlong {
     let res = guard(|| {
         let opts = read_options(
-            &mut env, &kind, &model_path, outfit, skin, cloth, height_scale, build_scale,
+            &mut env, &kind, &model_path, outfit, skin, cloth, height_scale, build_scale, human_style,
         )?;
         SceneRenderer::new(width.max(1) as u32, height.max(1) as u32, opts)
             .map_err(ZdError::internal)
@@ -86,6 +89,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeSceneUpdate(
     cloth: jint,
     height_scale: jfloat,
     build_scale: jfloat,
+    human_style: jint,
 ) -> jint {
     if handle == 0 {
         set_last_error("场景句柄为空");
@@ -93,7 +97,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeSceneUpdate(
     }
     let res = guard(|| {
         let opts = read_options(
-            &mut env, &kind, &model_path, outfit, skin, cloth, height_scale, build_scale,
+            &mut env, &kind, &model_path, outfit, skin, cloth, height_scale, build_scale, human_style,
         )?;
         let renderer = unsafe { &mut *(handle as *mut SceneRenderer) };
         renderer.update(opts).map_err(ZdError::internal)?;
@@ -160,6 +164,19 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeSceneDestroy(
     let _ = std::panic::catch_unwind(|| unsafe {
         drop(Box::from_raw(handle as *mut SceneRenderer));
     });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeSceneInfo(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jstring {
+    if handle == 0 {
+        return jstring_from(&mut env, "{\"ok\":false,\"error\":\"场景句柄为空\"}");
+    }
+    let json = unsafe { (*(handle as *const SceneRenderer)).stats_json() };
+    jstring_from(&mut env, &json)
 }
 
 #[no_mangle]

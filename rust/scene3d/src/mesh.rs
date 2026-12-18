@@ -9,14 +9,26 @@ pub struct Vertex {
     pub pos: [f32; 3],
     pub normal: [f32; 3],
     pub color: [f32; 4],
+    /// x=roughness, y=metallic, z=皮肤/次表面权重, w=曲率（pre-integrated skin 用）。
+    pub material: [f32; 4],
 }
 
 impl Vertex {
     pub(crate) fn new(pos: Vec3, normal: Vec3, color: [f32; 4]) -> Self {
+        Self::with_material(pos, normal, color, [0.58, 0.0, 0.0, 0.35])
+    }
+
+    pub(crate) fn with_material(
+        pos: Vec3,
+        normal: Vec3,
+        color: [f32; 4],
+        material: [f32; 4],
+    ) -> Self {
         Self {
             pos: pos.to_array(),
             normal: normal.normalize_or_zero().to_array(),
             color,
+            material,
         }
     }
 }
@@ -76,6 +88,33 @@ impl TriMesh {
         for v in &mut self.vertices {
             let p = Vec3::from_array(v.pos);
             v.pos = [((p.x - cx) * s) as f32, ((p.y - min.y) * s) as f32, ((p.z - cz) * s) as f32];
+        }
+    }
+
+    /// 按索引三角形面积加权重算法线（细分/布料网格使用）。
+    pub fn recompute_normals(&mut self) {
+        for v in &mut self.vertices {
+            v.normal = [0.0, 0.0, 0.0];
+        }
+        for tri in self.indices.chunks_exact(3) {
+            let ia = tri[0] as usize;
+            let ib = tri[1] as usize;
+            let ic = tri[2] as usize;
+            if ia >= self.vertices.len() || ib >= self.vertices.len() || ic >= self.vertices.len() {
+                continue;
+            }
+            let a = Vec3::from_array(self.vertices[ia].pos);
+            let b = Vec3::from_array(self.vertices[ib].pos);
+            let c = Vec3::from_array(self.vertices[ic].pos);
+            let n = (b - a).cross(c - a);
+            for i in [ia, ib, ic] {
+                let old = Vec3::from_array(self.vertices[i].normal);
+                self.vertices[i].normal = (old + n).to_array();
+            }
+        }
+        for v in &mut self.vertices {
+            let n = Vec3::from_array(v.normal).normalize_or_zero();
+            v.normal = if n.length_squared() > 1e-12 { n.to_array() } else { [0.0, 1.0, 0.0] };
         }
     }
 }

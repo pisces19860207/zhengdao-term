@@ -80,6 +80,7 @@ object ZdJni {
         clothColor: Int,
         heightScale: Float,
         buildScale: Float,
+        humanStyle: Int,
     ): Long
 
     external fun nativeSceneUpdate(
@@ -91,11 +92,14 @@ object ZdJni {
         clothColor: Int,
         heightScale: Float,
         buildScale: Float,
+        humanStyle: Int,
     ): Int
 
     external fun nativeSceneRender(handle: Long, yawDeg: Float, pitchDeg: Float, zoom: Float): ByteArray?
 
     external fun nativeSceneDestroy(handle: Long)
+
+    external fun nativeSceneInfo(handle: Long): String?
 
     external fun nativeSceneLastError(): String?
 

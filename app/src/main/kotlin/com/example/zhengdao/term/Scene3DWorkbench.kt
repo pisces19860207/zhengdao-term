@@ -62,6 +62,7 @@ import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import org.json.JSONObject
 
 private const val SCENE_W = 480
 private const val SCENE_H = 640
@@ -92,6 +93,14 @@ private data class SceneKey(
     val cloth: Int,
     val height: Float,
     val build: Float,
+    // 0 = 经典低模（旧网格 + 旧光照）；1 = 写实（Loop 细分 + XPBD 布料 + PBR/IBL/SSS/阴影）。
+    val style: Int,
+)
+
+private data class RenderResult(
+    val bitmap: Bitmap?,
+    val error: String?,
+    val info: String?,
 )
 
 private data class RenderRequest(
@@ -122,6 +131,7 @@ internal fun Scene3DWorkbench() {
     var clothIndex by remember { mutableIntStateOf(0) }
     var heightScale by remember { mutableStateOf(1.0f) }
     var buildScale by remember { mutableStateOf(1.0f) }
+    var style by remember { mutableIntStateOf(1) }
     var modelPath by remember { mutableStateOf("") }
     var yaw by remember { mutableStateOf(18f) }
     var pitch by remember { mutableStateOf(8f) }
@@ -129,6 +139,7 @@ internal fun Scene3DWorkbench() {
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var renderInfo by remember { mutableStateOf<String?>(null) }
     var files by remember { mutableStateOf<List<File>>(emptyList()) }
     var scanTick by remember { mutableIntStateOf(0) }
 
@@ -183,6 +194,7 @@ internal fun Scene3DWorkbench() {
                     cloth = CLOTH_COLORS[clothIndex],
                     height = heightScale,
                     build = buildScale,
+                    style = style,
                 ),
                 yaw = yaw,
                 pitch = pitch,
@@ -190,11 +202,12 @@ internal fun Scene3DWorkbench() {
             )
         }.conflate().collect { req ->
             val result = withContext(Dispatchers.Default) { renderer.render(req) }
-            result.first?.let { bmp ->
+            result.bitmap?.let { bmp ->
                 bitmap = bmp
                 error = null
             }
-            result.second?.let { error = it }
+            result.error?.let { error = it }
+            renderInfo = result.info
         }
     }
 
@@ -286,6 +299,42 @@ internal fun Scene3DWorkbench() {
         }
 
         if (kind == "human") {
+            formatRenderInfo(renderInfo)?.let {
+                Text(
+                    text = it,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 10.sp,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+            SectionLabel("渲染（可切换对比 / 低端机 LOD）")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(1 to "写实渲染", 0 to "经典低模").forEach { (idx, label) ->
+                    val selected = style == idx
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                if (selected) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceVariant
+                            )
+                            .clickable { style = idx }
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (selected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+            }
             SectionLabel("服装")
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -480,7 +529,7 @@ internal fun Scene3DWorkbench() {
             )
         }
         Text(
-            text = "3D 核心：Rust wgpu + 第一方数学与 GLB 解析。照片转 3D 与人体换装走本地程序化基模；Agent 可用脚本生成 GLB 放进 /root/3d/，这里刷新即可加载。",
+            text = "3D 核心：Rust wgpu + 第一方数学与 GLB 解析；写实模式自研 Loop 细分、XPBD 布料、Cook-Torrance PBR + 程序化 IBL + 阴影与皮肤 SSS（无外部模型/贴图）。照片转 3D 与人体换装走本地程序化基模；Agent 可用脚本生成 GLB 放进 /root/3d/，这里刷新即可加载。",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 10.sp,
             modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
@@ -537,42 +586,71 @@ private fun uniqueFile(dir: File, name: String): File {
     return candidate
 }
 
+private fun formatRenderInfo(json: String?): String? {
+    if (json.isNullOrBlank()) return null
+    return runCatching {
+        val o = JSONObject(json)
+        if (!o.optBoolean("ok", false)) return null
+        String.format(
+            Locale.US,
+            "顶点 %d · 三角面 %d · 构建 %.1f ms · 渲染 %.1f ms",
+            o.optInt("vertices"), o.optInt("triangles"),
+            o.optDouble("build_ms", 0.0), o.optDouble("render_ms", 0.0),
+        )
+    }.getOrNull()
+}
+
 private class Scene3DRenderer(private val width: Int, private val height: Int) {
     private var handle = 0L
     private var lastKey: SceneKey? = null
 
     @Synchronized
-    fun render(req: RenderRequest): Pair<Bitmap?, String?> {
-        if (!ZdJni.available) return null to "3D 渲染组件未加载（libzd_jni.so 不可用）"
+    fun render(req: RenderRequest): RenderResult {
+        if (!ZdJni.available) return RenderResult(null, "3D 渲染组件未加载（libzd_jni.so 不可用）", null)
         val s = req.scene
         if (handle == 0L) {
             handle = ZdJni.nativeSceneCreate(
-                width, height, s.kind, s.modelPath, s.outfit, s.skin, s.cloth, s.height, s.build,
+                width, height, s.kind, s.modelPath, s.outfit, s.skin, s.cloth,
+                s.height, s.build, s.style,
             )
             if (handle == 0L) {
-                return null to (ZdJni.nativeSceneLastError()?.takeIf { it.isNotBlank() } ?: "3D 初始化失败")
+                return RenderResult(
+                    null,
+                    ZdJni.nativeSceneLastError()?.takeIf { it.isNotBlank() } ?: "3D 初始化失败",
+                    null,
+                )
             }
             lastKey = s
         } else if (lastKey != s) {
             val ok = ZdJni.nativeSceneUpdate(
-                handle, s.kind, s.modelPath, s.outfit, s.skin, s.cloth, s.height, s.build,
+                handle, s.kind, s.modelPath, s.outfit, s.skin, s.cloth,
+                s.height, s.build, s.style,
             )
             if (ok != 1) {
-                return null to (ZdJni.nativeSceneLastError()?.takeIf { it.isNotBlank() } ?: "场景更新失败")
+                return RenderResult(
+                    null,
+                    ZdJni.nativeSceneLastError()?.takeIf { it.isNotBlank() } ?: "场景更新失败",
+                    null,
+                )
             }
             lastKey = s
         }
         val bytes = ZdJni.nativeSceneRender(handle, req.yaw, req.pitch, req.zoom)
-            ?: return null to (ZdJni.nativeSceneLastError()?.takeIf { it.isNotBlank() } ?: "3D 渲染失败")
+            ?: return RenderResult(
+                null,
+                ZdJni.nativeSceneLastError()?.takeIf { it.isNotBlank() } ?: "3D 渲染失败",
+                null,
+            )
         if (bytes.size != width * height * 4) {
-            return null to "渲染帧大小异常（${bytes.size}）"
+            return RenderResult(null, "渲染帧大小异常（${bytes.size}）", null)
         }
+        val info = ZdJni.nativeSceneInfo(handle)
         return try {
             val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             bmp.copyPixelsFromBuffer(ByteBuffer.wrap(bytes))
-            bmp to null
+            RenderResult(bmp, null, info)
         } catch (t: Throwable) {
-            null to "生成预览位图失败: ${t.message}"
+            RenderResult(null, "生成预览位图失败: ${t.message}", info)
         }
     }
 

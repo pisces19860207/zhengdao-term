@@ -214,6 +214,21 @@ impl Mat4 {
             ],
         }
     }
+
+    /// 右手正交投影，深度范围 [0, 1]，用于 shadow map 光源相机。
+    pub fn orthographic_rh(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Self {
+        let rl = 1.0 / (right - left);
+        let tb = 1.0 / (top - bottom);
+        let nf = 1.0 / (near - far);
+        Self {
+            cols: [
+                [2.0 * rl, 0.0, 0.0, 0.0],
+                [0.0, 2.0 * tb, 0.0, 0.0],
+                [0.0, 0.0, nf, 0.0],
+                [-(right + left) * rl, -(top + bottom) * tb, near * nf, 1.0],
+            ],
+        }
+    }
 }
 
 impl Mul for Mat4 {
@@ -271,5 +286,15 @@ mod tests {
         assert!(close(p.x, 3.0) && close(p.y, 2.0) && close(p.z, 3.0));
         let d = m.transform_dir3(Vec3::X);
         assert!(close(d.x, 2.0) && close(d.y, 0.0) && close(d.z, 0.0));
+    }
+
+    #[test]
+    fn orthographic_depth_maps_near_to_zero_far_to_one() {
+        let m = Mat4::orthographic_rh(-1.0, 1.0, -1.0, 1.0, 0.5, 5.0);
+        let near = m.transform_point3(Vec3::new(0.0, 0.0, -0.5));
+        let far = m.transform_point3(Vec3::new(0.0, 0.0, -5.0));
+        assert!(close(near.z, 0.0));
+        assert!(close(far.z, 1.0));
+        assert!(close(near.x, 0.0) && close(far.y, 0.0));
     }
 }
