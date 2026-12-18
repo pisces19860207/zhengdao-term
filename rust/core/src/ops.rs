@@ -387,19 +387,20 @@ fn copy_mode(src: &Path, dst: &Path) {
 }
 
 fn clone_tree(src: &Path, dst: &Path) -> Result<(), String> {
-    let meta = match fs::symlink_metadata(src) {
-        Ok(m) => m,
-        Err(_) => return Ok(()),
-    };
+    let meta = fs::symlink_metadata(src)
+        .map_err(|e| format!("读取 {} 失败: {e}", src.display()))?;
     if meta.file_type().is_symlink() {
-        let target = match fs::read_link(src) {
-            Ok(t) => t,
-            Err(_) => return Ok(()),
-        };
+        let target = fs::read_link(src).map_err(|e| format!("读取软链 {} 失败: {e}", src.display()))?;
         if let Some(p) = dst.parent() {
             fs::create_dir_all(p).map_err(|e| e.to_string())?;
         }
-        let _ = fs::remove_file(dst);
+        if let Ok(dm) = fs::symlink_metadata(dst) {
+            if dm.file_type().is_dir() {
+                fs::remove_dir_all(dst).map_err(|e| e.to_string())?;
+            } else {
+                fs::remove_file(dst).map_err(|e| e.to_string())?;
+            }
+        }
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&target, dst).map_err(|e| e.to_string())?;
@@ -411,18 +412,29 @@ fn clone_tree(src: &Path, dst: &Path) -> Result<(), String> {
         return Ok(());
     }
     if meta.is_dir() {
-        fs::create_dir_all(dst).map_err(|e| e.to_string())?;
-        if let Ok(rd) = fs::read_dir(src) {
-            for entry in rd.flatten() {
-                clone_tree(&entry.path(), &dst.join(entry.file_name()))?;
+        if let Ok(dm) = fs::symlink_metadata(dst) {
+            if !dm.is_dir() {
+                fs::remove_file(dst).map_err(|e| e.to_string())?;
             }
+        }
+        fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+        let rd = fs::read_dir(src).map_err(|e| format!("遍历 {} 失败: {e}", src.display()))?;
+        for entry in rd {
+            let entry = entry.map_err(|e| format!("遍历 {} 失败: {e}", src.display()))?;
+            clone_tree(&entry.path(), &dst.join(entry.file_name()))?;
         }
         copy_mode(src, dst);
     } else if meta.is_file() {
         if let Some(p) = dst.parent() {
             fs::create_dir_all(p).map_err(|e| e.to_string())?;
         }
-        let _ = fs::remove_file(dst);
+        if let Ok(dm) = fs::symlink_metadata(dst) {
+            if dm.file_type().is_dir() {
+                fs::remove_dir_all(dst).map_err(|e| e.to_string())?;
+            } else {
+                fs::remove_file(dst).map_err(|e| e.to_string())?;
+            }
+        }
         if fs::hard_link(src, dst).is_err() {
             fs::copy(src, dst).map_err(|e| e.to_string())?;
         }

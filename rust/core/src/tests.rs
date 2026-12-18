@@ -489,6 +489,33 @@ fn 同名覆写_不写穿已有的硬链接目标() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// 增量补丁同路径类型转换：文件→目录、目录→文件都必须能成功覆盖。
+#[cfg(unix)]
+#[test]
+fn 同路径类型转换_文件目录互换() {
+    let dir = std::env::temp_dir().join(format!("zext_typechange_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("out");
+    fs::create_dir_all(out.join("olddir")).unwrap();
+    fs::write(out.join("olddir/stale.txt"), b"old").unwrap();
+    fs::write(out.join("oldfile"), b"old-file").unwrap();
+
+    let zst = dir.join("typechange.tar.zst");
+    let mut raw = Vec::new();
+    raw.extend(ustar_entry("oldfile/", b'5', "", b""));
+    raw.extend(ustar_entry("oldfile/new.txt", b'0', "", b"new-inside"));
+    raw.extend(ustar_entry("olddir", b'0', "", b"now-a-file"));
+    raw.extend(std::iter::repeat_n(0u8, 1024));
+    fs::write(&zst, zstd_raw_frame(&raw)).unwrap();
+
+    extract_pipeline(&zst, &out, None, &mut |_| {}).unwrap();
+    assert!(out.join("oldfile").is_dir(), "文件应被目录替换");
+    assert_eq!(fs::read(out.join("oldfile/new.txt")).unwrap(), b"new-inside");
+    assert_eq!(fs::read(out.join("olddir")).unwrap(), b"now-a-file", "目录应被文件替换");
+    fs::remove_dir_all(&dir).ok();
+}
+
 /// 第⑬刀 R-03 端到端：绝对 linkname 的硬链必须按 guest 根（= 解压根）解释。
 ///
 /// 为什么必须走完整通路：谓词用例（`link_stays_inside` 判据）绿了不等于通路绿 ——

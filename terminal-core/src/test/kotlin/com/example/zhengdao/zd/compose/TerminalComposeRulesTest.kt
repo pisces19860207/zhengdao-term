@@ -390,6 +390,21 @@ class TerminalComposeRulesTest {
     }
 
     @Test
+    fun imeTrackerDeleteBackCountsCodePointsNotUtf16Units() {
+        val tracker = TerminalImeInputTracker()
+        val s = tracker.currentSentinel
+        assertEquals(ImeInputAction.WriteText("a😀"), tracker.onCommitted(s + "a😀").action)
+        // 删掉 emoji 一次退格即可，不能按 UTF-16 长度退两格把 a 也删掉
+        assertEquals(ImeInputAction.DeleteBack(1), tracker.onCommitted(s + "a").action)
+        assertEquals(ImeInputAction.None, tracker.onCommitted(s + "a").action)
+        // 哨兵也被清空时同样按剩余码点数计
+        val t2 = TerminalImeInputTracker()
+        val s2 = t2.currentSentinel
+        t2.onCommitted(s2 + "x😀")
+        assertEquals(ImeInputAction.DeleteBack(2), t2.onCommitted("").action)
+    }
+
+    @Test
     fun imeTrackerSupportsEnglishSuggestionReplacementAndNewlineReset() {
         val tracker = TerminalImeInputTracker()
         val s = tracker.currentSentinel

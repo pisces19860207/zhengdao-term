@@ -152,7 +152,10 @@ pub fn extract_pipeline_skip(
             .map_err(ExtractError::Io)?
             .to_string_lossy()
             .to_string();
-        let name = raw_path.trim_start_matches("./").to_string();
+        let name = raw_path
+            .trim_start_matches("./")
+            .trim_end_matches('/')
+            .to_string();
         if name.is_empty() || name == "." {
             continue;
         }
@@ -174,7 +177,7 @@ pub fn extract_pipeline_skip(
         let entry_type = entry.header().entry_type();
         match entry_type {
             tar::EntryType::Directory => {
-                fs::create_dir_all(&target).map_err(ExtractError::Io)?;
+                prepare_target(&target, true)?;
                 set_mode(&target, entry.header().mode().unwrap_or(0o755));
                 written += 1;
             }
@@ -182,7 +185,7 @@ pub fn extract_pipeline_skip(
                 if let Some(parent) = target.parent() {
                     fs::create_dir_all(parent).map_err(ExtractError::Io)?;
                 }
-                let _ = fs::remove_file(&target);
+                prepare_target(&target, false)?;
                 #[cfg(unix)]
                 {
                     // linkname 按 tar 规范是**相对链接所在目录**的路径（也可能是绝对路径，
@@ -238,7 +241,7 @@ pub fn extract_pipeline_skip(
                     // 同一写法。不删的话 `fs::copy` 走"写穿"语义：目标若已是硬链接（与宿主
                     // 文件/旧树共享 inode，proot 布局下真实存在），改的是共享 inode 本身，
                     // 等于把树外文件也改了。
-                    let _ = fs::remove_file(&target);
+                    prepare_target(&target, false)?;
                     bytes_written += fs::copy(&src, &target).map_err(ExtractError::Io)?;
                     written += 1;
                 } else {
@@ -255,7 +258,7 @@ pub fn extract_pipeline_skip(
                 }
                 // R-02（第⑬刀）：写前先删目标 —— `File::create` 对已存在的目标是截断写，
                 // 目标若已是硬链接（与树外文件共享 inode），就把树外文件一起改了。
-                let _ = fs::remove_file(&target);
+                prepare_target(&target, false)?;
                 let mut out = fs::File::create(&target).map_err(ExtractError::Io)?;
                 let n = std::io::copy(&mut entry, &mut out).map_err(ExtractError::Io)?;
                 bytes_written += n;
@@ -275,7 +278,7 @@ pub fn extract_pipeline_skip(
         }
         if src.is_file() {
             // R-02（第⑬刀）：同主循环，写前先删目标防写穿
-            let _ = fs::remove_file(&dst);
+            prepare_target(&dst, false)?;
             fs::copy(&src, &dst).map_err(ExtractError::Io)?;
             written += 1;
         }
@@ -441,6 +444,44 @@ fn check_path_inside(root: &Path, name: &Path) -> Result<(), ExtractError> {
     }
 }
 
+
+/// 写入成员前整理目标路径：同路径文件↔目录↔软链发生类型转换时，
+/// 先安全删除旧类型再创建新类型；否则 `remove_file` 遇上目录、或
+/// `create_dir_all` 遇上文件都会失败，导致增量补丁无法应用。
+fn prepare_target(target: &Path, want_dir: bool) -> Result<(), ExtractError> {
+    let text = target.to_string_lossy();
+    let lookup = Path::new(text.trim_end_matches(['/', '\\']));
+    match fs::symlink_metadata(lookup) {
+        Ok(meta) => {
+            if meta.file_type().is_dir() {
+                if !want_dir {
+                    fs::remove_dir_all(lookup).map_err(ExtractError::Io)?;
+                    wait_path_gone(lookup);
+                }
+            } else {
+                fs::remove_file(lookup).map_err(ExtractError::Io)?;
+                wait_path_gone(lookup);
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(ExtractError::Io(e)),
+    }
+    if want_dir {
+        fs::create_dir_all(target).map_err(ExtractError::Io)?;
+    }
+    Ok(())
+}
+
+/// Windows 上删除文件后句柄释放可能滞后，同一路径立刻改类型创建会短暂报 AlreadyExists；
+/// Unix/Android 上第一次检查就已消失，不会进入等待。
+fn wait_path_gone(path: &Path) {
+    for _ in 0..50 {
+        if fs::symlink_metadata(path).is_err() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
 
 #[cfg(unix)]
 fn set_mode(path: &Path, mode: u32) {

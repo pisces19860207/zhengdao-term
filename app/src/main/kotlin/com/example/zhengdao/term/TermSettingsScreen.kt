@@ -256,29 +256,32 @@ internal fun TermSettingsScreen(onBack: () -> Unit) {
             ) {
                 Text(stringResource(R.string.term_settings_check_update))
             }
-            Button(
-                // 快照还没到就不知道有没有本地包，先禁着（否则会误报"没有安装包"）。
-                enabled = !envBusy && env != null,
-                onClick = {
-                    val decision = ReinstallGate.decide(
-                        installing = RootfsInstaller.isInstalling(),
-                        archiveBytes = env?.archiveBytes,
-                        confirmed = false,
-                    )
-                    when (decision) {
-                        ReinstallGate.Decision.Busy ->
-                            notice = Notice(R.string.term_settings_reinstall_busy)
-                        ReinstallGate.Decision.NoLocalArchive ->
-                            dialog = DialogState.NoLocalArchive
-                        ReinstallGate.Decision.NeedConfirm ->
-                            dialog = DialogState.ConfirmReinstall(env?.archiveBytes ?: 0L)
-                        // 未确认时闸门不给 Proceed；这里留空是"结构上到不了"的兜底。
-                        ReinstallGate.Decision.Proceed -> Unit
-                    }
-                },
-            ) {
-                Text(stringResource(R.string.term_settings_reinstall))
-            }
+        }
+        Button(
+            // 快照还没到就不知道有没有本地包，先禁着（否则会误报"没有安装包"）。
+            enabled = !envBusy && env != null,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp),
+            onClick = {
+                val decision = ReinstallGate.decide(
+                    installing = RootfsInstaller.isInstalling(),
+                    archiveBytes = env?.archiveBytes,
+                    confirmed = false,
+                )
+                when (decision) {
+                    ReinstallGate.Decision.Busy ->
+                        notice = Notice(R.string.term_settings_reinstall_busy)
+                    ReinstallGate.Decision.NoLocalArchive ->
+                        dialog = DialogState.NoLocalArchive
+                    ReinstallGate.Decision.NeedConfirm ->
+                        dialog = DialogState.ConfirmReinstall(env?.archiveBytes ?: 0L)
+                    // 未确认时闸门不给 Proceed；这里留空是"结构上到不了"的兜底。
+                    ReinstallGate.Decision.Proceed -> Unit
+                }
+            },
+        ) {
+            Text(stringResource(R.string.term_settings_reinstall))
         }
         // 安装进度行复用终端页那一条（InstallProgress 单一状态 + 通知栏），不另做一套进度。
         InstallFlow.StatusLine()

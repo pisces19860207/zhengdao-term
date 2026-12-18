@@ -71,12 +71,15 @@ internal class TerminalImeInputTracker(
 
         val action: ImeInputAction = if (raw.isEmpty()) {
             // 输入法把哨兵也删掉了：等价于在字段空缓冲时又按了一次退格。
-            val removed = committedPrefix.length
+            val removed = committedPrefix.codePointCount(0, committedPrefix.length)
             committedPrefix = ""
             ImeInputAction.DeleteBack(if (removed > 0) removed else 1)
         } else {
             val common = commonPrefixLength(committedPrefix, content)
-            val removed = committedPrefix.length - common
+            val removedText = committedPrefix.substring(common)
+            // 终端退格按 Unicode 码点计数：非 BMP 字符（如 emoji）在 Kotlin UTF-16 里占两格，
+            // 直接传 String.length 会多退一格把前一个字符也删掉。
+            val removed = removedText.codePointCount(0, removedText.length)
             val appended = content.substring(common)
             committedPrefix = content
             when {
