@@ -1,8 +1,7 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
-//! 平台层：伪终端创建 / 尺寸控制 / 子进程等待（POSIX / Android 实现）。
+//! 平台层：伪终端创建 / 尺寸控制 / 子进程等待（POSIX / Linux 标准接口实现）。
 //!
-//! 行为逐条对齐 `terminal-core/src/main/cpp/termux/termux.c` 的 create_subprocess /
-//! setPtyWindowSize / setPtyUTF8Mode / waitFor / close：
+//! 对应 JNI 桥的 createSubprocess / setPtyWindowSize / setPtyUTF8Mode / waitFor / close：
 //! - open `/dev/ptmx`（O_RDWR|O_CLOEXEC）→ grantpt/unlockpt/ptsname_r；
 //! - termios：IUTF8 打开、关 IXON/IXOFF（防止 Ctrl+S 卡住显示）；
 //! - TIOCSWINSZ 设初始行列 + 像素（列×单元格宽、行×单元格高，u16 截断）；

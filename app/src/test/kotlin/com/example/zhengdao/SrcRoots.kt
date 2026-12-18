@@ -8,7 +8,7 @@ import java.io.File
  *
  * 背景：本仓的门禁测试（"某文件里必须还有某行"这类）都是**读源码文本**断言，路径写死成
  * `src/main/kotlin/com/example/zhengdao/...`（Gradle 单测的工作目录是模块目录 `app/`）。
- * 第二百四十一批把终端内核（`com.termux` 包、`terminal` 包、`rootfs` 包、`rust` 包）搬进了
+ * 第二百四十一批把终端内核（`terminal` 包、`rootfs` 包、`rust` 包）搬进了
  * `:terminal-core`，那些文件就不在 `app/src/main/kotlin` 下了 —— 43 条门禁当场"找不到文件"。
  *
  * 处置原则：**门禁的判据一条不改，只改"去哪儿找文件"**。判据本身（某行在不在、某模式有没有）

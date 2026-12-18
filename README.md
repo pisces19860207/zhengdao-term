@@ -9,7 +9,8 @@
 > - 终端核心已全部自研 Rust：PTY、终端仿真（`zd_vt`）、proot 引擎（ptrace + 用户态 ELF loader）、能力探测、rootfs 解包/落盘、哈希/签名、环境逻辑等。**不再依赖 Termux 的 `terminal-emulator`、`libtermux.so` 或原 proot 四件套。**
 > - JNI 统一收口为 `rust/zdjni` → `libzd_jni.so`；proot 引擎另编为独立可执行 `libzd_proot.so`。
 > - UI 层已收敛：旧 `TerminalActivity`、`zd/view/**`、`zd/textselection/**` 与旧布局已删除；唯一终端页是第一方 **Compose 终端视图层**（`ComposeTerminalActivity` + `zd/compose/`）。首页、设置页、终端页均已适配状态栏；终端顶栏保持三灯与 17sp 标题。
-> - `zd/terminal/` 下的 `WcWidth`、`ByteQueue`、`TerminalSession`、`TerminalColors`、`TerminalColorScheme`、`TextStyle` 已全部重写为第一方 Kotlin 实现，原 `KeyHandler` 已删除；App 内不再有 Termux 衍生源码。部分非核心逻辑仍在继续向 Rust 收敛（会话编排、rootfs 下载与索引、缓存与环境自愈、设置逻辑、Agent 安装流程等），目标形态是 **Rust 做核心，Kotlin 只留外壳、UI 与系统接入**。
+> - `zd/terminal/` 下的 `WcWidth`、`ByteQueue`、`TerminalSession`、`TerminalColors`、`TerminalColorScheme`、`TextStyle` 已全部重写为第一方 Kotlin 实现，原 `KeyHandler` 已删除；App 内不再有 Termux 衍生源码。
+> - 非核心逻辑已完成部分 Rust 化：rootfs 索引/标记/补丁元数据解析与解包落盘、Ed25519 验签、环境包缓存遍历/清理、环境自愈配置生成、Hermes 安装脚本生成与补丁等均调用 `rust/core`；仍留在 Kotlin 的主要是 Android 侧编排与接入（`SessionManager`/`SessionService` 的会话生命周期、OkHttp 下载与断点续传/镜像回退、设置页 SharedPreferences/SAF、Agent 安装流程调度等）。目标形态是 **Rust 做核心，Kotlin 只留外壳、UI 与系统接入**。
 
 ## 它是什么
 

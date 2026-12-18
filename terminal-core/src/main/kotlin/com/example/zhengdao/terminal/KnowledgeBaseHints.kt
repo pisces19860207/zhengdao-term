@@ -169,7 +169,7 @@ object KnowledgeBaseHints {
     /**
      * **主入口**：喂进一个"用户输入"的码点。
      *
-     * @param codePoint 从 [com.example.zhengdao.zd.view.TerminalViewClient.onCodePoint] 拿到的码点
+     * @param codePoint 从 Compose 终端视图输入层拿到的码点
      * @param ctrlDown  同上的 ctrl 标记（软键盘回车的识别要用，见 [isEnter]）
      * @param write     写进 pty 的出口；约定：先写块、再写 `"\r"`。**允许在任意线程调用**，
      *                  实现方负责切回主线程。

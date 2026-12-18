@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit
 /**
  * §B 顺序 16：`KnowledgeBaseHints` 的行缓冲**真的**会被多个线程同时碰。
  *
- * 证据链：`onUserCodePoint` 从 Termux 引擎／IME 线程进来（本类文档明写「允许在任意线程调用」），
+ * 证据链：`onUserCodePoint` 从终端输入／IME 线程进来（本类文档明写「允许在任意线程调用」），
  * 而 `TerminalActivity.onSessionFinished` 调 `reset()` 时**没有**切主线程
  * （`app/src/main/kotlin/com/example/zhengdao/TerminalActivity.kt:886-889`，
  * 直到 `:890` 才 `runOnUiThread` 去弹 Toast）⇒ 两个线程确实会同时进同一个 `StringBuilder`。

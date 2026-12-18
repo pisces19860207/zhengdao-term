@@ -1,12 +1,11 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
-//! 纯逻辑层：winsize 编码与 waitpid 状态解码。
+//! 纯逻辑层：winsize 编码与 waitpid 状态解码（按 POSIX `struct winsize` / `waitpid` 语义）。
 //!
-//! 这两段口径必须与 Termux `termux.c` 逐字节一致（TerminalView 的可见行/列、
-//! `[Process completed (code N)]` 的退出码文案都依赖它们）。
+//! 终端视图的可见行/列、`[Process completed (code N)]` 的退出码文案都依赖它们。
 
 /// 由行列数 + 单元格像素尺寸算出 `struct winsize` 四个字段。
 ///
-/// 与 C 的 `struct winsize sz = { rows, cols, (unsigned short)(cols * cell_width),
+/// 与 POSIX C 的 `struct winsize sz = { rows, cols, (unsigned short)(cols * cell_width),
 /// (unsigned short)(rows * cell_height) };` 等价：乘积用 i32 计算后**截断**成 u16
 /// （不是 saturating——真实终端尺寸不会溢出，但保持与 C 相同的截断行为便于对拍）。
 pub fn encode(rows: i32, cols: i32, cell_width: i32, cell_height: i32) -> (u16, u16, u16, u16) {

@@ -7,9 +7,9 @@ import com.example.zhengdao.core.RunLog
 import java.io.File
 
 /**
- * 自研 Rust proot 引擎（`rust/proot` → `libzd_proot.so`）的**单一真相源**（P3 替换原 Termux 四件套）。
+ * 自研 Rust proot 引擎（`rust/proot` → `libzd_proot.so`）的**单一真相源**（已替换旧版四件套）。
  *
- * 背景：原 Termux 官方发行二进制四件套（`libproot.so` / `libproot-loader.so` / `libtalloc.so` /
+ * 背景：旧版发行二进制四件套（`libproot.so` / `libproot-loader.so` / `libtalloc.so` /
  * `libandroid-shmem.so`，GPL-2.0/LGPL-3.0/BSD-3）已于 2026-12-17 整体移除，改为本项目自研的
  * Clean-room Rust 引擎（单二进制，内含 ptrace tracer 与用户态 ELF loader，无第三方运行时依赖）。
  *
@@ -43,7 +43,7 @@ object ProotBinaries {
      * 升级清理：删掉旧方案（assets 释放）的 `files/termux-proot/` 整目录。
      * 幂等；目录不在就是干净态。失败只记日志。
      */
-    fun cleanupLegacyTermuxProot(filesDir: File) {
+    fun cleanupLegacyProot(filesDir: File) {
         runCatching {
             val legacy = File(filesDir, "termux-proot")
             if (legacy.isDirectory) {

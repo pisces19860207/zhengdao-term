@@ -1031,7 +1031,7 @@ fn selection_is_inclusive_and_trims_padding() {
     );
     // 默认 get_selected_text 与旧契约一致，合并折行
     assert_eq!(h.emu.get_selected_text(0, 0, 7, 1).unwrap(), "hello world");
-    // 列超界按行尾处理（TerminalView.getText 的调用形态）；空白末行保留一个换行
+    // 列超界按行尾处理（终端视图取文本的调用形态）；空白末行保留一个换行
     let text = h.emu.get_selected_text(0, 0, 8, 3).unwrap();
     assert_eq!(text, "hello world\n");
     assert_eq!(h.emu.get_selected_text(0, 0, 8, 1).unwrap(), "hello world");

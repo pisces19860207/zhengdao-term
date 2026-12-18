@@ -56,11 +56,11 @@ import com.example.zhengdao.ui.AppState
  * 它只做三件事，按顺序引导：
  * 1. **授权**：`MANAGE_EXTERNAL_STORAGE`（所有文件访问）—— proot 里的进程就是本 App 的 UID，
  *    没有它终端只能在私有目录里打转。这条**不能由 App 自己申请**，必须跳系统设置让用户单独开
- *    （与 Termux 同款，见 README「权限」）。
+ *    （系统没有普通运行时权限可申请，只能让用户单独授权，见 README「权限」）。
  * 2. **装环境**：rootfs 是否已装，用 `AppState.rootfsInstalled()` 判定（标记文件在即可）。
  *    ⚠️ 2026-12-08 修正：原先用 `RootfsMarker.installedEnv()`，那要求标记里必须有合法 `env=` 行，
  *    而 `env=` 在多条安装路径上故意不写 ⇒ 装好了也显示"未安装"。
- * 3. **打开终端**：进 [TerminalActivity]；环境没装时它自己会拉起下载/安装引导（那条流程
+ * 3. **打开终端**：进 [ComposeTerminalActivity]；环境没装时它自己会拉起下载/安装引导（那条流程
  *    是随终端一起从主仓搬来的，本页不重复实现一份）。
  *
  * 为什么不做"一键自动装"：装环境要下载约 200 MB，中途会弹系统对话框、要选本地包、要显示进度，

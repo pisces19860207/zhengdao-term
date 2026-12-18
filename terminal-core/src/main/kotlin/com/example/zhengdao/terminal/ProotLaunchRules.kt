@@ -103,7 +103,7 @@ object ProotLaunchRules {
     fun baseArgs(prootBinPath: String, rootfsPath: String, homePath: String): List<String> {
         CoreNative.op("proot.base_args", prootBinPath, rootfsPath, homePath)?.let { return it.split('\n') }
         return listOf(
-        prootBinPath,          // 宿主侧 execve 的目标：Termux fork 的 proot（nativeLibraryDir，安装器自带执行位）
+        prootBinPath,          // 宿主侧 execve 的目标：自研 proot 引擎 `libzd_proot.so`（nativeLibraryDir，安装器自带执行位）
         "--kill-on-exit",      // proot 退出时清掉 guest 内的全部进程，防孤儿
         "--link2symlink",      // 硬链接失败自动降级为符号链接（实测坑 #4：SELinux 拒绝非 root 硬链接）
         "-r", rootfsPath,      // guest 根目录

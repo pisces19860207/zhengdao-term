@@ -3,7 +3,7 @@
 //
 // 本文件只做一件事：按 proot 官方文档记载的通用参数，组装启动命令与环境变量。
 // 所有参数均为 proot 上游（proot-me/proot）文档公开的选项，语义见行内注释；
-// 进程创建与 IO 由自研 Rust PTY JNI（zd_pty → 经统一桥 libzd_jni.so 导出，2026-12-17 替换原 libtermux.so）完成
+// 进程创建与 IO 由自研 Rust PTY（zd_pty → 经统一桥 libzd_jni.so 导出）完成
 // （v3.9：自研 Pty.kt / pty.c 已随终端渲染层切换而退役删除，历史实现保留在 git 中）。
 package com.example.zhengdao.terminal
 
@@ -108,7 +108,7 @@ object ProotLauncher {
         val rootfsDir = File(files, "rootfs")
 
         // 打包位置沿用第⑳刀（jniLibs/arm64-v8a → 安装器解压到 nativeLibraryDir，带执行位）。
-        // P3（2026-12-17）：原 Termux 官方 proot 四件套已整体移除，改为本项目自研的
+        // 旧版 proot 四件套已整体移除，改为本项目自研的
         // Clean-room Rust 引擎单二进制 `libzd_proot.so`（内含 ptrace tracer 与用户态 ELF loader）。
         // 路径/文件名/SHA256 的单一真相源＝[ProotBinaries]（防多处各写一份漂移）。
         val nativeDir = ProotBinaries.nativeLibDir(context)
@@ -116,7 +116,7 @@ object ProotLauncher {
 
         // 第⑳刀升级清理：旧方案（assets 释放）的 files/termux-proot/ 整目录删除
         //（含旧四件套与旧戳文件）。幂等；失败只记日志（残留无功能影响，下次再删）。
-        ProotBinaries.cleanupLegacyTermuxProot(files)
+        ProotBinaries.cleanupLegacyProot(files)
 
         // 戳记目录：nativeLibraryDir 只读，PinnedAssets 戳只能落可写处（不再需要任何运行库复制）。
         val rtDir = ProotBinaries.runtimeDir(context)
@@ -181,7 +181,7 @@ object ProotLauncher {
             runCatching { stampFile.writeText(PinnedAssets.format(stamps)) }
                 .onFailure { RunLog.log("警告: 戳记文件写失败 ${stampFile.name}：${it.message}") }
         }
-        RunLog.log("termux-proot 版本固定校验: 跳过重算 $skippedByStamp 项 / 实算 $reverified 项")
+        RunLog.log("proot 版本固定校验: 跳过重算 $skippedByStamp 项 / 实算 $reverified 项")
         RunLog.log(
             "启动决策: proot=" + prootBin.isFile +
                 " marker=" + File(rootfsDir, ".zhengdao-rootfs-ok").isFile
@@ -556,7 +556,7 @@ object ProotLauncher {
             // 抱朴/OpenCode 已随主仓切割整体迁走，本 App 里既没有那个 Tab 也没有内置版，
             // 这行是每次开会话都对着用户说的一句假话。
             //
-            // 2026-10-08 追加：安装结论横幅。App 侧是原生 TerminalView，**不能往里注入文本**
+            // 2026-10-08 追加：安装结论横幅。App 侧是 Compose 终端视图，**不能直接往终端里注入文本**
             //（写入 pty 会被当成用户输入），所以「环境已从本地缓存装好、本次没联网下载」这类
             // 结论只能借这条现成通道送进终端可见区：TerminalActivity.writeTerminalNotice()
             // 把结论写进 files/install-notice.txt，这里读出来附在横幅末尾并删除（只显示一次，
@@ -597,7 +597,7 @@ object ProotLauncher {
      * 再调用一次必定返回空串。
      *
      * 1. **`set -g mouse on`**（2026-10-05 补）—— 触摸滑动能滚动历史。背景见
-     *    `TerminalView.onScroll` 的定制注释：tmux 采用全屏重绘，不产生本地回滚缓冲
+     *    终端视图滚动处理说明：tmux 采用全屏重绘，不产生本地回滚缓冲
      *    （实测 `histRows=0`），必须把触摸滑动转成滚轮事件、且 tmux 端开启 mouse，
      *    才能滚动 pane 自己的历史。
      * 2. **`set -g set-clipboard on`**（2026-10-08 真机实测补）—— 三档负载

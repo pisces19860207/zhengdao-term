@@ -42,15 +42,11 @@ private val CATPPUCCIN_MOCHA_ANSI = intArrayOf(
 /**
  * 终端外观偏好（字号 + 配色 + 字体），存 SharedPreferences，设置页可调，进终端时应用。
  *
- * ⚠️ 三个易错点（2026-10-05 / 2026-10-10 实测得出，改这里时务必留意）：
- * 1. **字号单位是 px 不是 dp**——`TerminalView.setTextSize()` 内部直接
- *    `mTextPaint.setTextSize(textSize)`，形参注释写的 dp 是错的。必须 × density。
- * 2. **TerminalView 只提供背景，不提供前景**——`TerminalRenderer.render()` 仅在反色
- *    模式填充背景，常规渲染不画背景。所以背景色必须同时写进「视图 background」和
- *    「调色板 COLOR_INDEX_BACKGROUND」两处，缺一会白底白字或黑底黑字。
- * 3. **字体必须在 `setTextSize()` 之后设**——`TerminalRenderer` 是在 `setTextSize()`
- *    里懒创建的（构造函数不建），而 `setTypeface()` 会读 `mRenderer.mTextSize`，
- *    在渲染器存在之前调用它直接 NPE（见 `TerminalSizeResolver`）。
+ * ⚠️ 三个易错点（改这里时务必留意）：
+ * 1. **字号单位是 px 不是 dp**——Compose 终端层按 px 测宽并换算行列，保存/传递时必须 × density。
+ * 2. **背景色要同时写进画布背景和调色板**——画布背景与 `COLOR_INDEX_BACKGROUND` 缺一会底色不一致。
+ * 3. **字体度量要在字号、行高倍率变更后重新计算**——通过 `TerminalViewState.updateMetrics`
+ *    一次性更新，否则列数/行数会与绘制错位。
  */
 object TerminalPrefs {
 
@@ -104,13 +100,11 @@ object TerminalPrefs {
     /**
      * 间距档位（2026-10-10 阶段二）。默认 [COMFORTABLE]。
      *
-     * 三处间距都收在这里，避免散落到 XML（`themes.xml` / `term_keys.xml` 正在被 wt-ios-skin 分支改）：
-     * 1. **行高倍率**——交给 `TerminalView.setLineHeightMultiplier()`（内部 `TerminalSizeResolver`），
-     *    只放大行盒高度，字形宽度不变，所以中英文 2:1 不受影响；同样屏幕高度下行数按比例变少。
-     * 2. **画布上下内边距**——只设上下（左右沿用用户选的「画布留白」，默认 8dp），写在
-     *    外层容器 `canvas_host` 上（不能写在 `TerminalView` 上，见 [applyTo] 注释）。
-     * 3. **快捷键条单键高度**——与 `TermKeyFlex` 现有的 `layout_height=48dp` 一致；收归这里是为了
-     *    以后换档位时不必动 XML（[applyKeyBarHeight] 在代码里落实）。
+     * 三处间距都收在这里：
+     * 1. **行高倍率**——传给 `TerminalViewState.updateMetrics`，只放大行盒高度，字形宽度不变，
+     *    所以中英文 2:1 不受影响；同样屏幕高度下行数按比例变少。
+     * 2. **画布上下内边距**——只设上下（左右沿用用户选的「画布留白」，默认 8dp），由 Compose 终端页应用。
+     * 3. **快捷键条单键高度**——由 Compose 终端页按此档位布局。
      */
     enum class Spacing(
         val id: String,
@@ -265,14 +259,6 @@ object TerminalPrefs {
         return loaded
     }
 
-    /**
-     * 把「字号 + 配色 + 间距（行高/留白）+ 字体」一次性应用到终端。进终端时调用，设置页改完下次进终端生效。
-     *
-     * @param canvasHost 承载画布的**外层容器**（`R.id.canvas_host`）。留白与底色都写在它身上，
-     *   而不是写在 [termView] 上——`TerminalView.updateSize()` 用 `getWidth()` 算列数、
-     *   **不减 padding**，直接给视图加留白会同时算错列数、又看不见留白
-     *   （详见 `activity_main.xml` 里那段注释）。
-     */
     /**
      * 把配色的颜色写进（全局）调色板：先整张恢复出厂值，再写 16 个 ANSI 色与本配色的
      * 背景/前景/光标/选区。

@@ -26,7 +26,7 @@ private val LINE_CHANGING_SEQUENCES = setOf("\u001b", "\u001b[A", "\u001b[B")
 /**
  * Compose 终端视图的状态持有者（证道第一方代码）。
  *
- * 职责与旧 `TerminalView` + `TerminalSizeResolver` + `TerminalCursorBlinker` + 选区控制器的核心语义对齐：
+ * 职责覆盖旧版视图层的核心语义（尺寸换算、滚动跟随、输入、选区、光标闪烁与重绘）：
  * - 会话绑定与尺寸同步（视口像素 → 行列 → `TerminalSession.updateSize`）；
  * - 输出到达时的滚动/选区跟随（`onScreenUpdated` 的 scroll counter 逻辑）；
  * - 输入（输入法文本、码点、特殊键、快捷键条）、鼠标上报；

@@ -57,7 +57,7 @@ object ImeProbe {
 
     private val events = ArrayDeque<String>()
 
-    /** 记录一条 IME 事件（由 `TerminalView.mImeProbeObserver` 回调，可能在任意线程）。 */
+    /** 记录一条 IME 事件（由 Compose 终端输入层回调，可能在任意线程）。 */
     @Synchronized
     fun record(kind: String, text: String) {
         val safe = text.replace("\n", "\\n").replace("\r", "\\r")

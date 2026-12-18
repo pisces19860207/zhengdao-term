@@ -105,7 +105,7 @@ object InstallFlow {
     fun isRunning(): Boolean = InstallProgress.running.value || RootfsInstaller.installing.value
 
     /**
-     * 写 `files/install-notice.txt`：终端是原生 TerminalView，App 不能往里注入文本，
+     * 写 `files/install-notice.txt`：终端页是原生 Compose 视图，不能直接往里注入文本，
      * 只能等下次开会话时由 ProotLauncher 把这一行拼进启动横幅（读完即删，只出现一次）。
      */
     fun writeTerminalNotice(ctx: Context, text: String) {

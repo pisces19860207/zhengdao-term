@@ -1,13 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  证道终端（zhengdao-term）· 应用清单（骨架）
+  证道终端（zhengdao-term）· 应用清单
 
-  本刀只立骨架：**权限全部"只声明、不申请"**——运行时申请与授权流程随终端内核一起进来
-  （第四刀）。现在声明，是为了让"这个 App 将来要什么"在仓库里一眼可查，而不是等搬代码时
-  才一次性塞进来、没人审。
-
-  每一条为什么需要，README「权限」一节有对用户的话术（尤其是全盘权限：与 Termux 同款，
-  必须用户在系统设置里单独授权，App 不能自己给自己开）。
+  每一条权限为什么需要，见 README「权限」一节；全盘文件访问必须由用户在系统设置里单独授权，
+  App 不能自己给自己开。
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">

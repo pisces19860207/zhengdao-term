@@ -1,5 +1,5 @@
 // 独立开发声明：本 crate 为证道项目按公开规格独立编写的第一方实现，
-// 不含 Termux terminal-emulator / terminal-view 或其他第三方终端源码的拷贝。
+// 不含任何第三方终端源码的拷贝。
 // 规格依据：ECMA-48、DEC VT100/VT220 用户手册、xterm 控制序列文档（ctlseqs）、
 // terminfo(5)（xterm-256color）与 Unicode 字符数据库（UCD）。
 //! zd_vt —— 证道终端仿真核心（Rust）。
