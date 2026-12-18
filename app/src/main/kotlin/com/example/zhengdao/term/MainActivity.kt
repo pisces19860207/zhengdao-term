@@ -83,9 +83,11 @@ class MainActivity : ComponentActivity() {
             TermTheme {
                 var showSettings by remember { mutableStateOf(false) }
                 var showAgents by remember { mutableStateOf(false) }
-                // 返回键先给设置页 / Agent 安装卡（同一 Activity 里的一屏），再谈退出。
+                var showWorkbench by remember { mutableStateOf(false) }
+                // 返回键先给设置页 / Agent 安装卡 / 工作台（同一 Activity 里的一屏），再谈退出。
                 if (showSettings) BackHandler { showSettings = false }
                 if (showAgents) BackHandler { showAgents = false }
+                if (showWorkbench) BackHandler { showWorkbench = false }
                 Surface(
                     Modifier
                         .fillMaxSize()
@@ -95,11 +97,22 @@ class MainActivity : ComponentActivity() {
                     when {
                         showSettings -> TermSettingsScreen(onBack = { showSettings = false })
                         showAgents -> AgentCardsScreen(onBack = { showAgents = false })
+                        showWorkbench -> WorkbenchScreen(
+                            onBack = { showWorkbench = false },
+                            onOpenAgents = {
+                                showWorkbench = false
+                                showAgents = true
+                            },
+                            onOpenTerminal = {
+                                startActivity(Intent(this, com.example.zhengdao.ComposeTerminalActivity::class.java))
+                            },
+                        )
                         else -> EntryScreen(
                             onGrant = ::openAllFilesAccessSettings,
                             onOpenTerminal = { startActivity(Intent(this, com.example.zhengdao.ComposeTerminalActivity::class.java)) },
                             onOpenSettings = { showSettings = true },
                             onOpenAgents = { showAgents = true },
+                            onOpenWorkbench = { showWorkbench = true },
                         )
                     }
                 }
@@ -130,6 +143,7 @@ private fun EntryScreen(
     onOpenTerminal: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAgents: () -> Unit,
+    onOpenWorkbench: () -> Unit,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     // remember 是必须的（lint: UnrememberedMutableState）：没有它，每次重组都会新建状态、
@@ -212,6 +226,15 @@ private fun EntryScreen(
                 .padding(top = 12.dp),
         ) {
             Text(stringResource(R.string.entry_action_agents))
+        }
+
+        OutlinedButton(
+            onClick = onOpenWorkbench,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp),
+        ) {
+            Text(stringResource(R.string.entry_action_workbench))
         }
 
         Text(

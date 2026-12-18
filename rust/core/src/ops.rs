@@ -41,6 +41,9 @@ pub fn dispatch(
     if let Some(r) = crate::rules::dispatch(op, a, b, c, d) {
         return r;
     }
+    if let Some(r) = crate::workbench::dispatch(op, a, b, c, d) {
+        return r;
+    }
     match op {
         // ── 文件系统：删除 / 统计 / 残留扫描 ──────────────────────────────
         "fs.delete_tree_counted" => {

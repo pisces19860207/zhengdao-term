@@ -20,6 +20,7 @@
 
     <!-- Agent cards -->
     <string name="entry_action_agents">Agent cards</string>
+    <string name="entry_action_workbench">Workbench</string>
     <string name="agent_cards_title">Agent cards</string>
     <string name="agent_cards_back">Back</string>
     <string name="agent_cards_env_hint">Finish step 2 on the entry screen first: install the Debian environment</string>

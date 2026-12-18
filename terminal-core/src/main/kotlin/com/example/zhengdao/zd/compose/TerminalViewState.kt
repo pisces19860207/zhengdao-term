@@ -94,6 +94,64 @@ class TerminalViewState(
     var stickyAlt: Boolean by mutableStateOf(false)
     var stickyShift: Boolean by mutableStateOf(false)
 
+    /** 危险命令回车保护（默认开）：命中高危命令时先暂停发送，由宿主弹窗确认。 */
+    var commandGuardEnabled: Boolean by mutableStateOf(true)
+
+    /** 待确认的高危命令（非空 = 宿主应弹确认框）。 */
+    var pendingDangerousCommand: String? by mutableStateOf(null)
+        private set
+
+    /** 待确认命令的风险提示文案。 */
+    var pendingDangerousReason: String? by mutableStateOf(null)
+        private set
+
+    private val inputLine = StringBuilder()
+    private var pendingDangerousSuffix: String = ""
+
+    /** 确认执行待确认的高危命令（补发当初被拦下的回车与余下文本）。 */
+    fun confirmDangerousCommand() {
+        val activeSession = session ?: return
+        if (pendingDangerousCommand == null) return
+        val suffix = pendingDangerousSuffix
+        pendingDangerousCommand = null
+        pendingDangerousReason = null
+        pendingDangerousSuffix = ""
+        inputLine.setLength(0)
+        if (suffix.isNotEmpty()) {
+            commitText(suffix)
+        } else {
+            activeSession.writeCodePoint(false, '\r'.code)
+        }
+        bump()
+    }
+
+    /** 取消待确认的高危命令：发 Ctrl-U 清掉 shell 行缓冲。 */
+    fun cancelDangerousCommand() {
+        if (pendingDangerousCommand == null) return
+        pendingDangerousCommand = null
+        pendingDangerousReason = null
+        pendingDangerousSuffix = ""
+        inputLine.setLength(0)
+        writeRawSequence("\u0015")
+    }
+
+    /** 回车保护检查：返回 true 表示已拦下并进入待确认状态。 */
+    private fun guardEnter(): Boolean {
+        if (!commandGuardEnabled) {
+            inputLine.setLength(0)
+            return false
+        }
+        val line = inputLine.toString().trim()
+        inputLine.setLength(0)
+        if (line.isEmpty()) return false
+        val risk = com.example.zhengdao.terminal.WorkbenchNative.commandRisk(line)
+        val msg = com.example.zhengdao.terminal.WorkbenchNative.riskMessage(risk) ?: return false
+        pendingDangerousCommand = line
+        pendingDangerousReason = msg
+        pendingDangerousSuffix = ""
+        return true
+    }
+
     /** 每次用户输入自增，交由组合项重置光标闪烁相位。 */
     var inputTick: Int by mutableIntStateOf(0)
         private set
@@ -272,6 +330,20 @@ class TerminalViewState(
         if (stickyCtrl) stickyCtrl = false
         if (stickyAlt) stickyAlt = false
 
+        if (!controlDown && !altDown) {
+            when (codePoint) {
+                '\r'.code, '\n'.code -> if (guardEnter()) {
+                    bump()
+                    return
+                }
+                0x7f, 0x08 -> if (inputLine.isNotEmpty()) inputLine.setLength(inputLine.length - 1)
+                0x03 -> inputLine.setLength(0)
+                else -> if (codePoint >= 0x20) inputLine.appendCodePoint(codePoint)
+            }
+        } else if (controlDown && codePoint == 0x03) {
+            inputLine.setLength(0)
+        }
+
         val resolved = TerminalInputRules.resolve(codePoint, controlDown, altDown)
         if (resolved.codePoint > -1) {
             if (!controlDown && KnowledgeBaseHints.onUserCodePoint(appContext, codePoint, ctrlDown = false) { payload ->
@@ -290,12 +362,38 @@ class TerminalViewState(
         inputTick++
 
         val shift = stickyShift
-        for (rawCodePoint in TerminalInputRules.codePointsOf(text)) {
+        val cps = TerminalInputRules.codePointsOf(text)
+        for (index in cps.indices) {
+            val rawCodePoint = cps[index]
             val transformed = TerminalInputRules.transformCommittedCodePoint(rawCodePoint, shift)
             val controlDown = transformed.controlHeld || stickyCtrl
             val altDown = stickyAlt
             if (stickyCtrl) stickyCtrl = false
             if (stickyAlt) stickyAlt = false
+
+            if (!controlDown && !altDown) {
+                if (transformed.codePoint == '\r'.code || transformed.codePoint == '\n'.code) {
+                    val rest = if (index + 1 < cps.size) {
+                        val sb = StringBuilder()
+                        for (j in index + 1 until cps.size) sb.appendCodePoint(cps[j])
+                        sb.toString()
+                    } else ""
+                    if (guardEnter()) {
+                        pendingDangerousSuffix = rest
+                        bump()
+                        return
+                    }
+                } else if (transformed.codePoint == 0x7f || transformed.codePoint == 0x08) {
+                    if (inputLine.isNotEmpty()) inputLine.setLength(inputLine.length - 1)
+                } else if (transformed.codePoint == 0x03) {
+                    inputLine.setLength(0)
+                } else if (transformed.codePoint >= 0x20) {
+                    inputLine.appendCodePoint(transformed.codePoint)
+                }
+            } else if (controlDown && transformed.codePoint == 0x03) {
+                inputLine.setLength(0)
+            }
+
             val resolved = TerminalInputRules.resolve(transformed.codePoint, controlDown, altDown)
             if (resolved.codePoint > -1) {
                 if (!controlDown && KnowledgeBaseHints.onUserCodePoint(appContext, transformed.codePoint, ctrlDown = false) { payload ->
@@ -317,7 +415,15 @@ class TerminalViewState(
         if (sequence.length == 1) {
             sendCodePoint(sequence[0].code)
         } else {
-            if (sequence in LINE_CHANGING_SEQUENCES) KnowledgeBaseHints.clearLine()
+            if (sequence in LINE_CHANGING_SEQUENCES) {
+                KnowledgeBaseHints.clearLine()
+                inputLine.setLength(0)
+            }
+            if ((sequence == "\r" || sequence == "\n") && guardEnter()) {
+                bump()
+                return
+            }
+            if (sequence == "\u0003") inputLine.setLength(0)
             writeRawSequence(sequence)
         }
     }
@@ -325,6 +431,7 @@ class TerminalViewState(
     /** 「^C」中断键：独立直发 ETX，不经过粘滞修饰。 */
     fun sendInterrupt() {
         KnowledgeBaseHints.clearLine()
+        inputLine.setLength(0)
         writeRawSequence("\u0003")
     }
 
@@ -386,6 +493,10 @@ class TerminalViewState(
         if (emulator == null) return false
         // 硬件回车/退格单独喂行缓冲：回车仍受粘滞 Ctrl 守卫，退格不受影响。
         if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+            if (!stickyCtrl && guardEnter()) {
+                bump()
+                return true
+            }
             if (!stickyCtrl && KnowledgeBaseHints.onUserCodePoint(
                     appContext, '\r'.code, ctrlDown = false
                 ) { payload -> writeToSession(session, payload) }
@@ -526,6 +637,9 @@ class TerminalViewState(
     }
 
     /** 当前可见区顶部的外部行号（顶部整屏复制用）。 */
+    /** 回滚缓冲全文（用于检索）。 */
+    fun transcriptText(): String = emulator?.screen?.getTranscriptText().orEmpty()
+
     fun visibleTopRow(): Int = topRow
 
     /** 当前可见区文本（无障碍/整屏复制口径）。 */

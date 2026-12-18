@@ -87,6 +87,11 @@ class SessionService : Service() {
         var running: Boolean = false
             private set
 
+        /** 保活开关的只读镜像（工作台展示用；服务内的 keepAlive 仍为唯一执行值）。 */
+        @Volatile
+        var keepAliveOn: Boolean = true
+            private set
+
         /**
          * 拉起前台服务（保活锚点）。**#10 起不外抛**：`startForegroundService` 会抛
          * （后台启动限制、服务被禁用/被系统拒），而这时会话已经建好、只差"点火"——
@@ -204,6 +209,7 @@ class SessionService : Service() {
         when (intent?.action) {
             ACTION_TOGGLE_KEEPALIVE -> {
                 keepAlive = !keepAlive
+                keepAliveOn = keepAlive
                 // 空闲策略重新基线（2026-10-13）：重新打开保活后第一轮按"活动"处理（保守），
                 // 避免上一轮残留的空闲计数把用户刚点开的锁又立刻放掉
                 idlePolicy.reset()

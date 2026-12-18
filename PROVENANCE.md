@@ -44,7 +44,7 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 
 | 路径 | 内容 | 规模 |
 |---|---|---|
-| `rust/core/**` | 自研 Rust 核心（crate `zhengdao_core`，纯 `rlib` 编入 `libzd_jni.so`；sha256 / ed25519 验签 / tar+gzip+zstd（纯 Rust `ruzstd`）解包 / rootfs 安装标记、目录换位与清理 / 环境自愈、缓存清理、链接策略与 /proc 采样 / 资料库（知识库）索引、检索与摘要 / `.docx` 正文提取 / 终端视图层纯算法 / proot 启动规则、Git 加速、rootfs 缓存与存储审计纯逻辑） | 源码 + `Cargo.lock` |
+| `rust/core/**` | 自研 Rust 核心（crate `zhengdao_core`，纯 `rlib` 编入 `libzd_jni.so`；sha256 / ed25519 验签 / tar+gzip+zstd（纯 Rust `ruzstd`）解包 / rootfs 安装标记、目录换位与清理 / 环境自愈、缓存清理、链接策略与 /proc 采样 / 通用工作台（进程快照、监听端口、危险命令识别） / 资料库（知识库）索引、检索与摘要 / `.docx` 正文提取 / 终端视图层纯算法 / proot 启动规则、Git 加速、rootfs 缓存与存储审计纯逻辑） | 源码 + `Cargo.lock` |
 | `rust/zdjni/**` | 统一 JNI 桥（crate `zd_jni` → 预编 `native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so`；`Java_com_example_zhengdao_zdjni_ZdJni_*` 单一出口，参数转换、统一调度/错误 JSON、句柄表与回调线程管理） | 源码 + `Cargo.lock` |
 | `:core` / `:native-core` 模块源码 | 第一方共享模块（`core/`、`native-core/`，含 `CoreNative` JNI 桥、`RunLog`/`PathGuard` 等） | 源码 |
 
@@ -71,7 +71,7 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 | 文件 | 模块/来源 | 字节 | SHA256（小写） |
 |---|---|---|---|
 | `terminal-core/.../libzd_proot.so` | `rust/proot` | 660544 | `a1f751cc5e1f7ec86c225134a380178343165dfe873566455e8c40ebebd49d7c` |
-| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe`） | 2209520 | `60f9589bdb5c404dc3edd4f3d614127595c0cdabefa4f650edd4badb694fd8c4` |
+| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe`） | 2249544 | `9c6427f91635e129b4d09a5fda6f942d8ff7bc6e2a32f8d7f2dc42bf05e8c22f` |
 
 > **P3/P4（2026-12-17）**：原 Termux proot 四件套（GPL-2.0/LGPL-3.0/BSD-3）与 `libzstd-jni` 已整体删除。
 > `rust/core` 的 zstd 解码改为纯 Rust `ruzstd`（不再有 zstd crate / 静态 C libzstd）；

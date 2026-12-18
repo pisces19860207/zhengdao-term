@@ -49,6 +49,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -60,6 +61,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -82,7 +85,9 @@ import com.example.zhengdao.terminal.KnowledgeBaseHints
 import com.example.zhengdao.terminal.NetWatch
 import com.example.zhengdao.terminal.ProotLauncher
 import com.example.zhengdao.terminal.SessionManager
+import com.example.zhengdao.terminal.TerminalCopyHistory
 import com.example.zhengdao.terminal.TerminalLinkPolicy
+import com.example.zhengdao.terminal.TerminalScrollbackSearch
 import com.example.zhengdao.terminal.TerminalPasteWriter
 import com.example.zhengdao.terminal.TerminalPrefs
 import com.example.zhengdao.terminal.deriveTerminalRequest
@@ -117,6 +122,8 @@ class ComposeTerminalActivity : ComponentActivity() {
     }
     private val pasteWriter by lazy { TerminalPasteWriter(pasteExecutor) }
 
+    private var overlayOpen = false
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val screenUpdateQueued = AtomicBoolean(false)
     private val screenUpdateRunnable = Runnable {
@@ -144,6 +151,7 @@ class ComposeTerminalActivity : ComponentActivity() {
             if (isDestroyed || text.isEmpty()) return@post
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("zhengdao-term", text))
+            TerminalCopyHistory.add(this, text)
             Toast.makeText(
                 this,
                 resources.getQuantityString(R.plurals.term_copied_chars, text.length, text.length),
@@ -282,6 +290,7 @@ class ComposeTerminalActivity : ComponentActivity() {
                     onSplit = ::splitPane,
                     onCloseSplit = ::closePane,
                     onZoom = ::handlePinchZoom,
+                    onOverlayChanged = { overlayOpen = it },
                 )
             }
         }
@@ -360,6 +369,8 @@ class ComposeTerminalActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // 终端内的搜索/历史/确认弹窗打开时，键盘事件交给 Compose 文本控件，不再被终端拦截。
+        if (overlayOpen) return super.dispatchKeyEvent(event)
         // 硬件键盘在隐藏输入框尚未获得焦点时也能发送特殊键/组合键；返回 false 的可打印键继续交给 Compose/IME。
         if (::state.isInitialized && event.action == KeyEvent.ACTION_DOWN &&
             state.handleHardwareKeyDown(event.keyCode, event.metaState, event.unicodeChar)
@@ -396,6 +407,7 @@ class ComposeTerminalActivity : ComponentActivity() {
         }
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("terminal", text))
+        TerminalCopyHistory.add(this, text)
         Toast.makeText(
             this,
             resources.getQuantityString(R.plurals.term_copied_screen, text.length, text.length),
@@ -1061,6 +1073,7 @@ private const val TRAFFIC_LIGHTS_HELP =
         "\n" +
         "想再看一次说明：长按任意一个圆点。"
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ComposeTerminalScreen(
     state: TerminalViewState,
@@ -1077,9 +1090,88 @@ private fun ComposeTerminalScreen(
     onSplit: () -> Unit,
     onCloseSplit: () -> Unit,
     onZoom: (Float) -> Float,
+    onOverlayChanged: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     var showTrafficHelp by remember { mutableStateOf(false) }
+    var showSearch by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchHits by remember { mutableStateOf<List<TerminalScrollbackSearch.Hit>>(emptyList()) }
+    var searchTruncated by remember { mutableStateOf(false) }
+    var searchDone by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
+    var historyItems by remember { mutableStateOf(TerminalCopyHistory.list(context)) }
+
+    val pendingDanger = state.pendingDangerousCommand
+    LaunchedEffect(showSearch, showHistory, pendingDanger) {
+        onOverlayChanged(showSearch || showHistory || pendingDanger != null)
+    }
+    if (pendingDanger != null) {
+        AlertDialog(
+            onDismissRequest = { state.cancelDangerousCommand() },
+            title = { Text("危险命令确认") },
+            text = {
+                Text(
+                    "检测到高风险命令：\n\n$pendingDanger\n\n" +
+                        (state.pendingDangerousReason ?: "可能造成数据丢失") +
+                        "\n\n确定要执行吗？",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { state.confirmDangerousCommand() }) { Text("仍然执行") }
+            },
+            dismissButton = {
+                TextButton(onClick = { state.cancelDangerousCommand() }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showHistory) {
+        AlertDialog(
+            onDismissRequest = { showHistory = false },
+            title = { Text("复制历史") },
+            text = {
+                Column {
+                    if (historyItems.isEmpty()) {
+                        Text("还没有复制记录（在终端里选中文字复制，或点顶部「复制」）")
+                    } else {
+                        historyItems.take(8).forEach { item ->
+                            Text(
+                                text = item.lineSequence().firstOrNull().orEmpty().take(80),
+                                color = Color(0xFF2C5F54),
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("zhengdao-term", item))
+                                        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                                        showHistory = false
+                                    }
+                                    .padding(vertical = 8.dp),
+                            )
+                        }
+                        Text(
+                            text = "清空历史",
+                            color = Color(0xFFB4432F),
+                            fontSize = 13.sp,
+                            modifier = Modifier
+                                .clickable {
+                                    TerminalCopyHistory.clear(context)
+                                    historyItems = emptyList()
+                                }
+                                .padding(top = 8.dp, bottom = 4.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showHistory = false }) { Text("关闭") }
+            },
+        )
+    }
     LaunchedEffect(Unit) {
         if (!TerminalPrefs.dotsHintShown(context)) {
             showTrafficHelp = true
@@ -1149,7 +1241,13 @@ private fun ComposeTerminalScreen(
                     maxLines = 1,
                     modifier = Modifier
                         .width(36.dp)
-                        .clickable(onClick = onCopy)
+                        .combinedClickable(
+                            onClick = onCopy,
+                            onLongClick = {
+                                historyItems = TerminalCopyHistory.list(context)
+                                showHistory = true
+                            },
+                        )
                         .padding(vertical = 12.dp),
                     textAlign = TextAlign.Center,
                 )
@@ -1224,6 +1322,113 @@ private fun ComposeTerminalScreen(
                         fontSize = 13.sp,
                         modifier = Modifier.align(Alignment.Center),
                     )
+                }
+                if (!showSearch) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(4.dp)
+                            .size(28.dp)
+                            .background(Color(0xAA262624), CircleShape)
+                            .clickable { showSearch = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("查", color = Color(0xFFF2EFE6), fontSize = 12.sp)
+                    }
+                }
+                if (showSearch) {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .background(Color(0xFF262624))
+                            .padding(8.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .background(Color(0xFF3A3A36), RoundedCornerShape(4.dp))
+                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                            ) {
+                                if (searchQuery.isEmpty()) {
+                                    Text("搜索回滚内容…", color = Color(0xFF9E9A90), fontSize = 13.sp)
+                                }
+                                BasicTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it; searchDone = false },
+                                    singleLine = true,
+                                    textStyle = TextStyle(color = Color(0xFFF2EFE6), fontSize = 13.sp),
+                                    cursorBrush = SolidColor(Color(0xFFF2EFE6)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            Text(
+                                text = "搜索",
+                                color = Color(0xFFF2EFE6),
+                                fontSize = 13.sp,
+                                modifier = Modifier
+                                    .clickable {
+                                        val hits = TerminalScrollbackSearch.search(state.transcriptText(), searchQuery, 51)
+                                        searchTruncated = hits.size > 50
+                                        searchHits = hits.take(5)
+                                        searchDone = true
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                            )
+                            Text(
+                                text = "历史",
+                                color = Color(0xFF9ED8C7),
+                                fontSize = 12.sp,
+                                modifier = Modifier
+                                    .clickable {
+                                        historyItems = TerminalCopyHistory.list(context)
+                                        showHistory = true
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                            )
+                            Text(
+                                text = "关闭",
+                                color = Color(0xFF9E9A90),
+                                fontSize = 12.sp,
+                                modifier = Modifier
+                                    .clickable {
+                                        showSearch = false
+                                        searchHits = emptyList()
+                                    }
+                                    .padding(start = 6.dp, top = 8.dp, bottom = 8.dp),
+                            )
+                        }
+                        if (searchDone && searchHits.isEmpty() && searchQuery.isNotBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text("没有找到匹配的行", color = Color(0xFF9E9A90), fontSize = 11.sp)
+                        }
+                        if (searchHits.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            searchHits.forEach { hit ->
+                                Text(
+                                    text = "${hit.lineNo}: ${hit.text.trim()}",
+                                    color = Color(0xFFD8D4C8),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("zhengdao-term", hit.text))
+                                            TerminalCopyHistory.add(context, hit.text)
+                                            Toast.makeText(context, "已复制第 ${hit.lineNo} 行", Toast.LENGTH_SHORT).show()
+                                            showSearch = false
+                                        }
+                                        .padding(vertical = 5.dp),
+                                )
+                            }
+                            if (searchTruncated) {
+                                Text("只显示前 5 条命中（最多扫描 50 条）", color = Color(0xFF9E9A90), fontSize = 10.sp)
+                            }
+                        }
+                    }
                 }
             }
 

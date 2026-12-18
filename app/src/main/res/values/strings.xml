@@ -24,6 +24,7 @@
 
     <!-- Agent 安装卡 -->
     <string name="entry_action_agents">Agent 安装卡</string>
+    <string name="entry_action_workbench">工作台</string>
     <string name="agent_cards_title">Agent 安装卡</string>
     <string name="agent_cards_back">返回</string>
     <string name="agent_cards_env_hint">先完成入口页第 2 步：安装 Debian 环境</string>
