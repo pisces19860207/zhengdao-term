@@ -20,9 +20,9 @@ data class PatchRef(val from: String, val url: String, val sha256: String, val s
 /**
  * 环境索引（协议 §4，滚动 Release `latest` 里的 `rootfs-index.json`）。
  *
- * @param schema 索引格式版本（缺失记 0；当前为 1）
+ * @param schema 索引格式版本（缺失记 0；当前为 2）
  * @param distro 如 `debian-13.8`
- * @param version 人读版本号，如 `13.7`（**检查更新按 [env] 比对，不再拿它比**）
+ * @param version 人读版本号，如 `13.8`（**检查更新按 [env] 比对，不再拿它比**）
  * @param env 内容指纹（16 位十六进制）；缺失为 null
  * @param url 全量包地址
  * @param sha256 全量包 SHA256（老格式可能为空串 ⇒ 调用方按"无校验值"处理）

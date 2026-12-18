@@ -15,7 +15,7 @@
 ## 它是什么
 
 - **真 PTY**：PTY 与终端仿真核心由自研 Rust 实现，vim / htop / tmux 这类全屏程序可正常运行。
-- **真 Debian**：首次在 App 内下载 Debian rootfs（约 200 MB，需联网），之后 `apt` 可用。当前运行时环境包为 **Debian 13.7**；`rootfs/build-rootfs.sh` 已跟进 13.8，待新环境包重建并签发后切换。环境更新支持增量补丁（命中基线时走 `RootfsDelta`，失败自动回退全量）。
+- **真 Debian**：首次在 App 内下载 Debian rootfs（约 200 MB，需联网），之后 `apt` 可用。当前运行时环境包为 **Debian 13.8**（`rootfs-13.8-2026.12.18`，签名索引已发布）；环境更新支持增量补丁（13.7→13.8 补丁已发布；命中基线时走 `RootfsDelta`，失败自动回退全量）。
 - **免 root**：自研 Rust proot 引擎 `zd_proot` 把 rootfs 映射进来——不需要 root、不需要 Termux、不需要 Shizuku。
 - **单会话 tmux**：固定一个 tmux 会话 `zhengdao`，分屏在 tmux 内进行；离开终端页不结束会话（前台服务保活）。App 进程若被系统杀掉，会话也随之结束，重进是全新会话。
 - **Agent 安装卡**：Hermes / Claude Code / Codex / AGY CLI 都**不是预装**，点了安装才有；安装进度与报错在终端可见，失败可重试。
@@ -27,7 +27,7 @@
 | crate / 目录 | 产物 | 负责 |
 |---|---|---|
 | `rust/zdjni` | `libzd_jni.so` | 统一 JNI 桥 `ZdJni`：参数转换、模块调度、统一错误、资源句柄、回调；静态编入 core / vt / pty / probe |
-| `rust/core` | 静态库（`rlib`） | 纯 Rust 核心：SHA-256、Ed25519 验签、tar/zstd 解包（`ruzstd`）、rootfs 落盘安装、目录统计、ops、Git 加速、知识库与 `.docx` 正文解析、缓存判定、终端视图层纯算法（`pure.rs`）、存储审计等 |
+| `rust/core` | 静态库（`rlib`） | 纯 Rust 核心：SHA-256、Ed25519 验签、tar/zstd 解包（`ruzstd`）、rootfs 落盘安装、目录统计、ops、Git 加速、知识库与 `.docx` 正文解析、缓存判定、终端视图层纯算法（`pure.rs`）与终端纯规则（`rules.rs`）、存储审计等 |
 | `rust/vt` | 静态库（`rlib`） | 终端仿真核心 `zd_vt`：按 ECMA-48 / DEC VT100 / VT220 / xterm ctlseqs / terminfo / UCD 公开规格独立实现；parser、emulator、buffer、row、termcap、wcwidth、真彩色、256 色、组合字符 |
 | `rust/pty` | 静态库（`rlib`） | 自研 PTY 核心 `zd_pty`，替换原 Termux `libtermux.so` |
 | `rust/proot` | `libzd_proot.so`（独立可执行） | clean-room 自研 Rust proot 引擎 `zd_proot`：ptrace 系统调用翻译、路径/bind 映射、用户态 ELF loader、伪 root、`--link2symlink` |
@@ -92,7 +92,7 @@
   - AndroidX / Compose / Kotlin / OkHttp 与 Rust 依赖 crate（Apache-2.0 / MIT 等；含 Compose 传递依赖带入的 `libandroidx.graphics.path.so`）。
   - `MPL-2.0`：OkHttp 内置的 Public Suffix List 数据；随包附带 `MPL-2.0.txt` 与对应 NOTICE。
   - `Unicode License V3`：`rust/vt/src/wcwidth_tables.rs` 的显示宽度区间表由 Unicode Character Database 15.1.0 生成；随包附带 `UNICODE-LICENSE.txt`。
-  - Debian rootfs 及其中的软件包（各自许可证；当前运行时 13.7）。
+  - Debian rootfs 及其中的软件包（各自许可证；当前运行时 13.8）。
   - JetBrains Maple Mono 字体（OFL-1.1，已子集化）。
 - 原第三方 proot 四件套（GPL/LGPL/BSD）与 `zstd-jni` 已删除；proot 引擎、PTY、终端仿真、rootfs 解包/落盘均为本仓自研 Rust（zstd 解码用纯 Rust `ruzstd`）。仓库 `jniLibs` 无第三方预编译库。
 - 许可证正文在 [`licenses/`](licenses/)；APK 已随包装配第三方清单、Apache-2.0、MPL-2.0、Unicode 许可、NOTICE 与字体 OFL 全文，并可在「设置 → 查看随包许可证」内阅读。
