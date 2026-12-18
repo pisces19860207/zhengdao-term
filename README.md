@@ -19,7 +19,7 @@
 - **免 root**：自研 Rust proot 引擎 `zd_proot` 把 rootfs 映射进来——不需要 root、不需要 Termux、不需要 Shizuku。
 - **单会话 tmux**：固定一个 tmux 会话 `zhengdao`，分屏在 tmux 内进行；离开终端页不结束会话（前台服务保活）。App 进程若被系统杀掉，会话也随之结束，重进是全新会话。
 - **Agent 安装卡**：Hermes / Claude Code / Codex / AGY CLI 都**不是预装**，点了安装才有；安装进度与报错在终端可见，失败可重试。
-- **工作台**：首页入口的通用工具箱，5 个页签：任务、环境、文件/服务、3D、Agent。3D 页由自研 Rust 核心离屏渲染，内置程序化 3D 人体（4 套服装、6 种衣色、4 种肤色、身高/体型调节），支持写实/经典低模切换：Loop 细分曲面、XPBD 垂坠布料、Cook-Torrance PBR + 程序化 split-sum IBL + 阴影 + 预积分皮肤 SSS，并显示顶点/面数/构建与渲染耗时；也支持从 `/root/3d/` 或系统文件选择器加载 GLB/glTF 模型。
+- **工作台**：首页入口的通用工具箱，5 个页签：任务、环境、文件/服务、3D、Agent。3D 页由自研 Rust 核心离屏渲染，内置程序化 3D 人体（4 套服装、6 种衣色、4 种肤色、身高/体型调节），支持写实高模 / 写实 LOD / 经典低模切换：Loop 细分曲面（高模 2 次 / LOD 1 次）、XPBD 垂坠布料、Cook-Torrance PBR + 程序化 split-sum IBL + 阴影 + 预积分皮肤 SSS + 皮肤双叶高光与毛孔/血色噪声法线、眼睛角膜 Fresnel 反光与虹膜/瞳孔层次、hair cards 发片、ACES 色调映射与 FXAA 近似抗锯齿，并显示顶点/面数/构建与渲染耗时；也支持从 `/root/3d/` 或系统文件选择器加载 GLB/glTF 模型。
 
 ## 架构
 
@@ -33,7 +33,7 @@
 | `rust/pty` | 静态库（`rlib`） | 自研 PTY 核心 `zd_pty`，替换原 Termux `libtermux.so` |
 | `rust/proot` | `libzd_proot.so`（独立可执行） | clean-room 自研 Rust proot 引擎 `zd_proot`：ptrace 系统调用翻译、路径/bind 映射、用户态 ELF loader、伪 root、`--link2symlink` |
 | `rust/probe` | 静态库（`rlib`） | 内核能力探测 `zd_probe`（`no_new_privs` / seccomp / ptrace） |
-| `rust/scene3d` | 静态库（`rlib`） | 自研 3D 渲染核心 `zhengdao_scene3d`：第一方 Vec3/Mat4 数学、程序化人体基模/换装/体型调节、Loop 细分曲面、XPBD 布料、写实向程序化人体、程序化环境/BRDF LUT/皮肤预积分 LUT、Cook-Torrance PBR + split-sum IBL + 阴影 + SSS、极简 GLB/glTF 2.0 解析；GPU 抽象使用 `wgpu` |
+| `rust/scene3d` | 静态库（`rlib`） | 自研 3D 渲染核心 `zhengdao_scene3d`：第一方 Vec3/Mat4 数学、程序化人体基模/换装/体型调节、Loop 细分曲面与高模/LOD、XPBD 布料、写实向程序化人体、程序化环境/BRDF LUT/皮肤预积分 LUT、Cook-Torrance PBR + split-sum IBL + 阴影 + SSS + 皮肤双叶高光/毛孔噪声、眼睛角膜反光与虹膜层次、hair cards、ACES + FXAA、极简 GLB/glTF 2.0 解析；GPU 抽象使用 `wgpu` |
 
 - `rust/vt`、`rust/pty`、`rust/proot` 均为**第一方自研**，不再携带 Termux 衍生源码；旧的 `rust/term`（`zd_term`）已删除。
 - 原 Termux proot 四件套（`libproot.so` / loader / talloc / shmem）与 `zstd-jni` 已删除。仓库内 `jniLibs` 只有第一方预编产物：`libzd_jni.so`、`libzd_proot.so`。
