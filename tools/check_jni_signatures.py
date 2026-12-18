@@ -31,6 +31,8 @@ RUST_TYPE_TO_DESC = {
     "JIntArray": "[I",
     "jint": "I",
     "jlong": "J",
+    "jfloat": "F",   # 3D 工作台 nativeSceneCreate/Update/Render 的 jfloat 参数（CI #109 第 12 步）
+    "jbyteArray": "[B",   # nativeSceneRender 返回 PNG 字节数组
     "jboolean": "Z",
     "jstring": "Ljava/lang/String;",
     "jlongArray": "[J",
