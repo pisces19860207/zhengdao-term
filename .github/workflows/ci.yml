@@ -110,10 +110,10 @@ jobs:
 
           # 与 rust/zdjni/build.rs 同口径计算源码指纹：rust 源码 + 各 crate Cargo.toml/lock。
           files = {}
-          for d in ("rust/zdjni/src", "rust/core/src", "rust/vt/src", "rust/pty/src", "rust/probe/src"):
+          for d in ("rust/zdjni/src", "rust/core/src", "rust/scene3d/src", "rust/vt/src", "rust/pty/src", "rust/probe/src"):
               for p in pathlib.Path(d).rglob("*.rs"):
                   files[p.as_posix()] = p
-          for crate in ("zdjni", "core", "vt", "pty", "probe"):
+          for crate in ("zdjni", "core", "scene3d", "vt", "pty", "probe"):
               for name in ("Cargo.toml", "Cargo.lock"):
                   p = pathlib.Path("rust") / crate / name
                   if p.is_file():

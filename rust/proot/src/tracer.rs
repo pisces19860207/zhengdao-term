@@ -1935,6 +1935,15 @@ fn read_argv(pid: i32, argv_addr: u64) -> Result<Vec<Vec<u8>>, i32> {
 mod tests {
     use super::*;
 
+    // 这些用例都 mmap/munmap 本进程地址空间，而 cargo test 默认并行：一个线程刚 munmap 的地址
+    // 可能立刻被另一个线程的 mmap 拿去（匿名页全 0）⇒ unmap 用例读到 0，误报 Ok([])（CI #108）。
+    // 凡动 TwoPages / mmap 的用例先拿这把锁，串行化。
+    static MMAP_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn mmap_test_guard() -> std::sync::MutexGuard<'static, ()> {
+        MMAP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     struct TwoPages {
         base: *mut u8,
         page: usize,
@@ -2000,6 +2009,7 @@ mod tests {
 
     #[test]
     fn vm_read_keeps_partial_bytes_before_unreadable_page() {
+        let _mmap_guard = mmap_test_guard();
         let pages = TwoPages::new();
         pages.protect_second_none();
         let addr = pages.addr(pages.page - 8);
@@ -2011,6 +2021,7 @@ mod tests {
 
     #[test]
     fn read_cstring_terminated_at_last_byte_before_unreadable_page() {
+        let _mmap_guard = mmap_test_guard();
         let pages = TwoPages::new();
         pages.protect_second_none();
 
@@ -2026,6 +2037,7 @@ mod tests {
 
     #[test]
     fn read_cstring_crosses_two_readable_pages() {
+        let _mmap_guard = mmap_test_guard();
         let pages = TwoPages::new();
         let addr = pages.addr(pages.page - 4);
         write_bytes(addr, b"cross-page\0");
@@ -2043,6 +2055,7 @@ mod tests {
 
     #[test]
     fn read_cstring_without_nul_is_efault_not_silent_truncation() {
+        let _mmap_guard = mmap_test_guard();
         let pages = TwoPages::new();
         pages.protect_second_none();
         let addr = pages.addr(pages.page - 6);
@@ -2053,6 +2066,7 @@ mod tests {
 
     #[test]
     fn read_cstring_after_unmap_is_efault() {
+        let _mmap_guard = mmap_test_guard();
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
         let base = unsafe {
             libc::mmap(
