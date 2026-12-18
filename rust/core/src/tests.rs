@@ -374,7 +374,8 @@ fn 绝对形式的软链按解压根解释() {
 fn ustar_entry(name: &str, typeflag: u8, linkname: &str, content: &[u8]) -> Vec<u8> {
     let mut hdr = [0u8; 512];
     hdr[..name.len()].copy_from_slice(name.as_bytes());
-    hdr[100..108].copy_from_slice(b"0000644\0"); // mode
+    // 目录项也要带可进入的权限：Linux 非 root 下 0644 的目录没法在里面创建子项（CI #106）。
+    hdr[100..108].copy_from_slice(if typeflag == b'5' { b"0000755\0" } else { b"0000644\0" }); // mode
     hdr[108..116].copy_from_slice(b"0000000\0"); // uid
     hdr[116..124].copy_from_slice(b"0000000\0"); // gid
     hdr[124..136].copy_from_slice(format!("{:011o}\0", content.len()).as_bytes());

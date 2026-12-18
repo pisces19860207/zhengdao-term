@@ -161,7 +161,12 @@ pub fn extract_pipeline_skip(
         }
         // 显式跳过（补丁包的元数据成员）：不落盘、不计入 entries。
         // 归档 sha 是上面那次**独立前置扫描**算出来的，跳过成员不影响它。
-        if skip_names.iter().any(|s| s == &name) {
+        // e2b704c 起 name 去掉了尾部 /（同路径类型转换要用）；skip_names 来自补丁元数据（目录项可能带 /），
+        // 两边都按同一口径归一后再比，否则 "data/" 目录项漏跳过 → 全跳空归档判定失效（CI #106）。
+        if skip_names
+            .iter()
+            .any(|s| s.trim_start_matches("./").trim_end_matches('/') == name)
+        {
             skipped += 1;
             continue;
         }
