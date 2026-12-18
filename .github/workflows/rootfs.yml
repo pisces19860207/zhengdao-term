@@ -104,6 +104,8 @@ jobs:
           ROOTFS_INDEX_SIGNING_KEY_PEM: ${{ secrets.ROOTFS_INDEX_SIGNING_KEY_PEM }}
         run: |
           set -euo pipefail
+          # 构建步用 sudo 运行，rootfs-out 属主是 root；不交还属主会导致写 .sig 时 Permission denied。
+          sudo chown -R "$(id -u):$(id -g)" rootfs-out
           python3 tools/sign-rootfs-index.py rootfs-out/rootfs-index.json
           python3 tools/sign-rootfs-index.py --verify rootfs-out/rootfs-index.json
           test -s rootfs-out/rootfs-index.json.sig
