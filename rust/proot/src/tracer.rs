@@ -904,7 +904,19 @@ impl Tracer {
                         };
                         if r == 0 && msg != 0 {
                             let new_pid = msg as i32;
-                            let parent_state = self.tasks.get(&pid).cloned();
+                            // 父线程此刻可能还没登记：fork/clone 事件可以早于父自身的第一个
+                            // syscall-stop 到达（execve 重写出的 loader 刚跳进 guest 就 fork 时最常见）。
+                            // 此时**必须**给父补一份状态，否则下面的 `if let Some` 整段跳过，
+                            // 子进程永远不进 tasks，它的初始 SIGSTOP 就会被投递成真实停止。
+                            let parent_state = match self.tasks.get(&pid).cloned() {
+                                Some(ps) => Some(ps),
+                                None => {
+                                    let mut st = TaskState::new(b"/", b"/", false);
+                                    st.tgid = proc_tgid(pid).unwrap_or(pid);
+                                    self.tasks.insert(pid, st.clone());
+                                    Some(st)
+                                }
+                            };
                             if let Some(ps) = parent_state {
                                 let mut ns = ps;
                                 ns.in_syscall = false;
@@ -954,18 +966,28 @@ impl Tracer {
             }
 
             if sig == libc::SIGSTOP {
-                let suppress = self
-                    .tasks
-                    .get_mut(&pid)
-                    .map(|st| {
+                let suppress = match self.tasks.get_mut(&pid) {
+                    Some(st) => {
                         if st.suppress_stop {
                             st.suppress_stop = false;
                             true
                         } else {
                             false
                         }
-                    })
-                    .unwrap_or(false);
+                    }
+                    None => {
+                        // 从没见过这个 pid 却收到 SIGSTOP ⇒ 这是内核为 TRACEFORK/TRACECLONE 新
+                        // tracee 发的初始停止（父漏登记时的表现）。照原样 `resume(pid, SIGSTOP)`
+                        // 会把它投递下去：进程停在 t，而它仍是 tracee，于是同一停止反复上报，
+                        // tracer 在 waitpid 里空转、guest 再也回不来（真机表现为 bash 报
+                        // `Stopped (signal)` 且 `fg` 无效）。这里登记并抑制这一次。
+                        // 已登记的 pid 仍走上面的分支，`kill -STOP` 语义不受影响。
+                        let mut st = TaskState::new(b"/", b"/", false);
+                        st.tgid = proc_tgid(pid).unwrap_or(pid);
+                        self.tasks.insert(pid, st);
+                        true
+                    }
+                };
                 if suppress {
                     resume(pid, 0);
                 } else {
