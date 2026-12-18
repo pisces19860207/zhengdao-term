@@ -8,7 +8,7 @@
 //!
 //! 与 guest 通信的约定：
 //! - 本模块 mmap 一块带名字的 scratch（`[anon:zd-proot-scratch]`），tracer 通过 `/proc/<pid>/maps`
-//!   找到它，用于写入翻译后的路径与重写后的 argv（每个 tid 一个 64KB 槽位）；
+//!   找到它，用于写入翻译后的路径与重写后的 argv（槽位数与槽大小见 `scratch.rs`）；
 //! - 跳进 guest 前调用 `prctl(ZD_LOADER_MAGIC)`，tracer 据此把该 tid 从「loader 直通」切到「guest 翻译」。
 
 #![allow(clippy::missing_safety_doc)]
@@ -28,6 +28,31 @@ pub const SCRATCH_NAME: &[u8] = b"zd-proot-scratch\0";
 
 const PR_SET_VMA: libc::c_int = 0x53564d41;
 const PR_SET_VMA_ANON_NAME: libc::c_ulong = 0;
+
+/// Linux 4.17+ / Android 10+：地址区间已被占用时 mmap 返回 EEXIST，而不是静默替换。
+/// libc crate 在部分目标上未导出该常量，这里直接按内核 UAPI 定义。
+const MAP_FIXED_NOREPLACE: libc::c_int = 0x10_0000;
+
+// auxv 键（Linux UAPI elf.h），不用裸数字
+const AT_PHDR: u64 = 3;
+const AT_PHENT: u64 = 4;
+const AT_PHNUM: u64 = 5;
+const AT_PAGESZ: u64 = 6;
+const AT_BASE: u64 = 7;
+const AT_FLAGS: u64 = 8;
+const AT_ENTRY: u64 = 9;
+const AT_UID: u64 = 11;
+const AT_EUID: u64 = 12;
+const AT_GID: u64 = 13;
+const AT_EGID: u64 = 14;
+const AT_PLATFORM: u64 = 15;
+const AT_HWCAP: u64 = 16;
+const AT_CLKTCK: u64 = 17;
+const AT_SECURE: u64 = 23;
+const AT_RANDOM: u64 = 25;
+const AT_HWCAP2: u64 = 26;
+const AT_EXECFN: u64 = 31;
+const AT_SYSINFO_EHDR: u64 = 33;
 
 fn dbg(msg: &str) {
     use std::sync::OnceLock;
@@ -55,8 +80,9 @@ fn align_down(v: u64, a: u64) -> u64 {
     v & !(a - 1)
 }
 
-fn align_up(v: u64, a: u64) -> u64 {
-    (v + a - 1) & !(a - 1)
+/// 向上对齐；`v + a - 1` 溢出返回 None（畸形 ELF 的 vaddr+memsz 可以接近 u64::MAX）。
+fn checked_align_up(v: u64, a: u64) -> Option<u64> {
+    v.checked_add(a - 1).map(|x| x & !(a - 1))
 }
 
 fn mmap_anon(len: usize, prot: i32) -> Result<*mut c_void, String> {
@@ -139,30 +165,57 @@ struct Loaded {
 
 /// 把一份 ELF 镜像映射进当前进程（匿名可执行内存 + 逐段拷贝，规避 app_data 文件不可 exec）。
 /// 返回 load_bias 等；`reserve_null=true` 时让内核挑基址（ET_DYN）。
+///
+/// 安全边界：
+/// - 段地址算术全程 checked，畸形 `p_vaddr + p_memsz` 溢出直接报错，不 panic 不回绕；
+/// - ET_DYN 先整段 `PROT_NONE` 预约，随后只在自己预约的区间内 `MAP_FIXED`；
+/// - ET_EXEC 用 `MAP_FIXED_NOREPLACE` 映射：目标地址已被占用（scratch/栈/宿主 libc/主 ELF）
+///   时内核返回 EEXIST，不再像 `MAP_FIXED` 那样静默替换别人的映射；老内核把该标志当提示地址时
+///   通过「返回地址 == 预期地址」复核拦下。
 fn load_elf(image: &[u8], info: &ElfInfo, page: u64, reserve_null: bool) -> Result<Loaded, String> {
-    let min_vaddr = info
-        .loads
-        .iter()
-        .map(|s| align_down(s.vaddr, page))
-        .min()
-        .unwrap_or(0);
-    let max_vaddr = info
-        .loads
-        .iter()
-        .map(|s| align_up(s.vaddr.saturating_add(s.memsz), page))
-        .max()
-        .unwrap_or(page);
-    let span = (max_vaddr - min_vaddr).max(page);
-
-    let base_bias: u64 = if info.is_dyn {
-        if reserve_null {
-            let p = mmap_anon(span as usize, libc::PROT_NONE)?;
-            (p as u64).wrapping_sub(min_vaddr)
-        } else {
-            0
+    if page < 4096 || !page.is_power_of_two() {
+        return Err(format!("invalid page size {page}"));
+    }
+    let mut min_vaddr = u64::MAX;
+    let mut max_vaddr = 0u64;
+    for seg in &info.loads {
+        let start = align_down(seg.vaddr, page);
+        let seg_end_vaddr = seg
+            .vaddr
+            .checked_add(seg.memsz)
+            .ok_or_else(|| "ELF segment vaddr+memsz overflow".to_string())?;
+        let end = checked_align_up(seg_end_vaddr, page)
+            .ok_or_else(|| "ELF segment end alignment overflow".to_string())?;
+        if end < start {
+            return Err("ELF segment address wrap-around".to_string());
         }
+        min_vaddr = min_vaddr.min(start);
+        max_vaddr = max_vaddr.max(end);
+    }
+    if min_vaddr == u64::MAX {
+        return Err("ELF has no loadable segment".to_string());
+    }
+    let span = max_vaddr
+        .checked_sub(min_vaddr)
+        .ok_or_else(|| "ELF address range underflow".to_string())?
+        .max(page);
+
+    let reserve = if info.is_dyn && reserve_null {
+        if span > usize::MAX as u64 {
+            return Err(format!("ELF span {span:#x} exceeds address space"));
+        }
+        let p = mmap_anon(span as usize, libc::PROT_NONE)?;
+        let start = p as u64;
+        let end = start
+            .checked_add(span)
+            .ok_or_else(|| "ELF reservation overflow".to_string())?;
+        Some((start, end))
     } else {
-        0
+        None
+    };
+    let base_bias: u64 = match reserve {
+        Some((start, _)) => start.wrapping_sub(min_vaddr),
+        None => 0,
     };
 
     // 先统一以 RW 映射并拷入文件内容，再按段 mprotect（PT_LOAD 通常页对齐、互不重叠）。
@@ -171,15 +224,38 @@ fn load_elf(image: &[u8], info: &ElfInfo, page: u64, reserve_null: bool) -> Resu
         if seg.memsz == 0 {
             continue;
         }
-        let seg_start = align_down(base_bias + seg.vaddr, page);
-        let seg_end = align_up(base_bias + seg.vaddr + seg.memsz, page);
-        let len = (seg_end - seg_start) as usize;
+        let seg_start = align_down(base_bias.wrapping_add(seg.vaddr), page);
+        let seg_end_vaddr = seg
+            .vaddr
+            .checked_add(seg.memsz)
+            .ok_or_else(|| "ELF segment vaddr+memsz overflow".to_string())?;
+        let seg_end = checked_align_up(base_bias.wrapping_add(seg_end_vaddr), page)
+            .ok_or_else(|| "ELF segment end overflow".to_string())?;
+        if seg_end <= seg_start {
+            return Err("ELF segment has empty address range".to_string());
+        }
+        if let Some((res_start, res_end)) = reserve {
+            if seg_start < res_start || seg_end > res_end {
+                return Err(format!(
+                    "ELF segment {seg_start:#x}..{seg_end:#x} escapes reservation {res_start:#x}..{res_end:#x}"
+                ));
+            }
+        }
+        let len = usize::try_from(seg_end - seg_start)
+            .map_err(|_| "ELF segment too large".to_string())?;
+        let mut flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+        if reserve.is_some() {
+            // 目标区间是本函数刚预约的 PROT_NONE 区域，MAP_FIXED 只覆盖自己的预约
+            flags |= libc::MAP_FIXED;
+        } else {
+            flags |= MAP_FIXED_NOREPLACE;
+        }
         let p = unsafe {
             libc::mmap(
                 seg_start as *mut c_void,
                 len,
                 libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED,
+                flags,
                 -1,
                 0,
             )
@@ -190,16 +266,39 @@ fn load_elf(image: &[u8], info: &ElfInfo, page: u64, reserve_null: bool) -> Resu
                 std::io::Error::last_os_error()
             ));
         }
+        if p as u64 != seg_start {
+            // 老内核不认识 MAP_FIXED_NOREPLACE 时当作提示地址：落到别处 → 撤销并报错
+            unsafe {
+                libc::munmap(p, len);
+            }
+            return Err(format!(
+                "mmap segment {seg_start:#x}+{len:#x} landed at {:#x} (address unavailable)",
+                p as u64
+            ));
+        }
         if seg.filesz > 0 {
-            let src_start = seg.offset as usize;
-            let src_end = src_start
-                .checked_add(seg.filesz as usize)
-                .filter(|e| *e <= image.len())
-                .ok_or_else(|| "ELF segment out of file".to_string())?;
+            let src_start = usize::try_from(seg.offset)
+                .map_err(|_| "ELF segment offset overflow".to_string())?;
+            let src_end = usize::try_from(
+                seg.offset
+                    .checked_add(seg.filesz)
+                    .ok_or_else(|| "ELF segment file range overflow".to_string())?,
+            )
+            .map_err(|_| "ELF segment file range overflow".to_string())?;
+            if src_end > image.len() {
+                return Err("ELF segment out of file".to_string());
+            }
+            let dst = base_bias.wrapping_add(seg.vaddr);
+            let dst_end = dst
+                .checked_add(seg.filesz)
+                .ok_or_else(|| "ELF copy destination overflow".to_string())?;
+            if dst < seg_start || dst_end > seg_end {
+                return Err("ELF segment file bytes escape mapped range".to_string());
+            }
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     image.as_ptr().add(src_start),
-                    (base_bias + seg.vaddr) as *mut u8,
+                    dst as *mut u8,
                     src_end - src_start,
                 );
             }
@@ -228,10 +327,10 @@ fn load_elf(image: &[u8], info: &ElfInfo, page: u64, reserve_null: bool) -> Resu
         }
     }
 
-    let phdr = base_bias + info.phdr_vaddr_in_file.unwrap_or(0);
+    let phdr = base_bias.wrapping_add(info.phdr_vaddr_in_file.unwrap_or(0));
     Ok(Loaded {
         base_bias,
-        entry: base_bias + info.entry,
+        entry: base_bias.wrapping_add(info.entry),
         phdr,
         info: info.clone(),
     })
@@ -284,39 +383,84 @@ fn copy_environ() -> Vec<Vec<u8>> {
     env
 }
 
-fn random_bytes() -> [u8; 16] {
+/// 取 16 字节随机数给 AT_RANDOM（glibc 的 stack canary / 指针保护的熵源）。
+/// 失败时宁可报错退出，也不用时间戳之类可预测的兜底充数。
+fn random_bytes() -> Result<[u8; 16], String> {
     let mut buf = [0u8; 16];
-    let n = unsafe { libc::getrandom(buf.as_mut_ptr() as *mut c_void, buf.len(), 0) };
-    if n != 16 {
-        // 兜底：至少别全 0
-        let t = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0x1234_5678_9abc_def0);
-        buf[..8].copy_from_slice(&t.to_le_bytes());
-        buf[8..].copy_from_slice(&(t.rotate_left(29)).to_le_bytes());
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        let n = unsafe {
+            libc::getrandom(
+                buf.as_mut_ptr().add(filled) as *mut c_void,
+                buf.len() - filled,
+                0,
+            )
+        };
+        if n < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return Err(format!("getrandom failed: {e}"));
+        }
+        if n == 0 {
+            return Err("getrandom returned 0 bytes".to_string());
+        }
+        filled += n as usize;
     }
-    buf
+    Ok(buf)
 }
 
+/// 内核栈构造器：`floor` 是本次 mmap 的栈区最低地址，任何分配都不得越过它，
+/// 否则返回 Err（loader 以 127 退出），不会写穿到相邻映射。
 struct StackBuilder {
     cursor: u64,
+    floor: u64,
 }
 
 impl StackBuilder {
-    fn alloc_bytes(&mut self, data: &[u8], align: u64) -> u64 {
-        let len = data.len() as u64;
-        self.cursor = align_down(self.cursor.saturating_sub(len), align.max(1));
-        unsafe {
-            std::ptr::copy_nonoverlapping(data.as_ptr(), self.cursor as *mut u8, data.len());
-        }
-        self.cursor
+    fn new(top: u64, floor: u64) -> Self {
+        Self { cursor: top, floor }
     }
 
-    fn alloc_cstr(&mut self, s: &[u8]) -> u64 {
-        let mut v = s.to_vec();
+    fn alloc_bytes(&mut self, data: &[u8], align: u64) -> Result<u64, String> {
+        let len = data.len() as u64;
+        let align = align.max(1);
+        let lowered = self
+            .cursor
+            .checked_sub(len)
+            .ok_or_else(|| "guest stack underflow".to_string())?;
+        let new_cursor = align_down(lowered, align);
+        let block_end = new_cursor
+            .checked_add(len)
+            .ok_or_else(|| "guest stack address overflow".to_string())?;
+        if new_cursor < self.floor || block_end > self.cursor {
+            return Err(format!(
+                "guest stack overflow (need {len} bytes, cursor={:#x}, floor={:#x})",
+                self.cursor, self.floor
+            ));
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), new_cursor as *mut u8, data.len());
+        }
+        self.cursor = new_cursor;
+        Ok(new_cursor)
+    }
+
+    fn alloc_cstr(&mut self, s: &[u8]) -> Result<u64, String> {
+        let mut v = Vec::with_capacity(s.len() + 1);
+        v.extend_from_slice(s);
         v.push(0);
         self.alloc_bytes(&v, 1)
+    }
+
+    /// 分配一块 16 字节对齐的 u64 数组（argc/argv/envp/auxv 主栈块）。
+    fn alloc_words(&mut self, words: &[u64]) -> Result<u64, String> {
+        let mut bytes = Vec::with_capacity(words.len() * 8);
+        for w in words {
+            bytes.extend_from_slice(&w.to_ne_bytes());
+        }
+        self.alloc_bytes(&bytes, 16)
     }
 }
 
@@ -438,29 +582,32 @@ fn loader_main(
 
     let stack_size = 8 * 1024 * 1024usize;
     let stack_ptr = mmap_anon(stack_size, libc::PROT_READ | libc::PROT_WRITE)?;
-    let mut sb = StackBuilder {
-        cursor: stack_ptr as u64 + stack_size as u64,
-    };
+    let stack_top = (stack_ptr as u64)
+        .checked_add(stack_size as u64)
+        .ok_or_else(|| "stack top overflow".to_string())?;
+    let mut sb = StackBuilder::new(stack_top, stack_ptr as u64);
 
-    // 字符串区
+    // 字符串区（全部经过 floor 检查；宿主 environ 异常大时这里返回 Err → loader 退 127）
     let mut argv_ptrs = Vec::with_capacity(guest_argv.len());
     for a in guest_argv {
-        argv_ptrs.push(sb.alloc_cstr(a));
+        argv_ptrs.push(sb.alloc_cstr(a)?);
     }
     let envs = copy_environ();
     let mut envp_ptrs = Vec::with_capacity(envs.len());
     for e in &envs {
-        let p = sb.alloc_bytes(e, 1);
-        envp_ptrs.push(p);
+        envp_ptrs.push(sb.alloc_bytes(e, 1)?);
     }
-    let execfn_ptr = sb.alloc_cstr(guest_exe_path);
-    let platform_ptr = sb.alloc_cstr(b"aarch64");
-    let random_ptr = sb.alloc_bytes(&random_bytes(), 16);
+    let execfn_ptr = sb.alloc_cstr(guest_exe_path)?;
+    let platform_ptr = sb.alloc_cstr(b"aarch64")?;
+    let random_ptr = sb.alloc_bytes(&random_bytes()?, 16)?;
 
     let host_auxv = read_host_auxv();
-    let hwcap = host_auxv_get(&host_auxv, 16, 0);
-    let hwcap2 = host_auxv_get(&host_auxv, 26, 0);
-    let clktck = host_auxv_get(&host_auxv, 17, 100);
+    let hwcap = host_auxv_get(&host_auxv, AT_HWCAP, 0);
+    let hwcap2 = host_auxv_get(&host_auxv, AT_HWCAP2, 0);
+    let clktck = host_auxv_get(&host_auxv, AT_CLKTCK, 100);
+    // vDSO 映射在 loader 进程里仍然有效，把宿主 auxv 的 AT_SYSINFO_EHDR 透传给 guest，
+    // 否则 glibc 取不到 vDSO，clock_gettime 等会全部退回 syscall。
+    let vdso = host_auxv_get(&host_auxv, AT_SYSINFO_EHDR, 0);
 
     let (uid, euid, gid, egid) = unsafe {
         if fake_root {
@@ -475,54 +622,41 @@ fn loader_main(
         }
     };
 
-    let mut auxv: Vec<(u64, u64)> = vec![
-        (3, main_loaded.phdr),                            // AT_PHDR
-        (4, main_info.phentsize as u64),                  // AT_PHENT
-        (5, main_info.phnum as u64),                      // AT_PHNUM
-        (6, page),                                        // AT_PAGESZ
-        (7, interp_base),                                 // AT_BASE
-        (8, 0),                                           // AT_FLAGS
-        (9, main_loaded.entry),                           // AT_ENTRY
-        (11, uid),                                        // AT_UID
-        (12, euid),                                       // AT_EUID
-        (13, gid),                                        // AT_GID
-        (14, egid),                                       // AT_EGID
-        (15, platform_ptr),                               // AT_PLATFORM
-        (16, hwcap),                                      // AT_HWCAP
-        (17, clktck),                                     // AT_CLKTCK
-        (23, 0),                                          // AT_SECURE
-        (25, random_ptr),                                 // AT_RANDOM
-        (26, hwcap2),                                     // AT_HWCAP2
-        (31, execfn_ptr),                                 // AT_EXECFN
+    let auxv: Vec<(u64, u64)> = vec![
+        (AT_PHDR, main_loaded.phdr),
+        (AT_PHENT, main_info.phentsize as u64),
+        (AT_PHNUM, main_info.phnum as u64),
+        (AT_PAGESZ, page),
+        (AT_BASE, interp_base),
+        (AT_FLAGS, 0),
+        (AT_ENTRY, main_loaded.entry),
+        (AT_UID, uid),
+        (AT_EUID, euid),
+        (AT_GID, gid),
+        (AT_EGID, egid),
+        (AT_PLATFORM, platform_ptr),
+        (AT_HWCAP, hwcap),
+        (AT_CLKTCK, clktck),
+        (AT_SECURE, 0),
+        (AT_RANDOM, random_ptr),
+        (AT_HWCAP2, hwcap2),
+        (AT_EXECFN, execfn_ptr),
+        (AT_SYSINFO_EHDR, vdso),
+        (0, 0),
     ];
-    auxv.push((0, 0));
 
     // 主栈块：argc, argv[], NULL, envp[], NULL, auxv[]
-    let total_u64 = 1 + argv_ptrs.len() + 1 + envp_ptrs.len() + 1 + auxv.len() * 2;
-    let block_addr = align_down(sb.cursor - (total_u64 as u64) * 8, 16);
-    let mut p = block_addr as *mut u64;
-    unsafe {
-        *p = argv_ptrs.len() as u64;
-        p = p.add(1);
-        for &a in &argv_ptrs {
-            *p = a;
-            p = p.add(1);
-        }
-        *p = 0;
-        p = p.add(1);
-        for &e in &envp_ptrs {
-            *p = e;
-            p = p.add(1);
-        }
-        *p = 0;
-        p = p.add(1);
-        for &(k, v) in &auxv {
-            *p = k;
-            p = p.add(1);
-            *p = v;
-            p = p.add(1);
-        }
+    let mut words: Vec<u64> = Vec::with_capacity(1 + argv_ptrs.len() + 1 + envp_ptrs.len() + 1 + auxv.len() * 2);
+    words.push(argv_ptrs.len() as u64);
+    words.extend_from_slice(&argv_ptrs);
+    words.push(0);
+    words.extend_from_slice(&envp_ptrs);
+    words.push(0);
+    for &(k, v) in &auxv {
+        words.push(k);
+        words.push(v);
     }
+    let block_addr = sb.alloc_words(&words)?;
 
     let jump_entry = match &interp_loaded {
         Some(l) => l.entry,

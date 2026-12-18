@@ -11,15 +11,16 @@
 use std::collections::VecDeque;
 use std::fs;
 
+/// 挂载项与 rootfs 一律按原始字节保存：CLI 传进来的非 UTF-8 路径不经过有损转写。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mount {
-    pub guest: String,
-    pub host: String,
+    pub guest: Vec<u8>,
+    pub host: Vec<u8>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Rootfs {
-    pub root: String,
+    pub root: Vec<u8>,
     pub mounts: Vec<Mount>,
 }
 
@@ -129,76 +130,39 @@ pub const ELOOP: i32 = 40;
 pub const EINVAL: i32 = 22;
 pub const ENAMETOOLONG: i32 = 36;
 
-fn normalize_abs(p: &str) -> String {
-    let mut parts: Vec<&str> = Vec::new();
-    for c in p.split('/') {
-        match c {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            other => parts.push(other),
-        }
-    }
-    if parts.is_empty() {
-        "/".to_string()
-    } else {
-        format!("/{}", parts.join("/"))
-    }
-}
-
-fn split_components(p: &str) -> VecDeque<String> {
-    p.split('/')
-        .filter(|c| !c.is_empty() && *c != ".")
-        .map(|s| s.to_string())
-        .collect()
-}
-
-fn join_guest(dir: &str, comp: &str) -> String {
-    if dir == "/" {
-        format!("/{comp}")
-    } else {
-        format!("{dir}/{comp}")
-    }
-}
-
-fn parent_guest(p: &str) -> String {
-    if p == "/" || p.is_empty() {
-        return "/".to_string();
-    }
-    match p.rfind('/') {
-        Some(0) | None => "/".to_string(),
-        Some(idx) => p[..idx].to_string(),
-    }
-}
-
-fn is_under(guest: &str, prefix: &str) -> bool {
-    guest == prefix || (guest.starts_with(prefix) && (prefix == "/" || guest.as_bytes().get(prefix.len()) == Some(&b'/')))
-}
-
 impl Rootfs {
-    /// `binds`：`(host, guest)`；调用方保证都是绝对路径。
-    pub fn new(root: &str, binds: &[(String, String)]) -> Self {
-        let mut mounts = Vec::new();
+    /// 字节入口：`root` 与 `binds` 的 `(host, guest)` 都按原始字节保存，不做 UTF-8 转换。
+    /// 调用方保证都是绝对路径。
+    pub fn new_bytes(root: &[u8], binds: &[(Vec<u8>, Vec<u8>)]) -> Self {
+        let mut mounts = Vec::with_capacity(binds.len());
         for (host, guest) in binds {
             mounts.push(Mount {
-                guest: normalize_abs(guest),
-                host: normalize_host(host),
+                guest: normalize_abs_bytes(guest),
+                host: normalize_host_bytes(host),
             });
         }
         Rootfs {
-            root: normalize_host(root),
+            root: normalize_host_bytes(root),
             mounts,
         }
     }
 
+    /// 字符串便捷入口（仅适用于已经是合法 UTF-8 的路径；生产入口 `main.rs` 走 `new_bytes`）。
+    pub fn new(root: &str, binds: &[(String, String)]) -> Self {
+        let b: Vec<(Vec<u8>, Vec<u8>)> = binds
+            .iter()
+            .map(|(h, g)| (h.as_bytes().to_vec(), g.as_bytes().to_vec()))
+            .collect();
+        Self::new_bytes(root.as_bytes(), &b)
+    }
+
     fn map_guest_to_host_bytes(&self, guest: &[u8]) -> Vec<u8> {
-        let root = self.root.as_bytes();
+        let root = self.root.as_slice();
         let mut best: (&[u8], &[u8]) = (b"/", root);
         for m in &self.mounts {
-            let mg = m.guest.as_bytes();
+            let mg = m.guest.as_slice();
             if is_under_bytes(guest, mg) && mg.len() >= best.0.len() {
-                best = (mg, m.host.as_bytes());
+                best = (mg, m.host.as_slice());
             }
         }
         let (g, h) = best;
@@ -227,15 +191,17 @@ impl Rootfs {
     }
 
     /// 宿主路径（字节）→ guest 路径（字节，按 host 前缀最长匹配；找不到返回 None）。
+    ///
+    /// 等长并列时按「后登记者优先」裁决（rootfs 记 0 号、`binds` 依次 1..n），
+    /// 与正向 `map_guest_to_host_bytes` 的 `>=`（后者覆盖）保持互逆。
     pub fn map_host_to_guest_bytes(&self, host_in: &[u8]) -> Option<Vec<u8>> {
         let host = normalize_host_bytes(host_in);
-        let root = self.root.as_bytes();
-        let mut candidates: Vec<(usize, &[u8], &[u8])> = vec![(root.len(), root, b"/")];
-        for m in &self.mounts {
-            candidates.push((m.host.len(), m.host.as_bytes(), m.guest.as_bytes()));
+        let mut candidates: Vec<(usize, usize, &[u8], &[u8])> = vec![(self.root.len(), 0, self.root.as_slice(), b"/")];
+        for (i, m) in self.mounts.iter().enumerate() {
+            candidates.push((m.host.len(), i + 1, m.host.as_slice(), m.guest.as_slice()));
         }
-        candidates.sort_by(|a, b| b.0.cmp(&a.0));
-        for (_, mut h, g) in candidates {
+        candidates.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+        for (_, _, mut h, g) in candidates {
             while h.len() > 1 && h.last() == Some(&b'/') {
                 h = &h[..h.len() - 1];
             }
@@ -268,7 +234,7 @@ impl Rootfs {
         // host==guest 的 identity bind（如 /sdcard、/storage/emulated/0）本身就是宿主视图，
         // 交给内核跟软链（Android 的 /sdcard 是指向 /storage/self/primary 的软链）。
         for m in &self.mounts {
-            if m.host == m.guest && is_under_bytes(guest, m.guest.as_bytes()) {
+            if m.host == m.guest && is_under_bytes(guest, m.guest.as_slice()) {
                 return true;
             }
         }
@@ -339,56 +305,17 @@ impl Rootfs {
         Ok((host, current))
     }
 
-    fn map_guest_to_host(&self, guest: &str) -> String {
-        let h = self.map_guest_to_host_bytes(guest.as_bytes());
-        String::from_utf8_lossy(&h).into_owned()
-    }
-
-    /// 宿主路径 → guest 路径（按 host 前缀最长匹配；找不到返回 None）。
-    pub fn map_host_to_guest(&self, host: &str) -> Option<String> {
-        self.map_host_to_guest_bytes(host.as_bytes())
-            .map(|g| String::from_utf8_lossy(&g).into_owned())
-    }
-
-    /// 解析 `path`（绝对或相对 `base_guest`）为宿主路径，同时返回解析后的 guest 路径。
-    /// `follow_final=false` 时保留最后一个分量的符号链接本身（lstat/readlink/unlink/rename/link 源）。
-    pub fn resolve(&self, path: &str, base_guest: &str, follow_final: bool) -> Result<(String, String), i32> {
-        let (h, g) = self.resolve_bytes(path.as_bytes(), base_guest.as_bytes(), follow_final)?;
-        Ok((
-            String::from_utf8_lossy(&h).into_owned(),
-            String::from_utf8_lossy(&g).into_owned(),
-        ))
-    }
-
-    /// 仅返回宿主路径（常用形态）。
-    pub fn resolve_host(&self, path: &str, base_guest: &str, follow_final: bool) -> Result<String, i32> {
-        self.resolve(path, base_guest, follow_final).map(|(h, _)| h)
-    }
-
-    pub fn host_path(&self, guest_abs: &str) -> String {
-        let h = self.map_guest_to_host_bytes(guest_abs.as_bytes());
-        String::from_utf8_lossy(&h).into_owned()
-    }
-
+    /// guest 绝对路径（字节）→ 宿主路径（字节，不做软链解析）。
     pub fn host_path_bytes(&self, guest_abs: &[u8]) -> Vec<u8> {
         self.map_guest_to_host_bytes(guest_abs)
     }
 
-    pub fn reverse_host(&self, host_path: &str) -> Option<String> {
-        self.map_host_to_guest(host_path)
-    }
-
+    /// 宿主路径（字节）→ guest 路径（字节）；找不到返回 None。
     pub fn reverse_host_bytes(&self, host_path: &[u8]) -> Option<Vec<u8>> {
         self.map_host_to_guest_bytes(host_path)
     }
 
     /// 相对路径直接用 guest 基目录拼接后的规范化 guest 路径（不解析软链）。
-    pub fn join_guest_path(base_guest: &str, rel: &str) -> String {
-        let out = Self::join_guest_path_bytes(base_guest.as_bytes(), rel.as_bytes());
-        String::from_utf8_lossy(&out).into_owned()
-    }
-
-    /// 字节版 join_guest_path。
     pub fn join_guest_path_bytes(base_guest: &[u8], rel: &[u8]) -> Vec<u8> {
         if rel.starts_with(b"/") {
             normalize_abs_bytes(rel)
@@ -404,20 +331,14 @@ impl Rootfs {
     }
 }
 
-fn normalize_host(p: &str) -> String {
-    let trimmed = p.trim_end_matches('/');
-    if trimmed.is_empty() {
-        "/".to_string()
-    } else if trimmed.starts_with('/') {
-        trimmed.to_string()
-    } else {
-        format!("/{trimmed}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 测试辅助：把字节结果转成 &str 便于与字面量比较（仅限 UTF-8 用例）。
+    fn s(v: Vec<u8>) -> String {
+        String::from_utf8(v).expect("utf8")
+    }
 
     fn rf() -> Rootfs {
         Rootfs::new(
@@ -435,64 +356,108 @@ mod tests {
     #[test]
     fn maps_root_and_binds() {
         let r = rf();
-        assert_eq!(r.host_path("/bin/bash"), "/data/app/rootfs/bin/bash");
-        assert_eq!(r.host_path("/"), "/data/app/rootfs");
-        assert_eq!(r.host_path("/root/.config"), "/data/app/home/.config");
-        assert_eq!(r.host_path("/root/.npm/pkg"), "/storage/emulated/0/zd/cache/npm/pkg");
+        assert_eq!(s(r.host_path_bytes(b"/bin/bash")), "/data/app/rootfs/bin/bash");
+        assert_eq!(s(r.host_path_bytes(b"/")), "/data/app/rootfs");
+        assert_eq!(s(r.host_path_bytes(b"/root/.config")), "/data/app/home/.config");
+        assert_eq!(s(r.host_path_bytes(b"/root/.npm/pkg")), "/storage/emulated/0/zd/cache/npm/pkg");
         // 最长前缀优先
-        assert_eq!(r.host_path("/workspace/a"), "/storage/emulated/0/zd/ws/a");
+        assert_eq!(s(r.host_path_bytes(b"/workspace/a")), "/storage/emulated/0/zd/ws/a");
         // /root 不应命中 /rootxxx
-        assert_eq!(r.host_path("/rootless"), "/data/app/rootfs/rootless");
+        assert_eq!(s(r.host_path_bytes(b"/rootless")), "/data/app/rootfs/rootless");
         // host==guest bind
-        assert_eq!(r.host_path("/dev/null"), "/dev/null");
-        assert_eq!(r.host_path("/proc/self/stat"), "/proc/self/stat");
+        assert_eq!(s(r.host_path_bytes(b"/dev/null")), "/dev/null");
+        assert_eq!(s(r.host_path_bytes(b"/proc/self/stat")), "/proc/self/stat");
     }
 
     #[test]
     fn reverse_maps_host_to_guest() {
         let r = rf();
-        assert_eq!(r.reverse_host("/data/app/rootfs/usr/bin/bash").as_deref(), Some("/usr/bin/bash"));
-        assert_eq!(r.reverse_host("/data/app/home/.bashrc").as_deref(), Some("/root/.bashrc"));
         assert_eq!(
-            r.reverse_host("/storage/emulated/0/zd/cache/npm/a/b").as_deref(),
-            Some("/root/.npm/a/b")
+            r.reverse_host_bytes(b"/data/app/rootfs/usr/bin/bash").map(s),
+            Some("/usr/bin/bash".to_string())
         );
-        assert_eq!(r.reverse_host("/data/other/x"), None);
+        assert_eq!(
+            r.reverse_host_bytes(b"/data/app/home/.bashrc").map(s),
+            Some("/root/.bashrc".to_string())
+        );
+        assert_eq!(
+            r.reverse_host_bytes(b"/storage/emulated/0/zd/cache/npm/a/b").map(s),
+            Some("/root/.npm/a/b".to_string())
+        );
+        assert_eq!(r.reverse_host_bytes(b"/data/other/x"), None);
+    }
+
+    #[test]
+    fn forward_and_reverse_tie_break_are_consistent() {
+        // rootfs 与 bind 指向同一宿主目录且长度相等：正向按「后者覆盖」（/m 胜），
+        // 反向也必须取同一方，保证正反向互逆。
+        let r = Rootfs::new("/same", &[("/same".to_string(), "/m".to_string())]);
+        assert_eq!(s(r.host_path_bytes(b"/m/x")), "/same/x");
+        assert_eq!(s(r.host_path_bytes(b"/x")), "/same/x");
+        assert_eq!(
+            r.reverse_host_bytes(b"/same/x").map(s),
+            Some("/m/x".to_string())
+        );
+        // 两个等长 bind 且 guest 不同、host 不同：各自正反互相一致。
+        let r2 = Rootfs::new(
+            "/root",
+            &[
+                ("/aaaa".to_string(), "/a".to_string()),
+                ("/bbbb".to_string(), "/b".to_string()),
+            ],
+        );
+        assert_eq!(s(r2.host_path_bytes(b"/a/1")), "/aaaa/1");
+        assert_eq!(s(r2.host_path_bytes(b"/b/1")), "/bbbb/1");
+        assert_eq!(r2.reverse_host_bytes(b"/aaaa/1").map(s), Some("/a/1".to_string()));
+        assert_eq!(r2.reverse_host_bytes(b"/bbbb/1").map(s), Some("/b/1".to_string()));
+    }
+
+    #[test]
+    fn new_bytes_preserves_non_utf8_root_and_binds() {
+        let root = b"/data/\xffroot";
+        let binds = vec![(b"/data/\xffbind".to_vec(), b"/m\xfe".to_vec())];
+        let r = Rootfs::new_bytes(root, &binds);
+        assert_eq!(r.host_path_bytes(b"/a"), b"/data/\xffroot/a".to_vec());
+        assert_eq!(r.host_path_bytes(b"/m\xfe/b"), b"/data/\xffbind/b".to_vec());
+        assert_eq!(
+            r.reverse_host_bytes(b"/data/\xffbind/c"),
+            Some(b"/m\xfe/c".to_vec())
+        );
     }
 
     #[test]
     fn resolves_dotdot_and_relative() {
         let r = rf();
-        let (host, guest) = r.resolve("/usr/bin/../lib/ld.so", "/", true).unwrap();
-        assert_eq!(guest, "/usr/lib/ld.so");
-        assert_eq!(host, "/data/app/rootfs/usr/lib/ld.so");
-        let (_, guest) = r.resolve("a/b", "/root", true).unwrap();
-        assert_eq!(guest, "/root/a/b");
-        let (_, guest) = r.resolve("../etc/x", "/root/sub", false).unwrap();
-        assert_eq!(guest, "/root/etc/x");
-        let (_, guest) = r.resolve("/../../etc", "/root", true).unwrap();
-        assert_eq!(guest, "/etc");
+        let (host, guest) = r.resolve_bytes(b"/usr/bin/../lib/ld.so", b"/", true).unwrap();
+        assert_eq!(s(guest), "/usr/lib/ld.so");
+        assert_eq!(s(host), "/data/app/rootfs/usr/lib/ld.so");
+        let (_, guest) = r.resolve_bytes(b"a/b", b"/root", true).unwrap();
+        assert_eq!(s(guest), "/root/a/b");
+        let (_, guest) = r.resolve_bytes(b"../etc/x", b"/root/sub", false).unwrap();
+        assert_eq!(s(guest), "/root/etc/x");
+        let (_, guest) = r.resolve_bytes(b"/../../etc", b"/root", true).unwrap();
+        assert_eq!(s(guest), "/etc");
     }
 
     #[test]
     fn passthrough_keeps_proc_symlinks() {
         let r = rf();
-        let (host, guest) = r.resolve("/proc/self/fd/0", "/", true).unwrap();
-        assert_eq!(guest, "/proc/self/fd/0");
-        assert_eq!(host, "/proc/self/fd/0");
+        let (host, guest) = r.resolve_bytes(b"/proc/self/fd/0", b"/", true).unwrap();
+        assert_eq!(s(guest), "/proc/self/fd/0");
+        assert_eq!(s(host), "/proc/self/fd/0");
         let r2 = Rootfs::new(
             "/data/app/rootfs",
             &[("/sdcard".to_string(), "/sdcard".to_string())],
         );
-        let (host2, guest2) = r2.resolve("/sdcard/Download/x", "/", true).unwrap();
-        assert_eq!(guest2, "/sdcard/Download/x");
-        assert_eq!(host2, "/sdcard/Download/x");
+        let (host2, guest2) = r2.resolve_bytes(b"/sdcard/Download/x", b"/", true).unwrap();
+        assert_eq!(s(guest2), "/sdcard/Download/x");
+        assert_eq!(s(host2), "/sdcard/Download/x");
     }
 
     #[test]
     fn join_guest_path_normalizes() {
-        assert_eq!(Rootfs::join_guest_path("/root", "a/../b"), "/root/b");
-        assert_eq!(Rootfs::join_guest_path("/root", "/etc/x"), "/etc/x");
+        assert_eq!(s(Rootfs::join_guest_path_bytes(b"/root", b"a/../b")), "/root/b");
+        assert_eq!(s(Rootfs::join_guest_path_bytes(b"/root", b"/etc/x")), "/etc/x");
     }
 
     #[cfg(unix)]
@@ -512,7 +477,7 @@ mod tests {
             .join(OsString::from_vec(b"link\xfe".to_vec()));
         symlink(OsString::from_vec(name.clone()), &link).unwrap();
         let root = base.join("rootfs");
-        let r = Rootfs::new(root.to_str().unwrap(), &[]);
+        let r = Rootfs::new_bytes(root.as_os_str().as_bytes(), &[]);
         let input = b"/dir/bad\xff-name";
         let (host, guest) = r.resolve_bytes(input, b"/", true).unwrap();
         assert_eq!(guest, input);
@@ -550,15 +515,15 @@ mod tests {
         symlink("wc", base.join("rootfs/usr/bin/awk2")).unwrap();
         let root = base.join("rootfs");
         let r = Rootfs::new(root.to_str().unwrap(), &[]);
-        let (host, guest) = r.resolve("/usr/bin/awk", "/", true).unwrap();
-        assert_eq!(guest, "/etc/alternatives/awk");
-        assert_eq!(host, root.join("etc/alternatives/awk").to_str().unwrap());
-        let (_, guest2) = r.resolve("/bin/awk2", "/", true).unwrap();
-        assert_eq!(guest2, "/usr/bin/wc");
+        let (host, guest) = r.resolve_bytes(b"/usr/bin/awk", b"/", true).unwrap();
+        assert_eq!(s(guest), "/etc/alternatives/awk");
+        assert_eq!(s(host), root.join("etc/alternatives/awk").to_str().unwrap());
+        let (_, guest2) = r.resolve_bytes(b"/bin/awk2", b"/", true).unwrap();
+        assert_eq!(s(guest2), "/usr/bin/wc");
         // no-follow 末分量保留链接本身
-        let (host3, guest3) = r.resolve("/bin/awk2", "/", false).unwrap();
-        assert_eq!(guest3, "/usr/bin/awk2");
-        assert_eq!(host3, root.join("usr/bin/awk2").to_str().unwrap());
+        let (host3, guest3) = r.resolve_bytes(b"/bin/awk2", b"/", false).unwrap();
+        assert_eq!(s(guest3), "/usr/bin/awk2");
+        assert_eq!(s(host3), root.join("usr/bin/awk2").to_str().unwrap());
         let _ = fs::remove_dir_all(&base);
     }
 }

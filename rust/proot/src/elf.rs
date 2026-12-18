@@ -97,6 +97,11 @@ pub fn parse(bytes: &[u8]) -> Result<ElfInfo, &'static str> {
         let p_align = rd_u64(bytes, base + 48).ok_or("truncated phdr")?;
         match p_type {
             PT_LOAD => {
+                // 畸形 ELF：段在文件里的字节数不可能大于内存里的字节数，提前拒绝，
+                // 避免 loader 按 filesz 拷贝越界或按 memsz 算地址时踩到异常值。
+                if p_filesz > p_memsz {
+                    return Err("segment filesz > memsz");
+                }
                 loads.push(LoadSegment {
                     offset: p_offset,
                     vaddr: p_vaddr,
@@ -128,7 +133,9 @@ pub fn parse(bytes: &[u8]) -> Result<ElfInfo, &'static str> {
     // 找包含 phoff 的 PT_LOAD，计算 AT_PHDR 相对虚拟地址
     for seg in &loads {
         if phoff >= seg.offset && phoff < seg.offset.saturating_add(seg.filesz) {
-            phdr_vaddr_in_file = Some(seg.vaddr + (phoff - seg.offset));
+            if let Some(v) = seg.vaddr.checked_add(phoff - seg.offset) {
+                phdr_vaddr_in_file = Some(v);
+            }
             break;
         }
     }
@@ -180,5 +187,23 @@ mod tests {
         assert_eq!(info.entry, 0x1234);
         assert_eq!(info.loads.len(), 1);
         assert_eq!(info.phdr_vaddr_in_file, Some(64));
+    }
+
+    #[test]
+    fn rejects_segment_with_filesz_greater_than_memsz() {
+        let mut b = vec![0u8; 64 + 56];
+        b[0..4].copy_from_slice(b"\x7fELF");
+        b[4] = 2;
+        b[5] = 1;
+        b[16..18].copy_from_slice(&ET_EXEC.to_le_bytes());
+        b[18..20].copy_from_slice(&EM_AARCH64.to_le_bytes());
+        b[32..40].copy_from_slice(&64u64.to_le_bytes());
+        b[54..56].copy_from_slice(&56u16.to_le_bytes());
+        b[56..58].copy_from_slice(&1u16.to_le_bytes());
+        let base = 64;
+        b[base..base + 4].copy_from_slice(&PT_LOAD.to_le_bytes());
+        b[base + 32..base + 40].copy_from_slice(&999u64.to_le_bytes());
+        b[base + 40..base + 48].copy_from_slice(&120u64.to_le_bytes());
+        assert!(parse(&b).is_err());
     }
 }

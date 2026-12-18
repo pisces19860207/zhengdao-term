@@ -9,6 +9,23 @@
 
 use std::ffi::OsString;
 
+/// 解析 `-b host[:guest]`（按原始字节，不经 UTF-8 转写）。
+///
+/// 分隔符 `:` 只有在后面紧跟 `/`（guest 为绝对路径）时才当 host/guest 分隔：
+/// 这样宿主路径自身含冒号（如 `/storage/.../a:b` 不带 guest）不会被误拆；
+/// 本仓调用方（ProotLaunchRules）所有 guest 路径都是绝对路径。
+/// 找不到「`:` + `/`」时整个 spec 视为 host，guest 同 host。
+fn split_bind_spec(spec: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    for i in 0..spec.len() {
+        if spec[i] == b':' && spec.get(i + 1) == Some(&b'/') {
+            let host = spec[..i].to_vec();
+            let guest = spec[i + 1..].to_vec();
+            return (host, guest);
+        }
+    }
+    (spec.to_vec(), spec.to_vec())
+}
+
 fn main() {
     #[cfg(all(unix, target_arch = "aarch64"))]
     {
@@ -33,9 +50,9 @@ fn real_main() -> i32 {
         zd_proot::loader::run_loader(&raw_args);
     }
 
-    let mut rootfs_path: Option<String> = None;
-    let mut cwd = "/".to_string();
-    let mut binds: Vec<(String, String)> = Vec::new();
+    let mut rootfs_path: Option<Vec<u8>> = None;
+    let mut cwd: Vec<u8> = b"/".to_vec();
+    let mut binds: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     let mut opts = zd_proot::tracer::Options {
         fake_root: false,
         kill_on_exit: false,
@@ -43,61 +60,54 @@ fn real_main() -> i32 {
     };
     let mut i = 1usize;
     while i < raw_args.len() {
-        let a = String::from_utf8_lossy(&raw_args[i]).into_owned();
-        match a.as_str() {
-            "--kill-on-exit" => {
+        match raw_args[i].as_slice() {
+            b"--kill-on-exit" => {
                 opts.kill_on_exit = true;
                 i += 1;
             }
-            "--link2symlink" => {
+            b"--link2symlink" => {
                 opts.link2symlink = true;
                 i += 1;
             }
-            "-0" | "--fake-root" => {
+            b"-0" | b"--fake-root" => {
                 opts.fake_root = true;
                 i += 1;
             }
-            "-r" | "--rootfs" => {
+            b"-r" | b"--rootfs" => {
                 if i + 1 >= raw_args.len() {
                     eprintln!("zd_proot: -r 缺参数");
                     return 127;
                 }
-                rootfs_path = Some(String::from_utf8_lossy(&raw_args[i + 1]).into_owned());
+                // 原始字节保存：非 UTF-8 路径不在入口被有损转写
+                rootfs_path = Some(raw_args[i + 1].clone());
                 i += 2;
             }
-            "-w" => {
+            b"-w" => {
                 if i + 1 >= raw_args.len() {
                     eprintln!("zd_proot: -w 缺参数");
                     return 127;
                 }
-                cwd = String::from_utf8_lossy(&raw_args[i + 1]).into_owned();
-                if !cwd.starts_with('/') {
-                    cwd = format!("/{cwd}");
+                let mut c = raw_args[i + 1].clone();
+                if !c.starts_with(b"/") {
+                    c.insert(0, b'/');
                 }
+                cwd = c;
                 i += 2;
             }
-            "-b" | "--bind" => {
+            b"-b" | b"--bind" => {
                 if i + 1 >= raw_args.len() {
                     eprintln!("zd_proot: -b 缺参数");
                     return 127;
                 }
-                let spec = String::from_utf8_lossy(&raw_args[i + 1]).into_owned();
-                let parts: Vec<&str> = spec.split(':').collect();
-                let host = parts[0].to_string();
-                let guest = if parts.len() >= 2 && !parts[1].is_empty() {
-                    parts[1].to_string()
-                } else {
-                    host.clone()
-                };
-                binds.push((host, guest));
+                binds.push(split_bind_spec(&raw_args[i + 1]));
                 i += 2;
             }
-            "--" => {
+            b"--" => {
                 i += 1;
                 break;
             }
-            s if s.starts_with('-') => {
-                eprintln!("zd_proot: 未知选项 {s}");
+            s if s.starts_with(b"-") => {
+                eprintln!("zd_proot: 未知选项 {}", String::from_utf8_lossy(s));
                 return 127;
             }
             _ => break,
@@ -111,7 +121,48 @@ fn real_main() -> i32 {
         eprintln!("zd_proot: 缺少 -r <rootfs>");
         return 127;
     };
-    let rootfs = zd_proot::path::Rootfs::new(&rootfs, &binds);
+    let rootfs = zd_proot::path::Rootfs::new_bytes(&rootfs, &binds);
     let command: Vec<Vec<u8>> = raw_args[i..].to_vec();
     zd_proot::tracer::run(opts, rootfs, &cwd, command)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_bind_spec;
+
+    #[test]
+    fn bind_spec_splits_absolute_guest() {
+        assert_eq!(
+            split_bind_spec(b"/data/home:/root"),
+            (b"/data/home".to_vec(), b"/root".to_vec())
+        );
+        assert_eq!(
+            split_bind_spec(b"/storage/emulated/0:/storage/emulated/0"),
+            (b"/storage/emulated/0".to_vec(), b"/storage/emulated/0".to_vec())
+        );
+    }
+
+    #[test]
+    fn bind_spec_keeps_colon_inside_host_path() {
+        assert_eq!(
+            split_bind_spec(b"/storage/a:b"),
+            (b"/storage/a:b".to_vec(), b"/storage/a:b".to_vec())
+        );
+        assert_eq!(
+            split_bind_spec(b"/storage/a:b:/mnt/x"),
+            (b"/storage/a:b".to_vec(), b"/mnt/x".to_vec())
+        );
+    }
+
+    #[test]
+    fn bind_spec_single_path_is_identity() {
+        assert_eq!(
+            split_bind_spec(b"/dev"),
+            (b"/dev".to_vec(), b"/dev".to_vec())
+        );
+        assert_eq!(
+            split_bind_spec(b"/data/\xffdir"),
+            (b"/data/\xffdir".to_vec(), b"/data/\xffdir".to_vec())
+        );
+    }
 }

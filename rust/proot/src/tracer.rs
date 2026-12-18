@@ -7,19 +7,27 @@
 //! - execve 重写：把 guest execve 改成 execve(自身 --zd-loader ...)，由 [`crate::loader`] 在用户态装载；
 //! - `-0` 伪 root：getuid/getgid 等返回 0、chown/setuid 等吃掉、stat 的 uid/gid 改写为 0；
 //! - `--link2symlink`：硬链失败退化成 guest 绝对路径软链；
-//! - `--kill-on-exit`：PTRACE_O_EXITKILL + 正常退出时清场。
+//! - `--kill-on-exit`：初始进程正常退出时 SIGKILL 其余 tracee（PTRACE_O_EXITKILL 恒开，
+//!   tracer 异常死亡时内核也会带走 tracee）。
 
 #![allow(clippy::missing_safety_doc)]
 
 use crate::elf;
 use crate::loader::ZD_LOADER_MAGIC;
 use crate::scratch::{self, SCRATCH_SLOTS};
-use crate::path::{Rootfs, EINVAL, ENOENT};
+use crate::path::{Rootfs, EINVAL, ENAMETOOLONG, ENOENT};
 use std::collections::HashMap;
 use std::ffi::{CString, OsStr};
 use std::os::raw::{c_int, c_long, c_ulong, c_void};
 use std::os::unix::ffi::OsStrExt;
 use std::sync::{Arc, Mutex};
+
+const E2BIG: i32 = 7;
+const EIO: i32 = 5;
+const EAGAIN: i32 = 11;
+const ENOMEM: i32 = 12;
+const EFAULT: i32 = 14;
+const EXDEV: i32 = 18;
 
 // ── ptrace / wait 常量 ──
 const PTRACE_TRACEME: c_int = 0;
@@ -103,6 +111,9 @@ const NR_GETEUID: i64 = 175;
 const NR_GETGID: i64 = 176;
 const NR_GETEGID: i64 = 177;
 const NR_EXECVE: i64 = 221;
+const NR_CLONE: i64 = 220;
+/// clone(2) 的 CLONE_THREAD 标志：带它才是同进程新线程（共享地址空间/线程组）。
+const CLONE_THREAD_FLAG: u64 = 0x0001_0000;
 const NR_RENAMEAT2: i64 = 276;
 const NR_EXECVEAT: i64 = 281;
 const NR_STATX: i64 = 291;
@@ -117,7 +128,6 @@ const AT_FDCWD: i64 = -100;
 const AT_SYMLINK_NOFOLLOW: u64 = 0x100;
 const AT_SYMLINK_FOLLOW: u64 = 0x400;
 
-const SCRATCH_SLOT_MASK: usize = SCRATCH_SLOTS - 1;
 const OFF_PATH1: usize = 0;
 const OFF_PATH2: usize = 4096;
 const OFF_STR: usize = scratch::SCRATCH_HEADER_SIZE;
@@ -129,6 +139,8 @@ const STATX_UID_OFF: usize = 20;
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     pub fake_root: bool,
+    /// 初始进程正常退出后是否 SIGKILL 其余 tracee。
+    /// 注意：PTRACE_O_EXITKILL 恒开（tracer 异常死亡时内核自动清场），本开关只管正常退出路径。
     pub kill_on_exit: bool,
     pub link2symlink: bool,
 }
@@ -167,6 +179,10 @@ struct TaskState {
     tgid: i32,
     exe: Vec<u8>,
     scratch: Option<u64>,
+    /// 本线程在本进程（tgid）scratch 里独占的槽号（见 `Tracer::ensure_slot`）。
+    scratch_slot: Option<usize>,
+    /// 最近一次 clone(2) 入口处记录的 flags（x0），供 PTRACE_EVENT_CLONE 判线程/进程用。
+    last_clone_flags: u64,
     action: Action,
     suppress_stop: bool,
     pending_loader: bool,
@@ -183,6 +199,8 @@ impl TaskState {
             tgid: 0,
             exe: exe.to_vec(),
             scratch: None,
+            scratch_slot: None,
+            last_clone_flags: 0,
             action: Action::None,
             suppress_stop: false,
             pending_loader: false,
@@ -219,6 +237,19 @@ fn proc_tgid(tid: i32) -> Option<i32> {
     for line in status.lines() {
         if let Some(rest) = line.strip_prefix("Tgid:") {
             return rest.trim().parse::<i32>().ok();
+        }
+    }
+    None
+}
+
+/// 新建 tracee 刚被 PTRACE_EVENT_* 停下时 /proc 条目理论上已在，但读 status 偶有竞争：短暂重试。
+fn proc_tgid_retry(tid: i32) -> Option<i32> {
+    for attempt in 0..8 {
+        if let Some(t) = proc_tgid(tid) {
+            return Some(t);
+        }
+        if attempt < 7 {
+            std::thread::yield_now();
         }
     }
     None
@@ -332,6 +363,7 @@ fn vm_read(pid: i32, addr: u64, len: usize) -> Option<Vec<u8>> {
     if len == 0 {
         return Some(Vec::new());
     }
+    let end = addr.checked_add(len as u64)?;
     let mut buf = vec![0u8; len];
     let local = libc::iovec {
         iov_base: buf.as_mut_ptr() as *mut c_void,
@@ -361,7 +393,6 @@ fn vm_read(pid: i32, addr: u64, len: usize) -> Option<Vec<u8>> {
     // fallback: ptrace PEEKDATA
     let mut out = Vec::with_capacity(len);
     let start = addr & !7u64;
-    let end = addr + len as u64;
     let mut word_addr = start;
     while word_addr < end {
         unsafe {
@@ -381,7 +412,10 @@ fn vm_read(pid: i32, addr: u64, len: usize) -> Option<Vec<u8>> {
                 out.push(bytes[i]);
             }
         }
-        word_addr += 8;
+        match word_addr.checked_add(8) {
+            Some(next) => word_addr = next,
+            None => break,
+        }
     }
     Some(out)
 }
@@ -390,6 +424,9 @@ fn vm_write(pid: i32, addr: u64, data: &[u8]) -> bool {
     if data.is_empty() {
         return true;
     }
+    let Some(end) = addr.checked_add(data.len() as u64) else {
+        return false;
+    };
     let local = libc::iovec {
         iov_base: data.as_ptr() as *mut c_void,
         iov_len: data.len(),
@@ -414,10 +451,13 @@ fn vm_write(pid: i32, addr: u64, data: &[u8]) -> bool {
     }
     // fallback: ptrace POKEDATA（read-modify-write）
     let start = addr & !7u64;
-    let end = addr + data.len() as u64;
     let mut word_addr = start;
     let mut idx = 0usize;
     while word_addr < end {
+        // 与 vm_read 对齐：PEEK 返回 -1 既可能是合法数据也可能是错误，必须先清 errno。
+        unsafe {
+            clear_errno();
+        }
         let mut word = unsafe { ptraced(PTRACE_PEEKDATA, pid, word_addr as usize, 0) };
         if word == -1 && errno() != 0 {
             return false;
@@ -435,7 +475,10 @@ fn vm_write(pid: i32, addr: u64, data: &[u8]) -> bool {
         if r != 0 {
             return false;
         }
-        word_addr += 8;
+        match word_addr.checked_add(8) {
+            Some(next) => word_addr = next,
+            None => break,
+        }
     }
     true
 }
@@ -458,7 +501,8 @@ fn read_cstring_limit(pid: i32, addr: u64, limit: usize, overflow_errno: i32) ->
     let mut out = Vec::new();
     let mut off = 0u64;
     while out.len() < limit {
-        let chunk = vm_read(pid, addr + off, 128).ok_or(14i32)?;
+        let cur = addr.checked_add(off).ok_or(14i32)?;
+        let chunk = vm_read(pid, cur, 128).ok_or(14i32)?;
         if chunk.is_empty() {
             break;
         }
@@ -506,24 +550,7 @@ fn find_scratch(pid: i32) -> Option<u64> {
     None
 }
 
-fn ensure_scratch(tid: i32, st: &mut TaskState) -> Option<u64> {
-    if st.scratch.is_none() {
-        st.scratch = find_scratch(tid);
-    }
-    st.scratch
-}
-
-fn slot_base(tid: i32, scratch: u64) -> u64 {
-    let slot = (tid as usize) & SCRATCH_SLOT_MASK;
-    scratch + (slot * scratch::scratch_slot_size()) as u64
-}
-
-fn write_slot(pid: i32, addr: u64, data: &[u8], limit: usize) -> bool {
-    if data.len() > limit {
-        return false;
-    }
-    vm_write(pid, addr, data)
-}
+// 槽位分配（ensure_slot / release_slot）属于 Tracer：按 tgid 维护独占归属表，见 impl Tracer。
 
 // ── 路径翻译 ──
 
@@ -556,44 +583,7 @@ fn base_guest_for(tid: i32, dirfd: i64, raw: &[u8], st: &TaskState, rootfs: &Roo
     fd_to_guest(tid, dirfd, rootfs, &st.cwd)
 }
 
-fn translate_path(
-    tid: i32,
-    st: &mut TaskState,
-    rootfs: &Rootfs,
-    dirfd: Option<i64>,
-    path_addr: u64,
-    follow_final: bool,
-    path_off: usize,
-) -> Result<Option<Translated>, i32> {
-    let raw = read_cstring(tid, path_addr)?;
-    let base_guest = match dirfd {
-        Some(fd) => match base_guest_for(tid, fd, &raw, st, rootfs) {
-            Some(b) => b,
-            None => return Ok(None), // dirfd 指向映射外路径：让内核按原相对路径处理
-        },
-        None => {
-            if raw.starts_with(b"/") {
-                b"/".to_vec()
-            } else {
-                st.cwd.clone()
-            }
-        }
-    };
-    let (host, guest) = rootfs
-        .resolve_bytes(&raw, &base_guest, follow_final)
-        .map_err(|e| e)?;
-    let scratch = ensure_scratch(tid, st).ok_or(ENOENT)?;
-    let dst = slot_base(tid, scratch) + path_off as u64;
-    let mut bytes = host;
-    bytes.push(0);
-    if !write_slot(tid, dst, &bytes, 4096) {
-        return Err(36);
-    }
-    Ok(Some(Translated {
-        scratch_addr: dst,
-        guest,
-    }))
-}
+// translate_path / translate_unix_sockaddr / translate_and_apply 需要槽位分配器，作为 Tracer 方法实现。
 
 fn apply_path(regs: &mut UserPtRegs, arg_idx: usize, tr: &Option<Translated>) {
     if let Some(t) = tr {
@@ -601,91 +591,12 @@ fn apply_path(regs: &mut UserPtRegs, arg_idx: usize, tr: &Option<Translated>) {
     }
 }
 
-/// 翻译 AF_UNIX 套接字地址里的路径（bind/connect）。
-///
-/// guest 里 tmux / 各类守护进程会把 `/tmp/...`、`/run/...` 作为 sun_path；
-/// 原样交给宿主内核会因为宿主没有对应路径而返回 ENOENT。这里把 sun_path
-/// 按 rootfs 规则翻译后放进 tracee 的 scratch 槽，再改写地址指针和长度。
-/// 仅处理**路径名套接字**（sun_path[0] != 0）；抽象命名空间与空路径不碰。
-fn translate_unix_sockaddr(
-    tid: i32,
-    st: &mut TaskState,
-    rootfs: &Rootfs,
-    regs: &mut UserPtRegs,
-) -> Result<bool, i32> {
-    let addr_ptr = regs.regs[1];
-    let addr_len = regs.regs[2] as usize;
-    if addr_ptr == 0 || addr_len < 3 {
-        return Ok(false);
+/// 让当前 syscall 以指定 errno 失败（翻译失效时的 fail-closed 出口：宁可报错，也不把未翻译的
+/// guest 路径交给宿主内核执行）。
+fn skip_with_errno(tid: i32, st: &mut TaskState, regs: &mut UserPtRegs, err: i32) {
+    if skip_syscall(tid, regs, -(err as i64)).is_ok() {
+        st.action = Action::Override(-(err as i64));
     }
-    // sockaddr_un 的最大合法长度是 2 + 108；内核也只看这么多。
-    let raw = match vm_read(tid, addr_ptr, addr_len.min(110)) {
-        Some(r) => r,
-        None => return Err(14),
-    };
-    if raw.len() < 3 {
-        return Ok(false);
-    }
-    if u16::from_ne_bytes([raw[0], raw[1]]) != libc::AF_UNIX as u16 {
-        return Ok(false);
-    }
-    let sun = &raw[2..];
-    if sun[0] == 0 {
-        return Ok(false);
-    }
-    let path_len = sun.iter().position(|&b| b == 0).unwrap_or(sun.len());
-    if path_len == 0 || path_len >= 108 {
-        return Ok(false);
-    }
-
-    let scratch = ensure_scratch(tid, st).ok_or(ENOENT)?;
-    let base = slot_base(tid, scratch);
-    let guest_addr = base + OFF_PATH1 as u64;
-    let mut guest_c = Vec::with_capacity(path_len + 1);
-    guest_c.extend_from_slice(&sun[..path_len]);
-    guest_c.push(0);
-    if !write_slot(tid, guest_addr, &guest_c, 4096) {
-        return Err(36);
-    }
-
-    let translated = translate_path(tid, st, rootfs, None, guest_addr, false, OFF_PATH2)?;
-    if translated.is_none() {
-        return Ok(false);
-    }
-    let host_path = read_cstring(tid, base + OFF_PATH2 as u64)?;
-    // Linux sun_path 共 108 字节（含结尾 NUL）；超过时无法塞进 sockaddr_un，交回内核按原样处理。
-    if host_path.len() > 107 {
-        return Ok(false);
-    }
-
-    let mut sock = Vec::with_capacity(2 + host_path.len() + 1);
-    sock.extend_from_slice(&(libc::AF_UNIX as u16).to_ne_bytes());
-    sock.extend_from_slice(&host_path);
-    sock.push(0);
-    let dst = base + OFF_PATH2 as u64;
-    if !write_slot(tid, dst, &sock, 4096) {
-        return Err(36);
-    }
-    regs.regs[1] = dst;
-    regs.regs[2] = sock.len() as u64;
-    Ok(true)
-}
-
-fn translate_and_apply(
-    tid: i32,
-    st: &mut TaskState,
-    rootfs: &Rootfs,
-    regs: &mut UserPtRegs,
-    dirfd_arg: Option<usize>,
-    path_arg: usize,
-    follow_final: bool,
-    path_off: usize,
-) -> Result<Option<Translated>, i32> {
-    let dirfd = dirfd_arg.map(|i| regs.regs[i] as i32 as i64);
-    let addr = regs.regs[path_arg];
-    let tr = translate_path(tid, st, rootfs, dirfd, addr, follow_final, path_off)?;
-    apply_path(regs, path_arg, &tr);
-    Ok(tr)
 }
 
 fn set_syscallno(tid: i32, nr: i64) -> Result<(), i32> {
@@ -723,10 +634,14 @@ pub struct Tracer {
     opts: Options,
     loader_path: String,
     tasks: HashMap<i32, TaskState>,
+    /// scratch 槽位归属表：键 = (tgid, scratch 基址)，值 = 每槽当前占用的 tid。
+    /// fork 出的新进程各有独立地址空间，按 tgid 分开记；同 tgid 线程共享一张表、独占槽位。
+    slot_owners: HashMap<(i32, u64), Vec<Option<i32>>>,
     initial_pid: i32,
 }
 
-pub fn run(options: Options, rootfs: Rootfs, guest_cwd: &str, command: Vec<Vec<u8>>) -> i32 {
+/// `guest_cwd` 按原始字节给出（非 UTF-8 的 `-w` 路径不在入口被有损转写）。
+pub fn run(options: Options, rootfs: Rootfs, guest_cwd: &[u8], command: Vec<Vec<u8>>) -> i32 {
     if command.is_empty() {
         eprintln!("zd_proot: missing command");
         return 127;
@@ -825,10 +740,11 @@ pub fn run(options: Options, rootfs: Rootfs, guest_cwd: &str, command: Vec<Vec<u
         opts: options,
         loader_path,
         tasks: HashMap::new(),
+        slot_owners: HashMap::new(),
         initial_pid: pid,
     };
     // 初始子进程在 loader 阶段：先直通它自己的（bootstrap loader 的）execve，直到 loader magic
-    let mut init_state = TaskState::new(guest_cwd.as_bytes(), initial.guest_exe.as_slice(), true);
+    let mut init_state = TaskState::new(guest_cwd, initial.guest_exe.as_slice(), true);
     init_state.tgid = pid;
     tracer.tasks.insert(pid, init_state);
     resume(pid, 0);
@@ -838,6 +754,216 @@ pub fn run(options: Options, rootfs: Rootfs, guest_cwd: &str, command: Vec<Vec<u
 }
 
 impl Tracer {
+    /// 为 tid 取得本进程（tgid）内独占的 scratch 槽位基址。
+    ///
+    /// - 首次调用从拟定的 `tid & 255` 起环形找空闲槽，找不到再顺手找别的空槽；
+    /// - 槽位被别的活跃线程占着时**绝不覆盖**；256 槽全满返回 `EAGAIN`；
+    /// - scratch 映射不存在或 `/proc/<tid>/maps` 读不到返回 `ENOMEM`（并在 debug 日志写明原因）。
+    ///
+    /// fork 子进程复制了 scratch 页表（独立地址空间），可沿用原槽号并登记到自己的 tgid 表；
+    /// 同进程新线程（共享地址空间）必须重新分配独立槽位。
+    fn ensure_slot(&mut self, tid: i32, st: &mut TaskState) -> Result<u64, i32> {
+        if st.scratch.is_none() {
+            st.scratch = find_scratch(tid);
+        }
+        let Some(scratch) = st.scratch else {
+            trace!("tid={tid} scratch missing: loader 未建 zd-proot-scratch 映射或 /proc/{tid}/maps 不可读");
+            return Err(ENOMEM);
+        };
+        let slot_size = scratch::scratch_slot_size() as u64;
+        if let Some(slot) = st.scratch_slot {
+            return Ok(scratch + slot as u64 * slot_size);
+        }
+        let tgid = if st.tgid != 0 {
+            st.tgid
+        } else {
+            proc_tgid(tid).unwrap_or(tid)
+        };
+        st.tgid = tgid;
+        let owners = self
+            .slot_owners
+            .entry((tgid, scratch))
+            .or_insert_with(|| vec![None; SCRATCH_SLOTS]);
+        let start = (tid as usize) & (SCRATCH_SLOTS - 1);
+        let Some(slot) = scratch::pick_free_slot(owners, tid, start) else {
+            trace!("tid={tid} scratch slots exhausted (tgid={tgid}, slots={SCRATCH_SLOTS})");
+            return Err(EAGAIN);
+        };
+        st.scratch_slot = Some(slot);
+        Ok(scratch + slot as u64 * slot_size)
+    }
+
+    fn release_slot(&mut self, tid: i32, st: &TaskState) {
+        if let (Some(scratch), Some(slot)) = (st.scratch, st.scratch_slot) {
+            if let Some(owners) = self.slot_owners.get_mut(&(st.tgid, scratch)) {
+                if owners.get(slot).copied().flatten() == Some(tid) {
+                    owners[slot] = None;
+                }
+            }
+        }
+    }
+
+    /// 任务退出：移出 tasks 并归还它占的槽位；该 tgid 已无存活任务时顺手丢掉它的归属表。
+    fn remove_task(&mut self, tid: i32) {
+        if let Some(st) = self.tasks.remove(&tid) {
+            self.release_slot(tid, &st);
+        }
+        let live_tgids: Vec<i32> = self.tasks.values().map(|s| s.tgid).collect();
+        self.slot_owners
+            .retain(|(tgid, _), _| live_tgids.contains(tgid));
+    }
+
+    fn slot_addr(st: &TaskState) -> Option<u64> {
+        match (st.scratch, st.scratch_slot) {
+            (Some(base), Some(slot)) => Some(base + slot as u64 * scratch::scratch_slot_size() as u64),
+            _ => None,
+        }
+    }
+
+    /// tracee 还没登记时（fork/clone 事件先于父的第一个 syscall-stop、或新 tracee 初始 SIGSTOP）
+    /// 从 `/proc/<pid>` 反查真实 tgid 与 cwd（宿主 cwd 反译回 guest），不要一律当成 `/`。
+    fn task_from_proc(&self, pid: i32) -> TaskState {
+        let mut st = TaskState::new(b"/", b"/", false);
+        st.tgid = proc_tgid_retry(pid).unwrap_or(pid);
+        if let Ok(cwd) = std::fs::read_link(format!("/proc/{pid}/cwd")) {
+            if let Some(g) = self.rootfs.reverse_host_bytes(cwd.as_os_str().as_bytes()) {
+                st.cwd = g.clone();
+                if let Ok(mut c) = st.cwd_shared.lock() {
+                    *c = g;
+                }
+            }
+        }
+        st
+    }
+
+    fn translate_path(
+        &mut self,
+        tid: i32,
+        st: &mut TaskState,
+        dirfd: Option<i64>,
+        path_addr: u64,
+        follow_final: bool,
+        path_off: usize,
+    ) -> Result<Option<Translated>, i32> {
+        let raw = read_cstring(tid, path_addr)?;
+        let base_guest = match dirfd {
+            Some(fd) => match base_guest_for(tid, fd, &raw, st, &self.rootfs) {
+                Some(b) => b,
+                // 收紧边界：dirfd 指向 rootfs/binds 之外的宿主目录时不再放行给内核按宿主相对路径解析。
+                None => {
+                    trace!("tid={tid} dirfd={fd} outside rootfs mapping");
+                    return Err(EXDEV);
+                }
+            },
+            None => {
+                if raw.starts_with(b"/") {
+                    b"/".to_vec()
+                } else {
+                    st.cwd.clone()
+                }
+            }
+        };
+        let (host, guest) = self.rootfs.resolve_bytes(&raw, &base_guest, follow_final)?;
+        let slot_base = self.ensure_slot(tid, st)?;
+        let dst = slot_base + path_off as u64;
+        let mut bytes = host;
+        bytes.push(0);
+        if bytes.len() > 4096 {
+            return Err(ENAMETOOLONG);
+        }
+        if !vm_write(tid, dst, &bytes) {
+            trace!("tid={tid} write translated path to scratch {dst:#x} failed");
+            return Err(EIO);
+        }
+        Ok(Some(Translated {
+            scratch_addr: dst,
+            guest,
+        }))
+    }
+
+    /// 翻译 AF_UNIX 套接字地址里的路径（bind/connect）。
+    ///
+    /// guest 里 tmux / 各类守护进程会把 `/tmp/...`、`/run/...` 作为 sun_path；
+    /// 原样交给宿主内核会因为宿主没有对应路径而返回 ENOENT。这里把 sun_path
+    /// 按 rootfs 规则翻译后放进 tracee 的 scratch 槽，再改写地址指针和长度。
+    /// 仅处理**路径名套接字**（sun_path[0] != 0）；抽象命名空间与空路径不碰。
+    fn translate_unix_sockaddr(
+        &mut self,
+        tid: i32,
+        st: &mut TaskState,
+        regs: &mut UserPtRegs,
+    ) -> Result<bool, i32> {
+        let addr_ptr = regs.regs[1];
+        let addr_len = regs.regs[2] as usize;
+        if addr_ptr == 0 || addr_len < 3 {
+            return Ok(false);
+        }
+        // sockaddr_un 的最大合法长度是 2 + 108；内核也只看这么多。
+        let raw = vm_read(tid, addr_ptr, addr_len.min(110)).ok_or(EFAULT)?;
+        if raw.len() < 3 {
+            return Ok(false);
+        }
+        if u16::from_ne_bytes([raw[0], raw[1]]) != libc::AF_UNIX as u16 {
+            return Ok(false);
+        }
+        let sun = &raw[2..];
+        if sun[0] == 0 {
+            return Ok(false);
+        }
+        let path_len = sun.iter().position(|&b| b == 0).unwrap_or(sun.len());
+        if path_len == 0 || path_len >= 108 {
+            return Ok(false);
+        }
+
+        let base = self.ensure_slot(tid, st)?;
+        let guest_addr = base + OFF_PATH1 as u64;
+        let mut guest_c = Vec::with_capacity(path_len + 1);
+        guest_c.extend_from_slice(&sun[..path_len]);
+        guest_c.push(0);
+        if !vm_write(tid, guest_addr, &guest_c) {
+            return Err(EIO);
+        }
+
+        let translated = self.translate_path(tid, st, None, guest_addr, false, OFF_PATH2)?;
+        if translated.is_none() {
+            return Ok(false);
+        }
+        let host_path = read_cstring(tid, base + OFF_PATH2 as u64)?;
+        // Linux sun_path 共 108 字节（含结尾 NUL）；超过时无法塞进 sockaddr_un，交回内核按原样处理。
+        if host_path.len() > 107 {
+            return Ok(false);
+        }
+
+        let mut sock = Vec::with_capacity(2 + host_path.len() + 1);
+        sock.extend_from_slice(&(libc::AF_UNIX as u16).to_ne_bytes());
+        sock.extend_from_slice(&host_path);
+        sock.push(0);
+        let dst = base + OFF_PATH2 as u64;
+        if !vm_write(tid, dst, &sock) {
+            return Err(EIO);
+        }
+        regs.regs[1] = dst;
+        regs.regs[2] = sock.len() as u64;
+        Ok(true)
+    }
+
+    fn translate_and_apply(
+        &mut self,
+        tid: i32,
+        st: &mut TaskState,
+        regs: &mut UserPtRegs,
+        dirfd_arg: Option<usize>,
+        path_arg: usize,
+        follow_final: bool,
+        path_off: usize,
+    ) -> Result<Option<Translated>, i32> {
+        let dirfd = dirfd_arg.map(|i| regs.regs[i] as i32 as i64);
+        let addr = regs.regs[path_arg];
+        let tr = self.translate_path(tid, st, dirfd, addr, follow_final, path_off)?;
+        apply_path(regs, path_arg, &tr);
+        Ok(tr)
+    }
+
     fn event_loop(&mut self) -> i32 {
         let mut initial_exit: Option<i32> = None;
         loop {
@@ -861,7 +987,7 @@ impl Tracer {
                     128 + libc::WTERMSIG(status)
                 };
                 trace!("tid={pid} exit code={code} exit={}", libc::WIFEXITED(status));
-                self.tasks.remove(&pid);
+                self.remove_task(pid);
                 if pid == self.initial_pid {
                     initial_exit = Some(code);
                     if self.opts.kill_on_exit {
@@ -885,7 +1011,10 @@ impl Tracer {
             let event = ((status >> 16) & 0xffff) as usize;
 
             if sig == (libc::SIGTRAP | 0x80) {
-                let mut st = self.tasks.get(&pid).cloned().unwrap_or_else(|| TaskState::new(b"/", b"/", false));
+                let mut st = match self.tasks.get(&pid).cloned() {
+                    Some(s) => s,
+                    None => self.task_from_proc(pid),
+                };
                 if !st.in_syscall {
                     st.in_syscall = true;
                     self.on_syscall_entry(pid, &mut st);
@@ -919,42 +1048,86 @@ impl Tracer {
                             let parent_state = match self.tasks.get(&pid).cloned() {
                                 Some(ps) => Some(ps),
                                 None => {
-                                    let mut st = TaskState::new(b"/", b"/", false);
-                                    st.tgid = proc_tgid(pid).unwrap_or(pid);
+                                    // 反查 /proc/<pid> 的真实 tgid 与 cwd，别当成 "/"
+                                    let st = self.task_from_proc(pid);
                                     self.tasks.insert(pid, st.clone());
                                     Some(st)
                                 }
                             };
                             if let Some(ps) = parent_state {
-                                let mut ns = ps;
-                                ns.in_syscall = false;
-                                ns.suppress_stop = true;
-                                ns.action = Action::None;
-                                ns.pending_loader = false;
-                                ns.pending_exe = None;
-                                // 线程组内（clone 线程）共享 cwd；fork/vfork 子进程复制一份。
-                                let parent_cwd = ns.shared_cwd();
-                                let child_tgid = proc_tgid(new_pid).unwrap_or_else(|| {
-                                    if event == PTRACE_EVENT_CLONE { ns.tgid } else { new_pid }
-                                });
-                                if child_tgid == ns.tgid && child_tgid != 0 {
-                                    // 共享父线程的 Arc；先把父线程最新 cwd 同步进缓存。
-                                    ns.tgid = child_tgid;
-                                    ns.cwd = parent_cwd;
+                                // 线程组内（clone CLONE_THREAD）共享 cwd；fork/vfork 子进程复制一份。
+                                // 读 /proc/<new_pid>/status 偶有竞争：重试几次；仍读不到就以 clone 入口记下的
+                                // CLONE_THREAD 位为准（不把新进程误并进父线程组，也不把新线程误当独立进程）。
+                                let parent_cwd = ps.shared_cwd();
+                                let parent_cwd_shared = ps.cwd_shared.clone();
+                                let parent_tgid = ps.tgid;
+                                let clone_flags = ps.last_clone_flags;
+                                let child_tgid = match proc_tgid_retry(new_pid) {
+                                    Some(t) => t,
+                                    None => {
+                                        let assume_thread = event == PTRACE_EVENT_CLONE
+                                            && (clone_flags & CLONE_THREAD_FLAG) != 0
+                                            && parent_tgid != 0;
+                                        trace!("tid={new_pid} proc_tgid unavailable, assume {}", if assume_thread { "thread" } else { "new process" });
+                                        if assume_thread { parent_tgid } else { new_pid }
+                                    }
+                                };
+                                let is_thread = child_tgid == parent_tgid && child_tgid != 0;
+                                if let Some(mut ns) = self.tasks.get(&new_pid).cloned() {
+                                    // 子进程的初始 SIGSTOP 或首个 syscall-stop 可能比父的 PTRACE_EVENT_* 先到：
+                                    // 保留子进程已有的 in_syscall / action / scratch / 槽位，绝不能拿父状态覆盖。
+                                    if ns.tgid == 0 {
+                                        ns.tgid = child_tgid;
+                                    }
+                                    if is_thread && ns.tgid == parent_tgid && ns.cwd == parent_cwd {
+                                        // 子线程还没改过 cwd：接回父线程共享的 Arc，chdir 才能互通
+                                        ns.cwd = parent_cwd;
+                                        ns.cwd_shared = parent_cwd_shared;
+                                    }
+                                    self.tasks.insert(new_pid, ns);
                                 } else {
-                                    ns.tgid = child_tgid;
-                                    ns.cwd = parent_cwd.clone();
-                                    ns.cwd_shared = Arc::new(Mutex::new(parent_cwd));
+                                    let mut ns = ps;
+                                    ns.in_syscall = false;
+                                    ns.suppress_stop = true;
+                                    ns.action = Action::None;
+                                    ns.pending_loader = false;
+                                    ns.pending_exe = None;
+                                    ns.last_clone_flags = 0;
+                                    if is_thread {
+                                        // 共享父线程的 Arc；先把父线程最新 cwd 同步进缓存。
+                                        ns.tgid = child_tgid;
+                                        ns.cwd = parent_cwd;
+                                        ns.cwd_shared = parent_cwd_shared;
+                                        // 同线程组共享地址空间：新线程必须另分配独占槽位，不能沿用父线程的槽。
+                                        ns.scratch_slot = None;
+                                    } else {
+                                        ns.tgid = child_tgid;
+                                        ns.cwd = parent_cwd.clone();
+                                        ns.cwd_shared = Arc::new(Mutex::new(parent_cwd));
+                                        // fork/vfork 子进程有独立地址空间（scratch 页表已复制）：沿用槽号并登记归属。
+                                        if let (Some(scratch), Some(slot)) = (ns.scratch, ns.scratch_slot) {
+                                            let owners = self
+                                                .slot_owners
+                                                .entry((child_tgid, scratch))
+                                                .or_insert_with(|| vec![None; SCRATCH_SLOTS]);
+                                            owners[slot] = Some(new_pid);
+                                        }
+                                    }
+                                    self.tasks.insert(new_pid, ns);
                                 }
-                                // fork 子进程继承 scratch 映射；copy 地址
-                                self.tasks.insert(new_pid, ns);
                             }
                         }
                         resume(pid, 0);
                     }
                     PTRACE_EVENT_EXEC => {
+                        let mut stale_owner_key: Option<(i32, u64)> = None;
                         if let Some(st) = self.tasks.get_mut(&pid) {
+                            if let Some(scratch) = st.scratch {
+                                stale_owner_key = Some((st.tgid, scratch));
+                            }
                             st.scratch = None;
+                            // exec 换掉了整个地址空间：旧 scratch 映射与槽位归属都作废，等新 loader 重建后再分配。
+                            st.scratch_slot = None;
                             st.action = Action::None;
                             if st.pending_loader {
                                 st.loader_mode = true;
@@ -963,6 +1136,9 @@ impl Tracer {
                             if let Some(exe) = st.pending_exe.take() {
                                 st.exe = exe;
                             }
+                        }
+                        if let Some(key) = stale_owner_key {
+                            self.slot_owners.remove(&key);
                         }
                         resume(pid, 0);
                     }
@@ -990,8 +1166,7 @@ impl Tracer {
                         // tracer 在 waitpid 里空转、guest 再也回不来（真机表现为 bash 报
                         // `Stopped (signal)` 且 `fg` 无效）。这里登记并抑制这一次。
                         // 已登记的 pid 仍走上面的分支，`kill -STOP` 语义不受影响。
-                        let mut st = TaskState::new(b"/", b"/", false);
-                        st.tgid = proc_tgid(pid).unwrap_or(pid);
+                        let st = self.task_from_proc(pid);
                         self.tasks.insert(pid, st);
                         true
                     }
@@ -1102,6 +1277,11 @@ impl Tracer {
             // 注意：loader 自己也可能 execve? 不会。
             return;
         }
+        if nr == NR_CLONE {
+            // 记下 clone flags：PTRACE_EVENT_CLONE 到来时若 /proc/<child>/status 读不到 tgid，
+            // 靠 CLONE_THREAD 位区分「新线程」还是「新进程」，不靠猜。
+            st.last_clone_flags = regs.regs[0];
+        }
 
         let opts = self.opts;
         let fake = opts.fake_root;
@@ -1150,8 +1330,15 @@ impl Tracer {
                     let flags = regs.regs[4];
                     let follow = (flags & AT_SYMLINK_NOFOLLOW) == 0;
                     let dirfd = Some(0usize);
-                    let _ = translate_and_apply(tid, st, &self.rootfs, &mut regs, dirfd, 1, follow, OFF_PATH1);
-                    let _ = set_regs(tid, &regs);
+                    match self.translate_and_apply(tid, st, &mut regs, dirfd, 1, follow, OFF_PATH1) {
+                        Ok(Some(_)) => {
+                            if set_regs(tid, &regs).is_err() {
+                                skip_with_errno(tid, st, &mut regs, EFAULT);
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(e) => skip_with_errno(tid, st, &mut regs, e),
+                    }
                 }
                 return;
             }
@@ -1190,19 +1377,16 @@ impl Tracer {
                 return;
             }
             NR_CHDIR => {
-                match translate_and_apply(tid, st, &self.rootfs, &mut regs, None, 0, true, OFF_PATH1) {
+                match self.translate_and_apply(tid, st, &mut regs, None, 0, true, OFF_PATH1) {
                     Ok(Some(tr)) => {
-                        st.action = Action::Chdir(tr.guest);
                         if set_regs(tid, &regs).is_err() {
-                            st.action = Action::None;
+                            skip_with_errno(tid, st, &mut regs, EFAULT);
+                        } else {
+                            st.action = Action::Chdir(tr.guest);
                         }
                     }
                     Ok(None) => {}
-                    Err(e) => {
-                        if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
-                            st.action = Action::Override(-(e as i64));
-                        }
-                    }
+                    Err(e) => skip_with_errno(tid, st, &mut regs, e),
                 }
                 return;
             }
@@ -1219,16 +1403,14 @@ impl Tracer {
                 return;
             }
             NR_BIND | NR_CONNECT => {
-                match translate_unix_sockaddr(tid, st, &self.rootfs, &mut regs) {
+                match self.translate_unix_sockaddr(tid, st, &mut regs) {
                     Ok(true) => {
-                        let _ = set_regs(tid, &regs);
-                    }
-                    Ok(false) => {}
-                    Err(e) => {
-                        if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
-                            st.action = Action::Override(-(e as i64));
+                        if set_regs(tid, &regs).is_err() {
+                            skip_with_errno(tid, st, &mut regs, EFAULT);
                         }
                     }
+                    Ok(false) => {}
+                    Err(e) => skip_with_errno(tid, st, &mut regs, e),
                 }
                 return;
             }
@@ -1257,13 +1439,11 @@ impl Tracer {
         }
 
         // 常规路径类 syscall
-        let mut translated: Option<()> = None;
         macro_rules! one_path {
             ($dirfd_arg:expr, $path_arg:expr, $follow:expr) => {{
-                match translate_and_apply(
+                match self.translate_and_apply(
                     tid,
                     st,
-                    &self.rootfs,
                     &mut regs,
                     $dirfd_arg,
                     $path_arg,
@@ -1271,17 +1451,15 @@ impl Tracer {
                     OFF_PATH1,
                 ) {
                     Ok(tr) => {
-                        if tr.is_some() {
-                            if set_regs(tid, &regs).is_err() {
-                                return;
-                            }
+                        if tr.is_some() && set_regs(tid, &regs).is_err() {
+                            // 翻译结果写不回 tracee 寄存器：fail-closed，宁可报 EFAULT 也不能把
+                            // 未翻译的 guest 原始路径放给宿主内核执行。
+                            skip_with_errno(tid, st, &mut regs, EFAULT);
+                            return;
                         }
-                        translated = Some(());
                     }
                     Err(e) => {
-                        if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
-                            st.action = Action::Override(-(e as i64));
-                        }
+                        skip_with_errno(tid, st, &mut regs, e);
                         return;
                     }
                 }
@@ -1322,9 +1500,7 @@ impl Tracer {
                 let raw = match read_cstring(tid, regs.regs[1]) {
                     Ok(r) => r,
                     Err(e) => {
-                        if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
-                            st.action = Action::Override(-(e as i64));
-                        }
+                        skip_with_errno(tid, st, &mut regs, e);
                         return;
                     }
                 };
@@ -1333,9 +1509,10 @@ impl Tracer {
                     return;
                 }
                 // 普通 readlink：翻译路径，exits 时把宿主绝对目标反译回 guest
-                match translate_and_apply(tid, st, &self.rootfs, &mut regs, dirfd, 1, false, OFF_PATH1) {
+                match self.translate_and_apply(tid, st, &mut regs, dirfd, 1, false, OFF_PATH1) {
                     Ok(_) => {
                         if set_regs(tid, &regs).is_err() {
+                            skip_with_errno(tid, st, &mut regs, EFAULT);
                             return;
                         }
                         st.action = Action::ReadlinkFix {
@@ -1343,11 +1520,7 @@ impl Tracer {
                             bufsiz: regs.regs[3],
                         };
                     }
-                    Err(e) => {
-                        if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
-                            st.action = Action::Override(-(e as i64));
-                        }
-                    }
+                    Err(e) => skip_with_errno(tid, st, &mut regs, e),
                 }
             }
             NR_UNLINKAT => one_path!(Some(0), 1, false),
@@ -1370,69 +1543,55 @@ impl Tracer {
             NR_SYMLINKAT => {
                 // x0 = target（不翻译），x1 = newdirfd，x2 = linkpath
                 let newdirfd = Some(1usize);
-                match translate_and_apply(tid, st, &self.rootfs, &mut regs, newdirfd, 2, false, OFF_PATH1) {
+                match self.translate_and_apply(tid, st, &mut regs, newdirfd, 2, false, OFF_PATH1) {
                     Ok(_) => {
                         if set_regs(tid, &regs).is_err() {
+                            skip_with_errno(tid, st, &mut regs, EFAULT);
                             return;
                         }
                     }
                     Err(e) => {
-                        if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
-                            st.action = Action::Override(-(e as i64));
-                        }
+                        skip_with_errno(tid, st, &mut regs, e);
                         return;
                     }
                 }
             }
             NR_RENAMEAT => {
-                let old = translate_and_apply(tid, st, &self.rootfs, &mut regs, Some(0), 1, false, OFF_PATH1);
-                if let Err(e) = old {
-                    if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
-                        st.action = Action::Override(-(e as i64));
-                    }
+                if let Err(e) = self.translate_and_apply(tid, st, &mut regs, Some(0), 1, false, OFF_PATH1) {
+                    skip_with_errno(tid, st, &mut regs, e);
                     return;
                 }
-                match translate_and_apply(tid, st, &self.rootfs, &mut regs, Some(2), 3, false, OFF_PATH2) {
+                match self.translate_and_apply(tid, st, &mut regs, Some(2), 3, false, OFF_PATH2) {
                     Ok(_) => {
                         if set_regs(tid, &regs).is_err() {
+                            skip_with_errno(tid, st, &mut regs, EFAULT);
                             return;
                         }
                     }
-                    Err(e) => {
-                        if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
-                            st.action = Action::Override(-(e as i64));
-                        }
-                    }
+                    Err(e) => skip_with_errno(tid, st, &mut regs, e),
                 }
             }
             NR_RENAMEAT2 => {
-                let old = translate_and_apply(tid, st, &self.rootfs, &mut regs, Some(0), 1, false, OFF_PATH1);
-                if let Err(e) = old {
-                    if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
-                        st.action = Action::Override(-(e as i64));
-                    }
+                if let Err(e) = self.translate_and_apply(tid, st, &mut regs, Some(0), 1, false, OFF_PATH1) {
+                    skip_with_errno(tid, st, &mut regs, e);
                     return;
                 }
-                match translate_and_apply(tid, st, &self.rootfs, &mut regs, Some(2), 3, false, OFF_PATH2) {
+                match self.translate_and_apply(tid, st, &mut regs, Some(2), 3, false, OFF_PATH2) {
                     Ok(_) => {
                         if set_regs(tid, &regs).is_err() {
+                            skip_with_errno(tid, st, &mut regs, EFAULT);
                             return;
                         }
                     }
-                    Err(e) => {
-                        if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
-                            st.action = Action::Override(-(e as i64));
-                        }
-                    }
+                    Err(e) => skip_with_errno(tid, st, &mut regs, e),
                 }
             }
             NR_LINKAT => {
                 let flags = regs.regs[4];
                 let follow_old = (flags & AT_SYMLINK_FOLLOW) != 0;
-                let old = match translate_and_apply(
+                let old = match self.translate_and_apply(
                     tid,
                     st,
-                    &self.rootfs,
                     &mut regs,
                     Some(0),
                     1,
@@ -1444,16 +1603,13 @@ impl Tracer {
                         return;
                     }
                     Err(e) => {
-                        if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
-                            st.action = Action::Override(-(e as i64));
-                        }
+                        skip_with_errno(tid, st, &mut regs, e);
                         return;
                     }
                 };
-                let new_tr = match translate_and_apply(
+                let new_tr = match self.translate_and_apply(
                     tid,
                     st,
-                    &self.rootfs,
                     &mut regs,
                     Some(2),
                     3,
@@ -1462,19 +1618,18 @@ impl Tracer {
                 ) {
                     Ok(t) => t,
                     Err(e) => {
-                        if skip_syscall(tid, &mut regs, -(e as i64)).is_ok() {
-                            st.action = Action::Override(-(e as i64));
-                        }
+                        skip_with_errno(tid, st, &mut regs, e);
                         return;
                     }
                 };
                 if set_regs(tid, &regs).is_err() {
+                    skip_with_errno(tid, st, &mut regs, EFAULT);
                     return;
                 }
                 if self.opts.link2symlink {
                     if new_tr.is_some() {
-                        if let Some(sc) = st.scratch {
-                            let dst = slot_base(tid, sc) + OFF_PATH2 as u64;
+                        if let Some(base) = Self::slot_addr(st) {
+                            let dst = base + OFF_PATH2 as u64;
                             if let Ok(bytes) = read_cstring(tid, dst) {
                                 st.action = Action::LinkFallback {
                                     dest_host: bytes,
@@ -1681,21 +1836,19 @@ impl Tracer {
         let program = match self.prepare_exec_from_tracee(tid, st, dirfd, path_addr, argv_addr) {
             Ok(p) => p,
             Err(e) => {
-                if skip_syscall(tid, regs, -(e as i64)).is_ok() {
-                    st.action = Action::Override(-(e as i64));
-                }
+                skip_with_errno(tid, st, regs, e);
                 return;
             }
         };
 
         // 写 scratch：路径 = loader_path；argv = [loader_path, --zd-loader, host_exe, host_interp, fake_root, guest_exe, guest_argv...]
-        let Some(scratch) = ensure_scratch(tid, st) else {
-            if skip_syscall(tid, regs, -(ENOENT as i64)).is_ok() {
-                st.action = Action::Override(-(ENOENT as i64));
+        let base = match self.ensure_slot(tid, st) {
+            Ok(b) => b,
+            Err(e) => {
+                skip_with_errno(tid, st, regs, e);
+                return;
             }
-            return;
         };
-        let base = slot_base(tid, scratch);
         let mut str_cursor = OFF_STR;
         let off_str_end = scratch::off_str_end();
         let off_argv = scratch::off_argv();
@@ -1719,33 +1872,38 @@ impl Tracer {
         let fake_flag = if self.opts.fake_root { b"1".as_slice() } else { b"0".as_slice() };
         let mut arg_ptrs: Vec<u64> = Vec::new();
         let Some(p_loader) = alloc_str(self.loader_path.as_bytes()) else {
-            if skip_syscall(tid, regs, -(7i64)).is_ok() {
-                st.action = Action::Override(-7);
-            }
+            skip_with_errno(tid, st, regs, E2BIG);
             return;
         };
         arg_ptrs.push(p_loader);
-        arg_ptrs.push(alloc_str(b"--zd-loader").unwrap_or(p_loader));
-        arg_ptrs.push(alloc_str(&program.host_exe).unwrap_or(p_loader));
-        arg_ptrs.push(alloc_str(program.host_interp.as_deref().unwrap_or(b"-")).unwrap_or(p_loader));
-        arg_ptrs.push(alloc_str(fake_flag).unwrap_or(p_loader));
-        arg_ptrs.push(alloc_str(&program.guest_exe).unwrap_or(p_loader));
+        let fixed_args: [&[u8]; 5] = [
+            b"--zd-loader",
+            &program.host_exe,
+            program.host_interp.as_deref().unwrap_or(b"-"),
+            fake_flag,
+            &program.guest_exe,
+        ];
+        for a in fixed_args {
+            match alloc_str(a) {
+                Some(p) => arg_ptrs.push(p),
+                None => {
+                    skip_with_errno(tid, st, regs, E2BIG);
+                    return;
+                }
+            }
+        }
         for a in &program.argv {
             match alloc_str(a) {
                 Some(p) => arg_ptrs.push(p),
                 None => {
-                    if skip_syscall(tid, regs, -(7i64)).is_ok() {
-                        st.action = Action::Override(-7); // E2BIG
-                    }
+                    skip_with_errno(tid, st, regs, E2BIG);
                     return;
                 }
             }
         }
         // argv 指针数组
         if arg_ptrs.len() * 8 + 8 > off_slot_end - off_argv {
-            if skip_syscall(tid, regs, -(7i64)).is_ok() {
-                st.action = Action::Override(-7);
-            }
+            skip_with_errno(tid, st, regs, E2BIG);
             return;
         }
         let mut arr_bytes = Vec::with_capacity(arg_ptrs.len() * 8 + 8);
@@ -1754,16 +1912,15 @@ impl Tracer {
         }
         arr_bytes.extend_from_slice(&0u64.to_le_bytes());
         if !vm_write(tid, base + off_argv as u64, &arr_bytes) {
-            if skip_syscall(tid, regs, -(14i64)).is_ok() {
-                st.action = Action::Override(-14);
-            }
+            skip_with_errno(tid, st, regs, EFAULT);
             return;
         }
         let path_ptr = base + OFF_PATH1 as u64;
-        if !vm_write(tid, path_ptr, self.loader_path.as_bytes()) || !vm_write(tid, path_ptr + self.loader_path.len() as u64, &[0u8]) {
-            if skip_syscall(tid, regs, -(14i64)).is_ok() {
-                st.action = Action::Override(-14);
-            }
+        if self.loader_path.len() >= 4096
+            || !vm_write(tid, path_ptr, self.loader_path.as_bytes())
+            || !vm_write(tid, path_ptr + self.loader_path.len() as u64, &[0u8])
+        {
+            skip_with_errno(tid, st, regs, EFAULT);
             return;
         }
 
@@ -1771,10 +1928,9 @@ impl Tracer {
         regs.regs[0] = path_ptr;
         regs.regs[1] = base + off_argv as u64;
         regs.regs[2] = envp_addr;
-        if set_regs(tid, regs).is_err() {
-            return;
-        }
-        if set_syscallno(tid, NR_EXECVE).is_err() {
+        if set_regs(tid, regs).is_err() || set_syscallno(tid, NR_EXECVE).is_err() {
+            // fail-closed：改写 execve 失败时不能把原始 guest 路径留给宿主内核执行。
+            skip_with_errno(tid, st, regs, EFAULT);
             return;
         }
         st.pending_loader = true;
@@ -1850,14 +2006,14 @@ fn prepare_initial_exec(
     rootfs: &Rootfs,
     opts: &Options,
     loader_path: &str,
-    cwd: &str,
+    cwd: &[u8],
     command: &[Vec<u8>],
 ) -> Result<ExecPlan, i32> {
     let raw_path: &[u8] = &command[0];
     let base = if raw_path.starts_with(b"/") {
         b"/".to_vec()
     } else {
-        cwd.as_bytes().to_vec()
+        cwd.to_vec()
     };
     let (host, guest) = rootfs.resolve_bytes(raw_path, &base, true)?;
     let argv: Vec<Vec<u8>> = command.to_vec();
@@ -1990,19 +2146,28 @@ fn build_loader_argv(opts: &Options, loader_path: &str, plan: &ExecPlan) -> Vec<
     v
 }
 
+/// 读 argv 指针数组；超过上限（1024 项仍未见 NULL 结尾）按内核语义返回 E2BIG，绝不静默截断。
 fn read_argv(pid: i32, argv_addr: u64) -> Result<Vec<Vec<u8>>, i32> {
+    const MAX_ARGV: usize = 1024;
     let mut out = Vec::new();
     if argv_addr == 0 {
         return Ok(out);
     }
-    for i in 0..1024u64 {
-        let ptr = read_u64(pid, argv_addr + i * 8)?;
+    for i in 0..=MAX_ARGV {
+        let slot = (i as u64)
+            .checked_mul(8)
+            .and_then(|off| argv_addr.checked_add(off))
+            .ok_or(EFAULT)?;
+        let ptr = read_u64(pid, slot)?;
         if ptr == 0 {
-            break;
+            return Ok(out);
+        }
+        if i == MAX_ARGV {
+            return Err(E2BIG);
         }
         out.push(read_arg_cstring(pid, ptr)?);
     }
-    Ok(out)
+    Err(E2BIG)
 }
 
 #[cfg(test)]

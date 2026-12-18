@@ -11,7 +11,7 @@ import java.io.File
  *
  * - 判据 A：`ZdCapabilities.kt` 经统一桥 `ZdJni`（加载 `zd_jni`）调用 `nativeProbe`；
  * - 判据 B：`rust/probe` 源码齐全，JNI 符号名为
- *   `Java_com_example_zhengdao_terminal_ZdCapabilities_nativeProbe`；
+ *   `Java_com_example_zhengdao_zdjni_ZdJni_nativeProbe`（统一桥 `ZdJni`）；
  * - 判据 C：`jniLibs/arm64-v8a/libzd_jni.so` 存在且是 aarch64 ELF。
  */
 class ZdProbeGateTest {
