@@ -151,8 +151,8 @@ internal fun Scene3DWorkbench() {
     var pitch by remember { mutableStateOf(8f) }
     var zoom by remember { mutableStateOf(1.0f) }
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
-    // 预览用 ImageBitmap：底层 Bitmap 复用同一块内存，每帧换成新的 ImageBitmap 包装以触发重绘，
-    // 避免拖动旋转时每帧新分配 480×640×4 ≈ 1.2MB 的位图。
+    // 预览用 ImageBitmap：渲染器每帧交付一块写完即不可变的独立 Bitmap，
+    // 这里只是换一层 ImageBitmap 包装触发重绘，新帧不会再写回 UI 仍持有的旧帧。
     var preview by remember { mutableStateOf<ImageBitmap?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -555,7 +555,7 @@ internal fun Scene3DWorkbench() {
             }
             OutlinedButton(
                 onClick = {
-                    // 只接受渲染器在锁内拷出的稳定帧；UI 状态里的位图可能正被下一帧改写。
+                    // 截图读取渲染器锁内的不可变帧快照，不与 UI 当前持有的位图共享可变内存。
                     val current = renderer.snapshot()
                     if (current == null) {
                         notice = "还没有渲染出画面"
@@ -671,7 +671,7 @@ internal fun Scene3DWorkbench() {
                         } else {
                             "定妆四视图保存失败：${saved.exceptionOrNull()?.message ?: "渲染未完成"}"
                         }
-                        // 三视图渲染会覆盖复用的帧缓冲，这里按用户当前视角补一帧回来。
+                        // 定妆四视图结束：按用户当前视角补一帧不可变快照回来；旧帧不再被任何后台写入。
                         val restore = withContext(Dispatchers.Default) {
                             renderer.render(RenderRequest(scene, yaw, pitch, zoom))
                         }
@@ -816,11 +816,12 @@ private class Scene3DRenderer(private val width: Int, private val height: Int) {
     private var handle = 0L
     private var lastKey: SceneKey? = null
 
-    // 三块帧缓冲轮流写。给 UI 的仍是写入中的那块（不做每帧 copy，省 1.2MB 分配），
-    // 安全性靠窗口差：写回同一块需要 3 × 80ms ≈ 240ms，而 Compose 读取像素只占一帧绘制（≤16ms），
-    // 因此正常刷新下不会被踩。若真机压测仍见撕裂，再改成"交付不可变帧快照"而不是继续加缓冲数。
-    private val frames = arrayOfNulls<Bitmap>(3)
-    private var frameIdx = 0
+    // 帧所有权协议（不可变快照）：每次渲染都新建一块 Bitmap 写入像素，写完后永不再改；
+    // 交付给 Compose 的那块位图归 UI 独占，UI 持有再久、后台再次渲染也不会覆盖它。
+    // 旧方案三缓冲复用同一批 Bitmap，Compose 来不及读取时会被后续帧踩写（撕裂/错帧），
+    // 且无法得知 UI 何时消费完成，因此这里不再复用可变帧缓冲，改为每帧独立快照。
+    // 定妆/截图读取的 lastFrame 同样是只读快照，snapshot() 再拷一份，避免共享可变对象。
+    private var lastFrame: Bitmap? = null
     private val lock = Any()
 
     // 定妆四视图独占标记：期间预览渲染循环让路，保证五份产物来自同一套角色参数。
@@ -878,26 +879,19 @@ private class Scene3DRenderer(private val width: Int, private val height: Int) {
         }
         val info = ZdJni.nativeSceneInfo(handle)
         return try {
-            val bmp = nextFrame()
+            // 新分配一块独立 Bitmap：渲染线程写完后不再触碰，所有权转交调用方。
+            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             bmp.copyPixelsFromBuffer(ByteBuffer.wrap(bytes))
+            lastFrame = bmp
             RenderResult(bmp, null, info)
         } catch (t: Throwable) {
             RenderResult(null, "生成预览位图失败: ${t.message}", info)
         }
     }
 
-    private fun nextFrame(): Bitmap {
-        val slot = frameIdx
-        frameIdx = (frameIdx + 1) % frames.size
-        return frames[slot] ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
-            frames[slot] = it
-        }
-    }
-
-    /// 导出/存截图用：在渲染锁内拷一份最近写完的帧，拿到的不会是被改写到一半的画面。
+    /// 导出/存截图用：拷一份最近写完的不可变帧给调用方，和 UI 当前持有的位图互不影响。
     fun snapshot(): Bitmap? = synchronized(lock) {
-        val slot = (frameIdx + frames.size - 1) % frames.size
-        frames[slot]?.copy(Bitmap.Config.ARGB_8888, false)
+        lastFrame?.copy(Bitmap.Config.ARGB_8888, false)
     }
 
     fun close() = synchronized(lock) {
@@ -907,6 +901,6 @@ private class Scene3DRenderer(private val width: Int, private val height: Int) {
             handle = 0L
             lastKey = null
         }
-        frames.fill(null)
+        lastFrame = null
     }
 }

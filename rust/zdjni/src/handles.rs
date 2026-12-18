@@ -2,8 +2,11 @@
 //!
 //! 统一资源句柄表：Kotlin 侧只拿不透明 `jlong` ID，不再拿裸指针。
 //! - ID 从 1 单调递增，永不复用；
-//! - 槽位是 `Arc<Mutex<T>>`：操作期间即使并发 `remove`/`clear`，对象也由本次操作持有的
+//! - 槽位是 `Arc<HandleSlot<T>>`：操作期间即使并发 `remove`/`clear`，对象也由本次操作持有的
 //!   `Arc` 续命到操作结束，避免 use-after-free；
+//! - 每个槽位有独立于业务对象状态的 `valid` 标志 + `Mutex<Option<T>>`：
+//!   `remove`/`clear` 或闭包 panic 时先把 `valid` 置 false（panic 时还在锁内 `take` 掉对象），
+//!   已经拿到旧 `Arc` 并在等锁的其它线程获锁后只能看到失效，绝不会读写半更新的对象；
 //! - `with` 只在回调闭包内短持有对象锁，不提供裸 `&mut T` 逃逸；Java 回调必须在锁外派发；
 //! - `remove` 幂等：释放后旧 ID 立即失效，重复 destroy 返回 false 不二次释放。
 //!
@@ -13,7 +16,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 thread_local! {
@@ -37,9 +40,31 @@ impl Drop for ActiveWithGuard {
     }
 }
 
+/// 一个句柄槽位：失效标志与对象锁分离，保证“置失效”本身不需要等业务锁、也不会失败。
+struct HandleSlot<T> {
+    valid: AtomicBool,
+    value: Mutex<Option<T>>,
+}
+
+impl<T> HandleSlot<T> {
+    fn new(value: T) -> Self {
+        Self {
+            valid: AtomicBool::new(true),
+            value: Mutex::new(Some(value)),
+        }
+    }
+
+    /// 失效槽位：先原子标记，再把对象从槽里摘出来交给调用方在锁外析构。
+    fn invalidate(&self) -> Option<T> {
+        self.valid.store(false, Ordering::Release);
+        let mut guard = self.value.lock().unwrap_or_else(|p| p.into_inner());
+        guard.take()
+    }
+}
+
 pub struct HandleTable<T> {
     next: AtomicI64,
-    slots: Mutex<HashMap<i64, Arc<Mutex<T>>>>,
+    slots: Mutex<HashMap<i64, Arc<HandleSlot<T>>>>,
 }
 
 impl<T> Default for HandleTable<T> {
@@ -57,7 +82,7 @@ impl<T> HandleTable<T> {
     }
 
     pub fn insert(&self, value: T) -> i64 {
-        let slot = Arc::new(Mutex::new(value));
+        let slot = Arc::new(HandleSlot::new(value));
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let mut slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
         slots.insert(id, slot);
@@ -69,8 +94,10 @@ impl<T> HandleTable<T> {
     ///
     /// 运行期保护：
     /// - 同一线程重入同一 (表, ID) 时直接返回 `None`，不会自锁死锁；
-    /// - 闭包 panic 时先把该句柄从表中摘除（再继续 unwind 交给上层 `guard()`），
-    ///   这样 panic 后的半更新对象不会被后续操作继续看到——后续访问得到的是无效句柄。
+    /// - 闭包 panic 时，在持有对象锁期间把槽位标记失效并 `take` 掉对象，再从表中摘除；
+    ///   其它已持有旧 `Arc` 并在等锁的线程获锁后看到 `valid=false`，直接返回 `None`，
+    ///   不会访问半更新对象；
+    /// - `remove`/`clear` 先置 `valid=false`，正在执行的操作自然结束，等锁线程看到失效。
     pub fn with<R>(&self, id: i64, f: impl FnOnce(&mut T) -> R) -> Option<R> {
         if id <= 0 {
             return None;
@@ -95,15 +122,39 @@ impl<T> HandleTable<T> {
                 None => return None,
             }
         };
-        let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
-        match catch_unwind(AssertUnwindSafe(|| f(&mut guard))) {
+        Self::with_slot(&self.slots, id, &slot, f)
+    }
+
+    /// `with` 的槽位级实现：先拿对象锁，再检查失效标志，因此“等待锁”的线程在 panic/remove
+    /// 之后获锁时也只能看到失效，而不是半更新对象。
+    fn with_slot<R>(
+        slots: &Mutex<HashMap<i64, Arc<HandleSlot<T>>>>,
+        id: i64,
+        slot: &Arc<HandleSlot<T>>,
+        f: impl FnOnce(&mut T) -> R,
+    ) -> Option<R> {
+        let mut guard = slot.value.lock().unwrap_or_else(|p| p.into_inner());
+        if !slot.valid.load(Ordering::Acquire) {
+            return None;
+        }
+        let value = guard.as_mut()?;
+        match catch_unwind(AssertUnwindSafe(|| f(value))) {
             Ok(result) => Some(result),
             Err(payload) => {
+                // 关键顺序：仍持对象锁时原子置失效并 take 对象；之后释放锁，等待线程获锁
+                // 只会看到 valid=false / None。失效标志不依赖业务对象状态，置位不会失败。
+                slot.valid.store(false, Ordering::Release);
+                let doomed = guard.take();
                 drop(guard);
-                // 句柄已不可信（可能半更新）：先从表里摘掉，再让 panic 继续走。
-                let mut slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
-                slots.remove(&id);
-                drop(slots);
+                // 句柄已不可信（可能半更新）：从表里摘掉（仅当仍是同一槽位，避免误删新对象）。
+                {
+                    let mut map = slots.lock().unwrap_or_else(|p| p.into_inner());
+                    if map.get(&id).map(|cur| Arc::ptr_eq(cur, slot)).unwrap_or(false) {
+                        map.remove(&id);
+                    }
+                }
+                // 对象析构放到锁外，避免 T::drop 在持锁时 panic 造成锁中毒/二次展开。
+                drop(doomed);
                 std::panic::resume_unwind(payload);
             }
         }
@@ -125,7 +176,8 @@ impl<T> HandleTable<T> {
         self.len() == 0
     }
 
-    /// 返回是否真的移除了一个活跃句柄。若该对象正被某个操作持有，T 的实际析构会推迟到操作结束。
+    /// 返回是否真的移除了一个活跃句柄。先原子置失效（不等正在执行的操作释放对象锁），
+    /// 正在执行的操作自然结束；对象析构推迟到最后一个 `Arc` 释放。
     pub fn remove(&self, id: i64) -> bool {
         if id <= 0 {
             return false;
@@ -136,6 +188,7 @@ impl<T> HandleTable<T> {
         };
         match removed {
             Some(slot) => {
+                slot.valid.store(false, Ordering::Release);
                 drop(slot);
                 true
             }
@@ -144,10 +197,13 @@ impl<T> HandleTable<T> {
     }
 
     pub fn clear(&self) {
-        let drained: Vec<Arc<Mutex<T>>> = {
+        let drained: Vec<Arc<HandleSlot<T>>> = {
             let mut slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
             slots.drain().map(|(_, slot)| slot).collect()
         };
+        for slot in &drained {
+            slot.valid.store(false, Ordering::Release);
+        }
         drop(drained);
     }
 }
@@ -161,7 +217,7 @@ impl<T> Drop for HandleTable<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{mpsc, Arc, Barrier};
     use std::time::Duration;
 
@@ -242,7 +298,58 @@ mod tests {
     }
 
     #[test]
-    fn remove_during_operation_defers_drop_and_blocks_later_access() {
+    fn waiting_thread_holding_old_arc_sees_invalidated_not_half_updated_object() {
+        // 确定性双线程：A 持锁进入闭包并改对象 → B 已取到同一个旧 Arc 并在等锁 →
+        // A panic 置失效 → B 获锁必须返回 None，且闭包绝不能被调用。
+        let t: Arc<HandleTable<u32>> = Arc::new(HandleTable::new());
+        let id = t.insert(1);
+        let slot = {
+            let slots = t.slots.lock().unwrap();
+            slots.get(&id).cloned().expect("句柄存在")
+        };
+        let (a_entered_tx, a_entered_rx) = mpsc::channel();
+        let (panic_a_tx, panic_a_rx) = mpsc::channel();
+        let t_a = t.clone();
+        let a = std::thread::spawn(move || {
+            let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                t_a.with(id, |v| {
+                    *v = 42; // 半更新状态
+                    a_entered_tx.send(()).unwrap();
+                    panic_a_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    panic!("boom inside with");
+                });
+            }));
+        });
+        a_entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let (b_started_tx, b_started_rx) = mpsc::channel();
+        let (b_result_tx, b_result_rx) = mpsc::channel();
+        let b = std::thread::spawn(move || {
+            b_started_tx.send(()).unwrap();
+            let called = Arc::new(AtomicBool::new(false));
+            let called_in = called.clone();
+            // B 已经握着上面取到的旧 Arc，调用与 with 相同的槽位级入口。
+            let result = HandleTable::<u32>::with_slot(&t.slots, id, &slot, |v| {
+                called_in.store(true, Ordering::SeqCst);
+                *v
+            });
+            b_result_tx.send((result, called.load(Ordering::SeqCst))).unwrap();
+        });
+        b_started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        // 给 B 足够时间阻塞在槽位对象锁上（A 仍持锁等待信号）。
+        std::thread::sleep(Duration::from_millis(80));
+        panic_a_tx.send(()).unwrap();
+        a.join().unwrap();
+        let (result, called) = b_result_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        b.join().unwrap();
+        assert_eq!(result, None, "等待线程获锁后必须看到失效，不得读到 42");
+        assert!(!called, "失效后闭包不得被调用");
+        assert!(t.with(id, |_| ()).is_none());
+        assert_eq!(t.len(), 0, "panic 后句柄已从表中摘除");
+    }
+
+    #[test]
+    fn remove_during_operation_defers_drop_and_blocks_waiting_thread() {
         struct Probe(Arc<AtomicBool>);
         impl Drop for Probe {
             fn drop(&mut self) {
@@ -253,6 +360,10 @@ mod tests {
         let table: Arc<HandleTable<Probe>> = Arc::new(HandleTable::new());
         let dropped = Arc::new(AtomicBool::new(false));
         let id = table.insert(Probe(dropped.clone()));
+        let slot = {
+            let slots = table.slots.lock().unwrap();
+            slots.get(&id).cloned().expect("句柄存在")
+        };
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
 
@@ -273,8 +384,24 @@ mod tests {
             "操作尚未结束，对象不得被提前释放"
         );
         assert!(table.with(id, |_| ()).is_none(), "移除后不能再取得对象");
-        release_tx.send(()).unwrap();
-        worker.join().unwrap();
+        // 已经拿到旧 Arc 并在等锁的线程，在 remove 之后也不能再访问对象。
+        let called = Arc::new(AtomicUsize::new(0));
+        let called_in = called.clone();
+        let slots_ref = &table.slots;
+        // 用 scoped 线程共享 table 借用，避免把 Arc 引用跨 'static 传进 thread::spawn。
+        std::thread::scope(|s| {
+            let slot_ref = &slot;
+            let waiter = s.spawn(move || {
+                HandleTable::<Probe>::with_slot(slots_ref, id, slot_ref, |_| {
+                    called_in.fetch_add(1, Ordering::SeqCst);
+                })
+            });
+            std::thread::sleep(Duration::from_millis(50));
+            release_tx.send(()).unwrap();
+            worker.join().unwrap();
+            assert!(waiter.join().unwrap().is_none());
+        });
+        assert_eq!(called.load(Ordering::SeqCst), 0);
         assert!(
             dropped.load(Ordering::SeqCst),
             "最后一个操作结束且 Arc 释放后对象才析构"

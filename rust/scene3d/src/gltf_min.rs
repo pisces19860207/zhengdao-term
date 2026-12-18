@@ -9,6 +9,7 @@
 use crate::math::{Mat4, Vec3};
 use crate::mesh::{TriMesh, Vertex};
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 /// 导入上限：不可信模型可能用超大文件/超大顶点数把手机内存打满，这里一律拒绝。
@@ -403,28 +404,69 @@ fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
 }
 
 /// buffer 来源：预扫描阶段只记来源和长度，不碰数据，避免"先读进来再拒绝"。
-#[derive(Clone, Copy)]
-enum BufKind {
+/// File 分支在预扫描时就把文件打开成稳定 `File` 句柄，后续 metadata 复核与限长读取
+/// 都基于同一个句柄：路径随后被替换/增长不会绕过预算，`take(limit+1)` 保证读取过程
+/// 增长也不会一次性把内存打满。
+enum BufSource {
     Inline,
     DataUri,
-    File,
+    File { path: PathBuf, file: fs::File },
     Empty,
 }
 
-fn load_buffers(doc: &Json, glb_bin: Option<Vec<u8>>, dir: &Path) -> Result<Vec<Vec<u8>>, String> {
+struct PlannedBuffer {
+    index: usize,
+    need: usize,
+    source: BufSource,
+}
+
+fn open_external_readonly(path: &Path) -> Result<fs::File, String> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NOFOLLOW：canonicalize 之后若最终组件被换成软链，打开直接失败，不跟随出模型目录。
+        opts.custom_flags(0x20000);
+    }
+    opts.open(path)
+        .map_err(|e| format!("读取外部 buffer 失败 {}: {e}", path.display()))
+}
+
+/// 从已打开的句柄限长读取：最多读 `limit+1` 字节，超过即拒绝（即使读取期间文件增长）。
+fn read_external_buffer_limited<R: std::io::Read>(
+    reader: R,
+    limit: u64,
+) -> std::io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    reader.take(limit.saturating_add(1)).read_to_end(&mut data)?;
+    if data.len() as u64 > limit {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("实得 {} 字节，超过单块上限 {limit}", data.len()),
+        ));
+    }
+    Ok(data)
+}
+
+fn plan_buffers(
+    doc: &Json,
+    glb_bin_len: usize,
+    dir: &Path,
+) -> Result<Vec<PlannedBuffer>, String> {
     let buffers = doc.get("buffers").map(Json::as_arr).unwrap_or(&[]);
     if buffers.len() > MAX_BUFFERS {
         return Err(format!("buffer 数量 {} 超过上限 {MAX_BUFFERS}", buffers.len()));
     }
 
-    // ── 第一阶段：只看元信息（文件大小 / base64 编码长度 / byteLength 声明），
+    // ── 第一阶段：只看元信息（同一 File 句柄 / base64 编码长度 / byteLength 声明），
     //    估算总字节数并核对预算。超限就在分配之前拒绝，不会先读 64MB 再丢弃。
-    let mut plan: Vec<(usize, BufKind, usize, Option<PathBuf>)> = Vec::with_capacity(buffers.len());
+    let mut plan: Vec<PlannedBuffer> = Vec::with_capacity(buffers.len());
     let mut planned_total = 0usize;
     for (i, b) in buffers.iter().enumerate() {
         let need = b.get("byteLength").and_then(Json::as_usize).unwrap_or(0);
         let uri = b.get("uri").and_then(Json::as_str);
-        let (kind, est, path) = match uri {
+        let (source, est) = match uri {
             Some(u) => {
                 if let Some(rest) = u.strip_prefix("data:") {
                     let b64 = rest
@@ -432,47 +474,60 @@ fn load_buffers(doc: &Json, glb_bin: Option<Vec<u8>>, dir: &Path) -> Result<Vec<
                         .map(|(_, x)| x)
                         .ok_or_else(|| "data URI 缺少逗号".to_string())?;
                     // base64 原文 ≈ 编码长度 × 3/4，取上界估算，先比预算再解码。
-                    (BufKind::DataUri, (b64.len() / 4) * 3 + 3, None)
+                    let est = ((b64.len() / 4) * 3 + 3) as u64;
+                    (BufSource::DataUri, est)
                 } else {
                     let p = resolve_external(dir, u)?;
-                    let size = fs::metadata(&p)
-                        .map_err(|e| format!("读取外部 buffer 元信息失败: {e}"))?
-                        .len() as usize;
-                    (BufKind::File, size, Some(p))
+                    let file = open_external_readonly(&p)?;
+                    let md = file
+                        .metadata()
+                        .map_err(|e| format!("读取外部 buffer 元信息失败 {}: {e}", p.display()))?;
+                    if !md.is_file() {
+                        return Err(format!("外部 buffer 不是普通文件：{}", p.display()));
+                    }
+                    (BufSource::File { path: p, file }, md.len())
                 }
             }
-            None if i == 0 => (
-                BufKind::Inline,
-                glb_bin.as_ref().map(|v| v.len()).unwrap_or(0),
-                None,
-            ),
-            None => (BufKind::Empty, 0, None),
+            None if i == 0 => (BufSource::Inline, glb_bin_len as u64),
+            None => (BufSource::Empty, 0),
         };
-        let est = est.max(need);
-        if est > MAX_EXTERNAL_BUFFER_BYTES as usize {
+        let est = est.max(need as u64);
+        if est > MAX_EXTERNAL_BUFFER_BYTES {
             return Err(format!(
                 "buffer[{i}] 预计 {est} 字节，超过单块上限 {MAX_EXTERNAL_BUFFER_BYTES}（读取前拒绝）"
             ));
         }
-        planned_total =
-            planned_total.checked_add(est).ok_or_else(|| "buffer 总字节数溢出".to_string())?;
+        planned_total = planned_total
+            .checked_add(est as usize)
+            .ok_or_else(|| "buffer 总字节数溢出".to_string())?;
         if planned_total > MAX_TOTAL_BUFFER_BYTES {
             return Err(format!(
                 "buffer 预计累计 {planned_total} 字节，超过上限 {MAX_TOTAL_BUFFER_BYTES}（读取前拒绝）"
             ));
         }
-        plan.push((i, kind, need, path));
+        plan.push(PlannedBuffer {
+            index: i,
+            need,
+            source,
+        });
     }
+    Ok(plan)
+}
 
-    // ── 第二阶段：真正取数据。长度仍逐块核对，防止两次探测之间文件被替换。
+fn read_planned_buffers(
+    doc: &Json,
+    glb_bin: Option<Vec<u8>>,
+    plan: Vec<PlannedBuffer>,
+) -> Result<Vec<Vec<u8>>, String> {
+    let buffers = doc.get("buffers").map(Json::as_arr).unwrap_or(&[]);
     let mut out = Vec::with_capacity(plan.len());
     let mut total_bytes = 0usize;
-    for (i, kind, need, path) in plan {
-        let data = match kind {
-            BufKind::Inline => glb_bin
+    for PlannedBuffer { index: i, need, source } in plan {
+        let data = match source {
+            BufSource::Inline => glb_bin
                 .clone()
                 .ok_or_else(|| "GLB 引用内置 BIN 块但文件缺失".to_string())?,
-            BufKind::DataUri => {
+            BufSource::DataUri => {
                 let u = buffers[i].get("uri").and_then(Json::as_str).unwrap_or("");
                 let b64 = u
                     .strip_prefix("data:")
@@ -481,9 +536,12 @@ fn load_buffers(doc: &Json, glb_bin: Option<Vec<u8>>, dir: &Path) -> Result<Vec<
                     .ok_or_else(|| "data URI 缺少逗号".to_string())?;
                 base64_decode(b64)?
             }
-            BufKind::File => fs::read(path.as_ref().unwrap())
-                .map_err(|e| format!("读取外部 buffer 失败 {}: {e}", path.unwrap().display()))?,
-            BufKind::Empty => Vec::new(),
+            BufSource::File { path, file } => {
+                let data = read_external_buffer_limited(&file, MAX_EXTERNAL_BUFFER_BYTES)
+                    .map_err(|e| format!("buffer[{i}] 读取外部 buffer 失败 {}: {e}", path.display()))?;
+                data
+            }
+            BufSource::Empty => Vec::new(),
         };
         if data.len() > MAX_EXTERNAL_BUFFER_BYTES as usize {
             return Err(format!(
@@ -505,6 +563,12 @@ fn load_buffers(doc: &Json, glb_bin: Option<Vec<u8>>, dir: &Path) -> Result<Vec<
         out.push(data);
     }
     Ok(out)
+}
+
+fn load_buffers(doc: &Json, glb_bin: Option<Vec<u8>>, dir: &Path) -> Result<Vec<Vec<u8>>, String> {
+    let glb_len = glb_bin.as_ref().map(|v| v.len()).unwrap_or(0);
+    let plan = plan_buffers(doc, glb_len, dir)?;
+    read_planned_buffers(doc, glb_bin, plan)
 }
 
 /// 解析 glTF 里外部 buffer 的相对 URI：只允许相对路径，规范化后必须仍在模型目录内。
@@ -1092,5 +1156,113 @@ mod tests {
         bytes[8..12].copy_from_slice(&12u32.to_le_bytes());
         let err = parse_glb(&bytes).unwrap_err();
         assert!(err.contains("缺少 JSON 块") || err.contains("超出声明长度"), "{err}");
+    }
+
+    #[test]
+    fn external_buffer_normal_path_reads_inside_model_dir() {
+        let dir = std::env::temp_dir().join(format!("zd_scene3d_ext_normal_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("data.bin"), [7u8; 16]).unwrap();
+        let doc = parse_json(br#"{"buffers":[{"byteLength":16,"uri":"data.bin"}]}"#).unwrap();
+        let out = load_buffers(&doc, None, &dir).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0], vec![7u8; 16]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn external_buffer_over_single_limit_rejected_before_reading() {
+        let dir = std::env::temp_dir().join(format!("zd_scene3d_ext_limit_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // 稀疏文件：metadata 长度即超限，不需要真的写 64MB。
+        fs::File::create(dir.join("huge.bin"))
+            .unwrap()
+            .set_len(MAX_EXTERNAL_BUFFER_BYTES + 1)
+            .unwrap();
+        let doc = parse_json(br#"{"buffers":[{"byteLength":0,"uri":"huge.bin"}]}"#).unwrap();
+        let err = load_buffers(&doc, None, &dir).unwrap_err();
+        assert!(err.contains("单块上限"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn external_buffers_total_budget_is_checked_before_reading() {
+        let dir = std::env::temp_dir().join(format!("zd_scene3d_ext_total_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for name in ["a.bin", "b.bin", "c.bin", "d.bin"] {
+            fs::File::create(dir.join(name))
+                .unwrap()
+                .set_len(50 * 1024 * 1024)
+                .unwrap();
+        }
+        let json = format!(
+            r#"{{"buffers":[{}]}}"#,
+            ["a.bin", "b.bin", "c.bin", "d.bin"]
+                .iter()
+                .map(|n| format!(r#"{{"byteLength":0,"uri":"{n}"}}"#))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let doc = parse_json(json.as_bytes()).unwrap();
+        let err = load_buffers(&doc, None, &dir).unwrap_err();
+        assert!(err.contains("预计累计"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn external_read_growth_is_hard_capped_even_for_endless_reader() {
+        // 模拟读取期间文件持续增长：始终只允许读到 limit+1 字节就拒绝。
+        let reader = std::io::repeat(0u8).take(9);
+        let err = read_external_buffer_limited(reader, 8).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("单块上限"), "{err}");
+        // 正常等于上限的输入可读。
+        let ok = read_external_buffer_limited(std::io::repeat(0u8).take(8), 8).unwrap();
+        assert_eq!(ok.len(), 8);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_buffer_uses_opened_handle_when_path_is_replaced() {
+        let dir = std::env::temp_dir().join(format!("zd_scene3d_ext_toctou_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("data.bin");
+        fs::write(&path, b"ORIGINAL").unwrap();
+        let doc = parse_json(br#"{"buffers":[{"byteLength":8,"uri":"data.bin"}]}"#).unwrap();
+        let plan = plan_buffers(&doc, 0, &dir).unwrap();
+        // 计划阶段已打开句柄；随后把路径替换成另一份文件（不同 inode），读取仍来自原句柄。
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, vec![b'X'; 4096]).unwrap();
+        let out = read_planned_buffers(&doc, None, plan).unwrap();
+        assert_eq!(out[0], b"ORIGINAL");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_buffer_symlink_escaping_dir_is_rejected() {
+        let dir = std::env::temp_dir().join(format!("zd_scene3d_ext_link_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let inner = dir.join("models");
+        fs::create_dir_all(&inner).unwrap();
+        fs::write(dir.join("outside.bin"), [0u8; 8]).unwrap();
+        std::os::unix::fs::symlink(dir.join("outside.bin"), inner.join("link.bin")).unwrap();
+        let err = resolve_external(&inner, "link.bin").unwrap_err();
+        assert!(err.contains("越出模型目录"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn external_buffer_missing_file_fails_without_partial_result() {
+        let dir = std::env::temp_dir().join(format!("zd_scene3d_ext_missing_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let doc = parse_json(br#"{"buffers":[{"byteLength":8,"uri":"missing.bin"}]}"#).unwrap();
+        assert!(load_buffers(&doc, None, &dir).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

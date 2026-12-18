@@ -187,6 +187,10 @@ struct TaskState {
     suppress_stop: bool,
     pending_loader: bool,
     pending_exe: Option<Vec<u8>>,
+    /// fail-closed：系统调用替换（PTRACE_SETREGSET 改 syscallno）失败时置位。
+    /// 事件循环看到后不会 resume 该 tracee，而是直接 SIGKILL 整个线程组并收尸，
+    /// 绝不让未翻译的原始系统调用继续执行。
+    fatal: bool,
 }
 
 impl TaskState {
@@ -205,6 +209,7 @@ impl TaskState {
             suppress_stop: false,
             pending_loader: false,
             pending_exe: None,
+            fatal: false,
         }
     }
 
@@ -528,27 +533,8 @@ fn read_u64(pid: i32, addr: u64) -> Result<u64, i32> {
     Ok(u64::from_le_bytes(b[..8].try_into().unwrap()))
 }
 
-fn find_scratch(pid: i32) -> Option<u64> {
-    let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).ok()?;
-    for line in maps.lines() {
-        let Some((range, rest)) = line.split_once(' ') else {
-            continue;
-        };
-        let Some((start_s, end_s)) = range.split_once('-') else {
-            continue;
-        };
-        let Ok(start) = u64::from_str_radix(start_s, 16) else {
-            continue;
-        };
-        let Ok(end) = u64::from_str_radix(end_s, 16) else {
-            continue;
-        };
-        if rest.contains("zd-proot-scratch") && end.saturating_sub(start) >= scratch::scratch_size() as u64 {
-            return Some(start);
-        }
-    }
-    None
-}
+// scratch 地址由 loader 通过 prctl(ZD_LOADER_MAGIC, scratch_addr) 内部握手交付，
+// 所有权记录在 TaskState::scratch 中；不再从 /proc/<pid>/maps 文本反查。
 
 // 槽位分配（ensure_slot / release_slot）属于 Tracer：按 tgid 维护独占归属表，见 impl Tracer。
 
@@ -591,12 +577,35 @@ fn apply_path(regs: &mut UserPtRegs, arg_idx: usize, tr: &Option<Translated>) {
     }
 }
 
-/// 让当前 syscall 以指定 errno 失败（翻译失效时的 fail-closed 出口：宁可报错，也不把未翻译的
-/// guest 路径交给宿主内核执行）。
-fn skip_with_errno(tid: i32, st: &mut TaskState, regs: &mut UserPtRegs, err: i32) {
-    if skip_syscall(tid, regs, -(err as i64)).is_ok() {
-        st.action = Action::Override(-(err as i64));
+/// 把一次“替换当前 syscall + 退出覆写返回值”的结果写进任务状态。
+///
+/// 成功：记下 Override(ret)，等 syscall-exit 停时覆写 x0；
+/// 失败：**fail-closed**——清掉 Override、置 fatal，由事件循环在 resume 前杀掉 tracee，
+/// 原始未替换的 syscall 绝不会被恢复执行。
+fn apply_skip_result(st: &mut TaskState, result: Result<(), i32>, ret: i64) -> Result<(), i32> {
+    match result {
+        Ok(()) => {
+            st.action = Action::Override(ret);
+            Ok(())
+        }
+        Err(e) => {
+            st.action = Action::None;
+            st.fatal = true;
+            Err(e)
+        }
     }
+}
+
+/// 让当前 syscall 以指定 errno 失败（翻译失效时的 fail-closed 出口：宁可终止 tracee，
+/// 也不把未翻译的 guest 路径交给宿主内核执行）。
+fn skip_with_errno(tid: i32, st: &mut TaskState, regs: &mut UserPtRegs, err: i32) {
+    let ret = -(err as i64);
+    let _ = apply_skip_result(st, skip_syscall(tid, regs, ret), ret);
+}
+
+/// 将当前 syscall 替换成无害的 getpid 并在退出时返回 `ret`；替换失败同样 fail-closed。
+fn override_ret(tid: i32, st: &mut TaskState, regs: &mut UserPtRegs, ret: i64) {
+    let _ = apply_skip_result(st, skip_syscall(tid, regs, ret), ret);
 }
 
 fn set_syscallno(tid: i32, nr: i64) -> Result<(), i32> {
@@ -754,6 +763,20 @@ pub fn run(options: Options, rootfs: Rootfs, guest_cwd: &[u8], command: Vec<Vec<
 }
 
 impl Tracer {
+    /// fail-closed 致命出口：tracee 处于 syscall-entry 停点，发送 SIGKILL 终止它所在线程组。
+    /// 不调用 resume，因此原始未翻译 syscall 没有机会执行；后续 waitpid 会报告进程退出并
+    /// 由事件循环的 remove_task 路径清理 tasks / slot_owners，不会遗留僵尸。
+    fn kill_fatal_task(&mut self, pid: i32, st: &TaskState) {
+        let tgid = if st.tgid > 0 { st.tgid } else { pid };
+        trace!("tid={pid} fatal fail-closed: killing tgid={tgid}");
+        unsafe {
+            if tgid != pid {
+                libc::syscall(libc::SYS_tgkill, tgid, pid, libc::SIGKILL);
+            }
+            libc::kill(tgid, libc::SIGKILL);
+        }
+    }
+
     /// 为 tid 取得本进程（tgid）内独占的 scratch 槽位基址。
     ///
     /// - 首次调用从拟定的 `tid & 255` 起环形找空闲槽，找不到再顺手找别的空槽；
@@ -763,11 +786,8 @@ impl Tracer {
     /// fork 子进程复制了 scratch 页表（独立地址空间），可沿用原槽号并登记到自己的 tgid 表；
     /// 同进程新线程（共享地址空间）必须重新分配独立槽位。
     fn ensure_slot(&mut self, tid: i32, st: &mut TaskState) -> Result<u64, i32> {
-        if st.scratch.is_none() {
-            st.scratch = find_scratch(tid);
-        }
         let Some(scratch) = st.scratch else {
-            trace!("tid={tid} scratch missing: loader 未建 zd-proot-scratch 映射或 /proc/{tid}/maps 不可读");
+            trace!("tid={tid} scratch missing: loader 尚未通过 ZD_LOADER_MAGIC 交付 scratch 地址");
             return Err(ENOMEM);
         };
         let slot_size = scratch::scratch_slot_size() as u64;
@@ -1018,6 +1038,13 @@ impl Tracer {
                 if !st.in_syscall {
                     st.in_syscall = true;
                     self.on_syscall_entry(pid, &mut st);
+                    if st.fatal {
+                        // 替换 syscall 失败：tracee 仍停在 syscall-entry，尚未执行原始 syscall。
+                        // 绝不 resume；直接杀掉整个线程组，由 waitpid 收尸并走正常清理路径。
+                        self.kill_fatal_task(pid, &st);
+                        self.tasks.insert(pid, st);
+                        continue;
+                    }
                 } else {
                     st.in_syscall = false;
                     self.on_syscall_exit(pid, &mut st);
@@ -1263,15 +1290,28 @@ impl Tracer {
         st.sync_cwd();
         let mut regs = match get_regs(tid) {
             Ok(r) => r,
-            Err(_) => return,
+            Err(_) => {
+                // 读不到寄存器就无法做任何翻译/替换：fail-closed，交给主循环终止该 tracee。
+                st.fatal = true;
+                return;
+            }
         };
         let nr = regs.regs[8] as i64;
         trace!("tid={tid} entry nr={nr} a0={:#x} a1={:#x} a2={:#x} loader={}", regs.regs[0], regs.regs[1], regs.regs[2], st.loader_mode);
         st.action = Action::None;
 
         if st.loader_mode {
-            // loader 阶段：所有系统调用直通；magic prctl 切到 guest 模式
+            // loader 阶段：所有系统调用直通；magic prctl 交付 scratch 地址并切到 guest 模式
             if nr == NR_PRCTL && regs.regs[0] == ZD_LOADER_MAGIC {
+                let scratch_addr = regs.regs[1];
+                let page = scratch::page_size() as u64;
+                if scratch_addr == 0 || page == 0 || scratch_addr % page != 0 {
+                    trace!("tid={tid} invalid scratch handshake addr={scratch_addr:#x}");
+                    st.fatal = true;
+                    return;
+                }
+                st.scratch = Some(scratch_addr);
+                st.scratch_slot = None;
                 st.loader_mode = false;
             }
             // 注意：loader 自己也可能 execve? 不会。
@@ -1290,9 +1330,7 @@ impl Tracer {
         match nr {
             NR_GETUID | NR_GETEUID | NR_GETGID | NR_GETEGID => {
                 if fake {
-                    if skip_syscall(tid, &mut regs, 0).is_ok() {
-                        st.action = Action::Override(0);
-                    }
+                    override_ret(tid, st, &mut regs, 0);
                 }
                 return;
             }
@@ -1304,26 +1342,20 @@ impl Tracer {
                             let _ = vm_write(tid, p, &[0u8; 4]);
                         }
                     }
-                    if skip_syscall(tid, &mut regs, 0).is_ok() {
-                        st.action = Action::Override(0);
-                    }
+                    override_ret(tid, st, &mut regs, 0);
                 }
                 return;
             }
             NR_SETUID | NR_SETGID | NR_SETREUID | NR_SETREGID | NR_SETRESUID | NR_SETRESGID
             | NR_SETGROUPS | NR_CAPSET => {
                 if fake {
-                    if skip_syscall(tid, &mut regs, 0).is_ok() {
-                        st.action = Action::Override(0);
-                    }
+                    override_ret(tid, st, &mut regs, 0);
                 }
                 return;
             }
             NR_FCHOWN | NR_FCHOWNAT => {
                 if fake {
-                    if skip_syscall(tid, &mut regs, 0).is_ok() {
-                        st.action = Action::Override(0);
-                    }
+                    override_ret(tid, st, &mut regs, 0);
                     return;
                 }
                 if nr == NR_FCHOWNAT {
@@ -1344,9 +1376,7 @@ impl Tracer {
             }
             NR_CHROOT => {
                 if fake {
-                    if skip_syscall(tid, &mut regs, 0).is_ok() {
-                        st.action = Action::Override(0);
-                    }
+                    override_ret(tid, st, &mut regs, 0);
                     return;
                 }
             }
@@ -1371,9 +1401,7 @@ impl Tracer {
                         -14
                     }
                 };
-                if skip_syscall(tid, &mut regs, ret).is_ok() {
-                    st.action = Action::Override(ret);
-                }
+                override_ret(tid, st, &mut regs, ret);
                 return;
             }
             NR_CHDIR => {
@@ -1817,9 +1845,7 @@ impl Tracer {
             } else {
                 -(14i64)
             };
-            if skip_syscall(tid, regs, ret).is_ok() {
-                st.action = Action::Override(ret);
-            }
+            override_ret(tid, st, regs, ret);
             return true;
         }
         false
@@ -2325,5 +2351,23 @@ mod tests {
             libc::munmap(base, page);
         }
         assert_eq!(read_cstring(self_pid(), addr), Err(14));
+    }
+
+    #[test]
+    fn syscall_rewrite_failure_is_fail_closed_not_override() {
+        // 故障注入：模拟 PTRACE_SETREGSET 改 syscallno 失败。必须进入 fatal，且不能保留
+        // Override（否则事件循环会照常 resume，让原始未翻译 syscall 执行）。
+        let mut st = TaskState::new(b"/", b"/", false);
+        st.action = Action::Override(123);
+        let r = apply_skip_result(&mut st, Err(1), -14);
+        assert_eq!(r, Err(1));
+        assert!(st.fatal, "替换失败必须置 fatal，由主循环终止 tracee");
+        assert!(matches!(st.action, Action::None), "不得留下会照常 resume 的 Override");
+
+        // 正常路径：替换成功才允许 Override 并在 exit 覆写 errno。
+        let mut ok = TaskState::new(b"/", b"/", false);
+        assert_eq!(apply_skip_result(&mut ok, Ok(()), -14), Ok(()));
+        assert!(!ok.fatal);
+        assert!(matches!(ok.action, Action::Override(-14)));
     }
 }

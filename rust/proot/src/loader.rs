@@ -7,9 +7,13 @@
 //! 搭好内核 execve 等价初始栈/auxv，然后跳进 guest 入口。之后 guest 的每个系统调用都由 tracer 翻译。
 //!
 //! 与 guest 通信的约定：
-//! - 本模块 mmap 一块带名字的 scratch（`[anon:zd-proot-scratch]`），tracer 通过 `/proc/<pid>/maps`
-//!   找到它，用于写入翻译后的路径与重写后的 argv（槽位数与槽大小见 `scratch.rs`）；
-//! - 跳进 guest 前调用 `prctl(ZD_LOADER_MAGIC)`，tracer 据此把该 tid 从「loader 直通」切到「guest 翻译」。
+//! - 本模块 mmap 一块 scratch（槽位数与槽大小见 `scratch.rs`），用于写入翻译后的路径与
+//!   重写后的 argv；地址通过 `prctl(ZD_LOADER_MAGIC, scratch_addr)` 交给 tracer 保存在
+//!   内部 TaskState 里，不依赖 `/proc/<pid>/maps` 文本或 VMA 匿名命名；
+//! - 匿名命名（PR_SET_VMA_ANON_NAME）与 `/proc/self/maps` 校验仅作为可选诊断：内核不支持
+//!   或无权限读 /proc 时只记录警告并降级，不再阻断启动；
+//! - 跳进 guest 前调用 `prctl(ZD_LOADER_MAGIC, scratch_addr)`，tracer 据此交付 scratch
+//!   并把该 tid 从「loader 直通」切到「guest 翻译」。
 
 #![allow(clippy::missing_safety_doc)]
 
@@ -103,13 +107,24 @@ fn mmap_anon(len: usize, prot: i32) -> Result<*mut c_void, String> {
     }
 }
 
-/// 分配、命名并校验 scratch。tracer 依赖 `/proc/self/maps` 里的名字定位这块内存；
-/// 若 mmap / prctl / maps 校验任一失败，直接返回错误由 loader 明确退出，避免带着
-/// “看似启动成功但所有路径翻译失效”的半初始化状态继续跑。
+/// 降级诊断：只在真的降级时写一行到 stderr（不依赖 ZD_PROOT_DEBUG，方便真机 logcat/终端排查）。
+fn warn(msg: &str) {
+    let mut v = msg.as_bytes().to_vec();
+    v.push(b'\n');
+    unsafe {
+        libc::write(2, v.as_ptr() as *const c_void, v.len());
+    }
+}
+
+/// 分配 scratch 并尽量命名/校验；核心分配失败必须明确报错退出，命名与 /proc 诊断失败只降级。
+///
+/// 所有权与地址由 loader → tracer 的内部握手（`ZD_LOADER_MAGIC` + scratch_addr）维护。
 fn create_scratch() -> Result<u64, String> {
     let scratch_size = crate::scratch::scratch_size();
+    // 核心分配：失败必须明确失败，不能降低内存隔离要求继续启动。
     let p = mmap_anon(scratch_size, libc::PROT_READ | libc::PROT_WRITE)
         .map_err(|e| format!("create scratch: {e}"))?;
+    let addr = p as u64;
     let r = unsafe {
         libc::prctl(
             PR_SET_VMA,
@@ -119,39 +134,43 @@ fn create_scratch() -> Result<u64, String> {
             SCRATCH_NAME.as_ptr() as libc::c_ulong,
         )
     };
-    if r != 0 {
+    let mut named = r == 0;
+    if !named {
         let err = std::io::Error::last_os_error();
-        unsafe {
-            libc::munmap(p, scratch_size);
-        }
-        return Err(format!(
-            "create scratch: prctl(PR_SET_VMA_ANON_NAME) failed: {err}"
+        warn(&format!(
+            "zd_proot loader: 警告: scratch 区域命名不可用（继续使用匿名映射，地址由内部握手传递）: {err}"
         ));
     }
-    let addr = p as u64;
-    let maps = std::fs::read_to_string("/proc/self/maps")
-        .map_err(|e| format!("create scratch: read /proc/self/maps failed: {e}"))?;
-    let visible = maps.lines().any(|line| {
-        let Some((range, rest)) = line.split_once(' ') else {
-            return false;
-        };
-        let Some((start, end)) = range.split_once('-') else {
-            return false;
-        };
-        let start_ok = u64::from_str_radix(start, 16).ok() == Some(addr);
-        let end_ok = u64::from_str_radix(end, 16)
-            .ok()
-            .map(|v| v.saturating_sub(addr) >= scratch_size as u64)
-            .unwrap_or(false);
-        start_ok && end_ok && rest.contains("zd-proot-scratch")
-    });
-    if !visible {
-        unsafe {
-            libc::munmap(p, scratch_size);
+    // /proc 映射诊断：只用于日志；查询失败不能判内存损坏，更不能因此卸载已分配好的 scratch。
+    match std::fs::read_to_string("/proc/self/maps") {
+        Ok(maps) => {
+            if named {
+                let visible = maps.lines().any(|line| {
+                    let Some((range, rest)) = line.split_once(' ') else {
+                        return false;
+                    };
+                    let Some((start, end)) = range.split_once('-') else {
+                        return false;
+                    };
+                    let start_ok = u64::from_str_radix(start, 16).ok() == Some(addr);
+                    let end_ok = u64::from_str_radix(end, 16)
+                        .ok()
+                        .map(|v| v.saturating_sub(addr) >= scratch_size as u64)
+                        .unwrap_or(false);
+                    start_ok && end_ok && rest.contains("zd-proot-scratch")
+                });
+                if !visible {
+                    warn(&format!(
+                        "zd_proot loader: 警告: 命名 scratch 未在 /proc/self/maps 中看到（仅诊断，继续使用 {addr:#x}）"
+                    ));
+                }
+            }
         }
-        return Err(format!(
-            "create scratch: named mapping not visible in /proc/self/maps at {addr:#x}"
-        ));
+        Err(e) => {
+            warn(&format!(
+                "zd_proot loader: 警告: 读取 /proc/self/maps 失败（仅诊断跳过，继续使用 {addr:#x}）: {e}"
+            ));
+        }
     }
     Ok(addr)
 }
@@ -555,7 +574,7 @@ fn loader_main(
             for l in maps.lines().take(12) { dbg(l); }
         }
     }
-    let _scratch_addr = create_scratch()?;
+    let scratch_addr = create_scratch()?;
 
     let exe_display = String::from_utf8_lossy(host_exe);
     let main_bytes = std::fs::read(OsStr::from_bytes(host_exe))
@@ -689,9 +708,9 @@ fn loader_main(
         libc::sigaltstack(&ss, std::ptr::null_mut());
     }
 
-    // 通知 tracer：loader 结束，后续系统调用按 guest 翻译
+    // 通知 tracer：loader 结束，把 scratch 地址交给 tracer 内部状态，后续系统调用按 guest 翻译。
     unsafe {
-        libc::syscall(libc::SYS_prctl, ZD_LOADER_MAGIC, 0u64, 0u64, 0u64, 0u64);
+        libc::syscall(libc::SYS_prctl, ZD_LOADER_MAGIC, scratch_addr, 0u64, 0u64, 0u64);
         zd_jump_to_guest(block_addr, jump_entry);
     }
 }

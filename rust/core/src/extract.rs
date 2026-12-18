@@ -19,6 +19,58 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+/// 文件系统语义保留情况（能力矩阵的实测记账）。
+///
+/// 策略（extract / install 共用）：
+/// - 普通文件、目录：**必须**完整落盘，失败即报错；
+/// - 符号链接：Unix 上必须创建真软链（失败整包报错，不再静默用空文件冒充）；非 Unix 降级占位并计数；
+/// - 硬链接：优先创建真硬链；文件系统不支持时降级为独立内容副本，但必须在 `hardlinks_copied` 记账；
+/// - 权限位：设置后回读实际 mode 比对，被文件系统裁剪（如 SAF/Android 存储）记入 `modes_degraded`；
+/// - 时间戳：记录实际回读是否一致（精度损失也计入降级）；符号链接时间戳暂不保留；
+/// - 特殊文件（FIFO/字符/块设备）：按明确策略跳过，并计入 `special_files_skipped`（不静默丢弃）。
+///
+/// 只要 `is_lossless()` 为 false，调用方/日志就能明确知道本次落盘存在语义降级，而不是把
+/// “复制/解包成功”伪装成“属性完整保留”。
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SemanticsReport {
+    pub symlinks_preserved: u64,
+    pub symlinks_degraded: u64,
+    pub hardlinks_preserved: u64,
+    pub hardlinks_copied: u64,
+    pub modes_preserved: u64,
+    pub modes_degraded: u64,
+    pub timestamps_preserved: u64,
+    pub timestamps_degraded: u64,
+    pub special_files_skipped: u64,
+}
+
+impl SemanticsReport {
+    pub fn is_lossless(&self) -> bool {
+        self.symlinks_degraded == 0
+            && self.hardlinks_copied == 0
+            && self.modes_degraded == 0
+            && self.timestamps_degraded == 0
+            && self.special_files_skipped == 0
+    }
+
+    /// 固定字段顺序的手拼 JSON（核心 crate 不引 serde）。
+    pub fn to_json(&self) -> String {
+        format!(
+            "{{\"lossless\":{},\"symlinksPreserved\":{},\"symlinksDegraded\":{},\"hardlinksPreserved\":{},\"hardlinksCopied\":{},\"modesPreserved\":{},\"modesDegraded\":{},\"timestampsPreserved\":{},\"timestampsDegraded\":{},\"specialFilesSkipped\":{}}}",
+            self.is_lossless(),
+            self.symlinks_preserved,
+            self.symlinks_degraded,
+            self.hardlinks_preserved,
+            self.hardlinks_copied,
+            self.modes_preserved,
+            self.modes_degraded,
+            self.timestamps_preserved,
+            self.timestamps_degraded,
+            self.special_files_skipped
+        )
+    }
+}
+
 /// 流水线结果。
 #[derive(Debug, PartialEq)]
 pub struct ExtractReport {
@@ -28,6 +80,8 @@ pub struct ExtractReport {
     /// 按 `skip_names` 主动跳过的成员数（补丁包的元数据成员；见 `extract_pipeline_skip`）
     pub skipped: u64,
     pub duration_hint_ms: u64, // 由 JNI 层计时填充；纯逻辑层为 0
+    /// 本次落盘对权限/软链/硬链/时间戳/特殊文件的真实保留情况。
+    pub semantics: SemanticsReport,
 }
 
 /// 错误统一枚举（JNI 层转 null + 错误消息；绝不 panic 跨 FFI——规范 #1）。
@@ -146,7 +200,11 @@ pub fn extract_pipeline_skip(
     // 但成员可能最终没落盘（越界硬链被拒、前向硬链二阶段没补上）——空归档兜底若只看
     // entries，这些形状会被当成"装好了"，兜底失效。
     let mut written = 0u64;
-    let mut pending_hardlinks: Vec<(String, PathBuf)> = Vec::new(); // (link_path, 已归一的树内源路径)
+    // 硬链前向引用：登记 (链接路径, 树内源路径, 请求 mode, tar mtime)。
+    let mut pending_hardlinks: Vec<(String, PathBuf, u32, Option<u64>)> = Vec::new();
+    // 目录时间戳要等子项全部写完后逆序统一回写（否则创建子项会刷新父目录 mtime）。
+    let mut pending_dir_times: Vec<(PathBuf, Option<u64>)> = Vec::new();
+    let mut semantics = SemanticsReport::default();
 
     for entry in tar.entries().map_err(|e| ExtractError::BadArchive(format!("tar: {e}")))? {
         let mut entry = entry.map_err(ExtractError::Io)?;
@@ -183,10 +241,17 @@ pub fn extract_pipeline_skip(
         });
 
         let entry_type = entry.header().entry_type();
+        let hdr_mode = entry.header().mode().ok();
+        let hdr_mtime = entry.header().mtime().ok();
         match entry_type {
             tar::EntryType::Directory => {
                 prepare_target(&target, true)?;
-                set_mode(&target, entry.header().mode().unwrap_or(0o755));
+                if set_mode(&target, hdr_mode.unwrap_or(0o755)) {
+                    semantics.modes_preserved += 1;
+                } else {
+                    semantics.modes_degraded += 1;
+                }
+                pending_dir_times.push((target.clone(), hdr_mtime));
                 written += 1;
             }
             tar::EntryType::Symlink => {
@@ -208,21 +273,25 @@ pub fn extract_pipeline_skip(
                 }
                 #[cfg(unix)]
                 {
-                    if std::os::unix::fs::symlink(&link, &target).is_err() {
-                        // 个别 symlink 建不出来不致命：空文件占位（与 Kotlin 版语义对齐）
-                        fs::write(&target, b"").map_err(ExtractError::Io)?;
-                    }
+                    // 语义一致性：Unix 上软链建不出来就整包报错，不能用空文件冒充成功。
+                    std::os::unix::fs::symlink(&link, &target).map_err(|e| {
+                        ExtractError::BadArchive(format!("创建符号链接失败: {name} -> {}: {e}", link.to_string_lossy()))
+                    })?;
+                    semantics.symlinks_preserved += 1;
                 }
                 #[cfg(not(unix))]
                 {
-                    // host 侧（Windows）不做符号链接：空文件占位，语义与 Kotlin 版回退一致
+                    // 非 Unix 宿主不支持 symlink：明确降级为空文件占位，并在语义报告记账。
                     fs::write(&target, b"").map_err(ExtractError::Io)?;
+                    semantics.symlinks_degraded += 1;
                 }
+                // 软链自身的时间戳目前不保留（记录为降级，避免“看起来全都保留了”）。
+                semantics.timestamps_degraded += 1;
                 // 软链分支的每条退路（真软链 / 空文件占位）都算实际写出
                 written += 1;
             }
             tar::EntryType::Link => {
-                // 硬链接 → 与 Kotlin 版对齐：复制内容落地；前向引用登记二阶段
+                // 硬链接 → 树内源必须已验过；优先真实硬链，不支持再安全降级为内容副本并记账。
                 let link_target = entry
                     .link_name()
                     .map_err(ExtractError::Io)?
@@ -245,14 +314,25 @@ pub fn extract_pipeline_skip(
                     // 文件/旧树共享 inode，proot 布局下真实存在），改的是共享 inode 本身，
                     // 等于把树外文件也改了。
                     prepare_target(&target, false)?;
-                    bytes_written += fs::copy(&src, &target).map_err(ExtractError::Io)?;
+                    #[cfg(unix)]
+                    let linked = fs::hard_link(&src, &target).is_ok();
+                    #[cfg(not(unix))]
+                    let linked = false;
+                    if linked {
+                        semantics.hardlinks_preserved += 1;
+                    } else {
+                        bytes_written += fs::copy(&src, &target).map_err(ExtractError::Io)?;
+                        semantics.hardlinks_copied += 1;
+                        record_mode_and_time(&target, hdr_mode, hdr_mtime, &mut semantics);
+                    }
                     written += 1;
                 } else {
-                    pending_hardlinks.push((name.clone(), src));
+                    pending_hardlinks.push((name.clone(), src, hdr_mode.unwrap_or(0o644), hdr_mtime));
                 }
             }
             tar::EntryType::Fifo | tar::EntryType::Char | tar::EntryType::Block => {
-                // 设备节点与 FIFO：proot -b /dev 下不需要，跳过（与 Kotlin 版对齐）
+                // 设备节点与 FIFO：proot -b /dev 下不需要，按明确策略跳过并记账（不静默丢弃）。
+                semantics.special_files_skipped += 1;
             }
             _ => {
                 // 普通文件
@@ -265,7 +345,8 @@ pub fn extract_pipeline_skip(
                 let mut out = fs::File::create(&target).map_err(ExtractError::Io)?;
                 let n = std::io::copy(&mut entry, &mut out).map_err(ExtractError::Io)?;
                 bytes_written += n;
-                set_mode(&target, entry.header().mode().unwrap_or(0o644));
+                drop(out);
+                record_mode_and_time(&target, hdr_mode, hdr_mtime, &mut semantics);
                 written += 1;
             }
         }
@@ -273,7 +354,7 @@ pub fn extract_pipeline_skip(
 
     // 4) 二阶段：补齐前向硬链接
     let root_norm = normalize_lexical(target_dir);
-    for (link_path, src) in &pending_hardlinks {
+    for (link_path, src, mode, mtime) in &pending_hardlinks {
         // §B 顺序 20：登记时已验过一遍，这里再验一遍防「登记 → 使用」之间的漂移。
         // 源路径已由 resolve_hardlink_source 归一，必须仍在解压根内。
         if !src.starts_with(&root_norm) {
@@ -283,8 +364,27 @@ pub fn extract_pipeline_skip(
         if src.is_file() {
             // R-02（第⑬刀）：同主循环，写前先删目标防写穿
             prepare_target(&dst, false)?;
-            fs::copy(&src, &dst).map_err(ExtractError::Io)?;
+            #[cfg(unix)]
+            let linked = fs::hard_link(src, &dst).is_ok();
+            #[cfg(not(unix))]
+            let linked = false;
+            if linked {
+                semantics.hardlinks_preserved += 1;
+            } else {
+                fs::copy(src, &dst).map_err(ExtractError::Io)?;
+                semantics.hardlinks_copied += 1;
+                record_mode_and_time(&dst, Some(*mode), *mtime, &mut semantics);
+            }
             written += 1;
+        }
+    }
+
+    // 4b) 逆序回写目录时间戳（子目录先于父目录），并记录回读是否一致。
+    for (dir, secs) in pending_dir_times.into_iter().rev() {
+        if apply_mtime(&dir, secs) {
+            semantics.timestamps_preserved += 1;
+        } else {
+            semantics.timestamps_degraded += 1;
         }
     }
 
@@ -305,6 +405,7 @@ pub fn extract_pipeline_skip(
         archive_sha256: archive_sha,
         skipped,
         duration_hint_ms: 0,
+        semantics,
     })
 }
 
@@ -524,19 +625,80 @@ fn ensure_path_gone(path: &Path) -> Result<(), ExtractError> {
 }
 
 #[cfg(unix)]
-fn set_mode(path: &Path, mode: u32) {
+fn set_mode(path: &Path, mode: u32) -> bool {
     use std::os::unix::fs::PermissionsExt;
     // R-03（第⑬刀）：`fs::set_permissions` 会**跟随符号链接** —— 目标若是软链（同名
     // 软链可能先于目录/文件成员解出来），这里改的将是链接所指文件的权限，还可能
     // 借它把 mode 应用到树外文件。tar 的 mode 位对软链本身没有意义，一律跳过。
     match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => {}
+        Ok(meta) if meta.file_type().is_symlink() => false,
         Ok(_) => {
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o7777));
+            let want = mode & 0o7777;
+            if fs::set_permissions(path, fs::Permissions::from_mode(want)).is_err() {
+                return false;
+            }
+            // 回读校验：Android/SAF 等存储可能裁剪权限位，只有实际保留才记 preserved。
+            fs::symlink_metadata(path)
+                .map(|m| (m.permissions().mode() & 0o7777) == want)
+                .unwrap_or(false)
         }
-        Err(_) => {}
+        Err(_) => false,
     }
 }
 
 #[cfg(not(unix))]
-fn set_mode(_path: &Path, _mode: u32) {}
+fn set_mode(_path: &Path, _mode: u32) -> bool {
+    // 非 Unix 宿主没有 POSIX 权限位语义：明确计为降级，而不是假装保留成功。
+    false
+}
+
+/// 回写 tar 头里的 mtime（秒精度）并回读核对；精度/权限导致不一致返回 false 计入降级。
+fn apply_mtime(path: &Path, secs: Option<u64>) -> bool {
+    let Some(secs) = secs else {
+        return false;
+    };
+    let Some(when) = std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(secs)) else {
+        return false;
+    };
+    let times = fs::FileTimes::new().set_modified(when).set_accessed(when);
+    #[cfg(unix)]
+    let set_ok = fs::File::open(path)
+        .map(|f| f.set_times(times).is_ok())
+        .unwrap_or(false);
+    #[cfg(not(unix))]
+    let set_ok = fs::symlink_metadata(path)
+        .map(|m| m.is_file())
+        .unwrap_or(false)
+        && fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .map(|f| f.set_times(times).is_ok())
+            .unwrap_or(false);
+    if !set_ok {
+        return false;
+    }
+    // tar 常规头只有秒精度；以“回读 modified 与请求值一致”作为实际保留判据。
+    fs::symlink_metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .map(|got| got == when)
+        .unwrap_or(false)
+}
+
+fn record_mode_and_time(
+    path: &Path,
+    mode: Option<u32>,
+    mtime: Option<u64>,
+    semantics: &mut SemanticsReport,
+) {
+    if set_mode(path, mode.unwrap_or(0o644)) {
+        semantics.modes_preserved += 1;
+    } else {
+        semantics.modes_degraded += 1;
+    }
+    if apply_mtime(path, mtime) {
+        semantics.timestamps_preserved += 1;
+    } else {
+        semantics.timestamps_degraded += 1;
+    }
+}

@@ -151,12 +151,25 @@ fn 端到端_zstd包解压_文件树完整() {
             fs::read(out.join("data/link")).unwrap(),
             fs::read(out.join("data/hello.txt")).unwrap()
         );
+        assert_eq!(report.semantics.symlinks_preserved, 1);
+        assert_eq!(report.semantics.symlinks_degraded, 0);
+        assert!(report.semantics.hardlinks_preserved >= 1, "Unix 上应尝试真正保留硬链接");
+        use std::os::unix::fs::MetadataExt;
+        let a = fs::metadata(out.join("data/big.bin")).unwrap();
+        let b = fs::metadata(out.join("data/hardlink")).unwrap();
+        assert_eq!((a.dev(), a.ino()), (b.dev(), b.ino()), "硬链接关系应保留为同一 inode");
     }
     // windows host：symlink 走空文件回退（提取器语义），存在即可
     #[cfg(not(unix))]
     {
         assert_eq!(fs::metadata(out.join("data/link")).unwrap().len(), 0);
+        assert_eq!(report.semantics.symlinks_degraded, 1);
+        assert!(report.semantics.hardlinks_copied >= 1);
     }
+    // 语义报告必须显式反映降级，不能把“解包成功”伪装成全属性无损。
+    assert!(!report.semantics.is_lossless());
+    let sj = report.semantics.to_json();
+    assert!(sj.contains("\"symlinksPreserved\"") && sj.contains("\"lossless\":false"), "{sj}");
     assert_eq!(report.archive_sha256, sha);
     fs::remove_dir_all(&dir).ok();
 }

@@ -17,7 +17,7 @@
 //   Java 只收 JSON 摘要 + 限频进度事件。
 use crate::callback::report_progress;
 use crate::error::ZdError;
-use crate::jni_support::{throw_runtime, to_json_raw};
+use crate::jni_support::{read_byte_array, throw_runtime, to_json_raw, MAX_BYTE_ARRAY_BYTES};
 use zhengdao_core::extract::{extract_pipeline_skip, Progress};
 
 use jni::objects::{JByteArray, JClass, JString};
@@ -34,7 +34,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeSha256Hex(
     _class: JClass,
     data: JByteArray,
 ) -> jni::sys::jstring {
-    let bytes = match env.convert_byte_array(data) {
+    let bytes = match read_byte_array(&mut env, &data, MAX_BYTE_ARRAY_BYTES, "data") {
         Ok(b) => b,
         Err(_) => return std::ptr::null_mut(),
     };
@@ -84,10 +84,12 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeVerifyEd25519
     sig: JByteArray,
     msg: JByteArray,
 ) -> jni::sys::jboolean {
+    // 验签参数也有边界：公钥/签名固定 32/64 字节，消息按统一字节数组上限读取。
+    const MAX_KEY_BYTES: usize = 4096;
     let (Ok(pub_key), Ok(sig), Ok(msg)) = (
-        env.convert_byte_array(pub_key),
-        env.convert_byte_array(sig),
-        env.convert_byte_array(msg),
+        read_byte_array(&mut env, &pub_key, MAX_KEY_BYTES, "pubKey"),
+        read_byte_array(&mut env, &sig, MAX_KEY_BYTES, "sig"),
+        read_byte_array(&mut env, &msg, MAX_BYTE_ARRAY_BYTES, "msg"),
     ) else {
         return jni::sys::JNI_FALSE;
     };
@@ -219,8 +221,12 @@ fn extract_impl(
     .map_err(|e| e.to_string())?;
 
     Ok(format!(
-        "{{\"ok\":true,\"entries\":{},\"bytes\":{},\"sha256\":\"{}\",\"skipped\":{}}}",
-        report.entries, report.bytes_written, report.archive_sha256, report.skipped
+        "{{\"ok\":true,\"entries\":{},\"bytes\":{},\"sha256\":\"{}\",\"skipped\":{},\"semantics\":{}}}",
+        report.entries,
+        report.bytes_written,
+        report.archive_sha256,
+        report.skipped,
+        report.semantics.to_json()
     ))
 }
 
@@ -329,10 +335,12 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeSwap(
         .map_err(|e| e.to_string())?;
         let old_tree = out.old_tree.as_ref().map(|p| p.to_string_lossy().to_string());
         Ok(format!(
-            "{{\"ok\":true,\"oldTree\":{},\"restoredPrevious\":{},\"oldDeleteFailed\":{}}}",
+            "{{\"ok\":true,\"oldTree\":{},\"restoredPrevious\":{},\"oldDeleteFailed\":{},\"usedCopyFallback\":{},\"copySemantics\":{}}}",
             json_opt_str(old_tree.as_deref()),
             out.restored_previous,
-            out.old_delete_failed
+            out.old_delete_failed,
+            out.used_copy_fallback,
+            out.copy_semantics.to_json()
         ))
     })();
     to_json(&mut env, result)

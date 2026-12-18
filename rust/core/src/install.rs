@@ -12,7 +12,7 @@
 //! Kotlin 侧只剩进程级锁、空间预检、进度/追踪日志与用户文案。
 //! 旧的 Java tar 解包兜底（`extractArchiveJava` / `openTar` / commons-compress）已删除。
 
-use crate::extract::{read_first_member_bytes, ExtractError};
+use crate::extract::{read_first_member_bytes, ExtractError, SemanticsReport};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -60,6 +60,10 @@ pub struct SwapOutcome {
     pub restored_previous: bool,
     /// defer=false 时同步删旧树失败（不影响使用）。
     pub old_delete_failed: bool,
+    /// rename 失败、本次退到整树复制路径。
+    pub used_copy_fallback: bool,
+    /// 复制回退时对权限/软链/硬链/时间戳/特殊文件的实际保留情况（rename 成功时为空默认值）。
+    pub copy_semantics: SemanticsReport,
 }
 
 pub struct CleanupOutcome {
@@ -183,16 +187,61 @@ fn remove_tree_best_effort(path: &Path) {
     let _ = remove_tree(path);
 }
 
-/// 保留 mtime/atime（best-effort；失败不致命）。
-fn apply_times(src_md: &fs::Metadata, dst: &Path) {
+/// 保留 mtime/atime 并回读校验：设置失败或文件系统精度截断导致不一致都返回 false，
+/// 由调用方记入语义降级，不再静默视为保留成功。
+fn apply_times(src_md: &fs::Metadata, dst: &Path) -> bool {
     let (Ok(modified), Ok(accessed)) = (src_md.modified(), src_md.accessed()) else {
-        return;
+        return false;
     };
     let times = fs::FileTimes::new()
         .set_modified(modified)
         .set_accessed(accessed);
-    if let Ok(f) = fs::File::open(dst) {
-        let _ = f.set_times(times);
+    let set_ok = fs::File::open(dst)
+        .map(|f| f.set_times(times).is_ok())
+        .unwrap_or(false);
+    if !set_ok {
+        return false;
+    }
+    fs::symlink_metadata(dst)
+        .ok()
+        .map(|md| md.modified().ok() == Some(modified) && md.accessed().ok() == Some(accessed))
+        .unwrap_or(false)
+}
+
+#[cfg(unix)]
+fn set_mode_verified(dst: &Path, mode: u32) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let want = mode & 0o7777;
+    if fs::set_permissions(dst, fs::Permissions::from_mode(want)).is_err() {
+        return false;
+    }
+    fs::symlink_metadata(dst)
+        .map(|m| (m.permissions().mode() & 0o7777) == want)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn set_mode_verified(_dst: &Path, _mode: u32) -> bool {
+    false
+}
+
+fn record_copy_file_semantics(src_md: &fs::Metadata, dst: &Path, sem: &mut SemanticsReport) {
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        src_md.permissions().mode()
+    };
+    #[cfg(not(unix))]
+    let mode = 0u32;
+    if set_mode_verified(dst, mode) {
+        sem.modes_preserved += 1;
+    } else {
+        sem.modes_degraded += 1;
+    }
+    if apply_times(src_md, dst) {
+        sem.timestamps_preserved += 1;
+    } else {
+        sem.timestamps_degraded += 1;
     }
 }
 
@@ -203,13 +252,21 @@ type HardLinks = std::collections::HashMap<(u64, u64), PathBuf>;
 struct HardLinks;
 
 /// 复制整棵树（rename 失败时的退路；不跟随软链）。
-/// 保留权限、mtime，并在 Unix 上按 (dev, ino) 还原硬链接关系（不再把硬链接拆成独立副本）。
-fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
+/// 硬链优先保留同一 inode；文件系统不支持时安全降级为内容副本，并把所有无法完整保留的
+/// 属性（软链、硬链、权限位、时间戳、特殊文件）如实记入 [`SemanticsReport`]。
+fn copy_tree(src: &Path, dst: &Path) -> io::Result<SemanticsReport> {
     let mut links = HardLinks::default();
-    copy_tree_inner(src, dst, &mut links)
+    let mut sem = SemanticsReport::default();
+    copy_tree_inner(src, dst, &mut links, &mut sem)?;
+    Ok(sem)
 }
 
-fn copy_tree_inner(src: &Path, dst: &Path, links: &mut HardLinks) -> io::Result<()> {
+fn copy_tree_inner(
+    src: &Path,
+    dst: &Path,
+    links: &mut HardLinks,
+    sem: &mut SemanticsReport,
+) -> io::Result<()> {
     let md = fs::symlink_metadata(src)?;
     let ft = md.file_type();
     if ft.is_symlink() {
@@ -220,26 +277,42 @@ fn copy_tree_inner(src: &Path, dst: &Path, links: &mut HardLinks) -> io::Result<
         #[cfg(unix)]
         {
             let target = fs::read_link(src)?;
+            // Unix 上软链创建失败即报错，不再用空文件静默冒充。
             std::os::unix::fs::symlink(target, dst)?;
+            sem.symlinks_preserved += 1;
         }
         #[cfg(not(unix))]
         {
             fs::write(dst, b"")?;
+            sem.symlinks_degraded += 1;
         }
+        // 软链自身时间戳未保留，如实记账。
+        sem.timestamps_degraded += 1;
         Ok(())
     } else if ft.is_dir() {
         fs::create_dir_all(dst)?;
         for entry in fs::read_dir(src)? {
             let entry = entry?;
-            copy_tree_inner(&entry.path(), &dst.join(entry.file_name()), links)?;
+            copy_tree_inner(&entry.path(), &dst.join(entry.file_name()), links, sem)?;
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = md.permissions().mode();
-            let _ = fs::set_permissions(dst, fs::Permissions::from_mode(mode));
+            if set_mode_verified(dst, md.permissions().mode()) {
+                sem.modes_preserved += 1;
+            } else {
+                sem.modes_degraded += 1;
+            }
         }
-        apply_times(&md, dst);
+        #[cfg(not(unix))]
+        {
+            sem.modes_degraded += 1;
+        }
+        if apply_times(&md, dst) {
+            sem.timestamps_preserved += 1;
+        } else {
+            sem.timestamps_degraded += 1;
+        }
         Ok(())
     } else if ft.is_file() {
         if let Some(parent) = dst.parent() {
@@ -254,29 +327,29 @@ fn copy_tree_inner(src: &Path, dst: &Path, links: &mut HardLinks) -> io::Result<
             if md.nlink() > 1 {
                 let key = (md.dev(), md.ino());
                 if let Some(first) = links.get(&key) {
-                    // 同一 inode 的后续硬链接：直接链到已复制好的第一份，共享内容与 mtime。
-                    fs::hard_link(first, dst)?;
-                    return Ok(());
+                    // 同一 inode 的后续硬链接：优先真正共享 inode；文件系统不支持硬链时
+                    // 安全降级为独立副本并记账（不再让整个换树失败或静默拆链）。
+                    if fs::hard_link(first, dst).is_ok() {
+                        sem.hardlinks_preserved += 1;
+                        return Ok(());
+                    }
+                    sem.hardlinks_copied += 1;
+                } else {
+                    hardlink_key = Some(key);
                 }
-                hardlink_key = Some(key);
             }
         }
         let _ = links;
         fs::copy(src, dst)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = md.permissions().mode();
-            let _ = fs::set_permissions(dst, fs::Permissions::from_mode(mode));
-        }
-        apply_times(&md, dst);
+        record_copy_file_semantics(&md, dst, sem);
         #[cfg(unix)]
         if let Some(key) = hardlink_key {
             links.insert(key, dst.to_path_buf());
         }
         Ok(())
     } else {
-        // FIFO/设备节点：与解包一致，跳过
+        // FIFO/设备节点：与解包策略一致，跳过但明确计数（受控丢弃，不静默）。
+        sem.special_files_skipped += 1;
         Ok(())
     }
 }
@@ -320,8 +393,18 @@ pub fn swap_dirs(tmp_dir: &Path, rootfs_dir: &Path, defer_old: bool) -> Result<S
             rootfs_dir.display()
         )));
     }
-    let placed = fs::rename(tmp_dir, rootfs_dir).is_ok()
-        || (copy_tree(tmp_dir, rootfs_dir).is_ok() && rootfs_dir.is_dir());
+    let placed = if fs::rename(tmp_dir, rootfs_dir).is_ok() {
+        true
+    } else {
+        match copy_tree(tmp_dir, rootfs_dir) {
+            Ok(sem) => {
+                outcome.used_copy_fallback = true;
+                outcome.copy_semantics = sem;
+                rootfs_dir.is_dir()
+            }
+            Err(_) => false,
+        }
+    };
     if !placed {
         remove_tree_best_effort(rootfs_dir);
         let rolled_back = !had_old || fs::rename(&backup, rootfs_dir).is_ok();
@@ -538,6 +621,49 @@ mod tests {
         let mb = fs::metadata(dst.join("b")).unwrap();
         assert_eq!((ma.dev(), ma.ino()), (mb.dev(), mb.ino()), "硬链接关系应保留");
         assert_eq!(fs::read(dst.join("b")).unwrap(), b"shared");
+        let _ = remove_tree(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 复制树语义报告如实记录保留与降级() {
+        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch("copysem");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        fs::create_dir_all(&src).unwrap();
+        let f = src.join("a");
+        fs::write(&f, b"data").unwrap();
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o640)).unwrap();
+        let want = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        fs::File::options()
+            .write(true)
+            .open(&f)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(want).set_accessed(want))
+            .unwrap();
+        std::os::unix::fs::symlink("a", src.join("link")).unwrap();
+        fs::hard_link(&f, src.join("a2")).unwrap();
+
+        let sem = copy_tree(&src, &dst).unwrap();
+        assert_eq!(sem.symlinks_preserved, 1);
+        assert_eq!(sem.symlinks_degraded, 0);
+        assert_eq!(sem.hardlinks_preserved, 1);
+        assert_eq!(sem.hardlinks_copied, 0);
+        assert_eq!(sem.modes_degraded, 0);
+        assert!(sem.modes_preserved >= 2, "文件与目录权限至少各记一次");
+        assert!(sem.timestamps_preserved >= 2, "文件与目录时间戳应保留");
+        assert!(sem.timestamps_degraded >= 1, "软链时间戳未保留必须计入降级");
+        assert!(!sem.is_lossless());
+        // 实盘属性复核
+        assert_eq!(fs::metadata(dst.join("a")).unwrap().permissions().mode() & 0o777, 0o640);
+        let da = fs::metadata(dst.join("a")).unwrap();
+        let da2 = fs::metadata(dst.join("a2")).unwrap();
+        assert_eq!((da.dev(), da.ino()), (da2.dev(), da2.ino()), "硬链应保留同一 inode");
+        assert_eq!(fs::read_link(dst.join("link")).unwrap(), Path::new("a"));
+        let dj = sem.to_json();
+        assert!(dj.contains("\"hardlinksPreserved\":1") && dj.contains("\"lossless\":false"), "{dj}");
         let _ = remove_tree(&root);
     }
 

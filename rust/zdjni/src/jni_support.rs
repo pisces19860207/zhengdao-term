@@ -2,7 +2,7 @@
 //! JNI 参数转换与错误封壳（统一入口，避免各模块各写一套 GetString/throw/catch）。
 
 use crate::error::ZdError;
-use jni::objects::{JObjectArray, JString};
+use jni::objects::{JByteArray, JObjectArray, JString};
 use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
@@ -28,30 +28,99 @@ pub fn req_string(env: &mut JNIEnv, s: &JString, what: &str) -> Result<String, Z
     opt_string(env, s)?.ok_or_else(|| ZdError::invalid_arg(format!("参数 {what} 为空")))
 }
 
+/// 字符串数组输入预算：数组元素数、单字符串字节数、所有字符串累计字节数三层上限。
+/// 元素数在分配/循环前就拒绝；单字符串与累计字节在读取每项时核对，避免“元素数受限但
+/// 每项巨大/总量巨大”绕过内存预算。
+pub const MAX_ARRAY_ELEMENTS: usize = 4096;
+pub const MAX_STRING_BYTES: usize = 1024 * 1024;
+pub const MAX_ARRAY_TOTAL_BYTES: usize = 8 * 1024 * 1024;
+/// 字节数组输入上限（nativeSha256Hex / nativeVerifyEd25519 等入口）。
+pub const MAX_BYTE_ARRAY_BYTES: usize = 64 * 1024 * 1024;
+
+fn check_array_len(len: usize) -> Result<(), ZdError> {
+    if len > MAX_ARRAY_ELEMENTS {
+        return Err(ZdError::invalid_arg(format!(
+            "字符串数组元素数 {len} 超过上限 {MAX_ARRAY_ELEMENTS}"
+        )));
+    }
+    Ok(())
+}
+
+fn account_string(total: &mut usize, s: &str) -> Result<(), ZdError> {
+    if s.len() > MAX_STRING_BYTES {
+        return Err(ZdError::invalid_arg(format!(
+            "字符串长度 {} 字节超过上限 {MAX_STRING_BYTES}",
+            s.len()
+        )));
+    }
+    *total = total.checked_add(s.len()).ok_or_else(|| {
+        ZdError::invalid_arg("字符串数组累计字节数溢出".to_string())
+    })?;
+    if *total > MAX_ARRAY_TOTAL_BYTES {
+        return Err(ZdError::invalid_arg(format!(
+            "字符串数组累计 {} 字节超过上限 {MAX_ARRAY_TOTAL_BYTES}",
+            *total
+        )));
+    }
+    Ok(())
+}
+
 pub fn read_string_array(env: &mut JNIEnv, arr: jobject_array_t) -> Result<Vec<String>, ZdError> {
     if arr.is_null() {
         return Ok(Vec::new());
     }
     let array: JObjectArray = unsafe { JObjectArray::from_raw(arr) };
-    let len = env
+    let len_i = env
         .get_array_length(&array)
         .map_err(|e| ZdError::internal(format!("GetArrayLength failed: {e}")))?;
-    // 不按不可信的 len 直接预分配：超大数组的 len×24B 可能直接分配失败 abort。
-    let mut out = Vec::with_capacity(initial_array_capacity(len));
-    for i in 0..len {
+    if len_i < 0 {
+        return Err(ZdError::invalid_arg(format!("字符串数组长度非法: {len_i}")));
+    }
+    let len = len_i as usize;
+    check_array_len(len)?;
+    // 元素数已封顶；初始容量仍按上限截断，不按不可信 len 直接预分配。
+    let mut out = Vec::with_capacity(initial_array_capacity(len_i));
+    let mut total_bytes = 0usize;
+    for i in 0..len_i {
         let obj = env
             .get_object_array_element(&array, i)
             .map_err(|e| ZdError::internal(format!("GetObjectArrayElement({i}) failed: {e}")))?;
         let s: JString = obj.into();
-        out.push(
-            opt_string(env, &s)?.unwrap_or_default(),
-        );
+        let value = opt_string(env, &s)?.unwrap_or_default();
+        account_string(&mut total_bytes, &value)?;
+        out.push(value);
     }
     Ok(out)
 }
 
+/// 按长度上限读取 Java 字节数组：先 GetArrayLength 核对上限再分配/拷贝。
+pub fn read_byte_array(
+    env: &mut JNIEnv,
+    arr: &JByteArray,
+    max_bytes: usize,
+    what: &str,
+) -> Result<Vec<u8>, ZdError> {
+    if arr.is_null() {
+        return Err(ZdError::invalid_arg(format!("参数 {what} 为空")));
+    }
+    let len = env
+        .get_array_length(arr)
+        .map_err(|e| ZdError::internal(format!("GetArrayLength({what}) failed: {e}")))?;
+    if len < 0 {
+        return Err(ZdError::invalid_arg(format!("参数 {what} 长度非法: {len}")));
+    }
+    if len as usize > max_bytes {
+        return Err(ZdError::invalid_arg(format!(
+            "参数 {what} 长度 {} 字节超过上限 {max_bytes}",
+            len
+        )));
+    }
+    env.convert_byte_array(arr)
+        .map_err(|e| ZdError::internal(format!("读取字节数组 {what} 失败: {e}")))
+}
+
 /// 数组结果集的初始预分配上限：真实长度仍由循环逐项读取决定，只限制一次性预分配。
-const INITIAL_ARRAY_CAPACITY_LIMIT: usize = 4096;
+const INITIAL_ARRAY_CAPACITY_LIMIT: usize = MAX_ARRAY_ELEMENTS;
 
 fn initial_array_capacity(len: jint) -> usize {
     len.max(0).min(INITIAL_ARRAY_CAPACITY_LIMIT as jint) as usize
@@ -67,6 +136,38 @@ mod tests {
         assert_eq!(initial_array_capacity(10), 10);
         assert_eq!(initial_array_capacity(4096), 4096);
         assert_eq!(initial_array_capacity(i32::MAX), INITIAL_ARRAY_CAPACITY_LIMIT);
+    }
+
+    #[test]
+    fn array_element_budget_accepts_4096_and_rejects_4097() {
+        assert!(check_array_len(0).is_ok());
+        assert!(check_array_len(MAX_ARRAY_ELEMENTS).is_ok());
+        let err = check_array_len(MAX_ARRAY_ELEMENTS + 1).unwrap_err();
+        assert!(err.message.contains("超过上限"), "{}", err.message);
+    }
+
+    #[test]
+    fn single_string_over_budget_is_rejected() {
+        let mut total = 0usize;
+        let ok = "a".repeat(MAX_STRING_BYTES);
+        assert!(account_string(&mut total, &ok).is_ok());
+        let mut total2 = 0usize;
+        let too_long = "a".repeat(MAX_STRING_BYTES + 1);
+        let err = account_string(&mut total2, &too_long).unwrap_err();
+        assert!(err.message.contains("超过上限"), "{}", err.message);
+        assert_eq!(total2, 0, "拒绝时不得记入累计");
+    }
+
+    #[test]
+    fn cumulative_short_strings_are_bounded_by_total_budget() {
+        let mut total = 0usize;
+        let chunk = "b".repeat(1024 * 1024);
+        for _ in 0..(MAX_ARRAY_TOTAL_BYTES / chunk.len()) {
+            account_string(&mut total, &chunk).unwrap();
+        }
+        assert_eq!(total, MAX_ARRAY_TOTAL_BYTES);
+        let err = account_string(&mut total, "x").unwrap_err();
+        assert!(err.message.contains("累计"), "{}", err.message);
     }
 }
 
