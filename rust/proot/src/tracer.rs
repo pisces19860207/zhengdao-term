@@ -94,6 +94,9 @@ const NR_SETGROUPS: i64 = 159;
 const NR_PRCTL: i64 = 167;
 const NR_BIND: i64 = 200;
 const NR_CONNECT: i64 = 203;
+const NR_GETSOCKOPT: i64 = 209;
+const SOL_SOCKET_LEVEL: u64 = 1;
+const SO_PEERCRED_OPT: u64 = 17;
 const NR_GETPID: i64 = 172;
 const NR_GETUID: i64 = 174;
 const NR_GETEUID: i64 = 175;
@@ -148,6 +151,8 @@ enum Action {
     Fchdir,
     ReadlinkFix { buf: u64, bufsiz: u64 },
     LinkFallback { dest_host: Vec<u8>, source_guest: Vec<u8> },
+    /// 伪 root 下 getsockopt(SO_PEERCRED)：退出时把 struct ucred 的 uid/gid 改写为 0。
+    PeerCred { optval: u64, optlen_ptr: u64 },
 }
 
 #[derive(Clone, Debug)]
@@ -614,7 +619,10 @@ fn translate_unix_sockaddr(
         return Ok(false);
     }
     // sockaddr_un 的最大合法长度是 2 + 108；内核也只看这么多。
-    let raw = vm_read(tid, addr_ptr, addr_len.min(110)).ok_or(14i32)?;
+    let raw = match vm_read(tid, addr_ptr, addr_len.min(110)) {
+        Some(r) => r,
+        None => return Err(14),
+    };
     if raw.len() < 3 {
         return Ok(false);
     }
@@ -1020,6 +1028,15 @@ impl Tracer {
                         regs.regs[0] = ret as u64;
                         if set_regs(pid, &regs).is_ok() {
                             trace!("tid={pid} seccomp-trap nr={nr} emulated ret={ret}");
+                            // seccomp TRAP 不产生 syscall-exit 停：这里必须把该线程的
+                            // 进出配对复位，否则下一次 syscall-entry 会被误当成 exit，
+                            // 之后整条线程的“进/出”判断全部错位——路径翻译在入口不再生效
+                            // （如 tmux server 的 bind 拿到未翻译的 /tmp/... → ENOENT），
+                            // 退出覆写还会落到下一个系统调用的参数上。
+                            if let Some(st) = self.tasks.get_mut(&pid) {
+                                st.in_syscall = false;
+                                st.action = Action::None;
+                            }
                             resume(pid, 0);
                             continue;
                         }
@@ -1212,6 +1229,21 @@ impl Tracer {
                             st.action = Action::Override(-(e as i64));
                         }
                     }
+                }
+                return;
+            }
+            NR_GETSOCKOPT => {
+                // 伪 root 口径统一：内核返回的 SO_PEERCRED 里带的是宿主 uid（如 10240），
+                // 与 guest 的 os.getuid()==0 不一致，会让按 uid 校验对端的本机守护进程
+                // （如 hermes gateway 的 unsafe_control_peer）拒绝连接。退出时改写。
+                if fake
+                    && regs.regs[1] == SOL_SOCKET_LEVEL
+                    && regs.regs[2] == SO_PEERCRED_OPT
+                {
+                    st.action = Action::PeerCred {
+                        optval: regs.regs[3],
+                        optlen_ptr: regs.regs[4],
+                    };
                 }
                 return;
             }
@@ -1546,6 +1578,26 @@ impl Tracer {
                                 let _ = set_regs(tid, &regs);
                             }
                         }
+                    }
+                }
+            }
+            Action::PeerCred {
+                optval,
+                optlen_ptr,
+            } => {
+                let ret = regs.regs[0] as i64;
+                if ret == 0 && optval != 0 {
+                    let mut len = 12usize;
+                    if optlen_ptr != 0 {
+                        if let Some(b) = vm_read(tid, optlen_ptr, 4) {
+                            if b.len() == 4 {
+                                len = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize;
+                            }
+                        }
+                    }
+                    // struct ucred { pid_t pid; uid_t uid; gid_t gid; }：保留 pid，uid/gid 归零
+                    if len >= 12 {
+                        let _ = vm_write(tid, optval + 4, &[0u8; 8]);
                     }
                 }
             }

@@ -72,7 +72,7 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 
 | 文件 | 模块/来源 | 字节 | SHA256（小写） |
 |---|---|---|---|
-| `terminal-core/.../libzd_proot.so` | `rust/proot` | 664768 | `65a994827185d9613fa340db173336787f676bdffd41f1b743d3343be9fe4150` |
+| `terminal-core/.../libzd_proot.so` | `rust/proot` | 665144 | `d86595bb55c01a1bf5b856b05c2cb2d2aa1757e1695d9b818746e3ec7362fa73` |
 | `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d`） | 6902520 | `cc6a97de403e944a3c4355016c6c30d3e1eb207354fcd47c83d675707c506119` |
 
 > **P3/P4（2026-12-17）**：原 Termux proot 四件套（GPL-2.0/LGPL-3.0/BSD-3）与 `libzstd-jni` 已整体删除。
