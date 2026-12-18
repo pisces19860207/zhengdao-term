@@ -12,7 +12,8 @@
 #![allow(clippy::missing_safety_doc)]
 
 use crate::elf;
-use crate::loader::{SCRATCH_SIZE, SCRATCH_SLOTS, SCRATCH_SLOT_SIZE, ZD_LOADER_MAGIC};
+use crate::loader::ZD_LOADER_MAGIC;
+use crate::scratch::{self, SCRATCH_SLOTS};
 use crate::path::{Rootfs, EINVAL, ENOENT};
 use std::collections::HashMap;
 use std::ffi::{CString, OsStr};
@@ -116,10 +117,7 @@ const AT_SYMLINK_FOLLOW: u64 = 0x400;
 const SCRATCH_SLOT_MASK: usize = SCRATCH_SLOTS - 1;
 const OFF_PATH1: usize = 0;
 const OFF_PATH2: usize = 4096;
-const OFF_STR: usize = 8192;
-const OFF_STR_END: usize = 49152;
-const OFF_ARGV: usize = 49152;
-const OFF_SLOT_END: usize = SCRATCH_SLOT_SIZE;
+const OFF_STR: usize = scratch::SCRATCH_HEADER_SIZE;
 
 // stat 结构体 uid/gid 偏移（asm-generic/stat.h）
 const STAT_UID_OFF: usize = 24;
@@ -437,19 +435,15 @@ fn vm_write(pid: i32, addr: u64, data: &[u8]) -> bool {
     true
 }
 
-/// 单条 execve argv 字符串上限（Linux MAX_ARG_STRLEN = 32 页）。
-/// 不能用 PATH_MAX(4096)：Hermes 启动脚本会把约 7.7KB 的引导程序整个放进 `-c` 参数，
-/// 之前误判为 ENAMETOOLONG（“File name too long”）导致 hermes 直接起不来。
-const MAX_ARG_STRLEN: usize = 128 * 1024;
-
 /// 路径用 cstring：Linux 路径上限 PATH_MAX = 4096。
 fn read_cstring(pid: i32, addr: u64) -> Result<Vec<u8>, i32> {
     read_cstring_limit(pid, addr, 4096, 36)
 }
 
-/// argv 用 cstring：允许长参数（内核上限 128KB），超限按内核语义返回 E2BIG。
+/// argv 用 cstring：允许长参数（内核语义 `MAX_ARG_STRLEN = 32 × 实际页大小`），
+/// 超限按内核语义返回 E2BIG（不改写成 PATH_MAX）。
 fn read_arg_cstring(pid: i32, addr: u64) -> Result<Vec<u8>, i32> {
-    read_cstring_limit(pid, addr, MAX_ARG_STRLEN, 7)
+    read_cstring_limit(pid, addr, scratch::max_arg_strlen(), 7)
 }
 
 fn read_cstring_limit(pid: i32, addr: u64, limit: usize, overflow_errno: i32) -> Result<Vec<u8>, i32> {
@@ -500,7 +494,7 @@ fn find_scratch(pid: i32) -> Option<u64> {
         let Ok(end) = u64::from_str_radix(end_s, 16) else {
             continue;
         };
-        if rest.contains("zd-proot-scratch") && end.saturating_sub(start) >= SCRATCH_SIZE as u64 {
+        if rest.contains("zd-proot-scratch") && end.saturating_sub(start) >= scratch::scratch_size() as u64 {
             return Some(start);
         }
     }
@@ -516,7 +510,7 @@ fn ensure_scratch(tid: i32, st: &mut TaskState) -> Option<u64> {
 
 fn slot_base(tid: i32, scratch: u64) -> u64 {
     let slot = (tid as usize) & SCRATCH_SLOT_MASK;
-    scratch + (slot * SCRATCH_SLOT_SIZE) as u64
+    scratch + (slot * scratch::scratch_slot_size()) as u64
 }
 
 fn write_slot(pid: i32, addr: u64, data: &[u8], limit: usize) -> bool {
@@ -1629,9 +1623,12 @@ impl Tracer {
         };
         let base = slot_base(tid, scratch);
         let mut str_cursor = OFF_STR;
+        let off_str_end = scratch::off_str_end();
+        let off_argv = scratch::off_argv();
+        let off_slot_end = scratch::off_slot_end();
         let mut alloc_str = |bytes: &[u8]| -> Option<u64> {
             let end = str_cursor.checked_add(bytes.len() + 1)?;
-            if end > OFF_STR_END {
+            if end > off_str_end {
                 return None;
             }
             let ptr = base + str_cursor as u64;
@@ -1671,7 +1668,7 @@ impl Tracer {
             }
         }
         // argv 指针数组
-        if arg_ptrs.len() * 8 + 8 > OFF_SLOT_END - OFF_ARGV {
+        if arg_ptrs.len() * 8 + 8 > off_slot_end - off_argv {
             if skip_syscall(tid, regs, -(7i64)).is_ok() {
                 st.action = Action::Override(-7);
             }
@@ -1682,7 +1679,7 @@ impl Tracer {
             arr_bytes.extend_from_slice(&p.to_le_bytes());
         }
         arr_bytes.extend_from_slice(&0u64.to_le_bytes());
-        if !vm_write(tid, base + OFF_ARGV as u64, &arr_bytes) {
+        if !vm_write(tid, base + off_argv as u64, &arr_bytes) {
             if skip_syscall(tid, regs, -(14i64)).is_ok() {
                 st.action = Action::Override(-14);
             }
@@ -1698,7 +1695,7 @@ impl Tracer {
 
         regs.regs[8] = NR_EXECVE as u64;
         regs.regs[0] = path_ptr;
-        regs.regs[1] = base + OFF_ARGV as u64;
+        regs.regs[1] = base + off_argv as u64;
         regs.regs[2] = envp_addr;
         if set_regs(tid, regs).is_err() {
             return;

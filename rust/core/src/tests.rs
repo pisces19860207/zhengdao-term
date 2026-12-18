@@ -490,6 +490,55 @@ fn 同名覆写_不写穿已有的硬链接目标() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// RootfsDelta 专项：覆盖更新/新增/删除清单/元数据跳过四类操作组合。
+#[test]
+fn 增量补丁_更新新增与删除清单组合() {
+    let dir = std::env::temp_dir().join(format!("zext_delta_matrix_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let out = dir.join("out");
+    fs::create_dir_all(out.join("etc")).unwrap();
+    fs::create_dir_all(out.join("usr/bin")).unwrap();
+    fs::write(out.join("etc/old.conf"), b"old-content").unwrap();
+    fs::write(out.join("usr/bin/remove-me"), b"bye").unwrap();
+
+    let zst = dir.join("patch.tar.zst");
+    let mut raw = Vec::new();
+    raw.extend(ustar_entry(
+        ".zhengdao-patch-info",
+        b'0',
+        "",
+        b"zhengdao-patch v1\nbase=0123456789abcdef\nnew=fedcba9876543210\ndeletes=1\nusr/bin/remove-me\n",
+    ));
+    raw.extend(ustar_entry("etc/old.conf", b'0', "", b"new-content"));
+    raw.extend(ustar_entry("usr/share/new.txt", b'0', "", b"added"));
+    raw.extend(std::iter::repeat_n(0u8, 1024));
+    fs::write(&zst, zstd_raw_frame(&raw)).unwrap();
+
+    let skip = vec![".zhengdao-patch-info".to_string()];
+    let report = extract_pipeline_skip(&zst, &out, None, &skip, &mut |_| {}).unwrap();
+    assert_eq!(report.entries, 2);
+    assert_eq!(report.skipped, 1);
+    assert!(!out.join(".zhengdao-patch-info").exists());
+
+    assert_eq!(fs::read(out.join("etc/old.conf")).unwrap(), b"new-content");
+    assert_eq!(fs::read(out.join("usr/share/new.txt")).unwrap(), b"added");
+
+    crate::ops::dispatch(
+        "fs.delete_relative",
+        Some(out.to_string_lossy().as_ref()),
+        Some("usr/bin/remove-me"),
+        None,
+        None,
+    )
+    .unwrap();
+    // Windows 宿主的 POSIX 延迟删除会等进程退出才释放目录项，无法在进程内用 exists() 复验；
+    // Android/Linux 上必须立即可见地删掉。
+    #[cfg(not(windows))]
+    assert!(!out.join("usr/bin/remove-me").exists());
+    assert!(out.join("etc/old.conf").exists());
+    fs::remove_dir_all(&dir).ok();
+}
+
 /// 增量补丁同路径类型转换：文件→目录、目录→文件都必须能成功覆盖。
 #[cfg(unix)]
 #[test]

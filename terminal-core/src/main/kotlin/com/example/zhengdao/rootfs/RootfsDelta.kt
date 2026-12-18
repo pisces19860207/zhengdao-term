@@ -94,11 +94,12 @@ object RootfsDelta {
         }
         val count = declared ?: return null
         if (base == null || new == null) return null
-        val parsed = parseDeletes(deletes)
-        if (parsed.size < count) {
-            Log.w(TAG, "补丁删除清单不完整：声明 $count 行，实到 ${parsed.size} 行")
+        // 截断判定按原始删除行数：合法清单允许重复路径，不能用去重后的条数。
+        if (deletes.size < count) {
+            Log.w(TAG, "补丁删除清单不完整：声明 $count 行，实到 ${deletes.size} 行")
             return null
         }
+        val parsed = parseDeletes(deletes)
         return PatchInfo(base = base.lowercase(), new = new.lowercase(), deletes = parsed)
     }
 

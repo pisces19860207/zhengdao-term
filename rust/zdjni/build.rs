@@ -52,6 +52,7 @@ fn main() {
     for dir in [
         "rust/zdjni/src",
         "rust/core/src",
+        "rust/scene3d/src",
         "rust/vt/src",
         "rust/pty/src",
         "rust/probe/src",
@@ -60,7 +61,7 @@ fn main() {
         println!("cargo:rerun-if-changed={}", path.display());
         collect_rs(&path, &mut files);
     }
-    for crate_name in ["zdjni", "core", "vt", "pty", "probe"] {
+    for crate_name in ["zdjni", "core", "scene3d", "vt", "pty", "probe"] {
         for file_name in ["Cargo.toml", "Cargo.lock"] {
             let path = repo.join("rust").join(crate_name).join(file_name);
             if path.is_file() {

@@ -14,6 +14,7 @@ sha2 = "0.10"
 
 [dependencies]
 zhengdao_core = { path = "../core" }
+zhengdao_scene3d = { path = "../scene3d" }
 zd_vt = { path = "../vt" }
 zd_pty = { path = "../pty" }
 zd_probe = { path = "../probe" }

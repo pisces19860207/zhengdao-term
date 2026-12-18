@@ -21,10 +21,9 @@ use std::os::unix::ffi::OsStrExt;
 /// 与 tracer 约定的 magic prctl option（loader 直通 → guest 翻译）。
 pub const ZD_LOADER_MAGIC: u64 = 0x5a44_5072; // "ZDPr"
 
-/// 每个进程一份 named scratch：256 个 tid 槽 × 64KB。
-pub const SCRATCH_SLOTS: usize = 256;
-pub const SCRATCH_SLOT_SIZE: usize = 64 * 1024;
-pub const SCRATCH_SIZE: usize = SCRATCH_SLOTS * SCRATCH_SLOT_SIZE;
+/// 每个进程一份 named scratch：256 个 tid 槽，槽大小按实际系统页大小动态计算
+/// （见 `scratch.rs`，需容纳 Linux 32 页的 MAX_ARG_STRLEN）。
+pub use crate::scratch::SCRATCH_SLOTS;
 pub const SCRATCH_NAME: &[u8] = b"zd-proot-scratch\0";
 
 const PR_SET_VMA: libc::c_int = 0x53564d41;
@@ -82,21 +81,22 @@ fn mmap_anon(len: usize, prot: i32) -> Result<*mut c_void, String> {
 /// 若 mmap / prctl / maps 校验任一失败，直接返回错误由 loader 明确退出，避免带着
 /// “看似启动成功但所有路径翻译失效”的半初始化状态继续跑。
 fn create_scratch() -> Result<u64, String> {
-    let p = mmap_anon(SCRATCH_SIZE, libc::PROT_READ | libc::PROT_WRITE)
+    let scratch_size = crate::scratch::scratch_size();
+    let p = mmap_anon(scratch_size, libc::PROT_READ | libc::PROT_WRITE)
         .map_err(|e| format!("create scratch: {e}"))?;
     let r = unsafe {
         libc::prctl(
             PR_SET_VMA,
             PR_SET_VMA_ANON_NAME as libc::c_ulong,
             p as libc::c_ulong,
-            SCRATCH_SIZE as libc::c_ulong,
+            scratch_size as libc::c_ulong,
             SCRATCH_NAME.as_ptr() as libc::c_ulong,
         )
     };
     if r != 0 {
         let err = std::io::Error::last_os_error();
         unsafe {
-            libc::munmap(p, SCRATCH_SIZE);
+            libc::munmap(p, scratch_size);
         }
         return Err(format!(
             "create scratch: prctl(PR_SET_VMA_ANON_NAME) failed: {err}"
@@ -115,13 +115,13 @@ fn create_scratch() -> Result<u64, String> {
         let start_ok = u64::from_str_radix(start, 16).ok() == Some(addr);
         let end_ok = u64::from_str_radix(end, 16)
             .ok()
-            .map(|v| v.saturating_sub(addr) >= SCRATCH_SIZE as u64)
+            .map(|v| v.saturating_sub(addr) >= scratch_size as u64)
             .unwrap_or(false);
         start_ok && end_ok && rest.contains("zd-proot-scratch")
     });
     if !visible {
         unsafe {
-            libc::munmap(p, SCRATCH_SIZE);
+            libc::munmap(p, scratch_size);
         }
         return Err(format!(
             "create scratch: named mapping not visible in /proc/self/maps at {addr:#x}"

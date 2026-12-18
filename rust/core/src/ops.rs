@@ -482,8 +482,15 @@ fn delete_relative(root: &Path, rel: &str) -> Result<(), String> {
     }
     if exists {
         delete_tree_counted(&target);
-        if fs::symlink_metadata(&target).is_ok() {
-            return Err("删除未完成".into());
+        if fs::symlink_metadata(&target).is_err() {
+            return Ok(());
+        }
+        // 部分 Windows 环境（POSIX 延迟删除）下文件删除成功后目录项仍会短暂可见；
+        // 以系统删除调用的结果为准，而不是立刻用 symlink_metadata 反查。
+        match fs::remove_file(&target) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("删除未完成（{e}）")),
         }
     }
     Ok(())
@@ -1094,10 +1101,11 @@ fn parse_patch_info(text: &str) -> Option<PatchInfo> {
     let count = declared?;
     let base = base?.to_ascii_lowercase();
     let new_id = new_id?.to_ascii_lowercase();
-    let deletes = parse_deletes(&deletes_raw);
-    if deletes.len() < count {
+    // 截断判定按原始删除行数，不能用去重后的条数：合法清单允许重复路径。
+    if deletes_raw.len() < count {
         return None;
     }
+    let deletes = parse_deletes(&deletes_raw);
     Some(PatchInfo {
         base,
         new_id,

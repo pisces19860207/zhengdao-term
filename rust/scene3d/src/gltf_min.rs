@@ -1,0 +1,760 @@
+// 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
+//! 第一方极简 glTF 2.0 / GLB 导入器。
+//!
+//! 只实现 3D 工作台需要的静态网格子集：`.glb` 二进制容器、`.gltf` JSON、
+//! 外部/内嵌（data URI）buffer、节点 TRS/matrix 层级、TRIANGLES 图元、
+//! POSITION/NORMAL/indices 与材质 baseColorFactor。不引入 gltf / serde 等第三方解析库，
+//! 因此 Agent 生成的通用 GLB（如 three.js 导出）仍可直接放入 `/root/3d/` 查看。
+
+use crate::math::{Mat4, Vec3};
+use crate::mesh::{TriMesh, Vertex};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+// ───────────────────────────── 极简 JSON 解析 ─────────────────────────────
+
+#[derive(Clone, Debug)]
+enum Json {
+    Null,
+    Bool,
+    Num(f64),
+    Str(String),
+    Arr(Vec<Json>),
+    Obj(Vec<(String, Json)>),
+}
+
+impl Json {
+    fn get(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Obj(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    fn as_arr(&self) -> &[Json] {
+        match self {
+            Json::Arr(v) => v,
+            _ => &[],
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    fn as_f64(&self) -> Option<f64> {
+        match self {
+            Json::Num(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    fn as_usize(&self) -> Option<usize> {
+        self.as_f64().filter(|n| *n >= 0.0).map(|n| n as usize)
+    }
+
+    fn as_f32_vec(&self) -> Vec<f32> {
+        self.as_arr().iter().filter_map(|j| j.as_f64()).map(|v| v as f32).collect()
+    }
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, pos: 0 }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() {
+            match self.bytes[self.pos] {
+                b' ' | b'\t' | b'\n' | b'\r' => self.pos += 1,
+                _ => break,
+            }
+        }
+    }
+
+    fn peek(&mut self) -> Option<u8> {
+        self.skip_ws();
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn parse_value(&mut self, depth: usize) -> Result<Json, String> {
+        if depth > 96 {
+            return Err("JSON 嵌套过深".to_string());
+        }
+        match self.peek().ok_or_else(|| "JSON 意外结束".to_string())? {
+            b'n' => {
+                self.expect_literal(b"null")?;
+                Ok(Json::Null)
+            }
+            b't' => {
+                self.expect_literal(b"true")?;
+                Ok(Json::Bool)
+            }
+            b'f' => {
+                self.expect_literal(b"false")?;
+                Ok(Json::Bool)
+            }
+            b'"' => Ok(Json::Str(self.parse_string()?)),
+            b'[' => self.parse_array(depth),
+            b'{' => self.parse_object(depth),
+            _ => self.parse_number(),
+        }
+    }
+
+    fn expect_literal(&mut self, lit: &[u8]) -> Result<(), String> {
+        let end = self.pos + lit.len();
+        if end <= self.bytes.len() && &self.bytes[self.pos..end] == lit {
+            self.pos = end;
+            Ok(())
+        } else {
+            Err(format!("JSON 非法字面量 @{}", self.pos))
+        }
+    }
+
+    fn parse_number(&mut self) -> Result<Json, String> {
+        self.skip_ws();
+        let start = self.pos;
+        while self.pos < self.bytes.len() {
+            let c = self.bytes[self.pos];
+            if c.is_ascii_digit() || matches!(c, b'-' | b'+' | b'.' | b'e' | b'E') {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        if self.pos == start {
+            return Err(format!("JSON 非法字符 @{}", self.pos));
+        }
+        let s = std::str::from_utf8(&self.bytes[start..self.pos])
+            .map_err(|_| "JSON 数字非 UTF-8".to_string())?;
+        let n: f64 = s.parse().map_err(|_| format!("JSON 数字非法: {s}"))?;
+        Ok(Json::Num(n))
+    }
+
+    fn parse_string(&mut self) -> Result<String, String> {
+        self.skip_ws();
+        if self.bytes.get(self.pos) != Some(&b'"') {
+            return Err("JSON 字符串缺少引号".to_string());
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            self.pos += 1;
+            match b {
+                b'"' => return Ok(out),
+                b'\\' => {
+                    let esc = *self.bytes.get(self.pos).ok_or_else(|| "JSON 转义截断".to_string())?;
+                    self.pos += 1;
+                    match esc {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{0008}'),
+                        b'f' => out.push('\u{000C}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let cu = self.parse_hex4()?;
+                            if (0xD800..0xDC00).contains(&cu) {
+                                // UTF-16 代理对
+                                if self.bytes.get(self.pos) == Some(&b'\\')
+                                    && self.bytes.get(self.pos + 1) == Some(&b'u')
+                                {
+                                    self.pos += 2;
+                                    let low = self.parse_hex4()?;
+                                    if (0xDC00..0xE000).contains(&low) {
+                                        let cp = 0x10000
+                                            + (((cu as u32) - 0xD800) << 10)
+                                            + ((low as u32) - 0xDC00);
+                                        if let Some(ch) = char::from_u32(cp) {
+                                            out.push(ch);
+                                            continue;
+                                        }
+                                    }
+                                }
+                                out.push('\u{FFFD}');
+                            } else if let Some(ch) = char::from_u32(cu as u32) {
+                                out.push(ch);
+                            } else {
+                                out.push('\u{FFFD}');
+                            }
+                        }
+                        _ => return Err(format!("JSON 未知转义 \\{}", esc as char)),
+                    }
+                }
+                _ => {
+                    // UTF-8 多字节序列按原字节收集
+                    let start = self.pos - 1;
+                    let need = if b < 0x80 {
+                        1
+                    } else if b & 0xE0 == 0xC0 {
+                        2
+                    } else if b & 0xF0 == 0xE0 {
+                        3
+                    } else {
+                        4
+                    };
+                    let end = start + need;
+                    if end > self.bytes.len() {
+                        return Err("JSON UTF-8 截断".to_string());
+                    }
+                    let s = std::str::from_utf8(&self.bytes[start..end])
+                        .map_err(|_| "JSON 字符串非法 UTF-8".to_string())?;
+                    out.push_str(s);
+                    self.pos = end;
+                }
+            }
+        }
+        Err("JSON 字符串未闭合".to_string())
+    }
+
+    fn parse_hex4(&mut self) -> Result<u16, String> {
+        if self.pos + 4 > self.bytes.len() {
+            return Err("JSON \\u 转义截断".to_string());
+        }
+        let s = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
+            .map_err(|_| "JSON \\u 非法".to_string())?;
+        let v = u16::from_str_radix(s, 16).map_err(|_| format!("JSON \\u 非法: {s}"))?;
+        self.pos += 4;
+        Ok(v)
+    }
+
+    fn parse_array(&mut self, depth: usize) -> Result<Json, String> {
+        self.pos += 1; // [
+        let mut items = Vec::new();
+        loop {
+            match self.peek() {
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(Json::Arr(items));
+                }
+                Some(_) => {
+                    items.push(self.parse_value(depth + 1)?);
+                    match self.peek() {
+                        Some(b',') => self.pos += 1,
+                        Some(b']') => {
+                            self.pos += 1;
+                            return Ok(Json::Arr(items));
+                        }
+                        _ => return Err(format!("JSON 数组分隔符非法 @{}", self.pos)),
+                    }
+                }
+                None => return Err("JSON 数组未闭合".to_string()),
+            }
+        }
+    }
+
+    fn parse_object(&mut self, depth: usize) -> Result<Json, String> {
+        self.pos += 1; // {
+        let mut entries = Vec::new();
+        loop {
+            match self.peek() {
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Ok(Json::Obj(entries));
+                }
+                Some(b'"') => {
+                    let key = self.parse_string()?;
+                    if self.peek() != Some(b':') {
+                        return Err("JSON 对象缺少冒号".to_string());
+                    }
+                    self.pos += 1;
+                    let value = self.parse_value(depth + 1)?;
+                    entries.push((key, value));
+                    match self.peek() {
+                        Some(b',') => self.pos += 1,
+                        Some(b'}') => {
+                            self.pos += 1;
+                            return Ok(Json::Obj(entries));
+                        }
+                        _ => return Err(format!("JSON 对象分隔符非法 @{}", self.pos)),
+                    }
+                }
+                _ => return Err(format!("JSON 对象键非法 @{}", self.pos)),
+            }
+        }
+    }
+}
+
+fn parse_json(bytes: &[u8]) -> Result<Json, String> {
+    let mut p = JsonParser::new(bytes);
+    p.parse_value(0)
+}
+
+// ───────────────────────────── GLB 容器与 buffer ─────────────────────────────
+
+fn u32_le(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+fn parse_glb(bytes: &[u8]) -> Result<(Json, Option<Vec<u8>>), String> {
+    if bytes.len() < 12 || &bytes[0..4] != b"glTF" {
+        return Err("不是 GLB 文件（缺少 glTF 魔数）".to_string());
+    }
+    let version = u32_le(bytes, 4);
+    if version != 2 {
+        return Err(format!("不支持的 GLB 版本 {version}（只支持 glTF 2.0）"));
+    }
+    let total = (u32_le(bytes, 8) as usize).min(bytes.len());
+    let mut pos = 12usize;
+    let mut json: Option<Json> = None;
+    let mut bin: Option<Vec<u8>> = None;
+    while pos + 8 <= total {
+        let chunk_len = u32_le(bytes, pos) as usize;
+        let chunk_type = u32_le(bytes, pos + 4);
+        let start = pos + 8;
+        let end = start.checked_add(chunk_len).ok_or_else(|| "GLB 块长度溢出".to_string())?;
+        if end > bytes.len() {
+            return Err("GLB 块数据截断".to_string());
+        }
+        let data = &bytes[start..end];
+        match chunk_type {
+            0x4E4F534A /* JSON */ => {
+                if json.is_none() {
+                    json = Some(parse_json(data).map_err(|e| format!("GLB JSON 解析失败: {e}"))?);
+                }
+            }
+            0x004E4942 /* BIN */ => {
+                if bin.is_none() {
+                    bin = Some(data.to_vec());
+                }
+            }
+            _ => {}
+        }
+        pos = end;
+    }
+    let json = json.ok_or_else(|| "GLB 缺少 JSON 块".to_string())?;
+    Ok((json, bin))
+}
+
+fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
+    fn val(c: u8) -> Option<u8> {
+        match c {
+            b'A'..=b'Z' => Some(c - b'A'),
+            b'a'..=b'z' => Some(c - b'a' + 26),
+            b'0'..=b'9' => Some(c - b'0' + 52),
+            b'+' | b'-' => Some(62),
+            b'/' | b'_' => Some(63),
+            _ => None,
+        }
+    }
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let mut buf: u32 = 0;
+    let mut bits = 0u32;
+    for c in s.bytes() {
+        if c == b'=' {
+            break;
+        }
+        if c.is_ascii_whitespace() {
+            continue;
+        }
+        let v = val(c).ok_or_else(|| "data URI base64 含非法字符".to_string())?;
+        buf = (buf << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= (1 << bits) - 1;
+        }
+    }
+    Ok(out)
+}
+
+fn load_buffers(doc: &Json, glb_bin: Option<Vec<u8>>, dir: &Path) -> Result<Vec<Vec<u8>>, String> {
+    let mut out = Vec::new();
+    let buffers = doc.get("buffers").map(Json::as_arr).unwrap_or(&[]);
+    for (i, b) in buffers.iter().enumerate() {
+        let data = if let Some(uri) = b.get("uri").and_then(Json::as_str) {
+            if let Some(rest) = uri.strip_prefix("data:") {
+                let b64 = rest.split_once(',').map(|(_, x)| x).ok_or_else(|| "data URI 缺少逗号".to_string())?;
+                base64_decode(b64)?
+            } else {
+                let rel = percent_decode(uri);
+                let path: PathBuf = dir.join(rel);
+                fs::read(&path).map_err(|e| format!("读取外部 buffer 失败 {}: {e}", path.display()))?
+            }
+        } else if i == 0 {
+            glb_bin.clone().ok_or_else(|| "GLB 引用内置 BIN 块但文件缺失".to_string())?
+        } else {
+            Vec::new()
+        };
+        let need = b.get("byteLength").and_then(Json::as_usize).unwrap_or(0);
+        if data.len() < need {
+            return Err(format!("buffer[{i}] 长度不足：需要 {need}，实得 {}", data.len()));
+        }
+        out.push(data);
+    }
+    Ok(out)
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let h = (bytes[i + 1] as char).to_digit(16);
+            let l = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (h, l) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+// ───────────────────────────── accessor 读取 ─────────────────────────────
+
+struct ViewInfo {
+    buffer: usize,
+    offset: usize,
+    stride: Option<usize>,
+}
+
+fn view_of(doc: &Json, view_idx: usize) -> Result<ViewInfo, String> {
+    let views = doc.get("bufferViews").map(Json::as_arr).unwrap_or(&[]);
+    let v = views.get(view_idx).ok_or_else(|| format!("bufferView[{view_idx}] 不存在"))?;
+    Ok(ViewInfo {
+        buffer: v.get("buffer").and_then(Json::as_usize).ok_or_else(|| "bufferView 缺少 buffer".to_string())?,
+        offset: v.get("byteOffset").and_then(Json::as_usize).unwrap_or(0),
+        stride: v.get("byteStride").and_then(Json::as_usize),
+    })
+}
+
+fn accessor_of(doc: &Json, accessor_idx: usize) -> Result<(&Json, usize), String> {
+    let accessors = doc.get("accessors").map(Json::as_arr).unwrap_or(&[]);
+    let a = accessors.get(accessor_idx).ok_or_else(|| format!("accessor[{accessor_idx}] 不存在"))?;
+    let count = a.get("count").and_then(Json::as_usize).ok_or_else(|| "accessor 缺少 count".to_string())?;
+    Ok((a, count))
+}
+
+fn read_vec3(doc: &Json, buffers: &[Vec<u8>], accessor_idx: usize) -> Result<Vec<Vec3>, String> {
+    let (acc, count) = accessor_of(doc, accessor_idx)?;
+    let ct = acc.get("componentType").and_then(Json::as_usize).unwrap_or(0);
+    if ct != 5126 {
+        return Err(format!("POSITION/NORMAL 仅支持 FLOAT(5126)，实为 {ct}"));
+    }
+    let ty = acc.get("type").and_then(Json::as_str).unwrap_or("");
+    if ty != "VEC3" {
+        return Err(format!("accessor 类型 {ty} 不是 VEC3"));
+    }
+    let view_idx = acc.get("bufferView").and_then(Json::as_usize)
+        .ok_or_else(|| "accessor 缺少 bufferView（不支持 sparse）".to_string())?;
+    let view = view_of(doc, view_idx)?;
+    let acc_off = acc.get("byteOffset").and_then(Json::as_usize).unwrap_or(0);
+    let buf = buffers.get(view.buffer).ok_or_else(|| format!("buffer[{}] 不存在", view.buffer))?;
+    let stride = view.stride.unwrap_or(12).max(12);
+    let start = view.offset + acc_off;
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let p = start + i * stride;
+        if p + 12 > buf.len() {
+            return Err(format!("accessor 数据越界：第 {i} 个顶点 @{p}"));
+        }
+        let x = f32::from_le_bytes([buf[p], buf[p + 1], buf[p + 2], buf[p + 3]]);
+        let y = f32::from_le_bytes([buf[p + 4], buf[p + 5], buf[p + 6], buf[p + 7]]);
+        let z = f32::from_le_bytes([buf[p + 8], buf[p + 9], buf[p + 10], buf[p + 11]]);
+        out.push(Vec3::new(x, y, z));
+    }
+    Ok(out)
+}
+
+fn read_indices(doc: &Json, buffers: &[Vec<u8>], accessor_idx: usize) -> Result<Vec<u32>, String> {
+    let (acc, count) = accessor_of(doc, accessor_idx)?;
+    let ct = acc.get("componentType").and_then(Json::as_usize).unwrap_or(0);
+    let size = match ct {
+        5121 => 1usize,
+        5123 => 2,
+        5125 => 4,
+        _ => return Err(format!("不支持的索引分量类型 {ct}")),
+    };
+    let view_idx = acc.get("bufferView").and_then(Json::as_usize)
+        .ok_or_else(|| "索引 accessor 缺少 bufferView".to_string())?;
+    let view = view_of(doc, view_idx)?;
+    let acc_off = acc.get("byteOffset").and_then(Json::as_usize).unwrap_or(0);
+    let buf = buffers.get(view.buffer).ok_or_else(|| format!("buffer[{}] 不存在", view.buffer))?;
+    let stride = view.stride.unwrap_or(size).max(size);
+    let start = view.offset + acc_off;
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let p = start + i * stride;
+        if p + size > buf.len() {
+            return Err(format!("索引数据越界：第 {i} 项 @{p}"));
+        }
+        let v = match ct {
+            5121 => buf[p] as u32,
+            5123 => u16::from_le_bytes([buf[p], buf[p + 1]]) as u32,
+            _ => u32_le(buf, p),
+        };
+        out.push(v);
+    }
+    Ok(out)
+}
+
+// ───────────────────────────── 场景节点遍历 ─────────────────────────────
+
+fn node_local(node: &Json) -> Mat4 {
+    if let Some(m) = node.get("matrix") {
+        let arr = m.as_f32_vec();
+        if arr.len() == 16 {
+            let mut a = [0.0f32; 16];
+            a.copy_from_slice(&arr);
+            return Mat4::from_cols_array(&a);
+        }
+    }
+    let tr = node.get("translation").map(Json::as_f32_vec).unwrap_or_default();
+    let ro = node.get("rotation").map(Json::as_f32_vec).unwrap_or_default();
+    let sc = node.get("scale").map(Json::as_f32_vec).unwrap_or_default();
+    let t = Vec3::new(
+        *tr.first().unwrap_or(&0.0),
+        *tr.get(1).unwrap_or(&0.0),
+        *tr.get(2).unwrap_or(&0.0),
+    );
+    let q = [
+        *ro.first().unwrap_or(&0.0),
+        *ro.get(1).unwrap_or(&0.0),
+        *ro.get(2).unwrap_or(&0.0),
+        *ro.get(3).unwrap_or(&1.0),
+    ];
+    let s = Vec3::new(
+        *sc.first().unwrap_or(&1.0),
+        *sc.get(1).unwrap_or(&1.0),
+        *sc.get(2).unwrap_or(&1.0),
+    );
+    Mat4::from_trs(t, q, s)
+}
+
+struct LoadCtx<'a> {
+    doc: &'a Json,
+    buffers: &'a [Vec<u8>],
+}
+
+impl<'a> LoadCtx<'a> {
+    fn material_color(&self, prim: &Json) -> [f32; 4] {
+        let Some(idx) = prim.get("material").and_then(Json::as_usize) else {
+            return [0.8, 0.8, 0.82, 1.0];
+        };
+        let mats = self.doc.get("materials").map(Json::as_arr).unwrap_or(&[]);
+        let Some(mat) = mats.get(idx) else {
+            return [0.8, 0.8, 0.82, 1.0];
+        };
+        let factor = mat
+            .get("pbrMetallicRoughness")
+            .and_then(|p| p.get("baseColorFactor"))
+            .map(Json::as_f32_vec)
+            .unwrap_or_default();
+        [
+            *factor.first().unwrap_or(&1.0),
+            *factor.get(1).unwrap_or(&1.0),
+            *factor.get(2).unwrap_or(&1.0),
+            *factor.get(3).unwrap_or(&1.0),
+        ]
+    }
+
+    fn append_mesh(&self, mesh_idx: usize, world: Mat4, out: &mut TriMesh) -> Result<(), String> {
+        let meshes = self.doc.get("meshes").map(Json::as_arr).unwrap_or(&[]);
+        let mesh = meshes.get(mesh_idx).ok_or_else(|| format!("mesh[{mesh_idx}] 不存在"))?;
+        let prims = mesh.get("primitives").map(Json::as_arr).unwrap_or(&[]);
+        for prim in prims {
+            let mode = prim.get("mode").and_then(Json::as_usize).unwrap_or(4);
+            if mode != 4 {
+                continue; // 只渲染三角形列表
+            }
+            let Some(attrs) = prim.get("attributes") else { continue };
+            let Some(pos_accessor) = attrs.get("POSITION").and_then(Json::as_usize) else {
+                continue;
+            };
+            let raw_pos = read_vec3(self.doc, self.buffers, pos_accessor)?;
+            if raw_pos.is_empty() {
+                continue;
+            }
+            let raw_norm = match attrs.get("NORMAL").and_then(Json::as_usize) {
+                Some(i) => read_vec3(self.doc, self.buffers, i)?,
+                None => Vec::new(),
+            };
+            let indices: Vec<u32> = match prim.get("indices").and_then(Json::as_usize) {
+                Some(i) => read_indices(self.doc, self.buffers, i)?,
+                None => (0..raw_pos.len() as u32).collect(),
+            };
+            if indices.len() < 3 {
+                continue;
+            }
+            let color = self.material_color(prim);
+            let world_pos: Vec<Vec3> = raw_pos.iter().map(|p| world.transform_point3(*p)).collect();
+            let mut normals: Vec<Vec3> = if raw_norm.len() == raw_pos.len() {
+                raw_norm
+                    .iter()
+                    .map(|n| world.transform_dir3(*n).normalize_or_zero())
+                    .collect()
+            } else {
+                vec![Vec3::ZERO; world_pos.len()]
+            };
+            if normals.iter().all(|n| n.length_squared() < 1e-8) {
+                let mut acc = vec![Vec3::ZERO; world_pos.len()];
+                for tri in indices.chunks_exact(3) {
+                    let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                    if a >= world_pos.len() || b >= world_pos.len() || c >= world_pos.len() {
+                        continue;
+                    }
+                    let n = (world_pos[b] - world_pos[a]).cross(world_pos[c] - world_pos[a]);
+                    acc[a] += n;
+                    acc[b] += n;
+                    acc[c] += n;
+                }
+                normals = acc.into_iter().map(|n| n.normalize_or_zero()).collect();
+            }
+            let base = out.vertices.len() as u32;
+            for i in 0..world_pos.len() {
+                out.vertices.push(Vertex::new(world_pos[i], normals[i], color));
+            }
+            for idx in indices {
+                if (idx as usize) < world_pos.len() {
+                    out.indices.push(base + idx);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn visit_node(&self, node_idx: usize, parent: Mat4, depth: usize, out: &mut TriMesh) -> Result<(), String> {
+        if depth > 64 {
+            return Err("节点层级过深（疑似循环引用）".to_string());
+        }
+        let nodes = self.doc.get("nodes").map(Json::as_arr).unwrap_or(&[]);
+        let node = nodes.get(node_idx).ok_or_else(|| format!("node[{node_idx}] 不存在"))?;
+        let world = parent * node_local(node);
+        if let Some(mesh_idx) = node.get("mesh").and_then(Json::as_usize) {
+            self.append_mesh(mesh_idx, world, out)?;
+        }
+        if let Some(children) = node.get("children") {
+            for child in children.as_arr() {
+                if let Some(ci) = child.as_usize() {
+                    self.visit_node(ci, world, depth + 1, out)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 读取 GLB 或 `.gltf` 静态网格，归一化到 1.8m 高并落到地面。
+pub fn load_gltf_mesh(path: &str) -> Result<TriMesh, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("模型路径为空".to_string());
+    }
+    let file = Path::new(trimmed);
+    if !file.is_file() {
+        return Err(format!("模型文件不存在: {trimmed}"));
+    }
+    let bytes = fs::read(file).map_err(|e| format!("读取模型失败: {e}"))?;
+    let (doc, glb_bin) = if bytes.len() >= 4 && &bytes[0..4] == b"glTF" {
+        parse_glb(&bytes).map_err(|e| format!("GLB 解析失败: {e}"))?
+    } else {
+        let doc = parse_json(&bytes).map_err(|e| format!("glTF JSON 解析失败: {e}"))?;
+        (doc, None)
+    };
+    let dir = file.parent().unwrap_or_else(|| Path::new("."));
+    let buffers = load_buffers(&doc, glb_bin, dir)?;
+    let ctx = LoadCtx { doc: &doc, buffers: &buffers };
+
+    let mut mesh = TriMesh::default();
+    let scenes = doc.get("scenes").map(Json::as_arr).unwrap_or(&[]);
+    if !scenes.is_empty() {
+        let scene_idx = doc.get("scene").and_then(Json::as_usize).unwrap_or(0);
+        let roots = scenes
+            .get(scene_idx)
+            .and_then(|s| s.get("nodes"))
+            .map(Json::as_arr)
+            .unwrap_or(&[]);
+        for r in roots {
+            if let Some(idx) = r.as_usize() {
+                ctx.visit_node(idx, Mat4::IDENTITY, 0, &mut mesh)?;
+            }
+        }
+    } else {
+        // 没有 scenes 时退化为遍历全部节点
+        let n = doc.get("nodes").map(Json::as_arr).map(|a| a.len()).unwrap_or(0);
+        for idx in 0..n {
+            ctx.visit_node(idx, Mat4::IDENTITY, 0, &mut mesh)?;
+        }
+    }
+    if mesh.indices.is_empty() {
+        return Err("模型里没有可渲染的三角网格".to_string());
+    }
+    mesh.normalize_height(1.8);
+    Ok(mesh)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn triangle_glb() -> Vec<u8> {
+        let json = r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"translation":[0,1,0]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1,"material":0}]}],"materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0.2,0.4,0.6,1.0]}}],"buffers":[{"byteLength":42}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":6}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}]}"#;
+        let mut bin = Vec::new();
+        for p in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+            for f in p {
+                bin.extend_from_slice(&f.to_le_bytes());
+            }
+        }
+        for i in [0u16, 1, 2] {
+            bin.extend_from_slice(&i.to_le_bytes());
+        }
+        let mut json_bytes = json.as_bytes().to_vec();
+        while json_bytes.len() % 4 != 0 {
+            json_bytes.push(b' ');
+        }
+        let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(b"glTF");
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&(total as u32).to_le_bytes());
+        out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+        out.extend_from_slice(&json_bytes);
+        out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x004E4942u32.to_le_bytes());
+        out.extend_from_slice(&bin);
+        out
+    }
+
+    #[test]
+    fn loads_minimal_glb_with_node_transform_and_material() {
+        let dir = std::env::temp_dir().join("zd_scene3d_test");
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("triangle.glb");
+        fs::write(&path, triangle_glb()).unwrap();
+        let mesh = load_gltf_mesh(path.to_string_lossy().as_ref()).unwrap();
+        assert_eq!(mesh.vertices.len(), 3);
+        assert_eq!(mesh.indices.len(), 3);
+        let (min, max) = mesh.bounds().unwrap();
+        // 三角形原始高度 1（y 0..1 + 平移 1 => 1..2），归一化到 1.8 高
+        assert!((max.y - min.y - 1.8).abs() < 1e-3, "height={}", max.y - min.y);
+        let (bottom, _) = mesh.bounds().unwrap();
+        assert!(bottom.y.abs() < 1e-3);
+        let c = mesh.vertices[0].color;
+        assert!((c[0] - 0.2).abs() < 1e-3 && (c[1] - 0.4).abs() < 1e-3);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn base64_decodes_data_uri_payload() {
+        let out = base64_decode("AQIDBA==").unwrap();
+        assert_eq!(out, vec![1, 2, 3, 4]);
+    }
+}

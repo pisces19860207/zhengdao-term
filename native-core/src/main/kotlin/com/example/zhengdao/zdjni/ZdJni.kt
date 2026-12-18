@@ -68,6 +68,37 @@ object ZdJni {
     /** 通用纯逻辑 / 文件系统操作入口（统一调度到 rust/core 各模块）。 */
     external fun nativeOp(op: String, a: String?, b: String?, c: String?, d: String?): String?
 
+    // ────────────────────────── scene3d：3D 工作台离屏渲染 ──────────────────────────
+
+    external fun nativeSceneCreate(
+        width: Int,
+        height: Int,
+        kind: String?,
+        modelPath: String?,
+        outfit: Int,
+        skinColor: Int,
+        clothColor: Int,
+        heightScale: Float,
+        buildScale: Float,
+    ): Long
+
+    external fun nativeSceneUpdate(
+        handle: Long,
+        kind: String?,
+        modelPath: String?,
+        outfit: Int,
+        skinColor: Int,
+        clothColor: Int,
+        heightScale: Float,
+        buildScale: Float,
+    ): Int
+
+    external fun nativeSceneRender(handle: Long, yawDeg: Float, pitchDeg: Float, zoom: Float): ByteArray?
+
+    external fun nativeSceneDestroy(handle: Long)
+
+    external fun nativeSceneLastError(): String?
+
     // ────────────────────────── term：终端仿真引擎 ──────────────────────────
 
     external fun nativeNew(
