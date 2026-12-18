@@ -197,7 +197,7 @@ object RootfsDelta {
                 throw IllegalStateException("补丁目标版本 ${info.new} 与索引 env=$indexEnv 不一致")
             }
             onStatus("开始应用增量补丁（${info.base} → ${info.new}）…", -1)
-            apply(context, patchFile, info, onEntry, expectedSha256 = patch.sha256)
+            apply(context, patchFile, info, onEntry, expectedSha256 = patch.sha256, newDistro = index.distro)
             RootfsCache.cleanupDelta(context, patchFile)
             Log.i(TAG, "增量更新成功：${info.base} → ${info.new}")
             true
@@ -221,10 +221,11 @@ object RootfsDelta {
         info: PatchInfo,
         onEntry: (String) -> Unit = {},
         expectedSha256: String? = null,
+        newDistro: String? = null,
     ) = RootfsInstaller.withInstallLock("增量更新") {
         val rootfsDir = File(context.filesDir, "rootfs")
         val tmpDir = File(context.filesDir, RootfsInstaller.TMP_NAME)
-        applyTo(rootfsDir, tmpDir, patchFile, info, onEntry, expectedSha256)
+        applyTo(rootfsDir, tmpDir, patchFile, info, onEntry, expectedSha256, newDistro)
     }
 
     /**
@@ -243,6 +244,7 @@ object RootfsDelta {
         info: PatchInfo,
         onEntry: (String) -> Unit = {},
         expectedSha256: String? = null,
+        newDistro: String? = null,
     ) {
         // ── 1. 前置校验（协议 §6）：必须在动任何文件之前 ──
         val installed = RootfsMarker.installedEnv(rootfsDir)
@@ -273,8 +275,13 @@ object RootfsDelta {
             // ── 4. 删除清单 ──
             for (rel in info.deletes) deletePath(tmpDir, rel)
 
-            // ── 5. 新标记（distro 沿用旧值；旧标记读不到 distro 就不写该行） ──
-            RootfsMarker.write(tmpDir, oldDistro, info.new, RootfsMarker.nowIso())
+            // ── 5. 新标记（优先写索引给出的新发行版；缺失时沿用旧值；旧标记也读不到就不写） ──
+            RootfsMarker.write(
+                tmpDir,
+                newDistro?.trim()?.takeIf { it.isNotEmpty() } ?: oldDistro,
+                info.new,
+                RootfsMarker.nowIso(),
+            )
 
             // ── 6. 原子替换（锁已在手，见 apply；#11 / E-078） ──
             // 第六十五批（必做 #3）：旧树先改名交后台再返回，别让「更新完成」等 1–2GB 删完；

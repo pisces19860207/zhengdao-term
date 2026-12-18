@@ -38,7 +38,7 @@ object RootfsInstaller {
     const val OLD_NAME = "rootfs.old"
 
     /** 全量安装后的 distro 标记（老行为原样保留：标记内容里的发行版串一直是它）。 */
-    private const val DEFAULT_DISTRO = "debian-13.7"
+    private const val DEFAULT_DISTRO = "debian-13.8"
 
     private const val REQUIRED_FREE_BYTES = 2_500_000_000L // 落盘约 1.5–2GB + 余量
 

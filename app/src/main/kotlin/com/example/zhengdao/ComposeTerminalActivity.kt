@@ -265,6 +265,10 @@ class ComposeTerminalActivity : ComponentActivity() {
                     insetDp = insetDp.intValue,
                     verticalInsetDp = verticalInsetDp.intValue,
                     isFallback = fallback.value,
+                    distroLabel = runCatching {
+                        com.example.zhengdao.rootfs.RootfsMarker.read(File(filesDir, "rootfs"))
+                            ?.distro?.removePrefix("debian-")
+                    }.getOrNull()?.takeIf { it.isNotBlank() } ?: "13.8",
                     bannerText = bannerTextState.value,
                     onDismissBanner = { bannerTextState.value = null },
                     onClose = { finish() },
@@ -791,7 +795,10 @@ class ComposeTerminalActivity : ComponentActivity() {
             try {
                 com.example.zhengdao.ui.InstallFlow.start(appContext, "从本地文件安装环境", fromLocal = true)
                 installStatus("从本地文件安装…")
-                val archive = File(com.example.zhengdao.rootfs.RootfsCache.dir(appContext), "debian-13.7-base-arm64.tar.zst")
+                val archive = File(
+                    com.example.zhengdao.rootfs.RootfsCache.dir(appContext),
+                    ProotLauncher.DEFAULT_ROOTFS_URL.substringAfterLast('/'),
+                )
                 val staging = File(archive.parentFile, archive.name + ".part")
                 staging.delete()
                 try {
@@ -982,7 +989,7 @@ class ComposeTerminalActivity : ComponentActivity() {
     private fun relaunchDebian() {
         SessionManager.kill(this)
         mainHandler.post {
-            Toast.makeText(this, "正在切换到 Debian 13.7 (bash)…", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "正在切换到 Debian 13.8 (bash)…", Toast.LENGTH_SHORT).show()
             ensureStartedAndAttach()
         }
     }
@@ -1031,6 +1038,7 @@ private fun ComposeTerminalScreen(
     insetDp: Int,
     verticalInsetDp: Int,
     isFallback: Boolean,
+    distroLabel: String,
     bannerText: String?,
     onDismissBanner: () -> Unit,
     onClose: () -> Unit,
@@ -1059,7 +1067,7 @@ private fun ComposeTerminalScreen(
         )
     }
 
-    val title = if (isFallback) "证道 - 系统 shell" else "证道 - Debian 13.7"
+    val title = if (isFallback) "证道 - 系统 shell" else "证道 - Debian $distroLabel"
     Box(
         modifier = Modifier
             .fillMaxSize()
