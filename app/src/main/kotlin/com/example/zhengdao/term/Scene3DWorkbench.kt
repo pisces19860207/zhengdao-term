@@ -60,6 +60,9 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -70,6 +73,12 @@ private const val SCENE_W = 480
 private const val SCENE_H = 640
 /// 预览刷新下限间隔：GPU 回读 + JNI 传递较贵，拖动时约 12 fps 足够看清。
 private const val MIN_RENDER_INTERVAL_MS = 80L
+/// 单个模型文件导入上限，与 Rust 侧 glTF 预算是同一口径（64 MB）。
+private const val MAX_IMPORT_BYTES = 64L * 1024 * 1024
+/// 定妆图视角：正面 / 右侧 / 背面 / 左侧，统一俯仰与缩放，四张能互相对齐。
+private val TURNAROUND_VIEWS = listOf("front" to 0f, "right" to 90f, "back" to 180f, "left" to 270f)
+private const val TURNAROUND_PITCH = 4f
+private const val TURNAROUND_ZOOM = 1.02f
 
 private val SKIN_COLORS = intArrayOf(
     0xFFF1C7A8.toInt(),
@@ -163,7 +172,10 @@ internal fun Scene3DWorkbench() {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
-                val saved = withContext(Dispatchers.IO) {
+                notice = "正在导入模型…"
+                // 导入四步：拷临时文件（边拷边计数，超限即断）→ 校验像不像 glTF → 原子改名 →
+                // 任何一步失败都清掉临时文件，绝不留半截 .glb 在模型库里。
+                val outcome = withContext(Dispatchers.IO) {
                     runCatching {
                         val rawName = displayName(context, uri) ?: "model-${System.currentTimeMillis()}.glb"
                         val name = if (rawName.endsWith(".glb", true) || rawName.endsWith(".gltf", true)) {
@@ -172,19 +184,40 @@ internal fun Scene3DWorkbench() {
                             "$rawName.glb"
                         }
                         val dest = uniqueFile(modelDir(), name)
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            dest.outputStream().use { output -> input.copyTo(output) }
-                        } ?: error("无法读取所选文件")
-                        dest
-                    }.getOrNull()
+                        val tmp = File(dest.parentFile, ".${dest.name}.part")
+                        val bytes = try {
+                            context.contentResolver.openInputStream(uri)?.use { input ->
+                                tmp.outputStream().use { output ->
+                                    copyModelStream(input, output, MAX_IMPORT_BYTES)
+                                }
+                            } ?: throw IOException("无法读取所选文件")
+                        } catch (t: Throwable) {
+                            tmp.delete()
+                            throw t
+                        }
+                        try {
+                            if (!looksLikeGltf(tmp)) throw IOException("所选文件不像 GLB/glTF（开头既不是 glTF 也不是 JSON）")
+                            if (!tmp.renameTo(dest)) throw IOException("落盘失败（临时文件改名未成功）")
+                        } catch (t: Throwable) {
+                            tmp.delete()
+                            throw t
+                        }
+                        ImportResult(dest, bytes)
+                    }
                 }
+                val saved = outcome.getOrNull()
                 if (saved != null) {
                     kind = "model"
-                    modelPath = saved.absolutePath
-                    notice = "已导入 ${saved.name}（已存到 /root/3d/）"
+                    modelPath = saved.file.absolutePath
+                    notice = buildString {
+                        append("已导入 ${saved.file.name}（${saved.bytes / 1024} KB，已存到 /root/3d/）")
+                        if (saved.file.name.endsWith(".gltf", true)) {
+                            append("；注意：.gltf 引用外部 .bin 时不会随选带入，建议改用单文件 .glb")
+                        }
+                    }
                     scanTick++
                 } else {
-                    notice = "导入模型失败"
+                    notice = "导入模型失败：${outcome.exceptionOrNull()?.message ?: "未知原因"}"
                 }
             }
         }
@@ -460,7 +493,7 @@ internal fun Scene3DWorkbench() {
         SectionLabel("模型库（/root/3d，终端 Agent 可直接写入 .glb）")
         if (files.isEmpty()) {
             Text(
-                text = "还没有模型文件。点「导入 GLB」选择模型，或让终端里的 Agent 把 .glb 放到 /root/3d/ 后点刷新。",
+                text = "还没有模型文件。点「导入 GLB」选择模型（单文件 .glb 最省事，最大 64 MB），或让终端里的 Agent 把 .glb 放到 /root/3d/ 后点刷新。",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 11.sp,
             )
@@ -511,7 +544,8 @@ internal fun Scene3DWorkbench() {
             }
             OutlinedButton(
                 onClick = {
-                    val current = bitmap
+                    // 取渲染器里的稳定帧，而不是可能正被下一帧改写的预览位图。
+                    val current = renderer.snapshot() ?: bitmap
                     if (current == null) {
                         notice = "还没有渲染出画面"
                     } else {
@@ -541,7 +575,7 @@ internal fun Scene3DWorkbench() {
             OutlinedButton(
                 onClick = {
                     scope.launch {
-                        notice = "正在生成定妆三视图…"
+                        notice = "正在生成定妆四视图…"
                         val scene = SceneKey(
                             kind = kind,
                             modelPath = modelPath,
@@ -555,21 +589,53 @@ internal fun Scene3DWorkbench() {
                         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
                         val saved = withContext(Dispatchers.Default) {
                             runCatching {
-                                val out = mutableListOf<String>()
-                                for ((label, y) in listOf("front" to 0f, "side" to 90f, "back" to 180f)) {
-                                    val r = renderer.render(RenderRequest(scene, y, 4f, 1.02f))
-                                    val bmp = r.bitmap ?: return@runCatching out
-                                    val dest = uniqueFile(modelDir(), "turnaround-$stamp-$label.png")
-                                    dest.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                                    out.add(dest.name)
+                                val staged = mutableListOf<Pair<File, File>>()
+                                try {
+                                    for ((label, y) in TURNAROUND_VIEWS) {
+                                        val r = renderer.render(RenderRequest(scene, y, TURNAROUND_PITCH, TURNAROUND_ZOOM))
+                                        val bmp = r.bitmap ?: error("$label 视角渲染失败：${r.error ?: "没有画面"}")
+                                        val dest = uniqueFile(modelDir(), "turnaround-$stamp-$label.png")
+                                        val tmp = File(dest.parentFile, ".${dest.name}.part")
+                                        tmp.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                                        staged.add(tmp to dest)
+                                    }
+                                    // 参数存档：以后拿这组数值就能复现同一套定妆图。
+                                    val meta = JSONObject().apply {
+                                        put("created", stamp)
+                                        put("kind", kind)
+                                        put("model_path", modelPath)
+                                        put("outfit", outfit)
+                                        put("skin_argb", SKIN_COLORS[skinIndex])
+                                        put("cloth_argb", CLOTH_COLORS[clothIndex])
+                                        put("height", heightScale.toDouble())
+                                        put("build", buildScale.toDouble())
+                                        put("style", style)
+                                        put("views", TURNAROUND_VIEWS.joinToString(",") { it.first })
+                                        put("yaw_deg", TURNAROUND_VIEWS.joinToString(",") { it.second.toString() })
+                                        put("pitch_deg", TURNAROUND_PITCH.toDouble())
+                                        put("zoom", TURNAROUND_ZOOM.toDouble())
+                                        put("scene_px", "${SCENE_W}x${SCENE_H}")
+                                    }
+                                    val metaDest = uniqueFile(modelDir(), "turnaround-$stamp.json")
+                                    val metaTmp = File(metaDest.parentFile, ".${metaDest.name}.part")
+                                    metaTmp.writeText(meta.toString(2))
+                                    staged.add(metaTmp to metaDest)
+                                    // 四张图 + 参数档全部写成临时文件后再统一改名：中途失败不会留下半套定妆图。
+                                    for ((tmp, dest) in staged) {
+                                        if (!tmp.renameTo(dest)) throw IOException("落盘失败：${dest.name}")
+                                    }
+                                    staged.map { it.second.name }
+                                } catch (t: Throwable) {
+                                    staged.forEach { (tmp, _) -> tmp.delete() }
+                                    throw t
                                 }
-                                out
-                            }.getOrDefault(emptyList())
+                            }
                         }
-                        notice = if (saved.size == 3) {
-                            "定妆三视图已保存到 /root/3d/：${saved.joinToString("、")}"
+                        val names = saved.getOrNull()
+                        notice = if (names != null) {
+                            "定妆四视图已保存到 /root/3d/：${names.joinToString("、")}"
                         } else {
-                            "定妆三视图保存失败"
+                            "定妆四视图保存失败：${saved.exceptionOrNull()?.message ?: "渲染未完成"}"
                         }
                         // 三视图渲染会覆盖复用的帧缓冲，这里按用户当前视角补一帧回来。
                         val restore = withContext(Dispatchers.Default) {
@@ -583,7 +649,7 @@ internal fun Scene3DWorkbench() {
                     }
                 },
                 modifier = Modifier.weight(1f),
-            ) { Text("定妆三视图", fontSize = 12.sp) }
+            ) { Text("定妆四视图", fontSize = 12.sp) }
         }
 
         notice?.let {
@@ -666,14 +732,48 @@ private fun formatRenderInfo(json: String?): String? {
     }.getOrNull()
 }
 
+private data class ImportResult(val file: File, val bytes: Long)
+
+/// 边拷边计数：超过上限立刻中断，避免把超大文件整块写进内部存储。
+private fun copyModelStream(input: InputStream, output: OutputStream, limit: Long): Long {
+    val buf = ByteArray(64 * 1024)
+    var total = 0L
+    while (true) {
+        val n = input.read(buf)
+        if (n < 0) break
+        total += n
+        if (total > limit) throw IOException("文件超过 ${limit / (1024 * 1024)} MB 上限，已中断导入")
+        output.write(buf, 0, n)
+    }
+    if (total == 0L) throw IOException("所选文件为空")
+    return total
+}
+
+/// 只看开头：GLB 以 "glTF" 起头，.gltf 是 JSON（跳过空白后以 '{' 起头）。
+private fun looksLikeGltf(file: File): Boolean {
+    val head = ByteArray(16)
+    val n = file.inputStream().use { it.read(head) }
+    if (n <= 0) return false
+    if (n >= 4 && head[0] == 'g'.code.toByte() && head[1] == 'l'.code.toByte() &&
+        head[2] == 'T'.code.toByte() && head[3] == 'F'.code.toByte()
+    ) {
+        return true
+    }
+    val first = (0 until n).map { head[it].toInt().toChar() }.firstOrNull { !it.isWhitespace() }
+    return first == '{'
+}
+
 private class Scene3DRenderer(private val width: Int, private val height: Int) {
     private var handle = 0L
     private var lastKey: SceneKey? = null
 
-    private var frameBmp: Bitmap? = null
+    // 三块帧缓冲轮流写：UI 正在显示的那一帧不会再被紧接着的下一帧踩到，
+    // 避免拖动时出现半新半旧的撕裂；每块仍是复用内存，不会每帧分配 1.2MB。
+    private val frames = arrayOfNulls<Bitmap>(3)
+    private var frameIdx = 0
+    private val lock = Any()
 
-    @Synchronized
-    fun render(req: RenderRequest): RenderResult {
+    fun render(req: RenderRequest): RenderResult = synchronized(lock) {
         if (!ZdJni.available) return RenderResult(null, "3D 渲染组件未加载（libzd_jni.so 不可用）", null)
         val s = req.scene
         if (handle == 0L) {
@@ -714,8 +814,7 @@ private class Scene3DRenderer(private val width: Int, private val height: Int) {
         }
         val info = ZdJni.nativeSceneInfo(handle)
         return try {
-            // 复用同一块 Bitmap 内存，避免拖动时反复分配 1.2MB 位图。
-            val bmp = frameBmp ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { frameBmp = it }
+            val bmp = nextFrame()
             bmp.copyPixelsFromBuffer(ByteBuffer.wrap(bytes))
             RenderResult(bmp, null, info)
         } catch (t: Throwable) {
@@ -723,12 +822,26 @@ private class Scene3DRenderer(private val width: Int, private val height: Int) {
         }
     }
 
-    @Synchronized
-    fun close() {
+    private fun nextFrame(): Bitmap {
+        val slot = frameIdx
+        frameIdx = (frameIdx + 1) % frames.size
+        return frames[slot] ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
+            frames[slot] = it
+        }
+    }
+
+    /// 导出/存截图用：在渲染锁内拷一份最近写完的帧，拿到的不会是被改写到一半的画面。
+    fun snapshot(): Bitmap? = synchronized(lock) {
+        val slot = (frameIdx + frames.size - 1) % frames.size
+        frames[slot]?.copy(Bitmap.Config.ARGB_8888, false)
+    }
+
+    fun close() = synchronized(lock) {
         if (handle != 0L) {
             ZdJni.nativeSceneDestroy(handle)
             handle = 0L
             lastKey = null
         }
+        frames.fill(null)
     }
 }

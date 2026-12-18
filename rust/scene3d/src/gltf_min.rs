@@ -12,10 +12,17 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 /// 导入上限：不可信模型可能用超大文件/超大顶点数把手机内存打满，这里一律拒绝。
-const MAX_MODEL_BYTES: u64 = 96 * 1024 * 1024;
-const MAX_EXTERNAL_BUFFER_BYTES: u64 = 96 * 1024 * 1024;
+const MAX_MODEL_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_EXTERNAL_BUFFER_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_TOTAL_BUFFER_BYTES: usize = 192 * 1024 * 1024;
+const MAX_BUFFERS: usize = 32;
 const MAX_VERTICES: usize = 2_000_000;
 const MAX_INDICES: usize = 8_000_000;
+const MAX_MESHES: usize = 4096;
+const MAX_PRIMITIVES: usize = 16384;
+const MAX_NODES: usize = 4096;
+/// JSON AST 最多生成多少个值（对象/数组/标量都算一个）。
+const MAX_JSON_VALUES: usize = 4_000_000;
 
 // ───────────────────────────── 极简 JSON 解析 ─────────────────────────────
 
@@ -70,11 +77,13 @@ impl Json {
 struct JsonParser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    /// 剩余可创建的 JSON 值个数。glTF 的 AST 常比原文大数倍，先给总量封顶再解析。
+    budget: usize,
 }
 
 impl<'a> JsonParser<'a> {
     fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, pos: 0 }
+        Self { bytes, pos: 0, budget: MAX_JSON_VALUES }
     }
 
     fn skip_ws(&mut self) {
@@ -95,6 +104,10 @@ impl<'a> JsonParser<'a> {
         if depth > 96 {
             return Err("JSON 嵌套过深".to_string());
         }
+        if self.budget == 0 {
+            return Err("glTF JSON 值数量超过上限（疑似膨胀文件）".to_string());
+        }
+        self.budget -= 1;
         match self.peek().ok_or_else(|| "JSON 意外结束".to_string())? {
             b'n' => {
                 self.expect_literal(b"null")?;
@@ -379,11 +392,23 @@ fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
 fn load_buffers(doc: &Json, glb_bin: Option<Vec<u8>>, dir: &Path) -> Result<Vec<Vec<u8>>, String> {
     let mut out = Vec::new();
     let buffers = doc.get("buffers").map(Json::as_arr).unwrap_or(&[]);
+    if buffers.len() > MAX_BUFFERS {
+        return Err(format!("buffer 数量 {} 超过上限 {MAX_BUFFERS}", buffers.len()));
+    }
+    let mut total_bytes = 0usize;
     for (i, b) in buffers.iter().enumerate() {
         let data = if let Some(uri) = b.get("uri").and_then(Json::as_str) {
             if let Some(rest) = uri.strip_prefix("data:") {
                 let b64 = rest.split_once(',').map(|(_, x)| x).ok_or_else(|| "data URI 缺少逗号".to_string())?;
-                base64_decode(b64)?
+                // base64 解码约膨胀 3/4，先按编码长度估上限，避免先解出一大块再判断。
+                if b64.len() / 4 * 3 > MAX_EXTERNAL_BUFFER_BYTES as usize {
+                    return Err(format!("data URI buffer[{i}] 过大（编码长度 {}）", b64.len()));
+                }
+                let decoded = base64_decode(b64)?;
+                if decoded.len() as u64 > MAX_EXTERNAL_BUFFER_BYTES {
+                    return Err(format!("data URI buffer[{i}] 解码后过大（{} 字节）", decoded.len()));
+                }
+                decoded
             } else {
                 let path = resolve_external(dir, uri)?;
                 let size = fs::metadata(&path).map_err(|e| format!("读取外部 buffer 元信息失败: {e}"))?.len();
@@ -400,6 +425,14 @@ fn load_buffers(doc: &Json, glb_bin: Option<Vec<u8>>, dir: &Path) -> Result<Vec<
         } else {
             Vec::new()
         };
+        total_bytes = total_bytes
+            .checked_add(data.len())
+            .ok_or_else(|| "buffer 总字节数溢出".to_string())?;
+        if total_bytes > MAX_TOTAL_BUFFER_BYTES {
+            return Err(format!(
+                "所有 buffer 累计 {total_bytes} 字节，超过上限 {MAX_TOTAL_BUFFER_BYTES}"
+            ));
+        }
         let need = b.get("byteLength").and_then(Json::as_usize).unwrap_or(0);
         if data.len() < need {
             return Err(format!("buffer[{i}] 长度不足：需要 {need}，实得 {}", data.len()));
@@ -624,6 +657,9 @@ fn node_local(node: &Json) -> Mat4 {
 struct LoadCtx<'a> {
     doc: &'a Json,
     buffers: &'a [Vec<u8>],
+    /// 已处理的节点/图元个数：在真正分配大块内存之前先封顶。
+    nodes: std::cell::Cell<usize>,
+    prims: std::cell::Cell<usize>,
 }
 
 impl<'a> LoadCtx<'a> {
@@ -653,6 +689,11 @@ impl<'a> LoadCtx<'a> {
         let mesh = meshes.get(mesh_idx).ok_or_else(|| format!("mesh[{mesh_idx}] 不存在"))?;
         let prims = mesh.get("primitives").map(Json::as_arr).unwrap_or(&[]);
         for prim in prims {
+            let seen = self.prims.get() + 1;
+            if seen > MAX_PRIMITIVES {
+                return Err(format!("图元数量超过上限 {MAX_PRIMITIVES}"));
+            }
+            self.prims.set(seen);
             let mode = prim.get("mode").and_then(Json::as_usize).unwrap_or(4);
             if mode != 4 {
                 continue; // 只渲染三角形列表
@@ -675,6 +716,21 @@ impl<'a> LoadCtx<'a> {
             };
             if indices.len() < 3 {
                 continue;
+            }
+            // 在分配/追加之前就核对全局预算，避免大量 primitive 叠到最终检查才报错。
+            if out.vertices.len() + raw_pos.len() > MAX_VERTICES {
+                return Err(format!(
+                    "模型顶点总数超过上限 {MAX_VERTICES}（当前 {} + 本图元 {}）",
+                    out.vertices.len(),
+                    raw_pos.len()
+                ));
+            }
+            if out.indices.len() + indices.len() > MAX_INDICES {
+                return Err(format!(
+                    "模型索引总数超过上限 {MAX_INDICES}（当前 {} + 本图元 {}）",
+                    out.indices.len(),
+                    indices.len()
+                ));
             }
             let color = self.material_color(prim);
             let world_pos: Vec<Vec3> = raw_pos.iter().map(|p| world.transform_point3(*p)).collect();
@@ -717,6 +773,11 @@ impl<'a> LoadCtx<'a> {
         if depth > 64 {
             return Err("节点层级过深（疑似循环引用）".to_string());
         }
+        let seen = self.nodes.get() + 1;
+        if seen > MAX_NODES {
+            return Err(format!("节点数量超过上限 {MAX_NODES}"));
+        }
+        self.nodes.set(seen);
         let nodes = self.doc.get("nodes").map(Json::as_arr).unwrap_or(&[]);
         let node = nodes.get(node_idx).ok_or_else(|| format!("node[{node_idx}] 不存在"))?;
         let world = parent * node_local(node);
@@ -757,7 +818,20 @@ pub fn load_gltf_mesh(path: &str) -> Result<TriMesh, String> {
     };
     let dir = file.parent().unwrap_or_else(|| Path::new("."));
     let buffers = load_buffers(&doc, glb_bin, dir)?;
-    let ctx = LoadCtx { doc: &doc, buffers: &buffers };
+    let meshes_len = doc.get("meshes").map(Json::as_arr).map(|a| a.len()).unwrap_or(0);
+    if meshes_len > MAX_MESHES {
+        return Err(format!("mesh 数量 {meshes_len} 超过上限 {MAX_MESHES}"));
+    }
+    let nodes_len = doc.get("nodes").map(Json::as_arr).map(|a| a.len()).unwrap_or(0);
+    if nodes_len > MAX_NODES {
+        return Err(format!("node 数量 {nodes_len} 超过上限 {MAX_NODES}"));
+    }
+    let ctx = LoadCtx {
+        doc: &doc,
+        buffers: &buffers,
+        nodes: std::cell::Cell::new(0),
+        prims: std::cell::Cell::new(0),
+    };
 
     let mut mesh = TriMesh::default();
     let scenes = doc.get("scenes").map(Json::as_arr).unwrap_or(&[]);
@@ -882,5 +956,29 @@ mod tests {
         let buffers = vec![vec![0u8; 12]];
         let err = read_vec3(&doc, &buffers, 0).unwrap_err();
         assert!(err.contains("越出 bufferView"), "错误信息应指出越界：{err}");
+    }
+
+    #[test]
+    fn too_many_buffers_is_rejected_before_allocation() {
+        let dir = std::env::temp_dir().join("zd_scene3d_buffer_budget");
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("many.gltf");
+        let bufs: Vec<String> = (0..=MAX_BUFFERS)
+            .map(|_| r#"{"byteLength":0,"uri":"data:application/octet-stream;base64,"}"#.to_string())
+            .collect();
+        let json = format!(r#"{{"asset":{{"version":"2.0"}},"buffers":[{}]}}"#, bufs.join(","));
+        fs::write(&path, json).unwrap();
+        let err = load_gltf_mesh(path.to_string_lossy().as_ref()).unwrap_err();
+        assert!(err.contains("buffer 数量"), "应拒绝过多 buffer：{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn json_value_budget_is_enforced() {
+        // 造一个超出值预算的数组（比 4M 个值便宜很多倍：直接把预算调小验证逻辑）
+        let mut p = JsonParser::new(b"[1,2,3,4,5]");
+        p.budget = 3;
+        let err = p.parse_value(0).unwrap_err();
+        assert!(err.contains("值数量超过上限"), "{err}");
     }
 }
