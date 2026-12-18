@@ -11,6 +11,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -294,6 +295,14 @@ internal fun Scene3DWorkbench() {
                         pitch = (pitch - pan.y * 0.25f).coerceIn(-40f, 60f)
                         zoom = (zoom * zoomChange).coerceIn(0.55f, 2.4f)
                     }
+                }
+                .pointerInput(Unit) {
+                    // 双击复位：转乱之后有个固定的回位手势，不必退出再进。
+                    detectTapGestures(onDoubleTap = {
+                        yaw = 18f
+                        pitch = 8f
+                        zoom = 1.0f
+                    })
                 },
             contentAlignment = Alignment.Center,
         ) {
@@ -326,7 +335,7 @@ internal fun Scene3DWorkbench() {
                 )
             }
             Text(
-                text = "拖动旋转 · 双指缩放",
+                text = "拖动旋转 · 双指缩放 · 双击复位",
                 color = Color(0x88FFFFFF),
                 fontSize = 10.sp,
                 modifier = Modifier
