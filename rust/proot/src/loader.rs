@@ -134,7 +134,7 @@ fn create_scratch() -> Result<u64, String> {
             SCRATCH_NAME.as_ptr() as libc::c_ulong,
         )
     };
-    let mut named = r == 0;
+    let named = r == 0;
     if !named {
         let err = std::io::Error::last_os_error();
         warn(&format!(

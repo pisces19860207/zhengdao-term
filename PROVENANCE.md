@@ -72,8 +72,8 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 
 | 文件 | 模块/来源 | 字节 | SHA256（小写） |
 |---|---|---|---|
-| `terminal-core/.../libzd_proot.so` | `rust/proot` | 681056 | `d75862dbf229c4ecb26807b078f6bf7daad9abc6aa7544be339fe9d190795c68` |
-| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d`） | 6940632 | `186e6e29454fb8ce46e91e8f635a03ac404453351c46ebd12eb8d62fb4048bea` |
+| `terminal-core/.../libzd_proot.so` | `rust/proot` | 685664 | `585c5b63155f5fde4b6c23fd5b6acca43e92bd973769b22bfffa13360e264e1e` |
+| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d`） | 6952984 | `66404447b2ff2bdf564873fc16642efbf0f47eb085ee35be0a2310d525bc5cca` |
 
 > **P3/P4（2026-12-17）**：原 Termux proot 四件套（GPL-2.0/LGPL-3.0/BSD-3）与 `libzstd-jni` 已整体删除。
 > `rust/core` 的 zstd 解码改为纯 Rust `ruzstd`（不再有 zstd crate / 静态 C libzstd）；

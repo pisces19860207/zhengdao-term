@@ -248,6 +248,17 @@ fn proc_tgid(tid: i32) -> Option<i32> {
 }
 
 /// 新建 tracee 刚被 PTRACE_EVENT_* 停下时 /proc 条目理论上已在，但读 status 偶有竞争：短暂重试。
+/// 读取 /proc/<tid>/status 的 PPid；新 fork 子进程在父 PTRACE_EVENT_FORK 到达前即可反查。
+fn proc_ppid(tid: i32) -> Option<i32> {
+    let status = std::fs::read_to_string(format!("/proc/{tid}/status")).ok()?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("PPid:") {
+            return rest.trim().parse::<i32>().ok();
+        }
+    }
+    None
+}
+
 fn proc_tgid_retry(tid: i32) -> Option<i32> {
     for attempt in 0..8 {
         if let Some(t) = proc_tgid(tid) {
@@ -856,6 +867,55 @@ impl Tracer {
         st
     }
 
+    /// 新 tracee 的初始 SIGSTOP / 首个 syscall-stop 可能早于父进程的 PTRACE_EVENT_FORK 到达。
+    /// 此时 `task_from_proc` 拿不到 loader 握手写入的 scratch 地址；但 fork/clone 已复制
+    /// （或线程共享）父进程的 scratch 映射，必须从已知父/线程组状态继承，否则 execve 路径
+    /// 翻译会因 scratch 缺失返回 ENOMEM（实测首屏 profile 的 `cat` 偶发 Cannot allocate memory）。
+    fn adopt_clone_state(&mut self, pid: i32, st: &mut TaskState) {
+        let is_thread = st.tgid != 0 && st.tgid != pid;
+        if is_thread {
+            let leader = self.tasks.get(&st.tgid).cloned().or_else(|| {
+                self.tasks
+                    .values()
+                    .find(|ps| ps.tgid == st.tgid)
+                    .cloned()
+            });
+            if let Some(ps) = leader {
+                st.cwd = ps.shared_cwd();
+                st.cwd_shared = ps.cwd_shared.clone();
+                if st.scratch.is_none() {
+                    st.scratch = ps.scratch;
+                }
+                st.scratch_slot = None;
+                st.loader_mode = false;
+            }
+            return;
+        }
+        if st.scratch.is_some() {
+            return;
+        }
+        let Some(ppid) = proc_ppid(pid) else {
+            return;
+        };
+        let Some(ps) = self.tasks.get(&ppid).cloned() else {
+            return;
+        };
+        if let Some(scratch) = ps.scratch {
+            st.scratch = Some(scratch);
+            st.scratch_slot = ps.scratch_slot;
+            if let (Some(slot), Some(scratch)) = (st.scratch_slot, st.scratch) {
+                let owners = self
+                    .slot_owners
+                    .entry((st.tgid, scratch))
+                    .or_insert_with(|| vec![None; SCRATCH_SLOTS]);
+                owners[slot] = Some(pid);
+            }
+            let cwd = ps.shared_cwd();
+            st.cwd = cwd.clone();
+            st.cwd_shared = Arc::new(Mutex::new(cwd));
+        }
+    }
+
     fn translate_path(
         &mut self,
         tid: i32,
@@ -1033,7 +1093,11 @@ impl Tracer {
             if sig == (libc::SIGTRAP | 0x80) {
                 let mut st = match self.tasks.get(&pid).cloned() {
                     Some(s) => s,
-                    None => self.task_from_proc(pid),
+                    None => {
+                        let mut s = self.task_from_proc(pid);
+                        self.adopt_clone_state(pid, &mut s);
+                        s
+                    }
                 };
                 if !st.in_syscall {
                     st.in_syscall = true;
@@ -1076,7 +1140,8 @@ impl Tracer {
                                 Some(ps) => Some(ps),
                                 None => {
                                     // 反查 /proc/<pid> 的真实 tgid 与 cwd，别当成 "/"
-                                    let st = self.task_from_proc(pid);
+                                    let mut st = self.task_from_proc(pid);
+                                    self.adopt_clone_state(pid, &mut st);
                                     self.tasks.insert(pid, st.clone());
                                     Some(st)
                                 }
@@ -1102,14 +1167,32 @@ impl Tracer {
                                 let is_thread = child_tgid == parent_tgid && child_tgid != 0;
                                 if let Some(mut ns) = self.tasks.get(&new_pid).cloned() {
                                     // 子进程的初始 SIGSTOP 或首个 syscall-stop 可能比父的 PTRACE_EVENT_* 先到：
-                                    // 保留子进程已有的 in_syscall / action / scratch / 槽位，绝不能拿父状态覆盖。
+                                    // 保留子进程已有的 in_syscall / action / scratch / 槽位，绝不能拿父状态覆盖；
+                                    // 但先到时子状态是从 /proc 反查的（scratch=None），必须从父补回继承映射。
                                     if ns.tgid == 0 {
                                         ns.tgid = child_tgid;
                                     }
-                                    if is_thread && ns.tgid == parent_tgid && ns.cwd == parent_cwd {
-                                        // 子线程还没改过 cwd：接回父线程共享的 Arc，chdir 才能互通
-                                        ns.cwd = parent_cwd;
-                                        ns.cwd_shared = parent_cwd_shared;
+                                    if ns.scratch.is_none() {
+                                        ns.scratch = ps.scratch;
+                                    }
+                                    if is_thread {
+                                        if ns.tgid == parent_tgid && ns.cwd == parent_cwd {
+                                            // 子线程还没改过 cwd：接回父线程共享的 Arc，chdir 才能互通
+                                            ns.cwd = parent_cwd;
+                                            ns.cwd_shared = parent_cwd_shared;
+                                        }
+                                        ns.scratch_slot = None;
+                                    } else {
+                                        if ns.scratch_slot.is_none() {
+                                            ns.scratch_slot = ps.scratch_slot;
+                                        }
+                                        if let (Some(scratch), Some(slot)) = (ns.scratch, ns.scratch_slot) {
+                                            let owners = self
+                                                .slot_owners
+                                                .entry((child_tgid, scratch))
+                                                .or_insert_with(|| vec![None; SCRATCH_SLOTS]);
+                                            owners[slot] = Some(new_pid);
+                                        }
                                     }
                                     self.tasks.insert(new_pid, ns);
                                 } else {
@@ -1193,7 +1276,8 @@ impl Tracer {
                         // tracer 在 waitpid 里空转、guest 再也回不来（真机表现为 bash 报
                         // `Stopped (signal)` 且 `fg` 无效）。这里登记并抑制这一次。
                         // 已登记的 pid 仍走上面的分支，`kill -STOP` 语义不受影响。
-                        let st = self.task_from_proc(pid);
+                        let mut st = self.task_from_proc(pid);
+                        self.adopt_clone_state(pid, &mut st);
                         self.tasks.insert(pid, st);
                         true
                     }

@@ -320,6 +320,8 @@ pub fn extract_pipeline_skip(
                     let linked = false;
                     if linked {
                         semantics.hardlinks_preserved += 1;
+                        // 逻辑写出字节数仍计入该条目大小（真实只写了目录项，不重复占盘）。
+                        bytes_written += fs::symlink_metadata(&target).map(|m| m.len()).unwrap_or(0);
                     } else {
                         bytes_written += fs::copy(&src, &target).map_err(ExtractError::Io)?;
                         semantics.hardlinks_copied += 1;
@@ -370,8 +372,9 @@ pub fn extract_pipeline_skip(
             let linked = false;
             if linked {
                 semantics.hardlinks_preserved += 1;
+                bytes_written += fs::symlink_metadata(&dst).map(|m| m.len()).unwrap_or(0);
             } else {
-                fs::copy(src, &dst).map_err(ExtractError::Io)?;
+                bytes_written += fs::copy(src, &dst).map_err(ExtractError::Io)?;
                 semantics.hardlinks_copied += 1;
                 record_mode_and_time(&dst, Some(*mode), *mtime, &mut semantics);
             }

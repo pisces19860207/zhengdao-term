@@ -54,13 +54,7 @@ impl<T> HandleSlot<T> {
         }
     }
 
-    /// 失效槽位：先原子标记，再把对象从槽里摘出来交给调用方在锁外析构。
-    fn invalidate(&self) -> Option<T> {
-        self.valid.store(false, Ordering::Release);
-        let mut guard = self.value.lock().unwrap_or_else(|p| p.into_inner());
-        guard.take()
     }
-}
 
 pub struct HandleTable<T> {
     next: AtomicI64,
@@ -324,12 +318,13 @@ mod tests {
 
         let (b_started_tx, b_started_rx) = mpsc::channel();
         let (b_result_tx, b_result_rx) = mpsc::channel();
+        let t_b = t.clone();
         let b = std::thread::spawn(move || {
             b_started_tx.send(()).unwrap();
             let called = Arc::new(AtomicBool::new(false));
             let called_in = called.clone();
             // B 已经握着上面取到的旧 Arc，调用与 with 相同的槽位级入口。
-            let result = HandleTable::<u32>::with_slot(&t.slots, id, &slot, |v| {
+            let result = HandleTable::<u32>::with_slot(&t_b.slots, id, &slot, |v| {
                 called_in.store(true, Ordering::SeqCst);
                 *v
             });
@@ -402,6 +397,7 @@ mod tests {
             assert!(waiter.join().unwrap().is_none());
         });
         assert_eq!(called.load(Ordering::SeqCst), 0);
+        drop(slot); // 释放测试自己持有的旧 Arc，最后一个引用释放时对象才析构
         assert!(
             dropped.load(Ordering::SeqCst),
             "最后一个操作结束且 Arc 释放后对象才析构"

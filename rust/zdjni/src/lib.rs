@@ -21,6 +21,7 @@ pub mod handles;
 pub const SOURCE_DIGEST: &str = env!("ZD_JNI_SOURCE_DIGEST");
 pub(crate) const SOURCE_MARKER: &str = concat!("zd-jni-source:", env!("ZD_JNI_SOURCE_DIGEST"));
 
+mod budgets;
 #[cfg(target_os = "android")]
 mod callback;
 #[cfg(target_os = "android")]

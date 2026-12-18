@@ -30,7 +30,7 @@ const PROGRESS_STEP: u64 = 200;
 /// 错误时返回 null（调用方回退 MessageDigest），绝不 panic 跨 FFI。
 #[no_mangle]
 pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeSha256Hex(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _class: JClass,
     data: JByteArray,
 ) -> jni::sys::jstring {
@@ -78,7 +78,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeSha256File(
 /// 绝不 panic 跨 FFI；调用方还会拿平台实现对拍，见 `CoreNative.verifyEd25519`。
 #[no_mangle]
 pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeVerifyEd25519(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _class: JClass,
     pub_key: JByteArray,
     sig: JByteArray,
