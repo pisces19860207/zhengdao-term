@@ -19,6 +19,7 @@
 - **免 root**：自研 Rust proot 引擎 `zd_proot` 把 rootfs 映射进来——不需要 root、不需要 Termux、不需要 Shizuku。
 - **单会话 tmux**：固定一个 tmux 会话 `zhengdao`，分屏在 tmux 内进行；离开终端页不结束会话（前台服务保活）。App 进程若被系统杀掉，会话也随之结束，重进是全新会话。
 - **Agent 安装卡**：Hermes / Claude Code / Codex / AGY CLI 都**不是预装**，点了安装才有；安装进度与报错在终端可见，失败可重试。
+- **工作台**：首页入口的通用工具箱，5 个页签：任务、环境、文件/服务、3D、Agent。3D 页由自研 Rust 核心离屏渲染，内置程序化 3D 人体（4 套服装、6 种衣色、4 种肤色、身高/体型调节），也支持从 `/root/3d/` 或系统文件选择器加载 GLB/glTF 模型。
 
 ## 架构
 
@@ -26,12 +27,13 @@
 
 | crate / 目录 | 产物 | 负责 |
 |---|---|---|
-| `rust/zdjni` | `libzd_jni.so` | 统一 JNI 桥 `ZdJni`：参数转换、模块调度、统一错误、资源句柄、回调；静态编入 core / vt / pty / probe |
+| `rust/zdjni` | `libzd_jni.so` | 统一 JNI 桥 `ZdJni`：参数转换、模块调度、统一错误、资源句柄、回调；静态编入 core / vt / pty / probe / scene3d |
 | `rust/core` | 静态库（`rlib`） | 纯 Rust 核心：SHA-256、Ed25519 验签、tar/zstd 解包（`ruzstd`）、rootfs 落盘安装、目录统计、ops、Git 加速、知识库与 `.docx` 正文解析、缓存判定、终端视图层纯算法（`pure.rs`）与终端纯规则（`rules.rs`）、存储审计等 |
 | `rust/vt` | 静态库（`rlib`） | 终端仿真核心 `zd_vt`：按 ECMA-48 / DEC VT100 / VT220 / xterm ctlseqs / terminfo / UCD 公开规格独立实现；parser、emulator、buffer、row、termcap、wcwidth、真彩色、256 色、组合字符 |
 | `rust/pty` | 静态库（`rlib`） | 自研 PTY 核心 `zd_pty`，替换原 Termux `libtermux.so` |
 | `rust/proot` | `libzd_proot.so`（独立可执行） | clean-room 自研 Rust proot 引擎 `zd_proot`：ptrace 系统调用翻译、路径/bind 映射、用户态 ELF loader、伪 root、`--link2symlink` |
 | `rust/probe` | 静态库（`rlib`） | 内核能力探测 `zd_probe`（`no_new_privs` / seccomp / ptrace） |
+| `rust/scene3d` | 静态库（`rlib`） | 自研 3D 渲染核心 `zhengdao_scene3d`：第一方 Vec3/Mat4 数学、程序化人体基模/换装/体型调节、极简 GLB/glTF 2.0 解析；GPU 抽象使用 `wgpu` |
 
 - `rust/vt`、`rust/pty`、`rust/proot` 均为**第一方自研**，不再携带 Termux 衍生源码；旧的 `rust/term`（`zd_term`）已删除。
 - 原 Termux proot 四件套（`libproot.so` / loader / talloc / shmem）与 `zstd-jni` 已删除。仓库内 `jniLibs` 只有第一方预编产物：`libzd_jni.so`、`libzd_proot.so`。
