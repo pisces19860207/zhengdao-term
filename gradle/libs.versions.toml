@@ -19,7 +19,7 @@ junit = "4.13.2"
 # 单测里的 org.json 真实实现（android.jar 的 stub 一律 "not mocked"）
 jsonVersion = "20240303"
 # 终端内核（:terminal-core）要的：rootfs 下载/解压、PTY 依赖
-okhttp = "4.12.0"
+okhttp = "5.5.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }

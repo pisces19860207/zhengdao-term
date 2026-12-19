@@ -58,7 +58,7 @@
 | T10 | **第三轮静态审查 14 项加固**（core/zdjni/vt 边界）：storageaudit JSON 递归无深度上限、JNI 字符串数组按不可信 len 预分配、docx.extract_b64 无输入上限、进度回调一次失败永久熔断且每次 find_class、host_file_for_guest 未校验 `..`、guard 拦 panic 后对象半更新、`to_string_lossy` 字节安全、docx 每行 Vec<char> 放大与 unwrap、句柄表同线程重入死锁、kb scan_raw 截断标志与目录栈无上限 | ✅ **已修并验证**（2026-12-19） | **A**：storageaudit::Parser 加 depth 计数与 `>32` 拒绝（与 ops.rs 同口径，10 万层嵌套快速返回 None 不爆栈）。**B**：`read_string_array` 初始预分配封顶 4096（不再按 jint 直接分配）；`docx.extract_b64` 加 64MB base64 输入上限＋40MB 解码输出上限，预分配同时受两上限约束；进度回调失败后改 2s 冷却的半开重试（成功即恢复），`ZdJni` 类用 `Mutex<Option<GlobalRef>>` 缓存，不再每次 find_class；`host_file_for_guest` 改 `Option`：只接受 `/root` 或 `/root/...` 且逐段拒 `..`/NUL，不合法跳过该安装目录清理判断；`HandleTable::with` 捕获闭包 panic 后先把句柄从表摘除再继续 unwind，后续访问得到无效句柄而非半更新对象，`guard()` 注释说明不做事务回滚。**C**：JNI 字符串统一改 `String::from(JavaStr)`（按 CESU-8 正确还原补充平面字符，孤立代理项仍只能 U+FFFD；Java String 无法表达非法路径字节属接口固有限制）；docx `normalize` 改流式折叠不再每行 `Vec<char>`；去掉 `unescape_xml` 的 `unwrap`；`HandleTable` 用线程局部活动集检测同线程同 ID 重入并返回 None（不再死锁）；kb `scan_raw_with_limits` 在文件数/目录数上限触发时一律置 `truncated`（含 0 上限边界），新增 `MAX_SCAN_DIRS=10000` 同时限制访问目录数与待访问栈（`count_raw` 同步）。验证：Linux VM `core` 103/103、`zdjni` handles 6/6（含重入、panic 失效、并发）；Android release 交叉编译通过；`libzd_jni.so` 6940632B `186e6e29…8bea`，内嵌源码指纹 `4dd3b43c…5e9d` 与当前源码算得一致，`PROVENANCE.md` 已同步；Gradle 73 套件/623 例/0 失败/0 错误/7 跳过；`assembleRelease` 成功，APK 9228643B 真机 `install -r` 冷启动打开终端成功（4 个 zd_proot，无 FATAL）。**未覆盖**：`jni_support`/`callback` 为 Android-only，其单元测试未在真机执行，仅靠交叉编译与设备冒烟；进度回调半开恢复与类缓存未做真机故障注入；JNI 非法字节路径的固有损失未改变 |
 | T11 | **ChatGPT 审查 7 项加固**（3 P1 + 4 P2）：proot syscall 替换失败 fail-closed；HandleTable panic 失效与等待线程隔离；gltf 外部 buffer TOCTOU/预算；JNI 数组/字符串/字节数组总预算；3D 工作台 Bitmap 所有权；PRoot scratch 握手解耦 `/proc` 与 VMA 命名；RootFS 复制/解包文件语义能力矩阵 | ✅ **已修并验证**（2026-12-19） | **P1-01**：`tracer.rs` 新增 `TaskState.fatal` / `apply_skip_result` / `override_ret`，所有 syscall 替换（getuid/getresuid/setuid/fchown/chroot/getcwd/readlink 等）失败置 fatal 且不 resume，事件循环 `kill_fatal_task` 杀整个线程组后正常收尸；新增 `syscall_rewrite_failure_is_fail_closed_not_override` 单测。**P1-02**：`handles.rs` 槽位改 `HandleSlot { valid: AtomicBool, value: Mutex<Option<T>> }`，闭包 panic 持锁置无效并摘除表项、锁外析构再 unwind；`remove/clear` 先置 invalid，等待线程拿旧 Arc 获锁后见失效返回 None；新增等待线程失效与 remove 延后析构测试。**P1-03**：`gltf_min.rs` 引入 `BufSource/PlannedBuffer`、`plan_buffers` + `read_planned_buffers`，预扫描即打开稳定文件句柄（`O_NOFOLLOW`、metadata 校验），单块 >64MiB 或累计 >192MiB 读取前拒绝，读取按同一句柄 `take(limit+1)` 限长并核对“单块上限”；新增 7 测试（替换路径仍读旧句柄、符号链接越界、sparse 超限、累计超限等）。**P2-01**：新增 `zdjni/budgets.rs`（4096 数组元素 / 1MiB 字符串 / 8MiB 数组总量 / 64MiB 字节数组），`read_string_array` 三层预算、新增 `read_byte_array`，`nativeSha256Hex`/`nativeVerifyEd25519` 改用之；4 个预算单测。**P2-02**：`Scene3DWorkbench` 移除三缓冲复用，每帧新分配独立 Bitmap 写后交 Compose，`snapshot` 只读 copy，旧帧由 GC 回收。**P2-03**：`loader.rs` `create_scratch` 命名/maps 失败降级 warn 不再阻断，握手改为 `prctl(ZD_LOADER_MAGIC, scratch_addr)` 传址；`tracer.rs` 删除 `find_scratch`，`ensure_slot` 读 `st.scratch`，握手时校验非 0 且页对齐。真机冷启动发现并修掉一个竞态回归：fork 子进程初始 SIGSTOP/首个 syscall-stop 早于父 `PTRACE_EVENT_FORK` 时 `task_from_proc` 丢 scratch 导致首屏 `cat` 报 `Cannot allocate memory`，新增 `adopt_clone_state`（按 tgid/ppid 继承 scratch、槽位与共享 cwd）并在已有子状态分支补继承，复验首屏横幅与提示符正常、无报错。**P2-04**：`core/extract.rs` + `install.rs` 新增 `SemanticsReport`（软/硬链、权限、时间戳保留/降级、特殊文件计数及 `to_json`），extract 建档回读校验 mode/mtime、Unix 软链失败整包 `BadArchive`、硬链优先 `hard_link` 失败回退 copy 并记账、FIFO/设备跳过计数；install `SwapOutcome` 增加 `used_copy_fallback/copy_semantics`，`copy_tree` 返回语义报告并逐项校验，JNI extract/nativeSwap JSON 输出对应字段；core 新增端到端断言。验证：Linux VM `core` 104/104、`zdjni` 17/17、`scene3d` 32/32；Windows Android release 交叉编译 `zdjni`/`proot` 通过；Gradle 单测 73 套件/623 例/0 失败/0 错误/7 跳过；`assembleRelease` 成功，APK 9237291B 真机 `install -r` 冷启动开终端横幅/提示符正常（4 个 zd_proot，无 FATAL），`ls`/`cat /etc/hostname` 实测正常；`libzd_jni.so` 6952984B `66404447…5cca`、`libzd_proot.so` 685664B `585c5b63…4e1e`，`PROVENANCE.md`/`ProotBinaries.PINNED` 已同步。**未覆盖**：proot aarch64 单测未在 Android 真机执行（仅交叉编译+真机端到端）；P1-01 故障注入仅单测；P2-03 无 `/proc`/无 VMA 命名环境未实测降级；3D 工作台新帧快照未做真机连续渲染/切后台视觉验收；`jni_support`/`core_api` Android-only 单测未在 host 跑 |
 
-| T12 | **proot `--link2symlink` 硬链降级修复**（Hermes `update` 永久报已有更新运行中） | ✅ **已修并真机验证**（2026-12-19） | 根因：Android SELinux 拒绝 `linkat` 后，旧降级把硬链接做成指向源路径的软链并返回成功；Hermes `_publish_exclusive` 先 `os.link(tmp, marker)` 再 `finally: tmp.unlink()`，软链目标被删后留下悬空 marker，后续 update 永远判定已有更新（`started 0s ago`）。修复：`rust/proot/src/tracer.rs` 的 `Action::LinkFallback` 记录翻译后的宿主源路径，普通文件改为 O_EXCL 独立复制并保留权限位（目标已存在按硬链语义 EEXIST），源为符号链接则按原目标重建；新增 2 个单测。验证：Linux VM proot 17+3 测试全过；NDK r27 重建 `libzd_proot.so` 698392B `dc5bafa4…fd72`，`PROVENANCE.md`/`ProotBinaries.PINNED` 已同步；release APK `install -r` 真机冷启动正常；新 proot 下 `ln /tmp/ln_a /tmp/ln_b` 生成普通文件；删除旧悬空 marker 后 `hermes update` 正常进入 Pre-update snapshot / Update channel / Fetching updates，不再报锁。**未覆盖**：更新最终网络拉取完成结果受手机网络影响未单独确认；旧 proot 下递归 `find/grep` 偶发 EXDEV 另案未动 |
+| T12 | **proot `--link2symlink` 硬链降级修复**（Hermes `update` 永久报已有更新运行中） | ✅ **已修并真机验证**（2026-12-19） | 根因：Android SELinux 拒绝 `linkat` 后，旧降级把硬链接做成指向源路径的软链并返回成功；Hermes `_publish_exclusive` 先 `os.link(tmp, marker)` 再 `finally: tmp.unlink()`，软链目标被删后留下悬空 marker，后续 update 永远判定已有更新（`started 0s ago`）。修复：`rust/proot/src/tracer.rs` 的 `Action::LinkFallback` 记录翻译后的宿主源路径，普通文件改为 O_EXCL 独立复制并保留权限位（目标已存在按硬链语义 EEXIST），源为符号链接则按原目标重建；新增 2 个单测。验证：Linux VM proot 17+3 测试全过；NDK r27 重建 `libzd_proot.so` 698392B `dc5bafa4…fd72`，`PROVENANCE.md`/`ProotBinaries.PINNED` 已同步；release APK `install -r` 真机冷启动正常；新 proot 下 `ln /tmp/ln_a /tmp/ln_b` 生成普通文件；删除旧悬空 marker 后 `hermes update` 正常进入 Pre-update snapshot / Update channel / Fetching updates，不再报锁。**未覆盖**：更新最终网络拉取完成结果受手机网络影响未单独确认；旧 proot 下递归 `find/grep` 偶发 EXDEV 已排入 §六 P0 第 8 项（CI aarch64 ptrace 覆盖排入 P0 第 9 项） |
 
 ## 四、决定了不做
 
@@ -66,7 +66,13 @@
 |---|---|
 | 与主仓合并 | 用户定：**两仓永不合并** |
 | 云同步 / 账号 | 不做，纯本地 |
-| 多会话（分屏/多终端） | 单会话模型是刻意设计，见主仓私有侧历史文档 |
+| ~~多会话（分屏/多终端）~~ → 只做**单主会话 + 至多一个原生分屏 pane** | 任意多会话/多终端仍是刻意不做；分屏由 P0 自研会话宿主原生提供（两个 `TerminalView`），不再依赖 tmux |
+| egui 当图形界面 / 不用 egui | 管理面板直接用现有 Compose（零新依赖、零新许可证，IME/滚动现成）；数据与执行放 Rust 经 `zdjni` |
+| WebView / Web UI / 内置浏览器 / 本地端口 | 用户明确「不喜欢绕来绕去、不要开两个 App、不要弄端口」；ACP 走 stdio JSON-RPC，会话界面 Compose 原生 |
+| tmux / Termux 及其任何兼容 | 用户 2026-12-19 定：**看到 tmux 和 termux 就头疼**；P0 用自研 Rust 会话宿主替换并删干净（不装、不检测、不降级、不模拟 `$PREFIX`/环境变量/API） |
+| npm 作为安装/更新渠道 | 旧版本太多；npm 包最多当静态 tgz 直下备选，Agent 装/更走 apt 源或直下包，脚本仅兜底 |
+| 自研 X server / Wayland compositor | 用户明确否决（路线③，成本太高） |
+| CC Switch 等外部桌面配置工具 | 不装；面板「模型」页签做等价功能（读写各家配置文件） |
 | ~~自动更新 rootfs~~ → 改为**签名索引驱动的按需更新** | 原先登记「冻结在 13.7、不做自动更新」；现况是：索引钉**具体 tag**（不跟 `latest`）、App 每次比对 `env` 值，有新版就下 base 或增量 patch ——**没有后台定时任务，也没有静默覆盖**（2026-12-18 随 13.8 发布链闭合改订） |
 | rar/7z 解包 | 只需 zip/tar 系列（打包解包能力在主仓抱朴里做） |
 
@@ -86,3 +92,108 @@
    公钥钉在 `RootfsIndex.kt` 里 —— **换钥匙必须连 APK 一起发**，否则老 App 一律验签失败。
 3. **特性分支不触发 CI**：要验就跑 PR，或 `workflow_dispatch`。
 4. **主仓 Releases 里的旧 rootfs 资产**仍保留（老版本 App 装机要取），但**不再更新**。
+
+## 六、终版计划（2026-12-19 定案）：去 tmux 会话宿主 → Compose 原生面板 → ACP
+
+### 6.0 定案与红线
+
+- **技术栈**：第一方 Kotlin/Compose（UI 与交互）＋ 第一方 Rust（`zd_vt` / `zd_pty` / `zd_proot` / `zd_probe` / `zd_core` / `zdjni`，新增**会话宿主**）经 `zdjni` 进 App 进程；**不引入新第三方组件、不新增许可证**（尽量少引）。
+- **能不用 JVM 就不用，逻辑优先全 Rust（2026-12-19 用户定，长期红线）**：新功能默认用 Rust 写，Kotlin 只保留 Compose UI、Android 平台接口（Activity/Service/通知/权限/SAF/剪贴板/SharedPreferences/生命周期）和薄 JNI 转发；**不许在 Kotlin/JVM 侧另写一份备用/兼容实现**（`mkdirs()`、字面量默认值、`MessageDigest`、zip/xml 解析之类的兜底一律不留）。Rust 不可用或出错就返回 null/抛错，由调用点明确失败（fail-closed）；JVM 单测里 Rust 不可用时应断言失败路径，而不是给 Kotlin 留回退。**先例**（照这个方式做）：① `/tmp` 管理——`rust/core/src/tmpmanager.rs` 是唯一实现，`GuestTmp.kt` 只拼参数解析 9 列统计，删掉 `isRustAvailable()` 的 `mkdirs()` 与 `envEntry()` 字面量兜底，`ProotLauncher` 把 `GuestTmp.ensure(...)` 提出 `runCatching`、失败落日志并阻断启动（commit `4146bbd`）；② proot `link_fallback`——SELinux 拒 `linkat` 后的降级链也在 Rust 内闭环（同目录临时文件 → `renameat2(RENAME_NOREPLACE)` 原子发布 → 独占复制兜底 → 清理临时文件），不借 Kotlin 层（commit `a98a4b5`）。与 P5 第 25 项同一口径，后续所有阶段（P1–P5）新增代码都按此执行。**语言门禁（已排入 P5 第 22 项收尾）**：CI 增加检查——`app` / `terminal-core` / `core` / `native-core` 的 `src/main` 只允许 `.kt`（Compose/Android 壳）和资源；`rust/` 只允许 `.rs`；生产源集出现 `.java` / `.py` / `.go` / `.c` / `.cpp` / `.h` 等新文件即红；Gradle 依赖与 `Cargo.toml` 新增第三方依赖须在提交说明里写明理由，否则审查打回。其他语言只允许出现在 `tools/` 构建脚本、测试夹具或 rootfs 内 guest 侧工具里，不得进入 App 实现。
+- **不用 egui**：管理面板直接用现有 Compose（零新依赖，IME/滚动/无障碍现成）。
+- **无 WebView / 无浏览器 / 无 Web UI / 不开本地端口**：Agent 走终端 TUI 或 ACP 原生会话，ACP 用 stdio JSON-RPC。
+- **不支持任何 tmux / Termux 的东西**：不装、不检测、不降级、不模拟 `$PREFIX` / 环境变量 / API；用户脚本自己调 `tmux` 即 command not found，不兜底。
+- **不走 npm 安装渠道**（旧版本问题；npm 包最多当静态 tgz 直下备选）。
+- **不做自研 X server / Wayland compositor**（已否决）。
+- **单主会话 + 至多一个分屏 pane**：原生分屏替代 tmux split；会话保活仍靠前台服务（宿主与 App 同进程，App 被杀一起没，与现状一致）。
+- **不装 CC Switch**：面板「模型」页签做等价功能。
+
+### 6.1 阶段总览（先后即优先级）
+
+| 阶段 | 内容 | 为什么排这里 |
+|---|---|---|
+| **P0** | 去 tmux：Rust 会话宿主 + 原生分屏 + rootfs 移除 tmux | 终端启动路径的地基；不先换掉，后面「打开 Agent / 切会话」都还靠 tmux |
+| **P1** | 顶栏 `[管家][复制]` + Compose 面板骨架 + `ProotExec` + 进程页 + 工作台收敛 | 用户第一入口；最小可用管理 |
+| **P2** | 软件页（dpkg/apt）+ Agent 页（apt 源 / 直下包 / 更新 / 卸载） | 日常安装卸载刚需 |
+| **P3** | 模型/供应商页（CC Switch 等价） | 独立小项，无依赖 |
+| **P4** | ACP 客户端 + Compose 会话界面 + 登录引导 | 体验升级，依赖 P1 的 `ProotExec` 与 P2 的 Agent 渠道 |
+| **P5** | 文档 / 门禁 / 真机验收收尾 | 收口 |
+
+### P0 去 tmux：自研 Rust 会话宿主（地基）
+
+1. **Rust 会话宿主**（`rust/session` 或 `zdjni` 内 `session_host`）：`zd_proot` 起一次 `/bin/bash -l`（不再套 `tmux new-session`）；持有 PTY master，I/O 双向转发、`SIGWINCH` resize、子进程组回收；有上限的字节回滚缓冲（回滚/搜索/选择仍由 `zd_vt` + `TerminalViewState` 做）；attach/detach 语义——离开终端页宿主继续读 PTY，回来接着显示。
+2. **pane 模型**：主 pane + 至多一个副 pane；`splitPane()` / `closePane()` / `restartPane(cmd)`（切 Agent = 结束旧子进程组、起 `launchCmd`）；Compose 端两个 `TerminalView` 上下分屏 + 焦点切换，绿点/黄点改调宿主 API（不再改 `~/.tmux.conf`、不模拟 prefix 键）。
+3. **删代码分支**：`ProotLauncher` 的 `tmuxConfAppend` / `has_tmux` / `tmuxSession` / `File(rootfs, "usr/bin/tmux")`；`rust/core/src/prootrules.rs` `guest_command_args` 的 tmux 分支（只留 `mem_prefix + exec /bin/bash -l`）；`SessionManager` / `SessionRouter` / `SessionService` 的 tmux 命令拼接；`CacheCleaner` 的 `tmux-0` 保留项；`zd_proot` 里仅服务 tmux socket 的路径补丁（确认无其他依赖后删）。
+4. **rootfs**：`rootfs/build-rootfs.sh` 去掉 `tmux` 安装项、`command -v tmux` 断言、`GPU_SIM` 保护名单里的 tmux、tools 校验列表里的 tmux；**顺带落地 `/var/lib/zhengdao/base-packages`（P2 基线，一次重打包省一轮）**；重建 rootfs（13.8 之后新版本）→ `RootFS Build` workflow → Ed25519 签发 → 改 `RootfsIndex.kt` 的 tag 常量 → 产出增量基线。
+5. **文案/测试/文档**：`TRAFFIC_LIGHTS_HELP`、「tmux 上下分屏」字符串（`strings_term.xml` / `values-en`）、`TmuxConfAppendTest`、`ProotLaunchRulesTest` 的 tmux 断言、README / PROVENANCE / FEATURE-LEDGER；升级老设备时清残留 `/usr/bin/tmux` 与 `~/.tmux.conf` 里我们写过的托管段。
+6. **门禁**：代码 / 构建脚本 / 字符串资源 grep `tmux|termux` 命中即红（历史台账与许可证“已移除”记录除外）。
+7. **Rust `/tmp` 管理模块（2026-12-19 定案，纯第一方 Rust，不绕 Kotlin）**：放 `rust/core`（或会话宿主启动逻辑），经 `zdjni` 导出；启动时确保 `rootfs/tmp` 存在且权限 `1777`、清理陈旧条目（仅限 rootfs 内、不跟随软链、不越界、有上限）、按需设 `TMPDIR`、可加容量上限/最旧优先回收；迁移 `ProotLauncher` 里写入 guest `/tmp` 的 banner 临时文件等零散逻辑，跟 tmux 一起清掉；无内核 tmpfs（proot 无挂载权限，不做用户态模拟）。
+8. **清账：旧 proot 下递归 `find`/`grep` 偶发 EXDEV（T12 另案，2026-12-19 排入）**：先复现抓根因（重点查 `linkat`/`rename` 降级、跨挂载/路径翻译边界），在 `rust/proot` tracer 改根因、不糊绕过补丁；补单测 + 真机递归 `find`/`grep` 压测验收；重编 `libzd_proot.so` 并同步 `PROVENANCE.md`/`ProotBinaries.PINNED`。
+9. **补 CI 的 aarch64 ptrace 行为覆盖（2026-12-19 排入）**：tracer 状态机等与架构无关逻辑做成单测进 Linux CI；架构相关行为（syscall 路径翻译、fork/clone 初始 SIGSTOP 先于父事件、`linkat` 降级、`SO_PEERCRED` 改写、SIGSYS 模拟后 `in_syscall` 复位）用 qemu-user 或 ARM runner 跑 `zd_proot` 最小行为集成测试，纳入 CI 门禁。
+- **顺序硬约束**：先宿主跑通（vim / htop / 全屏 TUI、分屏/收屏、切 Agent、前后台切换、离开再回不丢输出）→ 再删 rootfs 的 tmux → 再删代码分支。第 8、9 项可与宿主并行、在删 tmux 代码分支前收口。
+- **验收**：无 tmux 的 rootfs 上冷启动一次开终端成功；分屏/收屏/切 Agent 正常；grep 清零；递归 `find`/`grep` 无 EXDEV；ptrace 行为 CI 覆绿。
+
+### P1 顶栏入口 + Compose 面板骨架 + 进程页
+
+10. **顶栏**：`复制` 挪到最右原「粘贴」位（保留长按复制历史）；原「复制」位放 **`管家`** 开关（2026-12-19 用户定名，英文字符串 `Manage`/`Butler`，无障碍描述「管理面板」）——点击展开、再点收回；`TerminalView` 选中操作条里的「粘贴」保留不动（顶栏去掉“粘贴”不丢功能）。
+11. **面板骨架**：Compose 原生全屏管理面板覆盖终端画布（不新建 Activity、不开端口），四页签：**进程 / 软件 / Agent / 模型**；点 `管家` 展开、再点收回；返回键先收回面板；与 `onOverlayChanged` 联动（打开时暂停终端输入与危险命令弹窗）。
+12. **`ProotExec` 一次性通道（Rust）**：argv 数组不拼 shell、命令白名单、超时/取消、进程组回收、流式输出回调、apt 全局互斥锁；经 `zdjni` 导出。面板所有装/卸/更新/查询都走它，不往常驻会话里敲命令。
+13. **进程页**：Rust 读 `/proc`（guest pid == host pid），列 PID / PPID / UID / STAT / CPU% / RSS / 命令行；可结束进程或进程组（SIGTERM → SIGKILL）；关键进程保护（会话宿主、`zd_proot`、面板自身等）；前台 1Hz 刷新、离屏即停；操作前确认弹窗。
+14. **工作台收敛**：删 `WorkbenchScreen`「任务」页的旧只读进程列表（由进程页接管）；Agent 卡片只留「打开」；采集逻辑抽到 `WorkbenchNative` 共用；`TermSettingsScreen` 不动。
+
+### P2 软件页 + Agent 页
+
+15. **软件页**：`dpkg-query` 已装列表（名称/版本/大小/描述/搜索）；`/var/lib/zhengdao/base-packages` 基线锁定 base 包禁止卸载；操作——卸载（`apt-get purge/remove` + 依赖清理提示）、安装（`apt-get install`）、更新（指定包 `--only-upgrade`）、搜索；流式日志 + 进度；apt 锁互斥；镜像源复用设置页。
+16. **Agent 页**：签名清单 `agents.json` 扩展字段：`channel`（apt/direct/script）/ `version` / `url` / `sha256` / `entry` / `acpCmd` / `uninstall`；渠道优先级 **apt 源（Claude Code）→ 直下包（Codex `tar.gz`、Hermes AppImage 可 `--appimage-extract` 免 FUSE）→ 脚本兜底**；`~/.zhengdao/installed.json` 记来源/版本/文件清单；**更新** = 同渠道重取 + 版本比对（不再 `xx update`）；**卸载** = 按清单删文件 + 清配置（用户配置保留需确认）；出厂 4 Agent 迁到新清单；发布侧 `tools/sign-agents-manifest.py` 补字段重签（`agents.json` 不在本地仓，需发布方配合）。
+17. **联动**：Agent 页与进程页/会话宿主打通——「打开」可选终端 TUI（`restartPane(launchCmd)`）或 ACP 会话（P4）。
+
+### P3 模型 / 供应商页（CC Switch 等价）
+
+18. 读写各家配置（`~/.claude/settings.json`、`~/.codex/config.toml`、`~/.gemini/settings.json`、kimi / qwen / dsh 等）：列出 / 新增 / 切换供应商（base_url / api_key / model）；切换前备份、格式校验、原子写。
+
+### P4 ACP 原生会话界面
+
+19. **ACP 客户端**（Kotlin 侧）：stdio JSON-RPC over 子进程管道（子进程由会话宿主 / `ProotExec` 起），`initialize` / `session/new` / `session/prompt` / 流式 `session/update` / 权限请求（确认弹窗）/ 取消；Compose 会话页（消息流、工具调用折叠、输入框、停止），不用 WebView / 端口。
+20. **登录引导**：API Key → 设备码 / 二维码 → 首次 OAuth 跳一次系统浏览器后自动返回；状态落 `~/.zhengdao`。
+21. **ACP 入口**：`codebuddy --acp`、kimi、qwen、gemini `--acp`、dsh、`claude-code-acp` / `codex-acp` 适配器（Node，rootfs 已有 nodejs；社区包来源与版本 pin 待定）；无 ACP 的 Agent 用终端 TUI 兜底。ACP 注册表为接入依据。
+
+### P5 收尾
+
+22. 文档同步（README 去 tmux 描述、PROVENANCE、THIRD-PARTY-LICENSES 无新增、本表）；CI 门禁全绿（tmux/termux grep、**语言纯度门禁：`app`/`terminal-core`/`core`/`native-core` 的 `src/main` 只许 `.kt` + 资源，`rust/` 只许 `.rs`，生产源集出现 `.java`/`.py`/`.go`/`.c`/`.cpp`/`.h` 即红；Gradle/Cargo 新增第三方依赖须写明理由**、许可证、JNI 描述符比对、`.so` 16KB 对齐与指纹、Rust/Kotlin 单测）；真机验收清单逐项跑。
+23. **Rust 依赖瘦身（2026-12-19 定案，只换划算的三项）**：`hex`（几十行）、`pollster`（block_on，几十行）、`num-bigint`/`num-traits`（Ed25519 改第一方定长 `[u64;4]` 256 位算术，约 200 行，更快更可控）→ 第一方自研，改完重编 `libzd_jni.so` 并同步 `PROVENANCE.md`/指纹门禁；`libc`/`jni`/`sha2`/`tar`/`flate2`/`ruzstd`/`wgpu` 保留第三方（平台 ABI 或复杂编解码器，自研不划算）。
+24. **去 OkHttp：自研 HTTP/1.1 + rustls（2026-12-19 定案，方案见 §6.3，待开工）**：HTTP 协议层第一方 Rust 自写，TLS 用 `rustls` + `rustls-platform-verifier`（复用 Android 系统证书库）；不引 reqwest/hyper/tokio，不自研 TLS。做完删 OkHttp/Okio，MPL-2.0（Public Suffix List）随之退出。
+25. **清掉 Kotlin 双实现 / 静默回退，统一 Rust 单实现（2026-12-19 盘点，待开工）**：同一逻辑不许 Kotlin、Rust 各留一份（两边漂移就会反复打补丁），Rust 不可用一律**明确失败**（与 T1 同口径，fail-closed）。本节是 §6.0「能不用 JVM 就不用」红线的存量清理清单，样板见 `/tmp` 管理（`tmpmanager.rs` + `GuestTmp.kt`，commit `4146bbd`）和 `link_fallback` 纯 Rust 降级链（commit `a98a4b5`）：
+    - `terminal-core/.../crypto/Ed25519.kt`：删 Kotlin 版 Ed25519 与「平台对拍/回退」，`Ed25519Verify` 只走 Rust 核心；单测用 RFC 8032 向量对 Rust 实现；
+    - `terminal-core/.../terminal/EnvSelfHeal.kt`：删 `ensure_dns` / `ensure_timezone` / `ensure_uv` / `ensure_hermes_wrappers` 的 Kotlin 回退与内嵌脚本常量，只调 `env.*` op；
+    - `terminal-core/.../terminal/GitAccel.kt`：删 `wrapperScript()` 里的 Kotlin 备用脚本与 `merge_config` 回退，只调 `gitaccel.*`；
+    - `core/.../doc/DocxTextExtractor.kt`：删 `readDocumentXml` / `xmlToText` 等 Kotlin zip+xml 回退，只走 `docx.extract_*`；
+    - `terminal-core/.../rootfs/RootfsDownloader.kt`：删 `platformSha256Of` 平台回退（随手拼进第 24 项）；
+    - 生成 guest 脚本文本（`CacheCleaner` 的 `zzclean`、`HermesEnv` 的 repair 脚本、`ProotLauncher` 的启动文件铺设等）统一由 Rust 产出/收进 Rust 会话宿主；`HermesEnv` 的 uv/repair 打补丁逻辑随 P2 直下包渠道**直接淘汰**，不迁 Rust；
+    - `AgentManifest.kt` 的抓取 + 验签 + JSON 解析并进 Rust（随第 24 项 HTTP 一起收口），Kotlin 只留数据模型；
+    - 保留在 Kotlin 的只有 Android 平台接口本身：Compose UI、Activity/Service/通知、权限/SAF、剪贴板、SharedPreferences、生命周期。
+26. **自研 JNI 绑定替换 `jni` crate（2026-12-19 盘点，待开工）**：`zdjni` 只用了 JNI 的一小撮接口（`GetStringUTFChars`/`NewStringUTF`、数组长度与读写、`Call*Method`、`NewGlobalRef`、`FindClass`、`ThrowNew`、`ExceptionCheck/Clear` 等）；按 NDK `jni.h` 的稳定 ABI 自写一套最小 Rust 绑定（JNIEnv 函数表 + 类型别名 + modified UTF-8/CESU-8 字符串转换 + 引用/异常封装），删掉 `jni` crate 及其传递依赖；入口导出保持 `extern "system"` 与现有 63 项 JNI 描述符一致（走现有描述符门禁 + 指纹门禁），重编 `.so` 同步 `PROVENANCE.md`。`libc`/`wgpu`/编解码类 crate 仍保留。
+27. **减少 JNI 往返（性能项，2026-12-19 记入，待开工）**：真正的开销不是 `jni` crate 封装本身（第 26 项对性能影响很小），而是**过边界次数 + 每次过界的数据分配/编码**。现状热点：`TerminalRow.fromNative` 每行每帧 3 次 JNI（`nativeGetRowText` 返回 Java String 走 UTF-8→CESU-8、`nativeGetRowStyles` 新 `LongArray`、`nativeGetRowLinks` 再编字符串），约 60 行 × 3 = 180 次/帧。改法：①`zd_vt` 出整屏快照 op，一次 JNI 调用拷完文本+样式+链接（UTF-16 `short[]` 或直接对 DirectByteBuffer 写入，避免每行建对象）；②Kotlin 侧复用缓冲、只重绘脏行（Rust 记 dirty 行号位图）；③新增的「管家」/终端管理高频调用走二进制数组通道，JSON 字符串只留低频一次性操作；④Rust→Kotlin 回调合并节流（进度/状态 1Hz 或按变化量）。可用 `TerminalRow` 快照与 `CoreNative.op` 返回前做基准测试对比。
+28. **JNI 桥收口（2026-12-19 记入，待开工）**：桥本身已是第一方代码（`ZdJni.kt` 288 行 + `rust/zdjni` 约 3,200 行），但形态偏散：75 个 `external fun` 与 68 个 `Java_com_example_zhengdao_zdjni_ZdJni_*` 出口靠手工两边对齐，另有 `nativeOp(op,a,b,c,d)` 字符串 JSON 通道（约 80 个 op）并存，`CoreNative`/`ZdTermNative` 等 Kotlin 门面只是薄转发。收口方案：①建一张单一来源的桥清单（函数名+签名+说明），用脚本生成 Kotlin `external` 声明、Rust `extern "system"` 出口壳、描述符门禁和文档，消灭手工并行；②高频调用改单一二进制入口（opId + 打包载荷走 `DirectByteBuffer`/数组），JSON 字符串只留低频一次性操作（与第 27 项一起做）；③删掉纯转发的 Kotlin 薄层和加载失败回退（随第 25 项）；④JNI 本身保留——它是 Android 上 Rust↔Kotlin 唯一稳定进程内通道，不引 UniFFI 等第三方绑定层（反而带回 proc-macro 依赖且底下还是 JNI）。
+29. **proot 加固与回归矩阵（2026-12-19 盘点，待开工）**：`zd_proot` 已是纯第一方（约 4,400 行：tracer 2,574 / loader 716 / path 529 / elf 209 / scratch 190 / main 168），第三方只剩 `libc`（系统调用 ABI，不替换），Termux proot 四件套已清零；没有「再自研替换」的空间，剩下的是可靠性。与 P0 第 8/9 项配套：①把 tracer 已处理的 syscall 清单及语义（openat/openat2/statx/faccessat2/fchmodat2/renameat2/execveat/linkat/symlinkat/unlinkat/bind/connect/SO_PEERCRED/`-0` 伪 root 等 40+ 项）写成对照表，每条配一个回归夹具并纳入 aarch64 CI；②把近期真机反复修的高风险路径固化为回归：fork/clone 子进程状态交接、execve/execveat 切 loader、link2symlink 普通文件降级复制、`process_vm_readv` 跨页部分读、mmap 页大小、路径翻译边界（AT_FDCWD/dirfd/长路径/非 NUL 结尾）；③未覆盖的新 syscall（如 clone3 等）明确 fail-closed 或透传策略并留痕，避免静默绕过翻译；④trace 调试开关与日志只在调试构建开启，发布构建零额外开销。
+
+### 6.2 终态栈（还剩哪些第三方）
+
+- **第一方**：Kotlin / Compose（UI 与交互）＋ 自研 Rust（`vt` / `pty` / `proot` / `probe` / `core` / 新会话宿主 / `/tmp` 管理 / `scene3d` / `zdjni`）。
+- **无法去掉的第三方**：Android 平台与 AndroidX / Compose / Kotlin 标准库（必须）；Rust crates（`libc` / `ruzstd` / `tar` / `flate2` / `sha2` / `wgpu` 等，MIT / Apache-2.0；`hex` / `pollster` / `num-bigint` / `num-traits` 按 P5 第 23 项改第一方；`jni` 按 P5 第 26 项改第一方；`rustls` + `rustls-platform-verifier` 按 P5 第 24 项接 TLS）；字体 JetBrains Maple Mono NF（OFL 1.1）；Debian rootfs 用户态（bash / coreutils / apt / dpkg / nodejs / python3 等）；各家 AI Agent 本体（第三方二进制或脚本，我们只做管理）。OkHttp 当前 5.5.1（Apache-2.0 + MPL-2.0 的 Public Suffix List 数据），P5 第 24 项落地后删除。
+- **已消除**：Termux 全部（源码/二进制已清零，且不再做任何兼容）；tmux（P0 后二进制、代码、文案、测试全无）；egui（不用）；GPL/LGPL 预编译原生二进制（为零）。
+
+### 6.3 去 OkHttp 方案（2026-12-19 定案，待开工）
+
+> 用户定：选路线 1（自研 HTTP + rustls）。用户当前仍在修手上的问题，**先定方案，不动代码**；开工前按本节核对。
+
+- **目标**：删掉 OkHttp / Okio / MPL-2.0（Public Suffix List）义务；把下载逻辑从 `terminal-core/.../rootfs/RootfsDownloader.kt`（约 640 行）迁到 Rust（新 `rust/http` 小 crate 或并入 `rust/core`，编入 `libzd_jni.so`），Kotlin 侧只留同名薄壳（`download`/`fetchBytes`/`fetchText`/`sha256Of`/`verifySha256` 保持签名不变，调用点零改动；`sha256Of` 的 Rust 路径已存在，平台回退可留）。
+- **TLS**：`rustls` + `rustls-platform-verifier`（Android 上走系统证书库/TrustManager）。**不自研 TLS**；不引 `reqwest`/`hyper`/`tokio` 重栈，保持同步阻塞 I/O + 线程模型与现状一致。
+- **协议层自研范围（HTTP/1.1）**：请求/响应解析；`Content-Length` 与 `chunked`；`Range`/`206`/`416`；301/302/303/307/308 跟随（跳数上限、https→http 拒绝）；SNI、超时（连接 20s，读 60s / 大 25s）；流式读取、进度回调节流 512KB、取消；连接池可清空（`releaseIdleResources`）。
+- **行为对齐清单（照 `RootfsDownloader.kt` 逐项保留）**：
+  - 多候选 URL 依序尝试；每源最多 3 次 + 指数退避（800ms 起、上限 8s）；
+  - 慢速看护 `SpeedGuard`（192KB/s 阈值、15s 宽限、最后一个候选永不中断）；
+  - `.part` Range 续传；HTTP 416 删残件重下；提前中断报错；
+  - 分片下载：全新且远端支持 Range 且总长 ≥16MiB 时 4 连接并行，任何探测/分片失败静默退回单连接；`.part.s0…s3` 残片清理与合并；
+  - `fetchBytes` 4MiB 流式上限（不信 Content-Length）、`fetchText` 强制 UTF-8 + `trimEnds` 可关（验签走 `fetchBytes`）；
+  - 异常分类：`DownloadFailed` / `ShaMismatch` / `SlowTransfer` / HTTP 错误 / 超时 / 断连；`sha256Of` 走 Rust 核心优先。
+- **测试与验收**：Rust 侧本地 TCP 测试服（可加自签 TLS）覆盖 302、chunked、206/416、提前中断、超时、慢速换源、分片降级、4MiB 上限；Kotlin 现有 `InstallShaGateTest` 等注入点不动；`assembleRelease` 无误；APK 内无 okhttp/okio；`THIRD-PARTY-LICENSES.md` 删除 OkHttp 与 MPL-2.0 正文/NOTICE（若 MPL 仅此一处）；重编 `libzd_jni.so` 并同步 `PROVENANCE.md` 与指纹门禁；真机走一遍 rootfs 增量下载 + 断网续传 + 镜像换源。
+- **排期**：P5 第 23 项（hex/pollster/num-bigint）之后做第 24 项；动工前先确认 rustls 依赖树许可证（MIT/Apache/ISC，无 MPL）并登记。
