@@ -25,6 +25,7 @@ pub mod install;
 pub mod json;
 pub mod kb;
 pub mod ops;
+pub mod prootexec;
 pub mod prootrules;
 pub mod pure;
 pub mod rootfscache;

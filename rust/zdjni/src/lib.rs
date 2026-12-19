@@ -31,6 +31,8 @@ mod jni_support;
 #[cfg(target_os = "android")]
 mod probe_api;
 #[cfg(target_os = "android")]
+mod prootexec_api;
+#[cfg(target_os = "android")]
 mod pty_api;
 #[cfg(target_os = "android")]
 mod scene_api;

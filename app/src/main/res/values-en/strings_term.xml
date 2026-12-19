@@ -5,6 +5,7 @@
     <string name="common_later">Later</string>
     <string name="copy_text">Copy</string>
     <string name="paste_text">Paste</string>
+    <string name="manager_text">Butler</string>
     <string name="term_browser_failed">Couldn\'t open a browser: %1$s</string>
     <string name="term_clear_failed">Clear failed: %1$s</string>
     <string name="term_cleared">Screen cleared</string>

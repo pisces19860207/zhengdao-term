@@ -69,6 +69,253 @@ pub fn snapshot_proc(proc_root: &Path, uid: u32, self_pid: i32) -> String {
     rows.into_iter().map(|r| r.2).collect::<Vec<_>>().join("\n")
 }
 
+/// 详细进程列表（管理面板 进程页用）：
+/// 每行 `pid\tppid\tpgrp\tuid\tstate\tcpu_ticks\trss_kb\tcmdline`。
+pub fn list_processes(proc_root: &Path, uid: u32, self_pid: i32) -> String {
+    let mut rows: Vec<(u64, i32, String)> = Vec::new();
+    let Ok(rd) = fs::read_dir(proc_root) else {
+        return String::new();
+    };
+    for entry in rd.flatten() {
+        let fname = entry.file_name();
+        let Some(name_str) = fname.to_str() else { continue };
+        if !name_str.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(pid) = name_str.parse::<i32>() else { continue };
+        if pid <= 1 || pid == self_pid {
+            continue;
+        }
+        let dir = entry.path();
+        let Ok(stat) = fs::read_to_string(dir.join("stat")) else { continue };
+        let (Some(lp), Some(rp)) = (stat.find('('), stat.rfind(')')) else { continue };
+        if rp <= lp {
+            continue;
+        }
+        let comm = &stat[lp + 1..rp];
+        let rest: Vec<&str> = stat[rp + 1..].split_whitespace().collect();
+        if rest.len() < 13 {
+            continue;
+        }
+        let state = rest[0].chars().next().unwrap_or('?');
+        let ppid = rest[1].parse::<i32>().unwrap_or(0);
+        let pgrp = rest[2].parse::<i32>().unwrap_or(0);
+        let utime = rest[11].parse::<u64>().unwrap_or(0);
+        let stime = rest[12].parse::<u64>().unwrap_or(0);
+        let Ok(status) = fs::read_to_string(dir.join("status")) else { continue };
+        let mut rss_kb: u64 = 0;
+        let mut proc_uid: Option<u32> = None;
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("VmRSS:") {
+                rss_kb = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(0);
+            } else if let Some(rest) = line.strip_prefix("Uid:") {
+                proc_uid = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse::<u32>().ok());
+            }
+        }
+        if proc_uid != Some(uid) {
+            continue;
+        }
+        let cmdline = read_cmdline(&dir).unwrap_or_else(|| comm.to_string());
+        let row = format!(
+            "{pid}\t{ppid}\t{pgrp}\t{uid}\t{}\t{}\t{rss_kb}\t{}",
+            escape_field(&state.to_string()),
+            utime.saturating_add(stime),
+            escape_field(&truncate_chars(&cmdline, 300)),
+        );
+        rows.push((rss_kb, pid, row));
+    }
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    rows.into_iter().map(|r| r.2).collect::<Vec<_>>().join("\n")
+}
+
+/// 受保护的进程：init、面板自身，或调用方传入的关键 pid（会话宿主、guest shell 及其祖先链）。
+///
+/// 注意：自研 proot 的用户态 ELF loader 让 guest 内所有进程的 `/proc/<pid>/cmdline`
+/// 都包含 `libzd_proot.so`，不能按 cmdline 一刀切判定——那会把 guest 子进程也全部锁死。
+/// 引擎相关进程另行用 [`is_session_engine_process`] 按「本进程直接拉起的根引擎 + 其直接子进程」识别。
+pub fn is_protected_process(pid: i32, self_pid: i32, _cmdline: &str, protected: &[i32]) -> bool {
+    pid <= 1 || pid == self_pid || protected.contains(&pid)
+}
+
+fn is_engine_cmdline(cmdline: &str) -> bool {
+    cmdline.contains("libzd_proot.so") || cmdline.contains("zd_proot")
+}
+
+fn proc_ppid(proc_root: &Path, pid: i32) -> Option<i32> {
+    let st = fs::read_to_string(proc_root.join(pid.to_string()).join("stat")).ok()?;
+    let tail = st.rfind(')').map(|i| &st[i + 1..])?;
+    tail.split_whitespace().nth(1)?.parse::<i32>().ok()
+}
+
+/// 会话引擎进程：本应用直接拉起的根 proot 进程，或该根进程的直接子进程（guest shell）。
+/// 普通 guest 命令是 shell 的子进程，不在此列，可被管家结束。
+fn is_session_engine_process(proc_root: &Path, self_pid: i32, pid: i32, cmdline: &str) -> bool {
+    if !is_engine_cmdline(cmdline) {
+        return false;
+    }
+    let Some(ppid) = proc_ppid(proc_root, pid) else { return false };
+    if ppid == self_pid {
+        return true;
+    }
+    if ppid <= 1 {
+        return false;
+    }
+    let parent_cmd = fs::read(proc_root.join(ppid.to_string()).join("cmdline"))
+        .ok()
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    proc_ppid(proc_root, ppid) == Some(self_pid) && is_engine_cmdline(&parent_cmd)
+}
+
+pub fn parse_pid_list(csv: &str) -> Vec<i32> {
+    csv.split(',')
+        .filter_map(|s| s.trim().parse::<i32>().ok())
+        .filter(|p| *p > 1)
+        .collect()
+}
+
+fn proc_gone(proc_root: &Path, pid: i32, group: bool) -> bool {
+    if group {
+        return !proc_root.join(pid.to_string()).exists();
+    }
+    let stat = fs::read_to_string(proc_root.join(pid.to_string()).join("stat"));
+    match stat {
+        Ok(s) => {
+            let state = s
+                .rfind(')')
+                .map(|i| s[i + 1..].split_whitespace().next().unwrap_or(""))
+                .unwrap_or("");
+            state == "Z" || state.is_empty()
+        }
+        Err(_) => true,
+    }
+}
+
+/// 结束进程或进程组：先 SIGTERM，等待最多 1.2s，仍存活则 SIGKILL。
+/// 只允许结束当前应用 UID 的进程；关键进程与自身进程一律拒绝。
+pub fn kill_process(
+    proc_root: &Path,
+    pid: i32,
+    group: bool,
+    protected_csv: &str,
+    self_pid: i32,
+) -> Result<String, String> {
+    if pid <= 1 {
+        return Err("拒绝对 init 或非法 pid 操作".to_string());
+    }
+    let protected = parse_pid_list(protected_csv);
+    if is_protected_process(pid, self_pid, "", &protected) {
+        return Err("该进程受保护，不能结束".to_string());
+    }
+    let dir = proc_root.join(pid.to_string());
+    let status = fs::read_to_string(dir.join("status")).map_err(|_| "进程不存在或已退出".to_string())?;
+    let mut proc_uid: Option<u32> = None;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("Uid:") {
+            proc_uid = rest.split_whitespace().next().and_then(|s| s.parse::<u32>().ok());
+            break;
+        }
+    }
+    let cmdline = read_cmdline(&dir).unwrap_or_default();
+    if is_protected_process(pid, self_pid, &cmdline, &protected) {
+        return Err("该进程受保护（会话/引擎/面板自身），不能结束".to_string());
+    }
+    let stat_text = fs::read_to_string(dir.join("stat")).map_err(|_| "进程状态不可读".to_string())?;
+    let stat_tail = stat_text.rfind(')').map(|i| &stat_text[i + 1..]).unwrap_or("");
+    let pgrp = stat_tail
+        .split_whitespace()
+        .nth(2)
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or(0);
+    if is_session_engine_process(proc_root, self_pid, pid, &cmdline) {
+        return Err("该进程受保护（会话/引擎/面板自身），不能结束".to_string());
+    }
+    #[cfg(unix)]
+    {
+        let euid = unsafe { libc::geteuid() } as u32;
+        if proc_uid != Some(euid) {
+            return Err("只允许结束本应用 UID 的进程".to_string());
+        }
+        if group && pgrp <= 1 {
+            return Err("进程组号非法".to_string());
+        }
+        if group {
+            if let Ok(rd) = fs::read_dir(proc_root) {
+                for entry in rd.flatten() {
+                    let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+                    let Ok(other) = name.parse::<i32>() else { continue };
+                    if other <= 1 {
+                        continue;
+                    }
+                    let od = entry.path();
+                    let Ok(st) = fs::read_to_string(od.join("stat")) else { continue };
+                    let Some(rp) = st.rfind(')') else { continue };
+                    let cols: Vec<&str> = st[rp + 1..].split_whitespace().collect();
+                    if cols.get(2).and_then(|s| s.parse::<i32>().ok()) != Some(pgrp) {
+                        continue;
+                    }
+                    let ocmd = read_cmdline(&od).unwrap_or_default();
+                    let ouid = fs::read_to_string(od.join("status"))
+                        .ok()
+                        .and_then(|text| {
+                            text.lines()
+                                .find_map(|l| l.strip_prefix("Uid:"))
+                                .and_then(|r| r.split_whitespace().next())
+                                .and_then(|s| s.parse::<u32>().ok())
+                        });
+                    if ouid == Some(euid)
+                        && (is_protected_process(other, self_pid, &ocmd, &protected)
+                            || is_session_engine_process(proc_root, self_pid, other, &ocmd))
+                    {
+                        return Err("该进程组包含受保护进程，不能整组结束".to_string());
+                    }
+                }
+            }
+        }
+        let target: libc::pid_t = if group { -pgrp } else { pid };
+        let rc = unsafe { libc::kill(target, libc::SIGTERM) };
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(format!("发送 SIGTERM 失败: {err}"));
+        }
+        let mut forced = false;
+        for _ in 0..48 {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            if group {
+                let alive = unsafe { libc::kill(-pgrp, 0) } == 0;
+                if !alive {
+                    break;
+                }
+            } else if proc_gone(proc_root, pid, false) {
+                break;
+            }
+        }
+        let still_alive = if group {
+            let group_alive = unsafe { libc::kill(-pgrp, 0) } == 0;
+            group_alive
+        } else {
+            !proc_gone(proc_root, pid, false)
+        };
+        if still_alive {
+            forced = true;
+            let _ = unsafe { libc::kill(target, libc::SIGKILL) };
+        }
+        Ok(if forced { "KILL".to_string() } else { "TERM".to_string() })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (proc_root, group);
+        Err("仅 Android/Unix 支持结束进程".to_string())
+    }
+}
+
 fn read_cpu_ticks(proc_dir: &Path) -> u64 {
     let Ok(stat) = fs::read_to_string(proc_dir.join("stat")) else {
         return 0;
@@ -213,7 +460,7 @@ pub fn dispatch(
     a: Option<&str>,
     b: Option<&str>,
     c: Option<&str>,
-    _d: Option<&str>,
+    d: Option<&str>,
 ) -> Option<Result<String, String>> {
     match op {
         "proc.snapshot" => Some((|| {
@@ -229,6 +476,32 @@ pub fn dispatch(
                 .parse()
                 .map_err(|_| "selfPid 非整数".to_string())?;
             Ok(snapshot_proc(Path::new(proc_root), uid, self_pid))
+        })()),
+        "proc.list" => Some((|| {
+            let proc_root = a.filter(|s| !s.is_empty()).unwrap_or("/proc");
+            let uid: u32 = b
+                .filter(|s| !s.is_empty())
+                .ok_or("uid 为空")?
+                .parse()
+                .map_err(|_| "uid 非整数".to_string())?;
+            let self_pid: i32 = c
+                .filter(|s| !s.is_empty())
+                .unwrap_or("-1")
+                .parse()
+                .map_err(|_| "selfPid 非整数".to_string())?;
+            Ok(list_processes(Path::new(proc_root), uid, self_pid))
+        })()),
+        "proc.kill" => Some((|| {
+            let proc_root = a.filter(|s| !s.is_empty()).unwrap_or("/proc");
+            let pid: i32 = b
+                .filter(|s| !s.is_empty())
+                .ok_or("pid 为空")?
+                .parse()
+                .map_err(|_| "pid 非整数".to_string())?;
+            let group = matches!(c, Some("1" | "true" | "group"));
+            let protected = d.unwrap_or("");
+            let self_pid = std::process::id() as i32;
+            kill_process(Path::new(proc_root), pid, group, protected, self_pid)
         })()),
         "net.listen_ports" => Some((|| {
             let proc_root = a.filter(|s| !s.is_empty()).unwrap_or("/proc");

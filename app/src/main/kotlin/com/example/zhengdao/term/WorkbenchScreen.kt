@@ -51,12 +51,14 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.zhengdao.ComposeTerminalActivity
 import com.example.zhengdao.core.EnvironmentScope
 import com.example.zhengdao.terminal.ProotBinaries
 import com.example.zhengdao.terminal.SessionManager
 import com.example.zhengdao.terminal.SessionService
 import com.example.zhengdao.terminal.TerminalPrefs
 import com.example.zhengdao.terminal.WorkbenchNative
+import com.example.zhengdao.ui.AppState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -171,17 +173,9 @@ private fun TaskCenterTab() {
             }.getOrDefault(false),
         )
     }
-    var procs by remember { mutableStateOf<List<WorkbenchNative.ProcRow>>(emptyList()) }
-    var errorText by remember { mutableStateOf<String?>(null) }
-    var lastRefresh by remember { mutableStateOf(0L) }
 
     fun refresh() {
         scope.launch {
-            val list = withContext(Dispatchers.IO) {
-                runCatching { WorkbenchNative.snapshot() }.getOrElse { emptyList() }
-            }
-            procs = list
-            lastRefresh = System.currentTimeMillis()
             running = SessionService.running
             keepAlive = SessionService.keepAliveOn
             sessionAlive = SessionManager.isAlive()
@@ -193,17 +187,6 @@ private fun TaskCenterTab() {
     }
 
     val owner = LocalLifecycleOwner.current
-    LaunchedEffect(owner) {
-        while (true) {
-            // 只在界面前台可见时轮询 /proc；退到后台就停下来，避免工作台留在后台还每 2.5 秒扫一次进程。
-            if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                refresh()
-                delay(2500)
-            } else {
-                delay(15_000)
-            }
-        }
-    }
     DisposableEffect(owner) {
         val obs = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) refresh() }
         owner.lifecycle.addObserver(obs)
@@ -223,6 +206,12 @@ private fun TaskCenterTab() {
         )
         InfoLine("终端会话", if (sessionAlive) "存活（PID ${SessionManager.session?.pid ?: "?"}）" else "当前没有活动会话")
         InfoLine("电池优化白名单", if (batteryWhite) "已加入" else "未加入（后台可能被系统限制）")
+        Text(
+            text = "进程列表已收口到终端顶栏「管家」面板；这里只保留会话保活与电池白名单。",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 11.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
 
         Row(
             modifier = Modifier
@@ -262,52 +251,6 @@ private fun TaskCenterTab() {
                 },
                 modifier = Modifier.weight(1f),
             ) { Text(if (batteryWhite) "电池优化设置" else "加入白名单", fontSize = 13.sp) }
-        }
-
-        SectionTitle("本应用的进程（按内存排序）")
-        Text(
-            text = if (procs.isEmpty()) "暂无数据（环境装好后运行 Agent 即会出现）"
-            else "共 ${procs.size} 个进程 · 每 2.5 秒刷新" +
-                " · 最近刷新 " + SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(lastRefresh)),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 11.sp,
-        )
-        errorText?.let {
-            Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-            TextButton(onClick = { errorText = null }) { Text("知道了") }
-        }
-        procs.take(40).forEach { p ->
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 5.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = p.name,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "${formatMb(p.rssKb)} · PID ${p.pid}",
-                        color = MaterialTheme.colorScheme.primary,
-                        fontSize = 11.sp,
-                    )
-                }
-                if (p.cmdline.isNotBlank() && p.cmdline != p.name) {
-                    Text(
-                        text = p.cmdline,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
         }
         Spacer(Modifier.height(24.dp))
     }
@@ -766,63 +709,61 @@ private fun FilesAndServicesTab() {
 @Composable
 private fun AgentToolsTab() {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var notice by remember { mutableStateOf<String?>(null) }
-
+    val owner = LocalLifecycleOwner.current
+    var tick by remember { mutableStateOf(0) }
+    DisposableEffect(owner) {
+        val obs = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) tick++ }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+    val agents = remember(tick) { AppState.agents(context) }
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 4.dp),
     ) {
-        SectionTitle("Agent 安装卡（通用，所有用户）")
-        AgentCardsContent()
-
-        Spacer(Modifier.height(16.dp))
-        SectionTitle("AI 助手快捷输入")
-        Text(
-            text = "把手机剪贴板里的文字存到 /root/import/，任何在终端里运行的工具（Agent、脚本、Python）都能直接读取；文件页也能把文件导出给其他 App。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 12.sp,
-        )
-        OutlinedButton(
-            onClick = {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                val text = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
-                if (text.isNullOrBlank()) {
-                    Toast.makeText(context, "剪贴板是空的", Toast.LENGTH_SHORT).show()
-                } else {
-                    scope.launch {
-                        val path = withContext(Dispatchers.IO) {
-                            runCatching {
-                                val dir = File(context.filesDir, "home/import").apply { mkdirs() }
-                                val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-                                val file = uniqueChild(dir, "clipboard-$stamp.txt")
-                                file.writeText(text)
-                                "/root/import/${file.name}"
-                            }.getOrNull()
-                        }
-                        notice = if (path != null) "已保存到 $path" else "保存失败"
+        SectionTitle("Agent（只保留打开入口）")
+        agents.forEach { agent ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = agent.name,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    if (agent.desc.isNotBlank()) {
+                        Text(
+                            text = agent.desc,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 8.dp),
-        ) { Text("剪贴板另存到 /root/import/", fontSize = 13.sp) }
-        notice?.let {
-            Text(
-                text = it,
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(top = 8.dp),
-            )
+                TextButton(
+                    onClick = {
+                        val intent = Intent(context, ComposeTerminalActivity::class.java).apply {
+                            putExtra("agent_id", agent.id)
+                            if (!agent.launchCmd.isNullOrBlank()) putExtra("autocmd", agent.launchCmd)
+                        }
+                        context.startActivity(intent)
+                    },
+                ) { Text("打开", fontSize = 13.sp) }
+            }
         }
         Text(
-            text = "回到终端后可直接把刚才的路径贴给任何 Agent 或命令使用。",
+            text = "安装、更新与卸载已收口到终端「管家」面板；工作台这里只保留打开入口。",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 11.sp,
-            modifier = Modifier.padding(top = 4.dp),
+            modifier = Modifier.padding(top = 6.dp),
         )
         Spacer(Modifier.height(24.dp))
     }

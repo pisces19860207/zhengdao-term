@@ -14,6 +14,7 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -93,6 +94,7 @@ import com.example.zhengdao.terminal.TerminalPrefs
 import com.example.zhengdao.terminal.deriveTerminalRequest
 import com.example.zhengdao.terminal.downloadPercentBucket
 import com.example.zhengdao.ui.AgentRepository
+import com.example.zhengdao.term.TerminalManagerPanel
 import com.example.zhengdao.ui.AppState
 import com.example.zhengdao.ui.InstallProgress
 import com.example.zhengdao.util.HumanizeError
@@ -1197,12 +1199,23 @@ private fun ComposeTerminalScreen(
     var searchDone by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var historyItems by remember { mutableStateOf(TerminalCopyHistory.list(context)) }
+    var managerOpen by remember { mutableStateOf(false) }
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    BackHandler(enabled = managerOpen) { managerOpen = false }
+    LaunchedEffect(managerOpen) {
+        if (managerOpen) {
+            focusManager.clearFocus(force = true)
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+            val act = context as? android.app.Activity
+            imm?.hideSoftInputFromWindow(act?.window?.decorView?.windowToken, 0)
+        }
+    }
 
     val pendingDanger = state.pendingDangerousCommand
     LaunchedEffect(showSearch, showHistory, pendingDanger) {
         onOverlayChanged(showSearch || showHistory || pendingDanger != null)
     }
-    if (pendingDanger != null) {
+    if (pendingDanger != null && !managerOpen) {
         AlertDialog(
             onDismissRequest = { state.cancelDangerousCommand() },
             title = { Text("危险命令提示") },
@@ -1298,7 +1311,7 @@ private fun ComposeTerminalScreen(
                 .fillMaxSize()
                 .background(Color(0xFF1C1B18)),
         ) {
-            // ── 顶栏：红黄绿三灯 + 居中标题 + 复制/粘贴（与 activity_main.xml 同规格） ──
+            // ── 顶栏：红黄绿三灯 + 居中标题 + 管家/复制（原复制位改管家，复制挪到最右） ──
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1330,6 +1343,19 @@ private fun ComposeTerminalScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+                // 原复制位置改为「管家」开关；复制挪到最右（原粘贴位置），长按仍看复制历史。
+                Text(
+                    text = stringResource(R.string.manager_text),
+                    color = if (managerOpen) Color(0xFF1F1E1B) else Color(0xFF2C5F54),
+                    fontSize = 13.sp,
+                    fontWeight = if (managerOpen) FontWeight.Bold else FontWeight.Normal,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .width(40.dp)
+                        .clickable { managerOpen = !managerOpen }
+                        .padding(vertical = 12.dp),
+                    textAlign = TextAlign.Center,
+                )
                 Text(
                     text = stringResource(R.string.copy_text),
                     color = Color(0xFF2C5F54),
@@ -1344,17 +1370,6 @@ private fun ComposeTerminalScreen(
                                 showHistory = true
                             },
                         )
-                        .padding(vertical = 12.dp),
-                    textAlign = TextAlign.Center,
-                )
-                Text(
-                    text = stringResource(R.string.paste_text),
-                    color = Color(0xFF2C5F54),
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    modifier = Modifier
-                        .width(36.dp)
-                        .clickable(onClick = onPaste)
                         .padding(vertical = 12.dp),
                     textAlign = TextAlign.Center,
                 )
@@ -1659,6 +1674,17 @@ private fun ComposeTerminalScreen(
                         fontSize = 9.sp,
                     ) { state.sendKeyBarInput("\u001b[3~") }
                 }
+            }
+        }
+        // 全屏管理面板覆盖顶栏以下的整个终端区域（保留顶栏的「管家」按钮可再次点击收起）。
+        if (managerOpen) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = 49.dp)
+                    .background(Color(0xFF171614)),
+            ) {
+                TerminalManagerPanel(onClose = { managerOpen = false })
             }
         }
     }

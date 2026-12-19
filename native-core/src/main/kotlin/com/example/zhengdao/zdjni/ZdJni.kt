@@ -28,6 +28,33 @@ object ZdJni {
         Log.i(TAG, "解压进度: $entries $name")
     }
 
+    /** ProotExec 流式输出回调（Rust 后台线程附着 JVM 后调用）。 */
+    @JvmStatic
+    fun onExecOutput(handle: Long, text: String) {
+        ProotExecNative.onOutput(handle, text)
+    }
+
+    /** ProotExec 退出回调；之后调用方需 prootExecRelease 释放句柄。 */
+    @JvmStatic
+    fun onExecExit(handle: Long, code: Int, timedOut: Boolean, cancelled: Boolean) {
+        ProotExecNative.onExit(handle, code, timedOut, cancelled)
+    }
+
+    // ────────────────────────── core：ProotExec 一次性命令通道 ──────────────────────────
+
+    external fun prootExecStart(
+        prootBin: String,
+        rootfs: String,
+        home: String,
+        argv: Array<String>,
+        timeoutMs: Long,
+        callbackToken: Long,
+    ): Long
+
+    external fun prootExecCancel(handle: Long): Boolean
+
+    external fun prootExecRelease(handle: Long)
+
     // ────────────────────────── core：哈希 / 验签 / 体积 ──────────────────────────
 
     external fun nativeSha256Hex(data: ByteArray): String?

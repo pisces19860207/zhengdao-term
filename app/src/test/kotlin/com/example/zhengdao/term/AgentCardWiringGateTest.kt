@@ -32,7 +32,9 @@ class AgentCardWiringGateTest {
         val main = read("src/main/kotlin/com/example/zhengdao/term/MainActivity.kt")
         val workbench = read("src/main/kotlin/com/example/zhengdao/term/WorkbenchScreen.kt")
         assertTrue("入口页必须渲染 WorkbenchScreen", main.contains("WorkbenchScreen("))
-        assertTrue("工作台必须嵌入 AgentCardsContent", workbench.contains("AgentCardsContent("))
+        // P1 工作台收敛：Agent 页只保留「打开」入口，安装卡不再嵌在工作台里（后续由管家 Agent 页接管）。
+        assertTrue("工作台 Agent 页应只保留打开入口", workbench.contains("Agent（只保留打开入口）"))
+        assertFalse("工作台不应再嵌入 AgentCardsContent", workbench.contains("AgentCardsContent("))
         assertTrue("AgentCardsScreen 必须提供可嵌入内容", read("src/main/kotlin/com/example/zhengdao/term/AgentCardsScreen.kt").contains("fun AgentCardsContent("))
         assertTrue("Agent 安装卡不能做成第二个 Activity", !main.contains("AgentCardsActivity"))
     }
