@@ -246,7 +246,11 @@ fn validate_pkg_name(pkg: &str) -> Result<(), String> {
 pub fn plan_action(rootfs: &Path, action: &str, arg: &str) -> Result<Vec<String>, String> {
     let s = |x: &str| x.to_string();
     match action {
-        "update_lists" => Ok(vec![s("/usr/bin/apt-get"), s("update")]),
+        // PRoot 下 apt 无法把沙箱用户切到 _apt（setgroups 失败），显式指定 root 沙箱用户。
+        // 该参数对由 prootexec 校验白名单，拒绝其它任何 -o 配置注入。
+        "update_lists" => Ok(vec![
+            s("/usr/bin/apt-get"), s("-o"), s("APT::Sandbox::User=root"), s("update"),
+        ]),
         "search" => {
             let keyword = arg.trim();
             if keyword.is_empty() || keyword.len() > 128 || keyword.starts_with('-') {
@@ -264,6 +268,8 @@ pub fn plan_action(rootfs: &Path, action: &str, arg: &str) -> Result<Vec<String>
             validate_pkg_name(pkg)?;
             Ok(vec![
                 s("/usr/bin/apt-get"),
+                s("-o"),
+                s("APT::Sandbox::User=root"),
                 s("install"),
                 s("-y"),
                 s("--no-install-recommends"),
@@ -291,10 +297,13 @@ pub fn plan_action(rootfs: &Path, action: &str, arg: &str) -> Result<Vec<String>
                 return Err("该软件属于系统基线，已锁定禁止卸载".to_string());
             }
             if action == "uninstall" {
-                Ok(vec![s("/usr/bin/apt-get"), s("purge"), s("-y"), found.name.clone()])
+                Ok(vec![
+                    s("/usr/bin/apt-get"), s("-o"), s("APT::Sandbox::User=root"),
+                    s("purge"), s("-y"), found.name.clone(),
+                ])
             } else {
                 Ok(vec![
-                    s("/usr/bin/apt-get"),
+                    s("/usr/bin/apt-get"), s("-o"), s("APT::Sandbox::User=root"),
                     s("install"),
                     s("-y"),
                     s("--only-upgrade"),
@@ -378,6 +387,7 @@ Package: nodejs\nStatus: deinstall ok config-files\nPriority: optional\nSection:
         fs::write(root.join("var/lib/zhengdao/base-packages"), "base-files\n").unwrap();
         let argv = plan_action(&root, "install", "jq").unwrap();
         assert_eq!(argv[0], "/usr/bin/apt-get");
+        assert!(argv.contains(&"APT::Sandbox::User=root".to_string()));
         assert!(argv.contains(&"jq".to_string()));
         let argv = plan_action(&root, "update", "ripgrep").unwrap();
         assert!(argv.contains(&"--only-upgrade".to_string()));

@@ -99,8 +99,18 @@ fn validate_program_args(program: &str, args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "/usr/bin/apt-get" => {
-            let Some(sub) = args.first() else { return Err("apt-get 缺少子命令".to_string()) };
-            let rest = &args[1..];
+            // 唯一允许的 -o 选项：沙箱用户固定 root（PRoot 下 _apt 的 setgroups 不可用）。
+            // 其它 -o/配置注入一律拒绝。
+            let rest = if args.len() >= 2
+                && args[0] == "-o"
+                && args[1] == "APT::Sandbox::User=root"
+            {
+                &args[2..]
+            } else {
+                args
+            };
+            let Some(sub) = rest.first() else { return Err("apt-get 缺少子命令".to_string()) };
+            let rest = &rest[1..];
             let mut pkgs = Vec::new();
             match sub.as_str() {
                 "update" => {
@@ -409,6 +419,9 @@ mod tests {
     fn whitelist_rejects_shell_and_unknown_commands() {
         assert!(validate_guest_argv(&[s("/bin/sh"), s("-c"), s("id")]).is_err());
         assert!(validate_guest_argv(&[s("/usr/bin/apt-get"), s("update")]).is_ok());
+        assert!(validate_guest_argv(&[s("/usr/bin/apt-get"), s("-o"), s("APT::Sandbox::User=root"), s("update")]).is_ok());
+        assert!(validate_guest_argv(&[s("/usr/bin/apt-get"), s("-o"), s("APT::Sandbox::User=root"), s("install"), s("-y"), s("ripgrep")]).is_ok());
+        assert!(validate_guest_argv(&[s("/usr/bin/apt-get"), s("-o"), s("APT::Sandbox::User=root"), s("-o"), s("DPkg::Pre-Invoke=x"), s("update")]).is_err());
         assert!(validate_guest_argv(&[s("/usr/bin/dpkg-query"), s("-W")]).is_ok());
         assert!(validate_guest_argv(&[]).is_err());
         assert!(validate_guest_argv(&[s("/usr/bin/apt-get\0")]).is_err());
