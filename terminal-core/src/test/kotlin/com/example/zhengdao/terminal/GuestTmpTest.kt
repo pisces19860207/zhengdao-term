@@ -37,8 +37,8 @@ class GuestTmpTest {
     }
 
     @Test
-    fun envEntryDefaultsToGuestTmp() {
-        assertEquals("TMPDIR=/tmp", GuestTmp.envEntry())
+    fun envEntryIsNullWithoutRustNative() {
+        assertNull(GuestTmp.envEntry())
     }
 
     @Test

@@ -536,6 +536,20 @@ object ProotLauncher {
         // 天然无输入竞争。外层 bash -lc 也读 profile.d，但 TMUX 变量未置 →
         // 不打印不消费（外层输出会被 tmux 全屏重绘吞掉，标记还被误耗）。
         // pending 文件每次启动重写（上轮残留只会显示一次本轮内容，不会叠印）。
+        // guest /tmp 是终端可用的硬前提（权限 1777、拒软链、配额清理）：校验失败必须阻断启动，
+        // 不能放进下面「横幅写不进去不阻断启动」的 runCatching 里被吞掉。
+        val tmpStats = GuestTmp.ensure(rootfsDir)
+        if (tmpStats == null) {
+            RunLog.log("guest /tmp 校验/清理失败，终止启动")
+            throw IllegalStateException("guest /tmp 校验/清理失败")
+        }
+        if (tmpStats.created || tmpStats.deleted > 0) {
+            RunLog.log(
+                "guest /tmp 就绪：created=${tmpStats.created} chmodded=${tmpStats.chmodded} " +
+                    "deleted=${tmpStats.deleted} freed=${tmpStats.freedBytes}B " +
+                    "remaining=${tmpStats.remainingBytes}B/${tmpStats.remainingEntries}"
+            )
+        }
         runCatching {
             val bannerDir = File(rootfsDir, "etc/profile.d")
             if (bannerDir.isDirectory || bannerDir.mkdirs()) {
@@ -549,15 +563,6 @@ object ProotLauncher {
                             "fi\n"
                     )
                 }
-            }
-            val tmpStats = GuestTmp.ensure(rootfsDir)
-                ?: throw IllegalStateException("guest /tmp 校验/清理失败")
-            if (tmpStats.created || tmpStats.deleted > 0) {
-                RunLog.log(
-                    "guest /tmp 就绪：created=${tmpStats.created} chmodded=${tmpStats.chmodded} " +
-                        "deleted=${tmpStats.deleted} freed=${tmpStats.freedBytes}B " +
-                        "remaining=${tmpStats.remainingBytes}B/${tmpStats.remainingEntries}"
-                )
             }
             // 横幅文案：只留**仍然成立**的提示。
             // 2026-12-08 删除原来那行「OpenCode 在『抱朴』Tab 里（App 内置版，开箱即用）」——

@@ -9,8 +9,8 @@ import java.io.File
  *
  * 真正的校验 / 权限 1777 / 软链拒绝 / 陈旧清理 / 容量与条目上限全在
  * `rust/core/src/tmpmanager.rs`，经 `tmp.ensure` / `tmp.clean` / `tmp.env` 导出。
- * 这里只负责拼参数与解析 9 列制表符统计；Rust 不可用时（JVM 单测）保留旧的
- * `mkdirs()` 行为，不改变既有单测夹具。
+ * 这里只负责拼参数与解析 9 列制表符统计；Rust 不可用或 op 失败时返回 null，
+ * 由调用点 fail-closed，不在 Kotlin 侧用 `mkdirs()` 等行为顶替。
  */
 object GuestTmp {
 
@@ -46,20 +46,15 @@ object GuestTmp {
 
     /**
      * 确保 `rootfs/tmp` 为真实目录、权限 `1777`，并按默认策略做一次有界清理。
-     * 返回 null 表示 Rust 可用但校验/清理失败（调用方应放弃继续写 guest `/tmp`）。
+     * Rust 不可用或校验/清理失败均返回 null（fail-closed，调用方必须终止启动）。
      */
     fun ensure(rootfsDir: File, nowSec: Long? = null): Stats? {
-        if (!CoreNative.isRustAvailable()) {
-            val ok = rootfsDir.resolve("tmp").mkdirs() || rootfsDir.resolve("tmp").isDirectory
-            return if (ok) Stats(false, false, 0, 0, 0, 0, 0, false, 0) else null
-        }
         val raw = CoreNative.op("tmp.ensure", rootfsDir.absolutePath, nowSec?.toString())
         return parseStats(raw)
     }
 
     /** 只清理已有 `tmp` 目录（不创建、不改权限）；Rust 不可用或失败返回 null。 */
     fun clean(tmpDir: File, nowSec: Long? = null, maxAgeSecs: Long? = null, maxBytes: Long? = null): Stats? {
-        if (!CoreNative.isRustAvailable()) return null
         val raw = CoreNative.op(
             "tmp.clean",
             tmpDir.absolutePath,
@@ -70,6 +65,6 @@ object GuestTmp {
         return parseStats(raw)
     }
 
-    /** guest 侧 `/tmp` 环境变量条目（`TMPDIR=/tmp`）；Rust 不可用时给同一字面量。 */
-    fun envEntry(): String = CoreNative.op("tmp.env")?.takeIf { it.isNotBlank() } ?: "TMPDIR=/tmp"
+    /** guest 侧 `/tmp` 环境变量条目（`TMPDIR=/tmp`）；Rust 不可用或失败返回 null（不保留字面量兜底）。 */
+    fun envEntry(): String? = CoreNative.op("tmp.env")?.takeIf { it.isNotBlank() }
 }
