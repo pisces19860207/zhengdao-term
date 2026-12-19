@@ -30,7 +30,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,7 +75,6 @@ internal fun TermSettingsScreen(onBack: () -> Unit) {
         return
     }
 
-    var sizeDp by remember { mutableIntStateOf(TerminalPrefs.sizeDp(context)) }
     var schemeId by remember { mutableStateOf(TerminalPrefs.scheme(context).id) }
     var spacingId by remember { mutableStateOf(TerminalPrefs.spacing(context).id) }
     var env by remember { mutableStateOf<TermSettingsActions.EnvSnapshot?>(null) }
@@ -154,26 +152,6 @@ internal fun TermSettingsScreen(onBack: () -> Unit) {
         }
 
         SectionTitle(stringResource(R.string.term_settings_section_font))
-        Text(
-            text = stringResource(R.string.term_settings_font_size) + " " +
-                stringResource(R.string.term_settings_font_size_value, "$sizeDp dp"),
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        TerminalPrefs.SIZE_OPTIONS.chunked(4).forEach { rowOptions ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                rowOptions.forEach { option ->
-                    OptionButton(
-                        text = option.toString(),
-                        selected = option == sizeDp,
-                        enabled = true,
-                        onClick = {
-                            TerminalPrefs.saveSize(context, option)
-                            sizeDp = option
-                        },
-                    )
-                }
-            }
-        }
         Text(
             text = stringResource(R.string.term_settings_theme),
             style = MaterialTheme.typography.bodyMedium,

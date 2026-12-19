@@ -70,9 +70,7 @@
     <string name="term_settings_title">Settings</string>
     <string name="term_settings_back">Back</string>
 
-    <string name="term_settings_section_font">Text size and line height</string>
-    <string name="term_settings_font_size">Text size</string>
-    <string name="term_settings_font_size_value">%1$s</string>
+    <string name="term_settings_section_font">Theme and line height</string>
     <string name="term_settings_theme">Theme</string>
     <string name="term_settings_theme_classic">Classic</string>
     <string name="term_settings_theme_amber">Amber</string>

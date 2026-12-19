@@ -66,9 +66,7 @@
     <string name="term_settings_title">设置</string>
     <string name="term_settings_back">返回</string>
 
-    <string name="term_settings_section_font">字体大小与行高</string>
-    <string name="term_settings_font_size">字号</string>
-    <string name="term_settings_font_size_value">%1$s</string>
+    <string name="term_settings_section_font">主题与行高</string>
     <string name="term_settings_theme">主题</string>
     <string name="term_settings_theme_classic">经典</string>
     <string name="term_settings_theme_amber">琥珀</string>
