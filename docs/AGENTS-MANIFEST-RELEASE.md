@@ -1,0 +1,131 @@
+# 新 `agents.json` 定稿与签名发布（留交发布新版 DSH 会话执行）
+
+本文件只记录**定稿内容与发布做法**，本会话不实际签名、不写入 `rootfs/agents.json`、不改动
+App 内出厂卡片。发布由负责发新版的 DSH 会话按下列步骤完成；随后再把出厂 4 个 Agent
+按 id 迁入新清单（App 侧已有按 id 合并能力，无需改代码）。
+
+## 1. 定稿 `rootfs/agents.json`
+
+字段口径：
+- `version` 是该条目在清单中的**清单版本**（用于更新提示/记录，不等于上游 CLI 版本）；
+  每次修订清单递增/改日期即可。
+- `acpCmd` 对齐 Rust ACP 注册表（`rust/core/src/acpsession.rs` 的 `ACP_AGENTS`）：
+  - `claude-code` → `claude-code-acp`（注册表入口 `claude-code-acp`，`agent_ids=claude-code`）
+  - `codex` → `codex-acp`（注册表入口 `codex-acp`，`agent_ids=codex`）
+  - `antigravity` → `agy acp`（注册表入口 `antigravity`，程序 `agy` 固定参数 `acp`）
+  - `hermes` 当前无 ACP 接口 → `acpCmd` 留空（省略），走终端 TUI 兜底。
+- `channel=script` 条目必须有 `installCmd`；`files` 同时作为卸载清单（现有校验要求）。
+- 共享存储/工作区等挂载由 ACP 会话按 `Workspace`/存储授权动态 bind，清单不写宿主路径。
+
+定稿 JSON（UTF-8 无 BOM，签名覆盖原样字节）：
+
+```json
+{
+  "schema": 1,
+  "generatedAt": "2026-12-19",
+  "agents": [
+    {
+      "id": "claude-code",
+      "name": "Claude Code",
+      "desc": "Anthropic 官方编程助手，官方账号登录即用",
+      "channel": "script",
+      "version": "2026.12.19",
+      "launchCmd": "claude",
+      "acpCmd": "claude-code-acp",
+      "installCmd": "curl -fsSL https://claude.ai/install.sh | bash",
+      "entry": "/root/.local/bin/claude",
+      "files": ["/root/.local/bin/claude"],
+      "configs": ["/root/.claude"]
+    },
+    {
+      "id": "hermes",
+      "name": "Hermes Agent",
+      "desc": "本项目通道的多技能 AI 助手",
+      "channel": "script",
+      "version": "2026.12.19",
+      "launchCmd": "hermes",
+      "installCmd": "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
+      "entry": "/root/.local/bin/hermes",
+      "files": ["/root/.local/bin/hermes"],
+      "configs": ["/root/.hermes"]
+    },
+    {
+      "id": "antigravity",
+      "name": "AGY CLI（Antigravity）",
+      "desc": "Google 账号登录，Gemini/Claude 模型",
+      "channel": "script",
+      "version": "2026.12.19",
+      "launchCmd": "agy",
+      "acpCmd": "agy acp",
+      "installCmd": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+      "entry": "/root/.local/bin/agy",
+      "files": ["/root/.local/bin/agy"],
+      "configs": ["/root/.config/antigravity"]
+    },
+    {
+      "id": "codex",
+      "name": "Codex CLI",
+      "desc": "OpenAI 官方编程 Agent，官方登录或换自己的 Key 换基底（DeepSeek 可）",
+      "channel": "script",
+      "version": "2026.12.19",
+      "launchCmd": "codex --no-daemon",
+      "acpCmd": "codex-acp",
+      "installCmd": "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+      "entry": "/root/.local/bin/codex",
+      "files": ["/root/.local/bin/codex", "/root/.codex/packages/standalone"],
+      "configs": ["/root/.codex"]
+    }
+  ]
+}
+```
+
+注意事项：
+- 与 App 内出厂定义（`app/src/main/kotlin/com/example/zhengdao/ui/AppState.kt` 的
+  `factoryAgents`）保持一致：id 必须是 `claude-code` / `hermes` / `antigravity` / `codex`，
+  App 按 id 合并覆盖，未知 id 追加为卡片。
+- `acpCmd` 目前是声明字段，ACP 会话仍以 Rust 注册表白名单为准；后续若改为清单驱动，
+  必须继续只允许注册表内程序与固定参数，不能把 `acpCmd` 当任意 shell 执行。
+- JSON 内不能有注释/尾随逗号；数组与对象内部格式保持稳定，避免无意义重排引起 `.sig`
+  过期或缓存抖动。
+
+## 2. 签名与发布（由发布新版的 DSH 会话执行）
+
+签名私钥在本机（仓库外）：`~/.zhengdao-keys/agents-manifest.ed25519.key`，对应公钥固化在
+`app/src/main/kotlin/com/example/zhengdao/ui/AgentManifest.kt` 的 `PUBLIC_KEY_B64`
+（`tools/sign-agents-manifest.py` 会核对私钥与公钥一致）。
+
+步骤：
+
+1. 将上面的定稿写入仓库 `rootfs/agents.json`（UTF-8 无 BOM）。
+2. 运行校验并签名（原始字节口径，输出 `rootfs/agents.json.sig`，内容为 Ed25519 签名的 base64）：
+   ```bash
+   python tools/sign-agents-manifest.py rootfs/agents.json
+   ```
+   若私钥不在默认位置，使用 `--key /path/to/agents-manifest.ed25519.key`，或设置
+   `AGENTS_MANIFEST_SIGNING_KEY_PEM`（注意工具要求私钥与 `PUBLIC_KEY_B64` 匹配，否则退出码 3）。
+3. 立即自检：
+   ```bash
+   python tools/sign-agents-manifest.py --verify rootfs/agents.json
+   ```
+   必须输出 `[通过]`。
+4. 把 `rootfs/agents.json` 与 `rootfs/agents.json.sig` **成对**提交并推送 `main`；
+   两者不要再改动（签名覆盖原样字节，`.sig` 不是 base64 带换行也可，但必须与 `--verify` 匹配）。
+   App 三条抓取通道会读取：
+   - GitHub Contents API：`rootfs/agents.json` / `rootfs/agents.json.sig`
+   - raw：`https://raw.githubusercontent.com/pisces19860207/zhengdao-term/main/rootfs/agents.json(.sig)`
+   - jsDelivr：`https://cdn.jsdelivr.net/gh/pisces19860207/zhengdao-term@main/rootfs/agents.json(.sig)`
+5. 验证线上可读且验签通过后，App 侧刷新机制（启动/设置页强制刷新，TTL 6 小时，验签通过才写缓存）
+   会把 4 个出厂 Agent 按 id 合并进新清单：`claude-code` / `hermes` / `antigravity` / `codex`；
+   新清单里的 `acpCmd` 与卡片字段随之生效。验签失败/双通道不可达时沿用旧缓存或回退出厂版。
+6. 发布完成后在 `docs/FEATURE-LEDGER.md` 第 21 项追加一行实际发布记录（提交号、`.sig`
+   校验结果、真机刷新后的卡片状态）。
+
+## 3. 登录方式口径（供发布说明引用）
+
+- OAuth 主要涉及 `codex-acp`（ChatGPT 账号浏览器 OAuth / 设备码）与 `antigravity`（AGY，
+  Google OAuth；可在终端执行 `agy acp --login`）。首次 OAuth 跳一次系统浏览器，返回会话页后
+  自动向 Agent 再次确认登录；登录状态落 `~/.zhengdao/acp-login-<app>.json`（0600）。
+- 其余入口使用 API Key（claude-code-acp → `ANTHROPIC_API_KEY`，codex-acp/qwen →
+  `OPENAI_API_KEY`，gemini/antigravity → `GEMINI_API_KEY`，kimi → `MOONSHOT_API_KEY`）或按
+  Agent `authMethods` 提示；设备码/二维码分支使用第一方 `AcpQr.kt`（无第三方依赖），链接过长时
+  回退为打开链接文本。

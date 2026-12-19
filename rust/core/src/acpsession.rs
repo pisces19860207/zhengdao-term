@@ -18,14 +18,29 @@ use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
+use crate::acpfs::{
+    b64_decode, b64_encode, is_text_mime, read_text_file, resolve_guest_host, write_text_file,
+    GuestEnv,
+};
+use crate::acpterm::{
+    build_terminal_plan, spawn_terminal, validate_request as validate_terminal_request, Terminal,
+    TerminalSnapshot,
+};
 use crate::json::json_escape;
 use crate::prootexec::ExecControl;
-use crate::providerstore::{escape_json_str, parse_json, J};
+use crate::providerstore::{escape_json_str, parse_json, serialize_json, J};
 
-pub const MAX_LINE_BYTES: usize = 512 * 1024;
-pub const MAX_PIPE_BUFFER: usize = 1024 * 1024;
-pub const MAX_MESSAGE_BYTES: usize = 256 * 1024;
+pub const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_PIPE_BUFFER: usize = 16 * 1024 * 1024;
+pub const MAX_MESSAGE_BYTES: usize = 24 * 1024 * 1024;
 pub const MAX_LOGIN_FILE_BYTES: usize = 16 * 1024;
+pub const MAX_MEDIA_ITEMS: usize = 128;
+pub const MAX_MEDIA_B64_BYTES: usize = 6 * 1024 * 1024;
+pub const MAX_MEDIA_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_INLINE_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_INLINE_AUDIO_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_EMBED_TEXT_BYTES: usize = 64 * 1024;
+pub const MAX_TERMINALS: usize = 64;
 
 #[derive(Debug, Clone, Copy)]
 pub struct AcpAgent {
@@ -87,6 +102,13 @@ pub const ACP_AGENTS: &[AcpAgent] = &[
         program: "codex-acp",
         args: &[],
         agent_ids: "codex",
+    },
+    AcpAgent {
+        id: "antigravity",
+        label: "AGY CLI (ACP)",
+        program: "agy",
+        args: &["acp"],
+        agent_ids: "antigravity",
     },
 ];
 
@@ -198,10 +220,17 @@ fn api_key_env_name(app_id: &str) -> Option<&'static str> {
     match app_id {
         "claude-code-acp" => Some("ANTHROPIC_API_KEY"),
         "codex-acp" | "qwen" => Some("OPENAI_API_KEY"),
-        "gemini" => Some("GEMINI_API_KEY"),
+        "gemini" | "antigravity" => Some("GEMINI_API_KEY"),
         "kimi" => Some("MOONSHOT_API_KEY"),
         _ => None,
     }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AcpBinds {
+    pub workspace_host: Option<String>,
+    pub store_root: Option<String>,
+    pub shared_storage: bool,
 }
 
 /// 纯规划函数：校验 appId/cwd 并组装 proot 命令行（不经过 shell）。
@@ -211,6 +240,24 @@ pub fn build_acp_plan(
     home: &str,
     app_id: &str,
     cwd: &str,
+) -> Result<AcpPlan, String> {
+    build_acp_plan_ex(
+        proot_bin,
+        rootfs,
+        home,
+        app_id,
+        cwd,
+        &AcpBinds::default(),
+    )
+}
+
+pub fn build_acp_plan_ex(
+    proot_bin: &str,
+    rootfs: &str,
+    home: &str,
+    app_id: &str,
+    cwd: &str,
+    binds: &AcpBinds,
 ) -> Result<AcpPlan, String> {
     let agent = find_agent(app_id).ok_or_else(|| format!("未注册的 ACP 入口：{app_id}"))?;
     for (name, value) in [("prootBin", proot_bin), ("rootfs", rootfs), ("home", home)] {
@@ -243,6 +290,26 @@ pub fn build_acp_plan(
         "-b".to_string(),
         format!("{home}:/root"),
     ];
+    if let Some(ws) = binds.workspace_host.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if ws.contains('\0') {
+            return Err("workspaceHost 非法".into());
+        }
+        args.push("-b".into());
+        args.push(format!("{ws}:/workspace"));
+    }
+    if let Some(store) = binds.store_root.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if store.contains('\0') {
+            return Err("storeRoot 非法".into());
+        }
+        args.push("-b".into());
+        args.push(format!("{store}:/opt/zhengdao"));
+    }
+    if binds.shared_storage {
+        args.push("-b".into());
+        args.push("/storage/emulated/0:/storage/emulated/0".into());
+        args.push("-b".into());
+        args.push("/sdcard:/sdcard".into());
+    }
     args.extend(guest_argv);
     let mut env = vec![
         (
@@ -281,13 +348,32 @@ struct AuthMethod {
     url: String,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct PromptCaps {
+    image: bool,
+    audio: bool,
+    embedded_context: bool,
+}
+
 #[derive(Default)]
 struct ProtoState {
     next_id: u64,
-    pending: Vec<(String, String)>,
+    pending: Vec<(String, String, String)>,
     session_id: String,
     auth_methods: Vec<AuthMethod>,
     pending_permissions: Vec<String>,
+    prompt_caps: PromptCaps,
+    media: HashMap<String, MediaItem>,
+    media_bytes: usize,
+    next_media: u64,
+}
+
+#[derive(Debug, Clone)]
+struct MediaItem {
+    mime: String,
+    uri: String,
+    data_b64: String,
+    decoded_size: usize,
 }
 
 impl ProtoState {
@@ -297,12 +383,19 @@ impl ProtoState {
     }
 
     fn expect(&mut self, id: &str, method: &str) {
-        self.pending.push((id.to_string(), method.to_string()));
+        self.pending
+            .push((id.to_string(), method.to_string(), String::new()));
     }
 
-    fn take_method(&mut self, id: &str) -> Option<String> {
-        let idx = self.pending.iter().position(|(pid, _)| pid == id)?;
-        Some(self.pending.remove(idx).1)
+    fn expect_meta(&mut self, id: &str, method: &str, meta: &str) {
+        self.pending
+            .push((id.to_string(), method.to_string(), meta.to_string()));
+    }
+
+    fn take_method(&mut self, id: &str) -> Option<(String, String)> {
+        let idx = self.pending.iter().position(|(pid, _, _)| pid == id)?;
+        let (_, method, meta) = self.pending.remove(idx);
+        Some((method, meta))
     }
 }
 
@@ -352,7 +445,8 @@ fn tsv_escape(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 && c != '\u{1e}' && c != '\u{1f}' => out.push(' '),
+            // 结构化字段分隔符 \u001e / \u001f 及所有控制字符不得原样进入事件列。
+            c if (c as u32) < 0x20 || c == '\u{7f}' => out.push(' '),
             c => out.push(c),
         }
     }
@@ -467,15 +561,356 @@ fn log_error(events: &mut Vec<String>, method: &str, message: &str) {
     events.push(format!("error\t{}\t{}", tsv_escape(method), tsv_escape(message)));
 }
 
-fn handle_update(events: &mut Vec<String>, params: Option<&J>) {
+fn raw_str(v: &J) -> String {
+    match v {
+        J::Str(s) => s.clone(),
+        J::Num(n) => n.clone(),
+        J::Bool(b) => b.to_string(),
+        J::Null => String::new(),
+        other => serialize_json(other),
+    }
+}
+
+fn store_media(conn: &mut Conn, mime: &str, uri: &str, data_b64: &str) -> Option<(String, usize)> {
+    if data_b64.is_empty() || data_b64.len() > MAX_MEDIA_B64_BYTES {
+        return None;
+    }
+    if conn.state.media.len() >= MAX_MEDIA_ITEMS {
+        return None;
+    }
+    if conn.state.media_bytes.saturating_add(data_b64.len()) > MAX_MEDIA_TOTAL_BYTES {
+        return None;
+    }
+    let bytes = b64_decode(data_b64, MAX_MEDIA_B64_BYTES / 4 * 3)?;
+    let size = bytes.len();
+    conn.state.next_media += 1;
+    let id = format!("m{}", conn.state.next_media);
+    conn.state.media.insert(
+        id.clone(),
+        MediaItem {
+            mime: mime.to_string(),
+            uri: uri.to_string(),
+            data_b64: data_b64.to_string(),
+            decoded_size: size,
+        },
+    );
+    conn.state.media_bytes += data_b64.len();
+    Some((id, size))
+}
+
+fn encode_media_item(conn: &mut Conn, kind: &str, j: &J) -> Option<String> {
+    let mime = jget(j, "mimeType").and_then(jstr).unwrap_or("");
+    let uri = jget(j, "uri").and_then(jstr).unwrap_or("");
+    let data = jget(j, "data").and_then(jstr).unwrap_or("");
+    if let Some((id, size)) = store_media(conn, mime, uri, data) {
+        Some(format!(
+            "{kind}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{size}",
+            tsv_escape(&id),
+            tsv_escape(mime),
+            tsv_escape(uri)
+        ))
+    } else {
+        Some(format!(
+            "{kind}\u{1f}\u{1f}{}\u{1f}{}\u{1f}0",
+            tsv_escape(mime),
+            tsv_escape(uri)
+        ))
+    }
+}
+
+fn encode_content_block(conn: &mut Conn, j: &J) -> Option<String> {
+    let typ = jget(j, "type").and_then(jstr).unwrap_or("");
+    match typ {
+        "content" => jget(j, "content").and_then(|inner| encode_content_block(conn, inner)),
+        "text" => {
+            let text = jget(j, "text").and_then(jstr).unwrap_or("");
+            Some(format!("text\u{1f}{}", tsv_escape(text)))
+        }
+        "image" => encode_media_item(conn, "image", j),
+        "audio" => encode_media_item(conn, "audio", j),
+        "resource_link" => {
+            let name = jget(j, "name").and_then(jstr).unwrap_or("");
+            let uri = jget(j, "uri").and_then(jstr).unwrap_or("");
+            let mime = jget(j, "mimeType").and_then(jstr).unwrap_or("");
+            let desc = jget(j, "description").and_then(jstr).unwrap_or("");
+            let size = match jget(j, "size") {
+                Some(J::Num(n)) => n.clone(),
+                _ => String::new(),
+            };
+            Some(format!(
+                "resource_link\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+                tsv_escape(name),
+                tsv_escape(uri),
+                tsv_escape(mime),
+                tsv_escape(desc),
+                tsv_escape(&size)
+            ))
+        }
+        "resource" => {
+            let r = jget(j, "resource").unwrap_or(j);
+            let uri = jget(r, "uri").and_then(jstr).unwrap_or("");
+            let mime = jget(r, "mimeType").and_then(jstr).unwrap_or("");
+            if let Some(text) = jget(r, "text").and_then(jstr) {
+                Some(format!(
+                    "resource_text\u{1f}{}\u{1f}{}\u{1f}{}",
+                    tsv_escape(uri),
+                    tsv_escape(mime),
+                    tsv_escape(text)
+                ))
+            } else if let Some(blob) = jget(r, "blob").and_then(jstr) {
+                if let Some((id, size)) = store_media(conn, mime, uri, blob) {
+                    Some(format!(
+                        "resource_blob\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{size}",
+                        tsv_escape(&id),
+                        tsv_escape(mime),
+                        tsv_escape(uri)
+                    ))
+                } else {
+                    Some(format!(
+                        "resource_blob\u{1f}\u{1f}{}\u{1f}{}\u{1f}0",
+                        tsv_escape(mime),
+                        tsv_escape(uri)
+                    ))
+                }
+            } else {
+                let name = jget(r, "name").and_then(jstr).unwrap_or("");
+                Some(format!(
+                    "resource_link\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}\u{1f}",
+                    tsv_escape(name),
+                    tsv_escape(uri),
+                    tsv_escape(mime)
+                ))
+            }
+        }
+        "diff" => {
+            let path = jget(j, "path").and_then(jstr).unwrap_or("");
+            let old = jget(j, "oldText").and_then(jstr).unwrap_or("");
+            let new = jget(j, "newText").and_then(jstr).unwrap_or("");
+            Some(format!(
+                "diff\u{1f}{}\u{1f}{}\u{1f}{}",
+                tsv_escape(path),
+                tsv_escape(old),
+                tsv_escape(new)
+            ))
+        }
+        "terminal" => {
+            let id = jget(j, "terminalId").and_then(jstr).unwrap_or("");
+            Some(format!("terminal\u{1f}{}", tsv_escape(id)))
+        }
+        other => Some(format!("unknown\u{1f}{}", tsv_escape(other))),
+    }
+}
+
+fn encode_content_items(conn: &mut Conn, v: &J) -> String {
+    let mut items = Vec::new();
+    match v {
+        J::Arr(list) => {
+            for it in list {
+                if let Some(s) = encode_content_block(conn, it) {
+                    items.push(s);
+                }
+            }
+        }
+        J::Obj(_) => {
+            if let Some(s) = encode_content_block(conn, v) {
+                items.push(s);
+            }
+        }
+        _ => {}
+    }
+    items.join("\u{1e}")
+}
+
+fn encode_locations(v: &J) -> String {
+    let J::Arr(list) = v else { return String::new() };
+    let mut out = Vec::new();
+    for it in list {
+        let path = jget(it, "path").and_then(jstr).unwrap_or("");
+        if path.is_empty() {
+            continue;
+        }
+        let line = match jget(it, "line") {
+            Some(J::Num(n)) => n.clone(),
+            _ => String::new(),
+        };
+        out.push(format!(
+            "{}\u{1f}{}",
+            tsv_escape(path),
+            tsv_escape(&line)
+        ));
+    }
+    out.join("\u{1e}")
+}
+
+fn encode_raw(v: Option<&J>) -> String {
+    match v {
+        None | Some(J::Null) => String::new(),
+        Some(other) => tsv_escape(&serialize_json(other)),
+    }
+}
+
+fn encode_plan_entries(update: &J) -> String {
+    let mut rows = Vec::new();
+    if let Some(J::Arr(items)) = jget(update, "entries") {
+        for it in items {
+            let content = jget(it, "content").and_then(jstr).unwrap_or("");
+            let priority = jget(it, "priority").and_then(jstr).unwrap_or("");
+            let status = jget(it, "status").and_then(jstr).unwrap_or("");
+            rows.push(format!(
+                "{}\u{1f}{}\u{1f}{}",
+                tsv_escape(content),
+                tsv_escape(priority),
+                tsv_escape(status)
+            ));
+        }
+    }
+    rows.join("\u{1e}")
+}
+
+fn encode_commands(update: &J) -> String {
+    let mut rows = Vec::new();
+    if let Some(J::Arr(items)) = jget(update, "availableCommands") {
+        for it in items {
+            let name = jget(it, "name").and_then(jstr).unwrap_or("");
+            if name.is_empty() {
+                continue;
+            }
+            let desc = jget(it, "description").and_then(jstr).unwrap_or("");
+            let hint = jget(it, "input")
+                .and_then(|inp| jget(inp, "hint"))
+                .and_then(jstr)
+                .or_else(|| jget(it, "inputHint").and_then(jstr))
+                .unwrap_or("");
+            rows.push(format!(
+                "{}\u{1f}{}\u{1f}{}",
+                tsv_escape(name),
+                tsv_escape(desc),
+                tsv_escape(hint)
+            ));
+        }
+    }
+    rows.join("\u{1e}")
+}
+
+fn emit_modes(events: &mut Vec<String>, modes: &J) {
+    let current = jget(modes, "currentModeId").and_then(jstr).unwrap_or("");
+    let mut rows = Vec::new();
+    if let Some(J::Arr(list)) = jget(modes, "availableModes") {
+        for m in list {
+            let id = jget(m, "id").and_then(jstr).unwrap_or("");
+            if id.is_empty() {
+                continue;
+            }
+            let name = jget(m, "name").and_then(jstr).unwrap_or(id);
+            let desc = jget(m, "description").and_then(jstr).unwrap_or("");
+            rows.push(format!(
+                "{}\u{1f}{}\u{1f}{}",
+                tsv_escape(id),
+                tsv_escape(name),
+                tsv_escape(desc)
+            ));
+        }
+    }
+    events.push(format!(
+        "modes\t{}\t{}",
+        tsv_escape(current),
+        rows.join("\u{1e}")
+    ));
+}
+
+fn emit_config_options(events: &mut Vec<String>, options: &J) {
+    events.push("config_clear".to_string());
+    let J::Arr(list) = options else { return };
+    for opt in list {
+        let id = jget(opt, "id").and_then(jstr).unwrap_or("");
+        if id.is_empty() {
+            continue;
+        }
+        let name = jget(opt, "name").and_then(jstr).unwrap_or(id);
+        let desc = jget(opt, "description").and_then(jstr).unwrap_or("");
+        let category = jget(opt, "category").and_then(jstr).unwrap_or("");
+        let current = jget(opt, "currentValue").map(raw_str).unwrap_or_default();
+        let mut choices = Vec::new();
+        if let Some(J::Arr(list)) = jget(opt, "options") {
+            for c in list {
+                let v = match jget(c, "value") {
+                    Some(v) => raw_str(v),
+                    None => continue,
+                };
+                let n = jget(c, "name").and_then(jstr).unwrap_or(&v);
+                let d = jget(c, "description").and_then(jstr).unwrap_or("");
+                choices.push(format!(
+                    "{}\u{1f}{}\u{1f}{}",
+                    tsv_escape(&v),
+                    tsv_escape(n),
+                    tsv_escape(d)
+                ));
+            }
+        }
+        events.push(format!(
+            "config_item\t{}\t{}\t{}\t{}\t{}\t{}",
+            tsv_escape(id),
+            tsv_escape(name),
+            tsv_escape(desc),
+            tsv_escape(category),
+            tsv_escape(&current),
+            choices.join("\u{1e}")
+        ));
+    }
+}
+
+fn emit_agent_message_chunk(conn: &mut Conn, content: &J, events: &mut Vec<String>) {
+    let mut text_buf = String::new();
+    fn flush(text_buf: &mut String, events: &mut Vec<String>) {
+        if !text_buf.is_empty() {
+            events.push(format!("chunk\t{}", tsv_escape(text_buf)));
+            text_buf.clear();
+        }
+    }
+    match content {
+        J::Str(s) => {
+            if !s.is_empty() {
+                events.push(format!("chunk\t{}", tsv_escape(s)));
+            }
+        }
+        J::Obj(_) => {
+            let typ = jget(content, "type").and_then(jstr).unwrap_or("text");
+            if typ == "text" {
+                let text = jget(content, "text").and_then(jstr).unwrap_or("");
+                if !text.is_empty() {
+                    events.push(format!("chunk\t{}", tsv_escape(text)));
+                }
+            } else if let Some(item) = encode_content_block(conn, content) {
+                events.push(format!("media\t{item}"));
+            }
+        }
+        J::Arr(items) => {
+            for it in items {
+                let typ = jget(it, "type").and_then(jstr).unwrap_or("text");
+                if typ == "text" {
+                    let text = jget(it, "text").and_then(jstr).unwrap_or("");
+                    text_buf.push_str(text);
+                } else {
+                    flush(&mut text_buf, events);
+                    if let Some(item) = encode_content_block(conn, it) {
+                        events.push(format!("media\t{item}"));
+                    }
+                }
+            }
+            flush(&mut text_buf, events);
+        }
+        _ => {}
+    }
+}
+
+fn handle_update(conn: &mut Conn, events: &mut Vec<String>, params: Option<&J>) {
     let Some(params) = params else { return };
     let Some(update) = jget(params, "update") else { return };
     let kind = jget(update, "sessionUpdate").and_then(jstr).unwrap_or("");
     match kind {
         "agent_message_chunk" => {
-            let text = jget(update, "content").map(content_text).unwrap_or_default();
-            if !text.is_empty() {
-                events.push(format!("chunk\t{}", tsv_escape(&text)));
+            if let Some(content) = jget(update, "content") {
+                emit_agent_message_chunk(conn, content, events);
             }
         }
         "agent_thought_chunk" => {
@@ -493,50 +928,67 @@ fn handle_update(events: &mut Vec<String>, params: Option<&J>) {
                 .unwrap_or("工具调用");
             let status = jget(update, "status").and_then(jstr).unwrap_or("pending");
             let kind = jget(update, "kind").and_then(jstr).unwrap_or("");
+            let locations = jget(update, "locations").map(encode_locations).unwrap_or_default();
+            let raw_in = encode_raw(jget(update, "rawInput"));
+            let raw_out = encode_raw(jget(update, "rawOutput"));
+            let content = jget(update, "content")
+                .map(|c| encode_content_items(conn, c))
+                .unwrap_or_default();
             events.push(format!(
-                "tool\t{}\t{}\t{}\t{}",
+                "tool\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 tsv_escape(id),
                 tsv_escape(title),
                 tsv_escape(status),
-                tsv_escape(kind)
+                tsv_escape(kind),
+                locations,
+                raw_in,
+                raw_out,
+                content
             ));
         }
         "tool_call_update" => {
             let id = jget(update, "toolCallId").and_then(jstr).unwrap_or("");
             let status = jget(update, "status").and_then(jstr).unwrap_or("");
             let title = jget(update, "title").and_then(jstr).unwrap_or("");
-            let detail = jget(update, "content")
-                .map(content_text)
+            let kind = jget(update, "kind").and_then(jstr).unwrap_or("");
+            let locations = jget(update, "locations").map(encode_locations).unwrap_or_default();
+            let raw_in = encode_raw(jget(update, "rawInput"));
+            let raw_out = encode_raw(jget(update, "rawOutput"));
+            let content = jget(update, "content")
+                .map(|c| encode_content_items(conn, c))
                 .unwrap_or_default();
-            let summary = if !detail.trim().is_empty() {
-                detail
-            } else {
-                title.to_string()
-            };
-            let cut: String = summary.chars().take(600).collect();
             events.push(format!(
-                "tool_update\t{}\t{}\t{}",
+                "tool_update\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 tsv_escape(id),
+                tsv_escape(title),
                 tsv_escape(status),
-                tsv_escape(&cut)
+                tsv_escape(kind),
+                locations,
+                raw_in,
+                raw_out,
+                content
             ));
         }
         "plan" => {
-            let mut parts = Vec::new();
-            if let Some(J::Arr(items)) = jget(update, "entries") {
-                for it in items {
-                    if let Some(content) = jget(it, "content").and_then(jstr) {
-                        parts.push(content.to_string());
-                    }
-                }
+            events.push(format!("plan\t{}", encode_plan_entries(update)));
+        }
+        "available_commands_update" => {
+            events.push(format!("commands\t{}", encode_commands(update)));
+        }
+        "current_mode_update" => {
+            let id = jget(update, "currentModeId").and_then(jstr).unwrap_or("");
+            events.push(format!("mode_current\t{}", tsv_escape(id)));
+        }
+        "config_option_update" => {
+            if let Some(opts) = jget(update, "configOptions") {
+                emit_config_options(events, opts);
+            } else {
+                events.push("config_clear".to_string());
             }
-            events.push(format!("plan\t{}", tsv_escape(&parts.join("；"))));
         }
-        "available_commands_update" => {}
-        other => {
-            let label = if other.is_empty() { "unknown" } else { other };
-            events.push(format!("update\t{}", tsv_escape(label)));
-        }
+        "available_models_update" => {}
+        // 未识别的 sessionUpdate 静默忽略，不崩、不刷屏。
+        _ => {}
     }
 }
 
@@ -583,15 +1035,353 @@ fn handle_permission(
             }
         }
     }
-    conn.state.pending_permissions.push(id_key);
+    conn.state.pending_permissions.push(id_key.clone());
     events.push(format!(
         "perm\t{}\t{}\t{}\t{}\t{}",
-        id_raw,
+        tsv_escape(&id_key),
         tsv_escape(&tool_id),
         tsv_escape(&title),
         tsv_escape(&kind),
         options.join("\u{1e}")
     ));
+    let _ = id_raw;
+}
+
+fn reply_result(conn: &mut Conn, raw_id: &str, result_json: &str, events: &mut Vec<String>) {
+    let line = jsonrpc_result(raw_id, result_json);
+    if let Err(e) = write_line(conn, &line) {
+        log_error(events, "write", &e);
+    }
+}
+
+fn reply_error(conn: &mut Conn, raw_id: &str, code: i32, msg: &str, events: &mut Vec<String>) {
+    let line = jsonrpc_error(raw_id, code, msg);
+    if let Err(e) = write_line(conn, &line) {
+        log_error(events, "write", &e);
+    }
+}
+
+fn check_session(conn: &Conn, params: &J) -> Result<(), String> {
+    let sid = jget(params, "sessionId").and_then(jstr).unwrap_or("");
+    if conn.state.session_id.is_empty() || sid != conn.state.session_id {
+        return Err("sessionId 与会话不匹配".into());
+    }
+    Ok(())
+}
+
+fn opt_usize(v: Option<&J>, what: &str) -> Result<Option<usize>, String> {
+    match v {
+        None | Some(J::Null) => Ok(None),
+        Some(J::Num(n)) => {
+            let parsed: i64 = n.parse().map_err(|_| format!("{what} 不是整数"))?;
+            if parsed < 1 {
+                return Err(format!("{what} 必须 >= 1"));
+            }
+            Ok(Some(parsed as usize))
+        }
+        _ => Err(format!("{what} 类型非法")),
+    }
+}
+
+fn handle_fs_read(
+    conn: &mut Conn,
+    raw_id: &str,
+    params: Option<&J>,
+    events: &mut Vec<String>,
+) {
+    let params = params.cloned().unwrap_or(J::Null);
+    let res = (|| -> Result<String, String> {
+        check_session(conn, &params)?;
+        let path = jget(&params, "path")
+            .and_then(jstr)
+            .ok_or_else(|| "缺少 path".to_string())?;
+        let line = opt_usize(jget(&params, "line"), "line")?;
+        let limit = opt_usize(jget(&params, "limit"), "limit")?;
+        let content = read_text_file(&conn.env, path, line, limit)?;
+        Ok(format!("{{\"content\":{}}}", escape_json_str(&content)))
+    })();
+    match res {
+        Ok(result) => reply_result(conn, raw_id, &result, events),
+        Err(e) => {
+            events.push(format!("error\tfs/read_text_file\t{}", tsv_escape(&e)));
+            reply_error(conn, raw_id, -32602, &e, events);
+        }
+    }
+}
+
+fn handle_fs_write(
+    conn: &mut Conn,
+    raw_id: &str,
+    params: Option<&J>,
+    events: &mut Vec<String>,
+) {
+    let params = params.cloned().unwrap_or(J::Null);
+    let res = (|| -> Result<(), String> {
+        check_session(conn, &params)?;
+        let path = jget(&params, "path")
+            .and_then(jstr)
+            .ok_or_else(|| "缺少 path".to_string())?;
+        let content = jget(&params, "content")
+            .and_then(jstr)
+            .ok_or_else(|| "缺少 content（必须是字符串）".to_string())?;
+        write_text_file(&conn.env, path, content)
+    })();
+    match res {
+        Ok(()) => reply_result(conn, raw_id, "{}", events),
+        Err(e) => {
+            events.push(format!("error\tfs/write_text_file\t{}", tsv_escape(&e)));
+            reply_error(conn, raw_id, -32602, &e, events);
+        }
+    }
+}
+
+fn parse_string_array(v: Option<&J>, what: &str) -> Result<Vec<String>, String> {
+    match v {
+        None | Some(J::Null) => Ok(Vec::new()),
+        Some(J::Arr(list)) => {
+            let mut out = Vec::new();
+            for it in list {
+                let s = jstr(it).ok_or_else(|| format!("{what} 必须是字符串数组"))?;
+                out.push(s.to_string());
+            }
+            Ok(out)
+        }
+        _ => Err(format!("{what} 必须是字符串数组")),
+    }
+}
+
+fn parse_env_pairs(v: Option<&J>) -> Result<Vec<(String, String)>, String> {
+    match v {
+        None | Some(J::Null) => Ok(Vec::new()),
+        Some(J::Arr(list)) => {
+            let mut out = Vec::new();
+            for it in list {
+                let name = jget(it, "name")
+                    .and_then(jstr)
+                    .ok_or_else(|| "env 项缺少 name".to_string())?;
+                let value = jget(it, "value")
+                    .and_then(jstr)
+                    .ok_or_else(|| "env 项缺少 value".to_string())?;
+                out.push((name.to_string(), value.to_string()));
+            }
+            Ok(out)
+        }
+        Some(J::Obj(pairs)) => {
+            let mut out = Vec::new();
+            for (k, val) in pairs {
+                let s = jstr(val).ok_or_else(|| "env 对象值必须是字符串".to_string())?;
+                out.push((k.clone(), s.to_string()));
+            }
+            Ok(out)
+        }
+        _ => Err("env 必须是 {name,value} 数组".into()),
+    }
+}
+
+fn handle_terminal_create(
+    conn: &mut Conn,
+    raw_id: &str,
+    params: Option<&J>,
+    events: &mut Vec<String>,
+) {
+    let params = params.cloned().unwrap_or(J::Null);
+    let res = (|| -> Result<(String, Terminal), String> {
+        check_session(conn, &params)?;
+        if conn.terminals.len() >= MAX_TERMINALS {
+            return Err(format!("terminal 数量超过上限 {MAX_TERMINALS}"));
+        }
+        let command = jget(&params, "command")
+            .and_then(jstr)
+            .ok_or_else(|| "缺少 command".to_string())?;
+        let args = parse_string_array(jget(&params, "args"), "args")?;
+        let cwd = jget(&params, "cwd").and_then(jstr);
+        let env_pairs = parse_env_pairs(jget(&params, "env"))?;
+        let limit = match jget(&params, "outputByteLimit") {
+            None | Some(J::Null) => None,
+            Some(J::Num(n)) => Some(n.parse::<i64>().map_err(|_| "outputByteLimit 不是整数")?),
+            _ => return Err("outputByteLimit 类型非法".into()),
+        };
+        let req = validate_terminal_request(&conn.env, command, &args, cwd, &env_pairs, limit)?;
+        let plan = build_terminal_plan(&conn.proot_bin, &conn.env, &req)?;
+        let term = spawn_terminal(plan)?;
+        conn.next_terminal += 1;
+        let id = format!("t{}", conn.next_terminal);
+        Ok((id, term))
+    })();
+    match res {
+        Ok((id, term)) => {
+            conn.terminals.insert(id.clone(), term);
+            let result = format!("{{\"terminalId\":{}}}", escape_json_str(&id));
+            reply_result(conn, raw_id, &result, events);
+        }
+        Err(e) => {
+            events.push(format!("error\tterminal/create\t{}", tsv_escape(&e)));
+            reply_error(conn, raw_id, -32602, &e, events);
+        }
+    }
+}
+
+fn terminal_snapshot_result(snap: &TerminalSnapshot) -> String {
+    let mut out = format!(
+        "{{\"output\":{},\"truncated\":{}",
+        escape_json_str(&snap.output),
+        if snap.truncated { "true" } else { "false" }
+    );
+    if let Some(code) = snap.exit {
+        out.push_str(&format!(",\"exitStatus\":{{\"exitCode\":{code}}}"));
+    }
+    out.push('}');
+    out
+}
+
+fn write_stdin_line(
+    stdin: &Arc<Mutex<Option<std::process::ChildStdin>>>,
+    line: &str,
+) -> Result<(), String> {
+    use std::io::Write;
+    if line.len() > MAX_MESSAGE_BYTES {
+        return Err("发送消息超过大小上限".into());
+    }
+    let mut guard = stdin.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(w) = guard.as_mut() else {
+        return Err("Agent 标准输入已关闭".into());
+    };
+    w.write_all(line.as_bytes())
+        .and_then(|_| w.write_all(b"\n"))
+        .and_then(|_| w.flush())
+        .map_err(|e| format!("写入 Agent 失败：{e}"))
+}
+
+fn handle_terminal_output(
+    conn: &mut Conn,
+    raw_id: &str,
+    params: Option<&J>,
+    events: &mut Vec<String>,
+) {
+    let params = params.cloned().unwrap_or(J::Null);
+    let res = (|| -> Result<String, String> {
+        check_session(conn, &params)?;
+        let tid = jget(&params, "terminalId")
+            .and_then(jstr)
+            .ok_or_else(|| "缺少 terminalId".to_string())?;
+        let term = conn
+            .terminals
+            .get(tid)
+            .ok_or_else(|| "terminalId 不存在".to_string())?;
+        if term.is_released() {
+            return Err("terminal 已释放".into());
+        }
+        Ok(terminal_snapshot_result(&term.snapshot()))
+    })();
+    match res {
+        Ok(result) => reply_result(conn, raw_id, &result, events),
+        Err(e) => reply_error(conn, raw_id, -32602, &e, events),
+    }
+}
+
+fn handle_terminal_wait(
+    conn: &mut Conn,
+    raw_id: &str,
+    params: Option<&J>,
+    events: &mut Vec<String>,
+) {
+    let params = params.cloned().unwrap_or(J::Null);
+    let res = (|| -> Result<(Terminal, bool), String> {
+        check_session(conn, &params)?;
+        let tid = jget(&params, "terminalId")
+            .and_then(jstr)
+            .ok_or_else(|| "缺少 terminalId".to_string())?;
+        let term = conn
+            .terminals
+            .get(tid)
+            .ok_or_else(|| "terminalId 不存在".to_string())?
+            .clone();
+        let done = term.exit_code().is_some();
+        Ok((term, done))
+    })();
+    match res {
+        Ok((term, done)) => {
+            if done {
+                let code = term.exit_code().unwrap_or(-1);
+                reply_result(conn, raw_id, &format!("{{\"exitCode\":{code}}}"), events);
+            } else {
+                let stdin = conn.stdin.clone();
+                let raw = raw_id.to_string();
+                std::thread::spawn(move || loop {
+                    if let Some(code) = term.exit_code() {
+                        let line = jsonrpc_result(&raw, &format!("{{\"exitCode\":{code}}}"));
+                        let _ = write_stdin_line(&stdin, &line);
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                });
+            }
+        }
+        Err(e) => reply_error(conn, raw_id, -32602, &e, events),
+    }
+}
+
+fn handle_terminal_kill(
+    conn: &mut Conn,
+    raw_id: &str,
+    params: Option<&J>,
+    events: &mut Vec<String>,
+) {
+    let params = params.cloned().unwrap_or(J::Null);
+    let res = (|| -> Result<Terminal, String> {
+        check_session(conn, &params)?;
+        let tid = jget(&params, "terminalId")
+            .and_then(jstr)
+            .ok_or_else(|| "缺少 terminalId".to_string())?;
+        let term = conn
+            .terminals
+            .get(tid)
+            .ok_or_else(|| "terminalId 不存在".to_string())?
+            .clone();
+        term.cancel();
+        Ok(term)
+    })();
+    match res {
+        Ok(term) => {
+            let stdin = conn.stdin.clone();
+            let raw = raw_id.to_string();
+            std::thread::spawn(move || {
+                let start = std::time::Instant::now();
+                while term.exit_code().is_none() && start.elapsed() < std::time::Duration::from_secs(5) {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                let line = jsonrpc_result(&raw, "{}");
+                let _ = write_stdin_line(&stdin, &line);
+            });
+        }
+        Err(e) => reply_error(conn, raw_id, -32602, &e, events),
+    }
+}
+
+fn handle_terminal_release(
+    conn: &mut Conn,
+    raw_id: &str,
+    params: Option<&J>,
+    events: &mut Vec<String>,
+) {
+    let params = params.cloned().unwrap_or(J::Null);
+    let res = (|| -> Result<(), String> {
+        check_session(conn, &params)?;
+        let tid = jget(&params, "terminalId")
+            .and_then(jstr)
+            .ok_or_else(|| "缺少 terminalId".to_string())?;
+        let term = conn
+            .terminals
+            .get(tid)
+            .ok_or_else(|| "terminalId 不存在".to_string())?;
+        term.cancel();
+        term.mark_released();
+        Ok(())
+    })();
+    match res {
+        Ok(()) => reply_result(conn, raw_id, "{}", events),
+        Err(e) => reply_error(conn, raw_id, -32602, &e, events),
+    }
 }
 
 fn handle_response(
@@ -601,7 +1391,10 @@ fn handle_response(
 ) {
     let Some(idv) = jget(root, "id") else { return };
     let Some(key) = id_key(idv) else { return };
-    let method = conn.state.take_method(&key).unwrap_or_else(|| "response".to_string());
+    let (method, meta) = conn
+        .state
+        .take_method(&key)
+        .unwrap_or_else(|| ("response".to_string(), String::new()));
     if let Some(err) = jget(root, "error") {
         let msg = jget(err, "message").and_then(jstr).unwrap_or("Agent 返回错误");
         let code = match jget(err, "code") {
@@ -631,13 +1424,24 @@ fn handle_response(
             let methods = jget(result, "authMethods")
                 .map(parse_auth_methods)
                 .unwrap_or_default();
+            let pc = jget(result, "agentCapabilities")
+                .and_then(|a| jget(a, "promptCapabilities"));
+            let flag = |k: &str| matches!(pc.and_then(|p| jget(p, k)), Some(J::Bool(true)));
+            conn.state.prompt_caps = PromptCaps {
+                image: flag("image"),
+                audio: flag("audio"),
+                embedded_context: flag("embeddedContext"),
+            };
             conn.state.auth_methods = methods;
             let encoded = encode_auth_methods(&conn.state.auth_methods);
             events.push(format!(
-                "init\t{}\t{}\t{}",
+                "init\t{}\t{}\t{}\t{}\t{}\t{}",
                 tsv_escape(&agent_name),
                 tsv_escape(&protocol),
-                encoded
+                encoded,
+                if conn.state.prompt_caps.image { "1" } else { "0" },
+                if conn.state.prompt_caps.audio { "1" } else { "0" },
+                if conn.state.prompt_caps.embedded_context { "1" } else { "0" }
             ));
         }
         "session/new" | "session/load" => {
@@ -647,11 +1451,33 @@ fn handle_response(
             } else {
                 conn.state.session_id = sid.to_string();
                 events.push(format!("session\t{}", tsv_escape(sid)));
+                if let Some(modes) = jget(result, "modes") {
+                    emit_modes(events, modes);
+                }
+                if let Some(opts) = jget(result, "configOptions") {
+                    emit_config_options(events, opts);
+                }
             }
         }
         "session/prompt" => {
             let stop = jget(result, "stopReason").and_then(jstr).unwrap_or("end_turn");
             events.push(format!("done\t{}", tsv_escape(stop)));
+        }
+        "session/set_mode" => {
+            events.push(format!("mode_current\t{}", tsv_escape(&meta)));
+        }
+        "session/set_config_option" => {
+            if let Some(opts) = jget(result, "configOptions") {
+                emit_config_options(events, opts);
+            } else if let Some((cid, val)) = meta.split_once('\u{1f}') {
+                events.push(format!(
+                    "config_value\t{}\t{}",
+                    tsv_escape(cid),
+                    tsv_escape(val)
+                ));
+            } else {
+                events.push("response\tsession/set_config_option".to_string());
+            }
         }
         "authenticate" => {
             events.push("auth\tok\t".to_string());
@@ -684,18 +1510,27 @@ fn handle_line(conn: &mut Conn, line: &str, events: &mut Vec<String>) {
                 return;
             };
             let Some(key) = id_key(idv) else { return };
-            if method == "session/request_permission" {
-                handle_permission(conn, key.clone(), key, params, events);
-            } else {
-                // 未声明的客户端能力（fs/terminal 等）：明确回 -32601，避免 Agent 挂起。
-                let reply = jsonrpc_error(&raw, -32601, &format!("客户端未实现 {method}"));
-                if let Err(e) = write_line(conn, &reply) {
-                    log_error(events, "write", &e);
+            match method.as_str() {
+                "session/request_permission" => {
+                    handle_permission(conn, raw, key, params, events);
                 }
-                events.push(format!("update\trequest\t{}", tsv_escape(&method)));
+                "fs/read_text_file" => handle_fs_read(conn, &raw, params, events),
+                "fs/write_text_file" => handle_fs_write(conn, &raw, params, events),
+                "terminal/create" => handle_terminal_create(conn, &raw, params, events),
+                "terminal/output" => handle_terminal_output(conn, &raw, params, events),
+                "terminal/wait_for_exit" => handle_terminal_wait(conn, &raw, params, events),
+                "terminal/kill" => handle_terminal_kill(conn, &raw, params, events),
+                "terminal/release" => handle_terminal_release(conn, &raw, params, events),
+                _ => {
+                    let reply = jsonrpc_error(&raw, -32601, &format!("客户端未实现 {method}"));
+                    if let Err(e) = write_line(conn, &reply) {
+                        log_error(events, "write", &e);
+                    }
+                    events.push(format!("update\trequest\t{}", tsv_escape(&method)));
+                }
             }
         } else if method == "session/update" {
-            handle_update(events, params);
+            handle_update(conn, events, params);
         }
         return;
     }
@@ -720,6 +1555,18 @@ struct Conn {
     pending: Vec<String>,
     exit_reported: bool,
     stderr_reported: bool,
+    proot_bin: String,
+    env: GuestEnv,
+    terminals: HashMap<String, Terminal>,
+    next_terminal: u64,
+}
+
+fn cancel_all_terminals(conn: &Conn) {
+    for t in conn.terminals.values() {
+        if t.exit_code().is_none() {
+            t.cancel();
+        }
+    }
 }
 
 static PROCS: OnceLock<Mutex<HashMap<u64, Conn>>> = OnceLock::new();
@@ -753,6 +1600,18 @@ fn send_request(
     let id = conn.state.alloc_id();
     let line = jsonrpc(Some(&id), method, params_json);
     conn.state.expect(&id, method);
+    write_line(conn, &line)
+}
+
+fn send_request_meta(
+    conn: &mut Conn,
+    method: &str,
+    params_json: &str,
+    meta: &str,
+) -> Result<(), String> {
+    let id = conn.state.alloc_id();
+    let line = jsonrpc(Some(&id), method, params_json);
+    conn.state.expect_meta(&id, method, meta);
     write_line(conn, &line)
 }
 
@@ -993,6 +1852,181 @@ fn login_set(home: &Path, app: &str, payload: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn infer_mime(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    let ext = lower.rsplit('.').next().unwrap_or("");
+    match ext {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "ogg" => "audio/ogg",
+        "flac" => "audio/flac",
+        "txt" | "log" => "text/plain",
+        "md" => "text/markdown",
+        "json" => "application/json",
+        "csv" => "text/csv",
+        "html" | "htm" => "text/html",
+        "xml" => "application/xml",
+        "pdf" => "application/pdf",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "zip" => "application/zip",
+        "apk" => "application/vnd.android.package-archive",
+        _ => "",
+    }
+    .to_string()
+}
+
+fn sanitize_attachment_name(raw: &str, fallback: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if (c as u32) < 0x20 || c == '\u{7f}' { ' ' } else { c })
+        .collect();
+    let trimmed = cleaned.trim();
+    let base = if trimmed.is_empty() { fallback } else { trimmed };
+    base.chars().take(120).collect()
+}
+
+fn build_prompt_blocks(
+    conn: &Conn,
+    text: &str,
+    attachments: Option<&str>,
+) -> Result<String, String> {
+    let mut blocks: Vec<String> = Vec::new();
+    if !text.is_empty() {
+        blocks.push(format!(
+            "{{\"type\":\"text\",\"text\":{}}}",
+            escape_json_str(text)
+        ));
+    }
+    let mut count = 0usize;
+    if let Some(raw) = attachments {
+        for line in raw.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            count += 1;
+            if count > 16 {
+                return Err("附件数量超过上限 16".into());
+            }
+            if line.len() > 4096 {
+                return Err("附件路径过长".into());
+            }
+            let cols: Vec<&str> = line.split('\t').collect();
+            if cols.len() < 5 {
+                return Err("附件描述格式非法".into());
+            }
+            let kind = cols[0];
+            let raw_path = cols[1];
+            let raw_name = cols[2];
+            let raw_mime = cols[3];
+            if raw_path.is_empty() || !raw_path.starts_with('/') {
+                return Err(format!("附件 guest 路径非法：{raw_path}"));
+            }
+            let (norm_path, host_path) = resolve_guest_host(&conn.env, raw_path)?;
+            let md = fs::metadata(&host_path)
+                .map_err(|e| format!("附件无法访问（{raw_path}）：{e}"))?;
+            if !md.is_file() {
+                return Err(format!("附件不是普通文件：{raw_path}"));
+            }
+            let size = md.len();
+            let fallback_name = norm_path
+                .rsplit('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("file");
+            let name = sanitize_attachment_name(raw_name, fallback_name);
+            let inferred = infer_mime(&name);
+            let mime = if raw_mime.trim().is_empty() || raw_mime == "application/octet-stream" {
+                if !inferred.is_empty() {
+                    inferred
+                } else {
+                    "application/octet-stream".to_string()
+                }
+            } else {
+                raw_mime.to_string()
+            };
+            let uri = format!("file://{norm_path}");
+            let is_inline_image = kind == "image"
+                && conn.state.prompt_caps.image
+                && size <= MAX_INLINE_IMAGE_BYTES as u64
+                && mime.starts_with("image/");
+            let is_inline_audio = kind == "audio"
+                && conn.state.prompt_caps.audio
+                && size <= MAX_INLINE_AUDIO_BYTES as u64
+                && mime.starts_with("audio/");
+            if is_inline_image || is_inline_audio {
+                let bytes = fs::read(&host_path)
+                    .map_err(|e| format!("读取附件失败（{raw_path}）：{e}"))?;
+                let limit = if is_inline_image {
+                    MAX_INLINE_IMAGE_BYTES
+                } else {
+                    MAX_INLINE_AUDIO_BYTES
+                };
+                if bytes.len() <= limit {
+                    let b64 = b64_encode(&bytes);
+                    blocks.push(format!(
+                        "{{\"type\":\"{}\",\"mimeType\":{},\"data\":{}}}",
+                        if is_inline_image { "image" } else { "audio" },
+                        escape_json_str(&mime),
+                        escape_json_str(&b64)
+                    ));
+                    continue;
+                }
+            }
+            if conn.state.prompt_caps.embedded_context
+                && kind == "file"
+                && is_text_mime(&mime)
+                && size <= MAX_EMBED_TEXT_BYTES as u64
+            {
+                let bytes = fs::read(&host_path)
+                    .map_err(|e| format!("读取附件失败（{raw_path}）：{e}"))?;
+                match String::from_utf8(bytes) {
+                    Ok(content) => {
+                        blocks.push(format!(
+                            "{{\"type\":\"resource\",\"resource\":{{\"uri\":{},\"mimeType\":{},\"text\":{}}}}}",
+                            escape_json_str(&uri),
+                            escape_json_str(&mime),
+                            escape_json_str(&content)
+                        ));
+                        continue;
+                    }
+                    Err(_) => {}
+                }
+            }
+            blocks.push(format!(
+                "{{\"type\":\"resource_link\",\"name\":{},\"uri\":{},\"mimeType\":{},\"size\":{}}}",
+                escape_json_str(&name),
+                escape_json_str(&uri),
+                escape_json_str(&mime),
+                size
+            ));
+        }
+    }
+    if blocks.is_empty() {
+        return Err("提示词为空".into());
+    }
+    Ok(format!("[{}]", blocks.join(",")))
+}
+
+fn prompt_params(conn: &Conn, text: &str, attachments: Option<&str>) -> Result<String, String> {
+    let prompt = build_prompt_blocks(conn, text, attachments)?;
+    Ok(format!(
+        "{{\"sessionId\":{},\"prompt\":{}}}",
+        escape_json_str(&conn.state.session_id),
+        prompt
+    ))
+}
+
 // ── ops 分发 ───────────────────────────────────────────────────────────
 
 pub fn dispatch(
@@ -1020,6 +2054,9 @@ pub fn dispatch(
             let app_id = lines.next().unwrap_or("").trim();
             let cwd = lines.next().unwrap_or("/root").trim();
             let cwd = if cwd.is_empty() { "/root" } else { cwd };
+            let ws_host = lines.next().unwrap_or("").trim();
+            let store_root = lines.next().unwrap_or("").trim();
+            let shared = lines.next().unwrap_or("").trim() == "1";
             if app_id.is_empty() {
                 return Err("缺少 ACP 入口 id".into());
             }
@@ -1029,7 +2066,33 @@ pub fn dispatch(
             if !Path::new(proot).is_file() {
                 return Err("proot 原生库不存在".into());
             }
-            let plan = build_acp_plan(proot, rootfs, home, app_id, cwd)?;
+            let binds = AcpBinds {
+                workspace_host: if ws_host.is_empty() { None } else { Some(ws_host.to_string()) },
+                store_root: if store_root.is_empty() { None } else { Some(store_root.to_string()) },
+                shared_storage: shared,
+            };
+            let plan = build_acp_plan_ex(proot, rootfs, home, app_id, cwd, &binds)?;
+            // 挂载点必须先在 rootfs 内存在，否则 proot 的 bind 会失败或写进宿主路径。
+            let rootfs_path = Path::new(rootfs);
+            if binds.workspace_host.is_some() {
+                fs::create_dir_all(rootfs_path.join("workspace"))
+                    .map_err(|e| format!("创建 guest /workspace 挂载点失败：{e}"))?;
+            }
+            if binds.store_root.is_some() {
+                fs::create_dir_all(rootfs_path.join("opt/zhengdao"))
+                    .map_err(|e| format!("创建 guest /opt/zhengdao 挂载点失败：{e}"))?;
+            }
+            if shared {
+                let _ = fs::create_dir_all(rootfs_path.join("sdcard"));
+                let _ = fs::create_dir_all(rootfs_path.join("storage/emulated/0"));
+            }
+            let env = GuestEnv::new(
+                rootfs,
+                home,
+                if ws_host.is_empty() { None } else { Some(ws_host) },
+                if store_root.is_empty() { None } else { Some(store_root) },
+                shared,
+            );
             let control = ExecControl::new();
             let stdin_slot = Arc::new(Mutex::new(None));
             let pipe = Arc::new(Mutex::new(PipeBuf {
@@ -1051,6 +2114,10 @@ pub fn dispatch(
                     pending: Vec::new(),
                     exit_reported: false,
                     stderr_reported: false,
+                    proot_bin: proot.to_string(),
+                    env,
+                    terminals: HashMap::new(),
+                    next_terminal: 0,
                 },
             );
             Ok(handle.to_string())
@@ -1060,7 +2127,7 @@ pub fn dispatch(
             let client_name = b.unwrap_or("zhengdao-term");
             with_conn(handle, |conn| {
                 let params = format!(
-                    "{{\"protocolVersion\":1,\"clientCapabilities\":{{}},\"clientInfo\":{{\"name\":\"{}\",\"version\":\"0.1.19\"}}}}",
+                    "{{\"protocolVersion\":1,\"clientCapabilities\":{{\"fs\":{{\"readTextFile\":true,\"writeTextFile\":true}},\"terminal\":true}},\"clientInfo\":{{\"name\":\"{}\",\"version\":\"0.1.19\"}}}}",
                     json_escape(client_name)
                 );
                 send_request(conn, "initialize", &params)?;
@@ -1085,7 +2152,8 @@ pub fn dispatch(
         "acp.prompt" => Some((|| {
             let handle = parse_handle(a)?;
             let text = b.unwrap_or("");
-            if text.trim().is_empty() {
+            let attachments = c.unwrap_or("");
+            if text.trim().is_empty() && attachments.trim().is_empty() {
                 return Err("提示词为空".into());
             }
             if text.len() > MAX_MESSAGE_BYTES {
@@ -1095,13 +2163,103 @@ pub fn dispatch(
                 if conn.state.session_id.is_empty() {
                     return Err("会话尚未就绪（缺少 sessionId）".into());
                 }
-                let params = format!(
-                    "{{\"sessionId\":\"{}\",\"prompt\":[{{\"type\":\"text\",\"text\":\"{}\"}}]}}",
-                    json_escape(&conn.state.session_id),
-                    json_escape(text)
-                );
+                let params = prompt_params(conn, text, if attachments.trim().is_empty() { None } else { Some(attachments) })?;
                 send_request(conn, "session/prompt", &params)?;
                 Ok("ok".to_string())
+            })
+        })()),
+        "acp.set_mode" => Some((|| {
+            let handle = parse_handle(a)?;
+            let mode_id = b.unwrap_or("");
+            if mode_id.is_empty() || mode_id.len() > 256 {
+                return Err("modeId 非法".into());
+            }
+            with_conn(handle, |conn| {
+                if conn.state.session_id.is_empty() {
+                    return Err("会话尚未就绪".into());
+                }
+                let params = format!(
+                    "{{\"sessionId\":{},\"modeId\":{}}}",
+                    escape_json_str(&conn.state.session_id),
+                    escape_json_str(mode_id)
+                );
+                send_request_meta(conn, "session/set_mode", &params, mode_id)?;
+                Ok("ok".to_string())
+            })
+        })()),
+        "acp.set_config_option" => Some((|| {
+            let handle = parse_handle(a)?;
+            let config_id = b.unwrap_or("");
+            let value = c.unwrap_or("");
+            if config_id.is_empty() || config_id.len() > 256 {
+                return Err("configId 非法".into());
+            }
+            if value.len() > 4096 {
+                return Err("配置值过长".into());
+            }
+            with_conn(handle, |conn| {
+                if conn.state.session_id.is_empty() {
+                    return Err("会话尚未就绪".into());
+                }
+                let params = format!(
+                    "{{\"sessionId\":{},\"configId\":{},\"value\":{}}}",
+                    escape_json_str(&conn.state.session_id),
+                    escape_json_str(config_id),
+                    escape_json_str(value)
+                );
+                let meta = format!("{config_id}\u{1f}{value}");
+                send_request_meta(conn, "session/set_config_option", &params, &meta)?;
+                Ok("ok".to_string())
+            })
+        })()),
+        "acp.read_text" => Some((|| {
+            let handle = parse_handle(a)?;
+            let path = b.ok_or_else(|| "缺少 path".to_string())?;
+            let parse_opt = |raw: Option<&str>, what: &str| -> Result<Option<usize>, String> {
+                match raw.map(str::trim).filter(|s| !s.is_empty()) {
+                    None => Ok(None),
+                    Some(s) => {
+                        let n: i64 = s.parse().map_err(|_| format!("{what} 必须是整数"))?;
+                        if n < 1 {
+                            return Err(format!("{what} 必须 >= 1"));
+                        }
+                        Ok(Some(n as usize))
+                    }
+                }
+            };
+            let line = parse_opt(c, "line")?;
+            let limit = parse_opt(d, "limit")?;
+            with_conn(handle, |conn| read_text_file(&conn.env, path, line, limit))
+        })()),
+        "acp.term_read" => Some((|| {
+            let handle = parse_handle(a)?;
+            let tid = b.ok_or_else(|| "缺少 terminalId".to_string())?;
+            with_conn(handle, |conn| {
+                let term = conn
+                    .terminals
+                    .get(tid)
+                    .ok_or_else(|| "terminalId 不存在".to_string())?;
+                let snap = term.snapshot();
+                let exit = snap.exit.map(|c| c.to_string()).unwrap_or_default();
+                Ok(format!(
+                    "{}\t{}\t{}\t{}",
+                    if snap.truncated { "1" } else { "0" },
+                    exit,
+                    if snap.released { "1" } else { "0" },
+                    tsv_escape(&snap.output)
+                ))
+            })
+        })()),
+        "acp.media_get" => Some((|| {
+            let handle = parse_handle(a)?;
+            let mid = b.ok_or_else(|| "缺少 mediaId".to_string())?;
+            with_conn(handle, |conn| {
+                let item = conn
+                    .state
+                    .media
+                    .get(mid)
+                    .ok_or_else(|| "mediaId 不存在".to_string())?;
+                Ok(item.data_b64.clone())
             })
         })()),
         "acp.cancel_prompt" => Some((|| {
@@ -1115,6 +2273,7 @@ pub fn dispatch(
                     json_escape(&conn.state.session_id)
                 );
                 send_notification(conn, "session/cancel", &params)?;
+                cancel_all_terminals(conn);
                 Ok("ok".to_string())
             })
         })()),
@@ -1221,6 +2380,7 @@ pub fn dispatch(
                     }
                     if !conn.exit_reported {
                         conn.exit_reported = true;
+                        cancel_all_terminals(conn);
                         conn.pending.push(format!("exit\t{code}"));
                     }
                 }
@@ -1241,6 +2401,7 @@ pub fn dispatch(
                     );
                     let _ = send_notification(conn, "session/cancel", &params);
                 }
+                cancel_all_terminals(conn);
                 conn.control.cancel();
                 Ok("ok".to_string())
             })
@@ -1248,6 +2409,7 @@ pub fn dispatch(
         "acp.stop" => Some((|| {
             let handle = parse_handle(a)?;
             with_conn(handle, |conn| {
+                cancel_all_terminals(conn);
                 conn.control.cancel();
                 Ok("ok".to_string())
             })
@@ -1259,6 +2421,7 @@ pub fn dispatch(
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&handle);
             if let Some(conn) = removed {
+                cancel_all_terminals(&conn);
                 conn.control.cancel();
                 *conn.stdin.lock().unwrap_or_else(|e| e.into_inner()) = None;
             }
@@ -1300,6 +2463,10 @@ mod tests {
             pending: Vec::new(),
             exit_reported: false,
             stderr_reported: false,
+            proot_bin: String::new(),
+            env: GuestEnv::new("", "", None, None, false),
+            terminals: HashMap::new(),
+            next_terminal: 0,
         }
     }
 
@@ -1314,14 +2481,39 @@ mod tests {
             "dsh",
             "claude-code-acp",
             "codex-acp",
+            "antigravity",
         ] {
             assert!(ids.contains(&want), "缺少 ACP 入口 {want}");
         }
+        assert!(build_acp_plan("/p", "/r", "/h", "antigravity", "/root").unwrap().args.iter().any(|a| a == "acp"));
+        let binds = AcpBinds {
+            workspace_host: Some("/ws".into()),
+            store_root: Some("/store".into()),
+            shared_storage: true,
+        };
+        let bp = build_acp_plan_ex("/p", "/r", "/h", "codex-acp", "/root", &binds).unwrap();
+        let joined = bp.args.join("|");
+        assert!(joined.contains("/ws:/workspace"));
+        assert!(joined.contains("/store:/opt/zhengdao"));
+        assert!(joined.contains("/sdcard:/sdcard"));
+        assert!(joined.contains("/storage/emulated/0:/storage/emulated/0"));
         assert!(build_acp_plan("/p", "/r", "/h", "codebuddy", "/root").is_ok());
         assert!(build_acp_plan("/p", "/r", "/h", "codebuddy", "/etc").is_err());
         assert!(build_acp_plan("/p", "/r", "/h", "codebuddy", "/root/../etc").is_err());
         assert!(build_acp_plan("/p", "/r", "/h", "/bin/sh", "/root").is_err());
         assert!(build_acp_plan("", "/r", "/h", "kimi", "/root").is_err());
+    }
+
+    #[test]
+    fn prompt_params_quote_session_id_once() {
+        let mut conn = conn_for_test();
+        conn.state.session_id = "sess-1".to_string();
+        let params = prompt_params(&conn, "go", None).unwrap();
+        assert_eq!(
+            params,
+            "{\"sessionId\":\"sess-1\",\"prompt\":[{\"type\":\"text\",\"text\":\"go\"}]}"
+        );
+        assert!(!params.contains("\"\"sess-1\"\""));
     }
 
     #[test]
@@ -1348,7 +2540,167 @@ mod tests {
         let mut events = Vec::new();
         let line = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"读取文件","kind":"read","status":"pending"}}}"#;
         handle_line(&mut conn_for_test(), line, &mut events);
-        assert_eq!(events, vec!["tool\tt1\t读取文件\tpending\tread".to_string()]);
+        let cols: Vec<&str> = events[0].split('\t').collect();
+        assert_eq!(cols.len(), 9);
+        assert_eq!(&cols[..5], &["tool", "t1", "读取文件", "pending", "read"]);
+    }
+
+    #[test]
+    fn tool_call_encodes_full_content_locations_and_raw_fields() {
+        let mut conn = conn_for_test();
+        let mut events = Vec::new();
+        let line = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"改文件","kind":"edit","status":"in_progress","locations":[{"path":"/root/a.rs","line":3}],"rawInput":{"cmd":"ls","n":1},"rawOutput":{"out":"ok"},"content":[{"type":"content","content":{"type":"text","text":"hi"}},{"type":"diff","path":"a.rs","oldText":"x","newText":"y"},{"type":"terminal","terminalId":"t1"}]}}}"#;
+        handle_line(&mut conn, line, &mut events);
+        let cols: Vec<&str> = events[0].split('\t').collect();
+        assert_eq!(cols.len(), 9);
+        assert_eq!(cols[5], "/root/a.rs\u{1f}3");
+        assert!(cols[6].contains("\"cmd\"") && cols[6].contains("ls"));
+        assert!(cols[7].contains("\"out\"") && cols[7].contains("ok"));
+        assert_eq!(
+            cols[8],
+            "text\u{1f}hi\u{1e}diff\u{1f}a.rs\u{1f}x\u{1f}y\u{1e}terminal\u{1f}t1"
+        );
+
+        let mut events = Vec::new();
+        let line = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"done"}}]}}}"#;
+        handle_line(&mut conn, line, &mut events);
+        let cols: Vec<&str> = events[0].split('\t').collect();
+        assert_eq!(cols.len(), 9);
+        assert_eq!(&cols[..5], &["tool_update", "t1", "", "completed", ""]);
+        assert_eq!(cols[5], "");
+        assert_eq!(cols[6], "");
+        assert_eq!(cols[7], "");
+        assert_eq!(cols[8], "text\u{1f}done");
+
+        // 图片内容存入 media 表，不把 base64 直接塞进事件。
+        let mut events = Vec::new();
+        let line = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"t2","title":"截图","content":[{"type":"content","content":{"type":"image","mimeType":"image/png","data":"aGk="}}]}}}"#;
+        handle_line(&mut conn, line, &mut events);
+        let cols: Vec<&str> = events[0].split('\t').collect();
+        assert!(cols[8].starts_with("image\u{1f}m1\u{1f}image/png"));
+        assert!(!cols[8].contains("aGk="));
+        assert_eq!(conn.state.media.get("m1").unwrap().decoded_size, 2);
+    }
+
+    #[test]
+    fn plan_commands_modes_config_and_unknown_updates() {
+        let mut conn = conn_for_test();
+        let mut events = Vec::new();
+        let plan = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"plan","entries":[{"content":"读代码","priority":"high","status":"in_progress"},{"content":"改代码","priority":"medium","status":"pending"}]}}}"#;
+        handle_line(&mut conn, plan, &mut events);
+        assert_eq!(
+            events[0],
+            "plan\t读代码\u{1f}high\u{1f}in_progress\u{1e}改代码\u{1f}medium\u{1f}pending"
+        );
+
+        let mut events = Vec::new();
+        let cmds = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact","description":"压缩上下文","input":{"hint":"可选说明"}}]}}}"#;
+        handle_line(&mut conn, cmds, &mut events);
+        assert_eq!(events[0], "commands\tcompact\u{1f}压缩上下文\u{1f}可选说明");
+
+        let mut events = Vec::new();
+        let mode = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"current_mode_update","currentModeId":"plan"}}}"#;
+        handle_line(&mut conn, mode, &mut events);
+        assert_eq!(events, vec!["mode_current\tplan".to_string()]);
+
+        let mut events = Vec::new();
+        let cfg = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","name":"模型","description":"选择模型","category":"model","currentValue":"gpt-5","options":[{"value":"gpt-5","name":"GPT-5","description":"默认"}]}]}}}"#;
+        handle_line(&mut conn, cfg, &mut events);
+        assert_eq!(events[0], "config_clear");
+        assert_eq!(
+            events[1],
+            "config_item\tmodel\t模型\t选择模型\tmodel\tgpt-5\tgpt-5\u{1f}GPT-5\u{1f}默认"
+        );
+
+        let mut events = Vec::new();
+        let unknown = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"future_thing","x":1}}}"#;
+        handle_line(&mut conn, unknown, &mut events);
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn session_new_and_initialize_parse_capabilities_modes_and_config() {
+        let mut conn = conn_for_test();
+        conn.state.expect("1", "initialize");
+        let mut events = Vec::new();
+        let init = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"Mock"},"agentCapabilities":{"promptCapabilities":{"image":true,"audio":false,"embeddedContext":true}},"authMethods":[]}}"#;
+        handle_line(&mut conn, init, &mut events);
+        let cols: Vec<&str> = events[0].split('\t').collect();
+        assert_eq!(&cols[..2], &["init", "Mock"]);
+        assert_eq!(&cols[4..7], &["1", "0", "1"]);
+        assert!(conn.state.prompt_caps.image && !conn.state.prompt_caps.audio && conn.state.prompt_caps.embedded_context);
+
+        conn.state.expect("2", "session/new");
+        let mut events = Vec::new();
+        let new = r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-1","modes":{"currentModeId":"code","availableModes":[{"id":"code","name":"编码","description":"写代码"},{"id":"plan","name":"规划","description":"只读"}]},"configOptions":[{"id":"model","name":"模型","currentValue":"m1","options":[{"value":"m1","name":"M1"},{"value":"m2","name":"M2"}]}]}}"#;
+        handle_line(&mut conn, new, &mut events);
+        assert_eq!(events[0], "session\tsess-1");
+        assert_eq!(events[1], "modes\tcode\tcode\u{1f}编码\u{1f}写代码\u{1e}plan\u{1f}规划\u{1f}只读");
+        assert_eq!(events[2], "config_clear");
+        assert!(events[3].starts_with("config_item\tmodel\t模型\t\t\tm1\t"));
+    }
+
+    #[test]
+    fn fs_and_terminal_requests_fail_closed_without_matching_session() {
+        let mut conn = conn_for_test();
+        conn.state.session_id = "s1".to_string();
+        let mut events = Vec::new();
+        let read = r#"{"jsonrpc":"2.0","id":9,"method":"fs/read_text_file","params":{"sessionId":"wrong","path":"/root/a.txt"}}"#;
+        handle_line(&mut conn, read, &mut events);
+        assert!(events.iter().any(|e| e.starts_with("error\tfs/read_text_file\t")));
+        let mut events = Vec::new();
+        let write = r#"{"jsonrpc":"2.0","id":10,"method":"fs/write_text_file","params":{"sessionId":"s1","path":"/root/../x","content":"x"}}"#;
+        handle_line(&mut conn, write, &mut events);
+        assert!(events.iter().any(|e| e.starts_with("error\tfs/write_text_file\t")));
+        let mut events = Vec::new();
+        let term = r#"{"jsonrpc":"2.0","id":11,"method":"terminal/create","params":{"sessionId":"s1","command":"/bin/sh","args":["-c","id"]}}"#;
+        handle_line(&mut conn, term, &mut events);
+        assert!(events.iter().any(|e| e.starts_with("error\tterminal/create\t")));
+        // 未知请求仍然回 -32601 并记录，不挂起。
+        let mut events = Vec::new();
+        let unknown = r#"{"jsonrpc":"2.0","id":12,"method":"mystery/op","params":{}}"#;
+        handle_line(&mut conn, unknown, &mut events);
+        assert!(events.iter().any(|e| e.starts_with("update\trequest\tmystery/op")));
+    }
+
+    #[test]
+    fn prompt_blocks_follow_prompt_capabilities() {
+        let dir = std::env::temp_dir().join(format!("zd-acp-attach-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let home = dir.join("home");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join("pic.png"), b"PNGDATA").unwrap();
+        fs::write(home.join("note.txt"), "hello embedded").unwrap();
+        fs::write(home.join("doc.docx"), b"PK\x03\x04binary").unwrap();
+        let mut conn = conn_for_test();
+        conn.env = GuestEnv::new(
+            dir.join("rootfs").to_str().unwrap(),
+            home.to_str().unwrap(),
+            None,
+            None,
+            false,
+        );
+        conn.state.prompt_caps = PromptCaps {
+            image: true,
+            audio: false,
+            embedded_context: true,
+        };
+        let att = "image\t/root/pic.png\tpic.png\timage/png\t7\nfile\t/root/note.txt\tnote.txt\ttext/plain\t14\nfile\t/root/doc.docx\tdoc.docx\tapplication/vnd.openxmlformats-officedocument.wordprocessingml.document\t10";
+        let blocks = build_prompt_blocks(&conn, "看看这些", Some(att)).unwrap();
+        assert!(blocks.contains("\"type\":\"text\",\"text\":\"看看这些\""));
+        assert!(blocks.contains("\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\""));
+        assert!(blocks.contains("\"type\":\"resource\",\"resource\":{\"uri\":\"file:///root/note.txt\""));
+        assert!(blocks.contains("\"type\":\"resource_link\""));
+        assert!(blocks.contains("\"name\":\"doc.docx\""));
+
+        // 图片能力关闭时降级为 resource_link。
+        conn.state.prompt_caps.image = false;
+        let blocks2 = build_prompt_blocks(&conn, "", Some("image\t/root/pic.png\tpic.png\timage/png\t7")).unwrap();
+        assert!(!blocks2.contains("\"type\":\"image\""));
+        assert!(blocks2.contains("\"type\":\"resource_link\""));
+        // `..` 逃逸附件被拒绝。
+        assert!(build_prompt_blocks(&conn, "x", Some("file\t/root/../etc/passwd\tpasswd\ttext/plain\t1")).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1375,6 +2727,14 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert!(events[0].starts_with("perm\t7\tt1\t写入文件\tedit\t"));
         assert_eq!(conn.state.pending_permissions, vec!["7".to_string()]);
+
+        let mut events = Vec::new();
+        conn.state.pending_permissions.clear();
+        let line = r#"{"jsonrpc":"2.0","id":"perm-v3-7","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t2","title":"运行","kind":"execute"},"options":[{"optionId":"allow","name":"允许","kind":"allow_once"}]}}"#;
+        handle_line(&mut conn, line, &mut events);
+        assert_eq!(events.len(), 1);
+        assert!(events[0].starts_with("perm\tperm-v3-7\tt2\t运行\texecute\t"), "{}", events[0]);
+        assert_eq!(conn.state.pending_permissions, vec!["perm-v3-7".to_string()]);
     }
 
     #[test]

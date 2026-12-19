@@ -756,7 +756,7 @@ pub(crate) fn escape_json_str(s: &str) -> String {
     out
 }
 
-fn serialize_json(v: &J) -> String {
+pub(crate) fn serialize_json(v: &J) -> String {
     let mut out = String::new();
     write_json(v, &mut out, 0);
     out
