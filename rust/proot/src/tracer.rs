@@ -349,11 +349,11 @@ fn link_fallback(dest_host: &[u8], source_host: &[u8], source_guest: &[u8]) -> R
         let r = unsafe {
             libc::syscall(
                 libc::SYS_renameat2,
-                libc::AT_FDCWD,
+                libc::AT_FDCWD as c_long,
                 c_tmp.as_ptr(),
-                libc::AT_FDCWD,
+                libc::AT_FDCWD as c_long,
                 c_dst.as_ptr(),
-                RENAME_NOREPLACE,
+                RENAME_NOREPLACE as c_long,
             )
         };
         if r == 0 {
