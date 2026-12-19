@@ -6,7 +6,7 @@
 //! - 路径参数翻译（openat/stat/execve/...）：guest 路径 → rootfs/bind 宿主路径（含 guest 软链解析）；
 //! - execve 重写：把 guest execve 改成 execve(自身 --zd-loader ...)，由 [`crate::loader`] 在用户态装载；
 //! - `-0` 伪 root：getuid/getgid 等返回 0、chown/setuid 等吃掉、stat 的 uid/gid 改写为 0；
-//! - `--link2symlink`：硬链失败退化成 guest 绝对路径软链；
+//! - `--link2symlink`：硬链失败时，普通文件降级为独立副本，符号链接按原目标重建（不再用软链冒充硬链，避免源被删除后悬空）；
 //! - `--kill-on-exit`：初始进程正常退出时 SIGKILL 其余 tracee（PTRACE_O_EXITKILL 恒开，
 //!   tracer 异常死亡时内核也会带走 tracee）。
 
@@ -162,7 +162,7 @@ enum Action {
     Chdir(Vec<u8>),
     Fchdir,
     ReadlinkFix { buf: u64, bufsiz: u64 },
-    LinkFallback { dest_host: Vec<u8>, source_guest: Vec<u8> },
+    LinkFallback { dest_host: Vec<u8>, source_host: Vec<u8>, source_guest: Vec<u8> },
     /// 伪 root 下 getsockopt(SO_PEERCRED)：退出时把 struct ucred 的 uid/gid 改写为 0。
     PeerCred { optval: u64, optlen_ptr: u64 },
 }
@@ -296,6 +296,61 @@ fn trace_raw(msg: &str) {
 
 fn errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
+/// `--link2symlink` 的硬链降级实现。
+///
+/// Android SELinux 会拒绝非 root 应用的 `linkat`（EPERM）。老实现直接建一条指向源路径的
+/// 软链并假装成功，但 `link(tmp, target)` 后立刻 `unlink(tmp)` 的原子锁/发布模式会把软链
+/// 对象删掉，留下悬空软链（Hermes update marker、git pack 都踩过）。这里改为：
+/// - 普通文件：以 O_EXCL 新建独立副本（保留权限位），源被删后目标仍可用，且目标已存在时
+///   仍按硬链语义返回 EEXIST；
+/// - 符号链接（linkat 未要求跟随源）：按源链接目标重建一条符号链接；
+/// - 其它类型：保持原行为，退化为指向 guest 路径的符号链接。
+fn link_fallback(dest_host: &[u8], source_host: &[u8], source_guest: &[u8]) -> Result<(), i32> {
+    use std::fs::{self, File, OpenOptions};
+    use std::io;
+    use std::os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt};
+    use std::path::Path;
+
+    fn io_err(e: io::Error) -> i32 {
+        e.raw_os_error().unwrap_or(EIO).abs()
+    }
+
+    let src = Path::new(OsStr::from_bytes(source_host));
+    let dst = Path::new(OsStr::from_bytes(dest_host));
+    let meta = fs::symlink_metadata(src).map_err(io_err)?;
+    if meta.file_type().is_symlink() {
+        let target = fs::read_link(src).map_err(io_err)?;
+        symlink(&target, dst).map_err(io_err)?;
+        return Ok(());
+    }
+    if meta.file_type().is_file() {
+        let mut input = File::open(src).map_err(io_err)?;
+        let mode = meta.permissions().mode() & 0o7777;
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(dst)
+            .map_err(io_err)?;
+        if let Err(e) = io::copy(&mut input, &mut output) {
+            let code = io_err(e);
+            drop(output);
+            let _ = fs::remove_file(dst);
+            return Err(code);
+        }
+        // O_CREAT 的 mode 受 umask 影响；补回源文件权限位。
+        fs::set_permissions(dst, fs::Permissions::from_mode(mode)).map_err(io_err)?;
+        return Ok(());
+    }
+    let target = CString::new(source_guest).map_err(|_| EINVAL)?;
+    let link = CString::new(dest_host).map_err(|_| EINVAL)?;
+    if unsafe { libc::symlink(target.as_ptr(), link.as_ptr()) } == 0 {
+        Ok(())
+    } else {
+        Err(errno().abs())
+    }
 }
 
 unsafe fn ptraced(req: c_int, pid: i32, addr: usize, data: usize) -> c_long {
@@ -1742,9 +1797,13 @@ impl Tracer {
                     if new_tr.is_some() {
                         if let Some(base) = Self::slot_addr(st) {
                             let dst = base + OFF_PATH2 as u64;
-                            if let Ok(bytes) = read_cstring(tid, dst) {
+                            if let (Ok(bytes), Ok(src)) = (
+                                read_cstring(tid, dst),
+                                read_cstring(tid, old.scratch_addr),
+                            ) {
                                 st.action = Action::LinkFallback {
                                     dest_host: bytes,
+                                    source_host: src,
                                     source_guest: old.guest,
                                 };
                             }
@@ -1829,19 +1888,23 @@ impl Tracer {
             }
             Action::LinkFallback {
                 dest_host,
+                source_host,
                 source_guest,
             } => {
                 let ret = regs.regs[0] as i64;
                 if ret < 0 && self.opts.link2symlink {
                     let e = -ret;
                     if matches!(e, 1 | 13 | 18 | 30 | 38 | 95) {
-                        if let (Ok(target), Ok(link)) = (
-                            CString::new(source_guest),
-                            CString::new(dest_host),
-                        ) {
-                            let r = unsafe { libc::symlink(target.as_ptr(), link.as_ptr()) };
-                            if r == 0 {
+                        match link_fallback(&dest_host, &source_host, &source_guest) {
+                            Ok(()) => {
                                 regs.regs[0] = 0;
+                                let _ = set_regs(tid, &regs);
+                            }
+                            Err(code) => {
+                                // 保留内核原错误码更贴近真实失败；只有目标已存在时改成 EEXIST，
+                                // 让调用方按硬链“独占创建”语义走（例如回退到 O_CREAT|O_EXCL）。
+                                let out = if code == libc::EEXIST { code } else { e as i32 };
+                                regs.regs[0] = (-(out as i64)) as u64;
                                 let _ = set_regs(tid, &regs);
                             }
                         }
@@ -2453,5 +2516,59 @@ mod tests {
         assert_eq!(apply_skip_result(&mut ok, Ok(()), -14), Ok(()));
         assert!(!ok.fatal);
         assert!(matches!(ok.action, Action::Override(-14)));
+    }
+
+    fn link_fallback_tmp(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "zd-proot-link-fallback-{}-{tag}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn link_fallback_copies_regular_file_and_survives_source_unlink() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = link_fallback_tmp("copy");
+        let src = dir.join("marker.tmp");
+        let dst = dir.join("marker");
+        std::fs::write(&src, b"9919\n1760000000\n").unwrap();
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let src_b = src.as_os_str().as_bytes().to_vec();
+        let dst_b = dst.as_os_str().as_bytes().to_vec();
+        link_fallback(&dst_b, &src_b, b"/root/.hermes/marker.tmp").unwrap();
+        // 模拟 os.link(tmp, path) 后 finally: tmp.unlink()。
+        std::fs::remove_file(&src).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"9919\n1760000000\n");
+        assert_eq!(
+            std::fs::metadata(&dst).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        // 目标已存在时必须按独占创建失败，不能覆盖已有 marker。
+        let another = dir.join("another.tmp");
+        std::fs::write(&another, b"other").unwrap();
+        let another_b = another.as_os_str().as_bytes().to_vec();
+        assert_eq!(link_fallback(&dst_b, &another_b, b"/tmp/another.tmp"), Err(libc::EEXIST));
+        assert_eq!(std::fs::read(&dst).unwrap(), b"9919\n1760000000\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn link_fallback_recreates_symlink_source() {
+        let dir = link_fallback_tmp("symlink");
+        let src = dir.join("src-link");
+        let dst = dir.join("dst-link");
+        std::os::unix::fs::symlink("/root/.hermes/target", &src).unwrap();
+        let src_b = src.as_os_str().as_bytes().to_vec();
+        let dst_b = dst.as_os_str().as_bytes().to_vec();
+        link_fallback(&dst_b, &src_b, b"/root/.hermes/src-link").unwrap();
+        assert!(std::fs::symlink_metadata(&dst).unwrap().file_type().is_symlink());
+        assert_eq!(
+            std::fs::read_link(&dst).unwrap(),
+            std::path::PathBuf::from("/root/.hermes/target")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
