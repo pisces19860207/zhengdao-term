@@ -133,10 +133,15 @@ class TmuxConfAppendTest {
     }
 
     @Test
-    fun `黄点处理器只发一次按键_没有延迟也没有补发的 y`() {
+    fun `黄点处理器直接调会话宿主收屏_不再向 PTY 盲发按键`() {
         val block = yellowDotBlock()
         val writes = Regex("SessionManager\\.write").findAll(block).count()
-        assertEquals("黄点处理器应当只发一次 `C-b x`，实际 $writes 次：\n$block", 1, writes)
+        assertEquals("黄点处理器不应再向 PTY 写 tmux 键，实际 $writes 次：\n$block", 0, writes)
+        assertEquals(
+            "黄点处理器必须调用 SessionManager.closeSplitPane() 收屏：\n$block",
+            1,
+            Regex("SessionManager\\.closeSplitPane\\(\\)").findAll(block).count(),
+        )
         assertFalse("不该再有延迟发送（盲发的载体）：\n$block", block.contains("postDelayed"))
         assertFalse("不该再补发 y：\n$block", block.contains("\"y\""))
     }

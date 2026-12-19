@@ -80,6 +80,7 @@ fun TerminalView(
     cancelLabel: String = "取消",
     onPasteRequest: (() -> Unit)? = null,
     onZoom: ((Float) -> Float)? = null,
+    onFocused: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -87,6 +88,7 @@ fun TerminalView(
     val coroutineScope = rememberCoroutineScope()
     val imeFocusRequester = remember { FocusRequester() }
     val currentOnZoom by rememberUpdatedState(onZoom)
+    val currentOnFocused by rememberUpdatedState(onFocused)
     val minFlingVelocity = remember(context) {
         ViewConfiguration.get(context).scaledMinimumFlingVelocity.toFloat()
     }
@@ -201,6 +203,7 @@ fun TerminalView(
                     return -1
                 }
                 fun requestKeyboard() {
+                    currentOnFocused?.invoke()
                     runCatching { imeFocusRequester.requestFocus() }
                     keyboardController?.show()
                 }

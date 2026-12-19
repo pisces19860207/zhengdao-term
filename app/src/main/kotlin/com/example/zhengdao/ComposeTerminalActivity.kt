@@ -128,7 +128,10 @@ class ComposeTerminalActivity : ComponentActivity() {
     private val screenUpdateQueued = AtomicBoolean(false)
     private val screenUpdateRunnable = Runnable {
         screenUpdateQueued.set(false)
-        if (!isDestroyed) state.onScreenUpdated()
+        if (!isDestroyed) {
+            state.onScreenUpdated()
+            if (splitActive.value) splitState.value?.onScreenUpdated()
+        }
     }
 
     // 与旧 TerminalActivity 共用 SessionManager 的全局回调：用固定实例注册，销毁时按身份清除，
@@ -137,7 +140,10 @@ class ComposeTerminalActivity : ComponentActivity() {
     private val sessionDiedCallback: (Int) -> Unit = { code ->
         mainHandler.post {
             if (isDestroyed) return@post
+            splitActive.value = false
+            paneCount = 1
             state.onScreenUpdated()
+            splitState.value?.onScreenUpdated()
             android.util.Log.i("TerminalSession", "session finished code=$code")
             Toast.makeText(
                 this,
@@ -162,6 +168,52 @@ class ComposeTerminalActivity : ComponentActivity() {
     private val pasteRequestCallback: () -> Unit = {
         mainHandler.post { if (!isDestroyed && !isFinishing) doPaste() }
     }
+    private val splitChangedCallback: (Boolean) -> Unit = { active ->
+        mainHandler.post {
+            if (isDestroyed) return@post
+            if (active) {
+                val sec = SessionManager.secondarySession
+                if (sec != null) {
+                    val ss = ensureSplitState()
+                    if (ss.session !== sec) ss.attachSession(sec)
+                    splitActive.value = true
+                    paneCount = 2
+                }
+            } else {
+                splitActive.value = false
+                paneCount = 1
+            }
+        }
+    }
+
+    /** 副 pane 的视图状态：与主 pane 同一套度量/提示/链接处理，但不注入 autocmd。 */
+    private fun ensureSplitState(): TerminalViewState {
+        splitState.value?.let { return it }
+        val density = resources.displayMetrics.density
+        val ss = TerminalViewState(
+            context = applicationContext,
+            textSizePx = (TerminalPrefs.sizeDp(this) * density).toInt(),
+            typeface = TerminalPrefs.typeface(this),
+            lineHeightMultiplier = TerminalPrefs.spacing(this).lineHeightMultiplier,
+        )
+        ss.onNotice = { message -> Toast.makeText(this, message, Toast.LENGTH_SHORT).show() }
+        ss.onCopied = { text ->
+            Toast.makeText(
+                this,
+                resources.getQuantityString(R.plurals.term_copied_chars, text.length, text.length),
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+        ss.onOpenLink = { uri -> openLink(uri) }
+        splitState.value = ss
+        return ss
+    }
+
+    private fun activeViewState(): TerminalViewState? {
+        if (!::state.isInitialized) return null
+        val ss = splitState.value
+        return if (SessionManager.activePaneId != 1 && ss != null && splitActive.value) ss else state
+    }
 
     // 界面外观状态（与旧 Activity 的 View 属性一一对应）。
     private val canvasBg = mutableIntStateOf(0xFF1C1B18.toInt())
@@ -169,6 +221,8 @@ class ComposeTerminalActivity : ComponentActivity() {
     private val verticalInsetDp = mutableIntStateOf(4)
     private val fallback = mutableStateOf(false)
     private val bannerTextState = mutableStateOf<String?>(null)
+    private val splitActive = mutableStateOf(false)
+    private val splitState = mutableStateOf<TerminalViewState?>(null)
     private var paneCount = -1
 
     // ── 宿主流程状态（原先在 TerminalActivity，随视图层替换一并迁入） ──
@@ -198,6 +252,7 @@ class ComposeTerminalActivity : ComponentActivity() {
         SessionManager.onSessionDied = sessionDiedCallback
         SessionManager.onCopyText = copyTextCallback
         SessionManager.onPasteRequest = pasteRequestCallback
+        SessionManager.onSplitChanged = splitChangedCallback
     }
 
     private fun scheduleScreenUpdate() {
@@ -291,6 +346,17 @@ class ComposeTerminalActivity : ComponentActivity() {
                     onCloseSplit = ::closePane,
                     onZoom = ::handlePinchZoom,
                     onOverlayChanged = { overlayOpen = it },
+                    splitState = if (splitActive.value) splitState.value else null,
+                    onPaneFocused = { uiPane ->
+                        mainHandler.post {
+                            val hostPane = if (uiPane == 1) {
+                                1
+                            } else {
+                                SessionManager.secondarySession?.hostPaneId ?: -1
+                            }
+                            if (hostPane > 0) SessionManager.focusPane(hostPane)
+                        }
+                    },
                 )
             }
         }
@@ -330,6 +396,22 @@ class ComposeTerminalActivity : ComponentActivity() {
             typeface = TerminalPrefs.typeface(this),
             lineHeightMultiplier = TerminalPrefs.spacing(this).lineHeightMultiplier,
         )
+        val sec = SessionManager.secondarySession
+        if (sec != null) {
+            val ss = ensureSplitState()
+            if (ss.session !== sec) ss.attachSession(sec)
+            ss.updateMetrics(
+                textSizePx = (TerminalPrefs.sizeDp(this) * density).toInt(),
+                typeface = TerminalPrefs.typeface(this),
+                lineHeightMultiplier = TerminalPrefs.spacing(this).lineHeightMultiplier,
+            )
+            ss.onScreenUpdated()
+            splitActive.value = true
+            paneCount = 2
+        } else {
+            splitActive.value = false
+            if (SessionManager.hasSession()) paneCount = 1
+        }
     }
 
     override fun onPause() {
@@ -372,10 +454,11 @@ class ComposeTerminalActivity : ComponentActivity() {
         // 终端内的搜索/历史/确认弹窗打开时，键盘事件交给 Compose 文本控件，不再被终端拦截。
         if (overlayOpen) return super.dispatchKeyEvent(event)
         // 硬件键盘在隐藏输入框尚未获得焦点时也能发送特殊键/组合键；返回 false 的可打印键继续交给 Compose/IME。
-        if (::state.isInitialized && event.action == KeyEvent.ACTION_DOWN &&
-            state.handleHardwareKeyDown(event.keyCode, event.metaState, event.unicodeChar)
-        ) {
-            return true
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            val target = activeViewState()
+            if (target != null && target.handleHardwareKeyDown(event.keyCode, event.metaState, event.unicodeChar)) {
+                return true
+            }
         }
         return super.dispatchKeyEvent(event)
     }
@@ -386,6 +469,7 @@ class ComposeTerminalActivity : ComponentActivity() {
         if (SessionManager.onSessionDied === sessionDiedCallback) SessionManager.onSessionDied = null
         if (SessionManager.onCopyText === copyTextCallback) SessionManager.onCopyText = null
         if (SessionManager.onPasteRequest === pasteRequestCallback) SessionManager.onPasteRequest = null
+        if (SessionManager.onSplitChanged === splitChangedCallback) SessionManager.onSplitChanged = null
         stopNetWatch()
         pasteExecutor.shutdownNow()
         KnowledgeBaseHints.reset()
@@ -424,31 +508,41 @@ class ComposeTerminalActivity : ComponentActivity() {
         ).show()
     }
 
-    /** 绿点：tmux 上下分屏（最多两块，与旧 TerminalActivity 同一即时键绑定 C-b "）。 */
+    /** 绿点：在自研 Rust 会话宿主里上下分屏（最多两块，每块独立 PTY、独立 bash）。 */
     private fun splitPane() {
         when {
-            !SessionManager.usesTmux -> noTmuxHint()
-            paneCount >= 2 -> Toast.makeText(
+            SessionManager.secondarySession != null || paneCount >= 2 -> Toast.makeText(
                 this,
                 "已经是上下两块了（手机屏幕小，最多两块）",
                 Toast.LENGTH_SHORT,
             ).show()
+            !SessionManager.hasSession() -> Toast.makeText(
+                this,
+                "会话还没起来，稍等一下再分屏",
+                Toast.LENGTH_SHORT,
+            ).show()
             else -> {
-                runCatching { SessionManager.write(byteArrayOf(0x02, '"'.code.toByte())) }
-                paneCount = nextPaneCountAfterSplit(paneCount)
-                Toast.makeText(this, "已分成上下两块", Toast.LENGTH_SHORT).show()
+                val created = runCatching { SessionManager.splitPane() }.getOrNull()
+                if (created == null) {
+                    Toast.makeText(this, "分屏失败（详情见 设置 → 运行日志）", Toast.LENGTH_SHORT).show()
+                } else {
+                    // attach 由 SessionManager.onSplitChanged 回调统一完成，这里只同步本地计数。
+                    paneCount = 2
+                    Toast.makeText(this, "已分成上下两块", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
 
-    /** 黄点：收起一块分屏（写 tmux prefix x）。 */
+    /** 黄点：收起副 pane（宿主 closePane，主 pane 不受影响）。 */
     private fun closePane() {
         when {
-            !SessionManager.usesTmux -> noTmuxHint()
-            paneCount == 1 -> Toast.makeText(this, "只剩一块，不用关", Toast.LENGTH_SHORT).show()
+            SessionManager.secondarySession == null && paneCount <= 1 ->
+                Toast.makeText(this, "只剩一块，不用关", Toast.LENGTH_SHORT).show()
             else -> {
-                runCatching { SessionManager.write(byteArrayOf(0x02, 'x'.code.toByte())) }
-                paneCount = nextPaneCountAfterClose(paneCount)
+                val ok = runCatching { SessionManager.closeSplitPane() }.getOrDefault(false)
+                paneCount = if (SessionManager.secondarySession == null) 1 else 2
+                if (!ok) Toast.makeText(this, "收屏失败（详情见 设置 → 运行日志）", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -465,6 +559,11 @@ class ComposeTerminalActivity : ComponentActivity() {
             TerminalPrefs.saveSize(this, result.sizeDp)
             val density = resources.displayMetrics.density
             state.updateMetrics(
+                textSizePx = (result.sizeDp * density).toInt(),
+                typeface = TerminalPrefs.typeface(this),
+                lineHeightMultiplier = TerminalPrefs.spacing(this).lineHeightMultiplier,
+            )
+            splitState.value?.updateMetrics(
                 textSizePx = (result.sizeDp * density).toInt(),
                 typeface = TerminalPrefs.typeface(this),
                 lineHeightMultiplier = TerminalPrefs.spacing(this).lineHeightMultiplier,
@@ -619,6 +718,16 @@ class ComposeTerminalActivity : ComponentActivity() {
 
     private fun attachStateToSession() {
         SessionManager.session?.let { if (state.session !== it) state.attachSession(it) }
+        val sec = SessionManager.secondarySession
+        if (sec != null) {
+            val ss = ensureSplitState()
+            if (ss.session !== sec) ss.attachSession(sec)
+            splitActive.value = true
+            paneCount = 2
+        } else {
+            splitActive.value = false
+            paneCount = 1
+        }
         if (!fallbackActive) {
             injectPendingAutocmd()
             injectPendingPrefill()
@@ -1091,6 +1200,8 @@ private fun ComposeTerminalScreen(
     onCloseSplit: () -> Unit,
     onZoom: (Float) -> Float,
     onOverlayChanged: (Boolean) -> Unit,
+    splitState: TerminalViewState? = null,
+    onPaneFocused: (Int) -> Unit = {},
 ) {
     val context = LocalContext.current
     var showTrafficHelp by remember { mutableStateOf(false) }
@@ -1306,15 +1417,36 @@ private fun ComposeTerminalScreen(
                     .background(Color(canvasBg))
                     .padding(horizontal = insetDp.dp, vertical = verticalInsetDp.dp),
             ) {
-                TerminalView(
-                    state = state,
-                    modifier = Modifier.fillMaxSize(),
-                    copyLabel = stringResource(R.string.copy_text),
-                    pasteLabel = stringResource(R.string.paste_text),
-                    cancelLabel = stringResource(R.string.common_cancel),
-                    onPasteRequest = onPaste,
-                    onZoom = onZoom,
-                )
+                Column(modifier = Modifier.fillMaxSize()) {
+                    TerminalView(
+                        state = state,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        copyLabel = stringResource(R.string.copy_text),
+                        pasteLabel = stringResource(R.string.paste_text),
+                        cancelLabel = stringResource(R.string.common_cancel),
+                        onPasteRequest = onPaste,
+                        onZoom = onZoom,
+                        onFocused = { onPaneFocused(1) },
+                    )
+                    if (splitState != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(Color(0xFF4A4840)),
+                        )
+                        TerminalView(
+                            state = splitState,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            copyLabel = stringResource(R.string.copy_text),
+                            pasteLabel = stringResource(R.string.paste_text),
+                            cancelLabel = stringResource(R.string.common_cancel),
+                            onPasteRequest = onPaste,
+                            onZoom = onZoom,
+                            onFocused = { onPaneFocused(2) },
+                        )
+                    }
+                }
                 if (state.emulator == null) {
                     Text(
                         text = stringResource(R.string.term_compose_starting),

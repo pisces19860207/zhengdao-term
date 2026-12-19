@@ -59,13 +59,13 @@ class TerminalPaneRulesTest {
             .replace(Regex("(?m)^[ \\t]*//.*$"), "")
 
     @Test
-    fun `两个按钮只调计数函数旧的三元表达式不得残留`() {
+    fun `两个按钮改走会话宿主_不再向 PTY 发 tmux 前缀键`() {
         val src = activitySource()
-        assertTrue("分屏按钮必须调用 nextPaneCountAfterSplit", src.contains("nextPaneCountAfterSplit(paneCount)"))
-        assertTrue("黄点必须调用 nextPaneCountAfterClose", src.contains("nextPaneCountAfterClose(paneCount)"))
+        assertTrue("分屏按钮必须调用 SessionManager.splitPane()", src.contains("SessionManager.splitPane()"))
+        assertTrue("黄点必须调用 SessionManager.closeSplitPane()", src.contains("SessionManager.closeSplitPane()"))
         assertFalse(
-            "旧的手写三元（paneCount + 1 / - 1）不得残留 —— 两份实现必然漂移",
-            src.contains("paneCount = if (paneCount > 0)") || src.contains("paneCount = if (paneCount > 1)"),
+            "不得再向 PTY 盲写 tmux prefix（0x02）来分屏/收屏 —— 分屏由 Rust 会话宿主管理",
+            src.contains("byteArrayOf(0x02"),
         )
     }
 }

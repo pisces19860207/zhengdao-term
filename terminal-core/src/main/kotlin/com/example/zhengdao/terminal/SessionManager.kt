@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.core.content.edit
 import com.example.zhengdao.core.RunLog
+import com.example.zhengdao.zd.terminal.SessionHostNative
 import com.example.zhengdao.zd.terminal.TerminalSession
 import com.example.zhengdao.zd.terminal.TerminalSessionClient
 
@@ -86,6 +87,37 @@ object SessionManager {
     @Volatile
     var isFallback: Boolean = false
 
+    /** 当前副 pane 的会话（未分屏为 null）。 */
+    @Volatile
+    var secondarySession: TerminalSession? = null
+        private set
+
+    /** 当前获得焦点的宿主 pane ID（主 pane=1；分屏后可为副 pane）。 */
+    @Volatile
+    var activePaneId: Int = 1
+        private set
+
+    /** 分屏状态变化回调（true=出现副 pane，false=副 pane 收起/退出）。 */
+    var onSplitChanged: ((Boolean) -> Unit)? = null
+
+    @Volatile
+    private var hostHandle: Long = 0L
+    private var hostLaunch: HostLaunch? = null
+    private val paneViewports = HashMap<Int, PaneViewport>()
+    private var lastTotalCols: Int = 80
+    private var lastTotalRows: Int = 24
+    private var lastCellWidth: Int = 10
+    private var lastCellHeight: Int = 20
+
+    private data class HostLaunch(
+        val cmd: String,
+        val cwd: String,
+        val args: Array<String>,
+        val env: Array<String>,
+    )
+
+    private data class PaneViewport(val cols: Int, val rows: Int, val cellW: Int, val cellH: Int)
+
     /**
      * 会话结束回调（§B-补-49 🟢4/🟢6，2026-10-14 接线）：由 [client] 的 onSessionFinished
      * 在引擎回调线程 invoke；TerminalActivity 在 onCreate 里赋值（走本钩子通道而非注册
@@ -151,7 +183,7 @@ object SessionManager {
      * 两者互不依赖（plan 只读文件系统状态、kill 只动进程）⇒ 交换无副作用。
      */
     fun prepareLaunchPlan(context: Context): ProotLauncher.LaunchPlan =
-        ProotLauncher.buildLaunchPlan(context, TMUX_SESSION)
+        ProotLauncher.buildLaunchPlan(context, TMUX_SESSION, useTmux = false)
 
     /**
      * 起会话。**必须在有 Looper 的线程上（主线程）调用** —— 原因见 [prepareLaunchPlan] 的警告。
@@ -163,17 +195,42 @@ object SessionManager {
         // ⚠️ clearAgent=false：start() 的语义是"给**当前** Agent 起一条干净会话"，
         //    调用方（TerminalActivity 的路由）已经把它登记好了，这里不能抹掉。
         killInternal(context, clearAgent = false)
-        val p = plan ?: ProotLauncher.buildLaunchPlan(context, TMUX_SESSION)
+        val p = plan ?: ProotLauncher.buildLaunchPlan(context, TMUX_SESSION, useTmux = false)
+        val hostCwd = context.filesDir.absolutePath
+        // P0：会话由自研 Rust 宿主（zd_session）托管——主 pane 立即启动 proot→guest bash，
+        // 分屏是宿主里的第二个 pane，不再经过 tmux。宿主创建失败直接抛错（fail-closed）。
+        val created = SessionHostNative.create(
+            p.cmd, hostCwd, p.args, p.env,
+            INITIAL_ROWS, INITIAL_COLS, INITIAL_CELL_W, INITIAL_CELL_H,
+        ) ?: run {
+            RunLog.log("会话宿主创建失败（zd_session sessionHostCreate 返回 null）")
+            throw IllegalStateException("会话宿主创建失败")
+        }
+        val handle = created.first
+        val spawned = created.second
+        hostHandle = handle
+        hostLaunch = HostLaunch(p.cmd, hostCwd, p.args, p.env)
+        paneViewports.clear()
+        lastTotalCols = INITIAL_COLS
+        lastTotalRows = INITIAL_ROWS
+        lastCellWidth = INITIAL_CELL_W
+        lastCellHeight = INITIAL_CELL_H
+        activePaneId = spawned.paneId
         val s = TerminalSession(
-            p.cmd,                       // 宿主侧 execve 目标（proot / 回退 shell）
-            context.filesDir.absolutePath,  // 宿主侧 cwd
+            p.cmd,                       // 启动命令（仍保留给旧直接 PTY 路径/日志）
+            hostCwd,                        // 宿主侧 cwd
             p.args, p.env,
             1000,                           // 回滚行数
             client,
+            TerminalSession.HostBinding(handle, spawned.paneId, spawned.pid) { c, r, w, h ->
+                onPaneViewport(spawned.paneId, c, r, w, h)
+            },
         )
         session = s
+        secondarySession = null
         startedAtMs = System.currentTimeMillis()
         isFallback = p.isFallback
+        usesTmux = false
         // 2026-12-08：删掉了这里的 `putLong("started_at", …)`。
         // 那份 pref **只写不读**（全仓没有任何 getLong("started_at")），是纯死状态；
         // 而且不能"补一个读回来"——App 进程被杀时 proot 子进程一起死，会话根本不存在，
@@ -181,29 +238,145 @@ object SessionManager {
         // #10：日志**排在**前台服务之前——startForegroundService 抛异常时，
         // 「会话启动」这条必须已经落盘（以前它排在后面，抛了就什么都没有）。
         RunLog.log(
-            "会话启动（zd_vt + zd_pty）tmux=$TMUX_SESSION agent=${currentAgentId ?: "-"} " +
-                "isFallback=${p.isFallback} usesTmux=${p.usesTmux}"
+            "会话启动（zd_session 宿主 + zd_vt + zd_pty）agent=${currentAgentId ?: "-"} " +
+                "isFallback=${p.isFallback} pane=${spawned.paneId} pid=${spawned.pid}"
         )
         SessionService.start(context)
         return p
     }
 
+    private fun activeSessionLocked(): TerminalSession? {
+        val sec = secondarySession
+        return if (activePaneId != 1 && sec != null) sec else session
+    }
+
     fun write(text: String) {
-        val s = session ?: return
+        val s = activeSessionLocked() ?: return
         val bytes = text.toByteArray(Charsets.UTF_8)
         s.write(bytes, 0, bytes.size)
     }
 
     fun write(bytes: ByteArray) {
-        session?.write(bytes, 0, bytes.size)
+        activeSessionLocked()?.write(bytes, 0, bytes.size)
     }
 
     /**
-     * 手动改 pty 尺寸：attach 恢复时先缩后放，触发 tmux 客户端 SIGWINCH 全量重绘。
-     * 日常尺寸同步由 TerminalView 自动完成（视图尺寸变化即 updateSize），无需调用本方法。
+     * 手动改主 pane 尺寸（兼容旧调用）。日常尺寸同步由每个 TerminalView 的 updateSize →
+     * [onPaneViewport] 自动完成；宿主模式下直接改主 pane 时只作用于单 pane。
      */
     fun resize(cols: Int, rows: Int) {
+        if (hostHandle > 0L && secondarySession == null) {
+            runCatching { SessionHostNative.resize(hostHandle, cols, rows, lastCellWidth, lastCellHeight) }
+            lastTotalCols = cols
+            lastTotalRows = rows
+            return
+        }
         runCatching { session?.updateSize(cols, rows, 0, 0) }
+    }
+
+    // ── 自研会话宿主：分屏 / 收屏 / 焦点 / 尺寸合并 ────────────────────────────
+
+    /** 绿点分屏：在宿主内起第二个 pane（同启动命令、独立 PTY），返回副会话；失败返回 null。 */
+    fun splitPane(): TerminalSession? {
+        val handle = hostHandle
+        val launch = hostLaunch
+        if (handle <= 0L || launch == null) return null
+        if (session == null || secondarySession != null) return null
+        val spawned = SessionHostNative.split(handle) ?: return null
+        val total = lastTotalRows.coerceAtLeast(2)
+        val top = total / 2
+        val bottom = total - top
+        paneViewports[1] = PaneViewport(lastTotalCols, top, lastCellWidth, lastCellHeight)
+        paneViewports[spawned.paneId] = PaneViewport(lastTotalCols, bottom, lastCellWidth, lastCellHeight)
+        activePaneId = spawned.paneId
+        val second = TerminalSession(
+            launch.cmd, launch.cwd, launch.args, launch.env, 1000, client,
+            TerminalSession.HostBinding(handle, spawned.paneId, spawned.pid) { c, r, w, h ->
+                onPaneViewport(spawned.paneId, c, r, w, h)
+            },
+        )
+        secondarySession = second
+        // split_pane 只改了模型几何，主 pane 的 PTY 需要一次 resize 才会收到 SIGWINCH。
+        runCatching { SessionHostNative.resize(handle, lastTotalCols, total, lastCellWidth, lastCellHeight) }
+        RunLog.log("会话宿主分屏：pane=${spawned.paneId} pid=${spawned.pid}")
+        onSplitChanged?.invoke(true)
+        return second
+    }
+
+    /** 黄点收屏：关掉副 pane（主 pane 不可关），主 pane 恢复整屏尺寸。 */
+    fun closeSplitPane(): Boolean {
+        val handle = hostHandle
+        val sec = secondarySession ?: return false
+        if (handle <= 0L) return false
+        val paneId = sec.hostPaneId
+        val ok = SessionHostNative.closePane(handle, paneId)
+        secondarySession = null
+        paneViewports.remove(paneId)
+        if (activePaneId == paneId) {
+            activePaneId = 1
+            runCatching { SessionHostNative.focus(handle, 1) }
+        }
+        val main = paneViewports[1]
+        if (main != null) {
+            lastTotalCols = main.cols
+            lastTotalRows = main.rows
+            lastCellWidth = main.cellW
+            lastCellHeight = main.cellH
+            runCatching {
+                SessionHostNative.resize(handle, main.cols, main.rows, main.cellW, main.cellH)
+            }
+        }
+        RunLog.log("会话宿主收屏：pane=$paneId ok=$ok")
+        onSplitChanged?.invoke(false)
+        return ok
+    }
+
+    /** 切换焦点 pane（点击哪块终端就由哪块接收键盘输入）。 */
+    fun focusPane(paneId: Int): Boolean {
+        val handle = hostHandle
+        if (handle <= 0L) return false
+        if (paneId != 1 && secondarySession?.hostPaneId != paneId) return false
+        val ok = SessionHostNative.focus(handle, paneId)
+        if (ok) activePaneId = paneId
+        return ok
+    }
+
+    /**
+     * 某个 pane 的视图尺寸变化：更新该 pane 的仿真器已在 TerminalSession 里完成，这里把
+     * 各 pane 的行列合并成宿主总尺寸（单 pane=自身；分屏=上下两块之和，宿主再上下均分）。
+     */
+    private fun onPaneViewport(paneId: Int, cols: Int, rows: Int, cellW: Int, cellH: Int) {
+        val handle = hostHandle
+        if (handle <= 0L) return
+        if (cols <= 0 || rows <= 0) return
+        paneViewports[paneId] = PaneViewport(cols, rows, cellW.coerceAtLeast(0), cellH.coerceAtLeast(0))
+        val sec = secondarySession
+        val totalRows: Int
+        val mainVp = paneViewports[1] ?: return
+        if (sec == null) {
+            if (paneId != 1) return
+            totalRows = rows
+        } else {
+            val secondVp = paneViewports[sec.hostPaneId] ?: return
+            totalRows = mainVp.rows + secondVp.rows
+        }
+        val totalCols = mainVp.cols
+        lastTotalCols = totalCols
+        lastTotalRows = totalRows
+        lastCellWidth = mainVp.cellW
+        lastCellHeight = mainVp.cellH
+        runCatching {
+            SessionHostNative.resize(handle, totalCols, totalRows, mainVp.cellW, mainVp.cellH)
+        }
+    }
+
+    private fun destroyHostLocked() {
+        val handle = hostHandle
+        hostHandle = 0L
+        hostLaunch = null
+        paneViewports.clear()
+        activePaneId = 1
+        if (handle > 0L) runCatching { SessionHostNative.destroy(handle) }
     }
 
     /**
@@ -217,16 +390,21 @@ object SessionManager {
     private fun killInternal(context: Context, clearAgent: Boolean) {
         if (clearAgent) setCurrentAgent(null)
         val s = session
-        if (s == null) {
+        val sec = secondarySession
+        if (s == null && hostHandle <= 0L) {
             // 会话早就没了（比如进程刚重启）——但 Agent 记录该清还是要清，
             // 否则下一次进终端会去"恢复"一个已经不存在的会话。
             if (clearAgent) SessionService.stop(context)
             return
         }
         session = null
+        secondarySession = null
         startedAtMs = 0L
         isFallback = false
-        s.finishIfRunning()
+        // 宿主 Drop 会 kill 全部 pane 的进程组并回收线程；先销毁宿主，再清残留会话对象。
+        destroyHostLocked()
+        s?.finishIfRunning()
+        sec?.finishIfRunning()
         SessionService.stop(context)
         RunLog.log("会话已停止" + if (clearAgent) "（并清空当前 Agent 记录）" else "")
     }
@@ -248,9 +426,39 @@ object SessionManager {
      */
     private fun onFinished(finished: TerminalSession, code: Int) {
         mainHandler.post {
+            val main = session
+            val sec = secondarySession
+            if (finished !== main && finished !== sec) return@post
+            if (finished === sec) {
+                // 副 pane 自己退出（例如在里面敲 exit）：收起分屏，主会话不受影响。
+                val paneId = finished.hostPaneId
+                secondarySession = null
+                paneViewports.remove(paneId)
+                if (activePaneId == paneId) {
+                    activePaneId = 1
+                    if (hostHandle > 0L) runCatching { SessionHostNative.focus(hostHandle, 1) }
+                }
+                val handle = hostHandle
+                if (handle > 0L) {
+                    runCatching { SessionHostNative.closePane(handle, paneId) }
+                    val vp = paneViewports[1]
+                    if (vp != null) {
+                        lastTotalCols = vp.cols
+                        lastTotalRows = vp.rows
+                        lastCellWidth = vp.cellW
+                        lastCellHeight = vp.cellH
+                        runCatching { SessionHostNative.resize(handle, vp.cols, vp.rows, vp.cellW, vp.cellH) }
+                    }
+                }
+                RunLog.log("副 pane 退出 pane=$paneId code=$code")
+                onSplitChanged?.invoke(false)
+                return@post
+            }
             if (session !== finished) return@post
             if (!finished.isRunning) {
                 session = null
+                secondarySession = null
+                destroyHostLocked()
                 startedAtMs = 0L
                 // 会话是「自己结束」的（用户敲了 exit / tmux 会话被拆掉），
                 // 说明那条会话里已经什么都不跑了 —— 清掉记录，下次进终端不该再
@@ -300,4 +508,9 @@ object SessionManager {
             RunLog.log("E: ${e.message}")
         }
     }
+
+    private const val INITIAL_COLS = 80
+    private const val INITIAL_ROWS = 24
+    private const val INITIAL_CELL_W = 10
+    private const val INITIAL_CELL_H = 20
 }

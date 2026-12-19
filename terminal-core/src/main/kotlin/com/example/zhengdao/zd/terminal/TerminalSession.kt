@@ -33,7 +33,23 @@ class TerminalSession(
     private val launchEnv: Array<String>,
     private val transcriptRows: Int?,
     private var client: TerminalSessionClient?,
+    private val hostBinding: HostBinding? = null,
 ) : TerminalOutput() {
+
+    /**
+     * 绑定到自研 Rust 会话宿主（`SessionHostNative`）的一个 pane。
+     *
+     * 绑定时子进程已由宿主启动：[pid] 是该 pane 的 proot 子进程；读写与退出等待都经宿主
+     * 的 `sessionHostRead/Write/Wait`，不再走旧 `ZdPtyJni` 的直接 PTY fd 路径。
+     * [onViewport] 把该 pane 视图算出的行列/像素回传给 [SessionManager]，
+     * 由后者合并成宿主总尺寸（分屏时上下两块共同决定）。
+     */
+    class HostBinding(
+        val handle: Long,
+        val paneId: Int,
+        val pid: Int,
+        val onViewport: (columns: Int, rows: Int, cellWidth: Int, cellHeight: Int) -> Unit,
+    )
 
     @JvmField
     val mHandle: String = UUID.randomUUID().toString()
@@ -82,6 +98,13 @@ class TerminalSession(
     val pid: Int
         get() = shellPid
 
+    /** 宿主 pane ID（未接入宿主时为 0）。 */
+    val hostPaneId: Int
+        get() = hostBinding?.paneId ?: 0
+
+    val isHostBound: Boolean
+        get() = hostBinding != null
+
     fun getExitStatus(): Int = synchronized(this) { shellExitStatus }
 
     fun getTitle(): String? = emulatorRef?.title
@@ -96,6 +119,14 @@ class TerminalSession(
         val emulator = emulatorRef
         if (emulator == null) {
             initializeEmulator(columns, rows, cellWidthPixels, cellHeightPixels)
+            return
+        }
+        val binding = hostBinding
+        if (binding != null) {
+            emulator.resize(columns, rows, cellWidthPixels, cellHeightPixels)
+            if (!resourcesCleaned) {
+                binding.onViewport(columns, rows, cellWidthPixels, cellHeightPixels)
+            }
             return
         }
         if (isRunning && terminalFd > 0) {
@@ -126,6 +157,20 @@ class TerminalSession(
                 this, columns, rows, cellWidthPixels, cellHeightPixels, transcriptRows, client,
             )
             emulatorRef = createdEmulator
+
+            val binding = hostBinding
+            if (binding != null) {
+                // 子进程已由 zd_session 宿主启动：这里只接管输出/输入/退出，不再 spawn。
+                if (binding.pid <= 0) throw IOException("host pane ${binding.paneId} has invalid pid=${binding.pid}")
+                shellPid = binding.pid
+                spawnedPid = binding.pid
+                client?.setTerminalShellPid(this, spawnedPid)
+                startHostReaderThread(binding)
+                startHostWriterThread(binding)
+                startHostWaiterThread(binding)
+                binding.onViewport(columns, rows, cellWidthPixels, cellHeightPixels)
+                return
+            }
 
             val pidHolder = IntArray(1)
             val fd = ZdPtyJni.createSubprocess(
@@ -201,6 +246,65 @@ class TerminalSession(
         }.start()
     }
 
+    private fun startHostReaderThread(binding: HostBinding) {
+        object : Thread("ZdTermHostReader[${binding.paneId}]") {
+            override fun run() {
+                try {
+                    val buffer = ByteArray(4096)
+                    while (!resourcesCleaned) {
+                        val count = SessionHostNative.read(binding.handle, binding.paneId, buffer, buffer.size, 200)
+                        if (count > 0) {
+                            val n = minOf(count, buffer.size)
+                            if (!ptyToSession.write(buffer, 0, n)) break
+                            mainHandler.sendEmptyMessage(MSG_NEW_INPUT)
+                        } else if (count == 0) {
+                            continue // 200ms 超时，回到循环头检查清理标志
+                        } else {
+                            break // -1 EOF / -2 无效或错误：走正常 EOF 收尾
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // 宿主销毁 / 管道断开：走正常 EOF 收尾。
+                } finally {
+                    mainHandler.sendEmptyMessage(MSG_INPUT_EOF)
+                }
+            }
+        }.start()
+    }
+
+    private fun startHostWriterThread(binding: HostBinding) {
+        object : Thread("ZdTermHostWriter[${binding.paneId}]") {
+            override fun run() {
+                val buffer = ByteArray(4096)
+                try {
+                    while (!resourcesCleaned) {
+                        val count = sessionToPty.read(buffer, true)
+                        if (count <= 0) return
+                        var offset = 0
+                        while (offset < count) {
+                            val written = SessionHostNative.write(
+                                binding.handle, binding.paneId, buffer, offset, count - offset,
+                            )
+                            if (written <= 0) return
+                            offset += written
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // 队列关闭或宿主销毁：线程自然结束。
+                }
+            }
+        }.start()
+    }
+
+    private fun startHostWaiterThread(binding: HostBinding) {
+        object : Thread("ZdTermHostWaiter[${binding.paneId}]") {
+            override fun run() {
+                val exitCode = SessionHostNative.waitExit(binding.handle, binding.paneId)
+                mainHandler.sendMessage(mainHandler.obtainMessage(MSG_PROCESS_EXITED, exitCode))
+            }
+        }.start()
+    }
+
     private fun duplicateTerminalFd(fd: Int, callback: TerminalSessionClient?): ParcelFileDescriptor? {
         return try {
             // fromFd 会 dup 出新描述符，关闭副本不会误关原始 fd。
@@ -270,6 +374,8 @@ class TerminalSession(
     /** 结束运行中的 shell（SIGKILL）；尚未启动或已结束时为空操作。 */
     fun finishIfRunning() {
         if (!isRunning) return
+        // 宿主托管的 pane 由 SessionHostNative.destroy/closePane 按进程组回收，这里不能再按 pid 单杀。
+        if (hostBinding != null) return
         try {
             Os.kill(shellPid, OsConstants.SIGKILL)
         } catch (e: ErrnoException) {

@@ -72,14 +72,18 @@ object ProotLauncher {
      *  - 已安装 Debian 13.7 环境（rootfs 目录存在且带完成标记）→ 经 proot 启动 guest bash；
      *  - 未安装 → 回退到系统自带 shell，App 端行为完全一致，用户无感降级。
      */
-    fun buildLaunchPlan(context: Context, tmuxSession: String = "zhengdao"): LaunchPlan {
+    fun buildLaunchPlan(
+        context: Context,
+        tmuxSession: String = "zhengdao",
+        useTmux: Boolean = true,
+    ): LaunchPlan {
         // N-5（审计第 2 期）：会话名会原样拼进交给 `bash -lc` 的命令串（见下方 tmux 分支）。
         // 当前唯一调用方传的是常量，所以不可达；但这是 public API，一旦有人传外部字符串
         // （工作区名 / 用户输入）而未加引号，就是一条 shell 注入。入口先按白名单封死。
         require(isLegalSessionName(tmuxSession)) {
             "非法 tmux 会话名（只允许 [A-Za-z0-9_-]）：$tmuxSession"
         }
-        return RootfsInstaller.withPrepareLock("准备会话") { buildLaunchPlanLocked(context, tmuxSession) }
+        return RootfsInstaller.withPrepareLock("准备会话") { buildLaunchPlanLocked(context, tmuxSession, useTmux) }
     }
 
     /**
@@ -103,7 +107,7 @@ object ProotLauncher {
      * 而安装最后会**把整棵 rootfs 改名搬走再放新的**（[RootfsInstaller.swapIntoPlace]）
      * ⇒ 刚写的配置落进被丢弃的旧树，或写进正在被搬走的目录（§B 顺序 18，2026-10-12）。
      */
-    private fun buildLaunchPlanLocked(context: Context, tmuxSession: String): LaunchPlan {
+    private fun buildLaunchPlanLocked(context: Context, tmuxSession: String, useTmux: Boolean): LaunchPlan {
         val files = context.filesDir
         val rootfsDir = File(files, "rootfs")
 
@@ -518,9 +522,11 @@ object ProotLauncher {
         // 会话保持（用户第三批）：tmux new-session -A = 有名为 zhengdao 的会话则 attach，
         // 没有则新建——终端断线重进不丢现场；Agent 经 autocmd 注入的命令同样落在会话内。
         // 外层 bash -l 先读 /etc/profile（UV_LINK_MODE 全局生效），再 exec 进 tmux。
-        // 宿主侧检查 rootfs 是否带 tmux：旧包没有时降级裸 bash，guest 内不会报 command not found。
-        val hasTmux = File(rootfsDir, "usr/bin/tmux").isFile
-        if (!hasTmux) RunLog.log("rootfs 未带 tmux，降级为裸 bash 会话")
+        // P0 去 tmux：会话宿主（zd_session）接管会话保持与分屏后，这里不再把 tmux 当 pane 管理器，
+        // 直接让每个宿主 pane 的 proot 里跑 login bash；仍保留 tmux 分支给未接入宿主前的回退/测试。
+        val hasTmux = useTmux && File(rootfsDir, "usr/bin/tmux").isFile
+        if (!useTmux) RunLog.log("会话由 zd_session 宿主托管（guest 直接跑 /bin/bash -l，不经过 tmux）")
+        else if (!hasTmux) RunLog.log("rootfs 未带 tmux，降级为裸 bash 会话")
         args.addAll(ProotLaunchRules.guestCommandArgs(tmuxSession, memPrefix, hasTmux))
 
         if (memLimitMb > 0) RunLog.log("guest 内存上限: ${memLimitMb}MB (ulimit -v)")
@@ -554,14 +560,14 @@ object ProotLauncher {
             val bannerDir = File(rootfsDir, "etc/profile.d")
             if (bannerDir.isDirectory || bannerDir.mkdirs()) {
                 val f = File(bannerDir, "zz-banner.sh")
-                if (!f.isFile || !f.readText().contains("zhengdao-banner-pending")) {
-                    f.writeText(
-                        "# 证道启动横幅：pane 内首个 shell 打印即删（TMUX 变量区分外层 shell）\n" +
-                            "if [ -n \"${'$'}{TMUX:-}\" ] && [ -f /tmp/.zhengdao-banner-pending ]; then\n" +
-                            "  cat /tmp/.zhengdao-banner-pending\n" +
-                            "  rm -f /tmp/.zhengdao-banner-pending\n" +
-                            "fi\n"
-                    )
+                val guard = if (useTmux) "[ -n \"${'$'}{TMUX:-}\" ] && " else ""
+                val wantBanner = "# 证道启动横幅：首个 shell 打印即删\n" +
+                    "if ${guard}[ -f /tmp/.zhengdao-banner-pending ]; then\n" +
+                    "  cat /tmp/.zhengdao-banner-pending\n" +
+                    "  rm -f /tmp/.zhengdao-banner-pending\n" +
+                    "fi\n"
+                if (!f.isFile || f.readText() != wantBanner) {
+                    f.writeText(wantBanner)
                 }
             }
             // 横幅文案：只留**仍然成立**的提示。
