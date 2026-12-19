@@ -85,13 +85,28 @@ def validate_manifest(raw: bytes) -> list:
                 errors.append("%s: direct 渠道 sha256 必须是 64 位小写十六进制" % aid)
         elif not str(item.get("installCmd", "")).strip():
             errors.append("%s: script 渠道缺少 installCmd" % aid)
+        for key in ("files", "configs"):
+            val = item.get(key, [])
+            if not isinstance(val, list) or any(
+                    not isinstance(p, str) or not p.startswith("/") or ".." in p.split("/")
+                    for p in val):
+                errors.append("%s: %s 必须是绝对路径数组且不含 .." % (aid, key))
+        entry = str(item.get("entry", "")).strip()
+        if entry and (not entry.startswith("/") or ".." in entry.split("/")):
+            errors.append("%s: entry 必须是绝对路径且不含 .." % aid)
+        install_dir = str(item.get("installDir", "")).strip()
+        if install_dir and (not install_dir.startswith("/root/") or ".." in install_dir.split("/")):
+            errors.append("%s: installDir 必须是 /root/ 下的路径且不含 .." % aid)
         sha = str(item.get("sha256", "")).strip().lower()
         if sha and not SHA256_RE.match(sha):
             errors.append("%s: sha256 格式非法" % aid)
         if not str(item.get("version", "")).strip():
             errors.append("%s: 缺少 version（P2 更新比对依赖）" % aid)
-        if not (str(item.get("uninstall", "")).strip() or str(item.get("uninstallCmd", "")).strip()):
-            errors.append("%s: 缺少 uninstall 清单" % aid)
+        has_uninstall = bool(str(item.get("uninstall", "")).strip() or
+                             str(item.get("uninstallCmd", "")).strip() or
+                             item.get("files") or (channel == "apt" and str(item.get("aptPackage", "")).strip()))
+        if not has_uninstall:
+            errors.append("%s: 缺少卸载清单（files/uninstall/uninstallCmd）" % aid)
     return errors
 
 

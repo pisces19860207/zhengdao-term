@@ -31,6 +31,7 @@ pub mod pure;
 pub mod rootfscache;
 pub mod rules;
 pub mod sha256;
+pub mod agentstore;
 pub mod software;
 pub mod storageaudit;
 pub mod tmpmanager;

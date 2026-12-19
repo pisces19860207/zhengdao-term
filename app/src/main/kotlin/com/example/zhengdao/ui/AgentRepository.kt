@@ -3,6 +3,8 @@ package com.example.zhengdao.ui
 
 import android.content.Context
 import androidx.core.content.edit
+import com.example.zhengdao.core.RunLog
+import com.example.zhengdao.terminal.AgentStore
 import java.io.File
 
 /**
@@ -72,6 +74,7 @@ object AgentRepository {
         if (agent.installed) {
             clearInstalling(ctx, agent.id)
             runCatching { rcFile(ctx, agent.id).delete() }
+            ensureInstalledRecord(ctx, agent, justFinished = rc == 0)
             return State.Installed
         }
         // rc == 0 却探不到可执行文件：脚本说成功了人却在原地，交给 failureReason 说明
@@ -107,7 +110,64 @@ object AgentRepository {
         }
     }
 
-    private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun homeDir(ctx: Context): File = File(ctx.filesDir, "home")
+
+    fun rootfsDir(ctx: Context): File = File(ctx.filesDir, "rootfs")
+
+    fun installedRecord(ctx: Context, agentId: String): AgentStore.Record? =
+        runCatching { AgentStore.get(homeDir(ctx), agentId) }.getOrNull()
+
+    private fun recordVersion(agent: AppState.AgentInfo, existing: AgentStore.Record?, justFinished: Boolean): String {
+        val installed = agent.installedVersion?.takeIf { it.isNotBlank() }
+        val declared = agent.version?.takeIf { it.isNotBlank() }
+        return when {
+            installed != null && installed != existing?.version -> installed
+            justFinished && declared != null -> declared
+            existing?.version?.isNotBlank() == true -> existing.version
+            declared != null -> declared
+            installed != null -> installed
+            else -> "installed"
+        }
+    }
+
+    private fun guestEntry(agent: AppState.AgentInfo): String {
+        agent.entry?.takeIf { it.startsWith("/root/") || it.startsWith("/usr/") }?.let { return it }
+        agent.launchCmd.substringBefore(' ').trim().takeIf { it.isNotBlank() }?.let { cmd ->
+            val name = cmd.substringAfterLast('/')
+            return when {
+                agent.channel == "apt" -> "/usr/bin/$name"
+                agent.id == "codex" -> "/root/.local/bin/$name"
+                else -> "/root/.local/bin/$name"
+            }
+        }
+        return ""
+    }
+
+    /** 已安装但无清单记录（脚本安装/旧版本升级）时补写 `~/.zhengdao/installed.json`。 */
+    private fun ensureInstalledRecord(ctx: Context, agent: AppState.AgentInfo, justFinished: Boolean = false) {
+        runCatching {
+            val home = homeDir(ctx)
+            val current = AgentStore.get(home, agent.id)
+            val entry = guestEntry(agent)
+            val files = agent.files.ifEmpty { if (agent.channel == "script" || agent.channel == "direct") listOfNotNull(entry.takeIf { it.startsWith("/root/") }) else emptyList() }
+            val desired = AgentStore.Record(
+                channel = agent.channel,
+                version = recordVersion(agent, current, justFinished),
+                entry = entry,
+                files = files,
+                configs = agent.configs,
+            )
+            if (current != desired) {
+                if (!AgentStore.put(home, agent.id, desired)) {
+                    RunLog.log("AgentRepository: 写入 installed.json 失败（${agent.id}）")
+                }
+            }
+        }.onFailure {
+            RunLog.log("AgentRepository: 补写安装记录失败（${agent.id}）：${it.message ?: it::class.java.simpleName}")
+        }
+    }
 
     /** 安装结局文件：guest 侧 /root/.zhengdao/install-<id>.rc ⇒ 宿主侧 filesDir/home/.zhengdao/ */
     private fun rcFile(ctx: Context, agentId: String) =

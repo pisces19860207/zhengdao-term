@@ -40,6 +40,8 @@
     <string name="agent_action_install_env">去装环境</string>
     <string name="agent_action_unavailable">暂不可用</string>
     <string name="agent_action_preparing">正在准备安装命令…</string>
+    <string name="agent_action_update">更新</string>
+    <string name="agent_action_uninstall">卸载</string>
     <string name="agent_size_suffix">占用 %1$s</string>
     <string name="agent_version_label">版本 %1$s</string>
 </resources>

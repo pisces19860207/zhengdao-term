@@ -2,19 +2,25 @@
 package com.example.zhengdao.term
 
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -25,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,10 +42,22 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.zhengdao.ComposeTerminalActivity
+import com.example.zhengdao.core.RunLog
+import com.example.zhengdao.rootfs.RootfsDownloader
+import com.example.zhengdao.terminal.AgentStore
+import com.example.zhengdao.terminal.ProotExec
+import com.example.zhengdao.terminal.SoftwareNative
 import com.example.zhengdao.ui.AgentInstaller
 import com.example.zhengdao.ui.AgentRepository
 import com.example.zhengdao.ui.AppState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Agent 安装卡（2026-12-16 恢复）。
@@ -100,6 +119,9 @@ internal fun AgentCardsContent() {
     val envInstalled = snapshot.first
     val agents = snapshot.second
     val states = snapshot.third
+    val records = remember(tick, agents) {
+        agents.associate { it.id to AgentRepository.installedRecord(context, it.id) }
+    }
 
     val anyInstalling = states.values.any { it == AgentRepository.State.Installing }
     LaunchedEffect(anyInstalling) {
@@ -110,6 +132,14 @@ internal fun AgentCardsContent() {
     }
 
     var preparingId by remember { mutableStateOf<String?>(null) }
+    var busyId by remember { mutableStateOf<String?>(null) }
+    var statusLine by remember { mutableStateOf<String?>(null) }
+    var logText by remember { mutableStateOf("") }
+    var uninstallTarget by remember { mutableStateOf<AppState.AgentInfo?>(null) }
+    val scope = rememberCoroutineScope()
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val home = remember { AgentRepository.homeDir(context) }
+    val rootfs = remember { AgentRepository.rootfsDir(context) }
 
     fun launchTerminal(agentId: String?, autocmd: String?) {
         val intent = Intent(context, ComposeTerminalActivity::class.java).apply {
@@ -117,6 +147,131 @@ internal fun AgentCardsContent() {
             if (autocmd != null) putExtra("autocmd", autocmd)
         }
         context.startActivity(intent)
+    }
+
+    fun runChannelAction(agent: AppState.AgentInfo, isUpdate: Boolean) {
+        if (busyId != null) return
+        busyId = agent.id
+        logText = ""
+        statusLine = (if (isUpdate) "正在更新 " else "正在安装 ") + agent.name + "…"
+        scope.launch {
+            try {
+                when (agent.channel) {
+                    "apt" -> {
+                        val pkg = agent.aptPackage?.takeIf { it.isNotBlank() }
+                            ?: error("清单缺少 aptPackage")
+                        val action = if (isUpdate) "update" else "install"
+                        val argv = SoftwareNative.plan(rootfs, action, pkg)
+                            ?: error("无法生成 apt 命令（$action $pkg）")
+                        mainHandler.post { logText += "$ ${argv.joinToString(" ")}\n" }
+                        val res = ProotExec.run(context, argv, 300_000L) { out ->
+                            mainHandler.post { logText = (logText + out).takeLast(12_000) }
+                        }
+                        if (!res.ok) {
+                            error(res.error ?: "apt 执行失败（退出码 ${res.code}${if (res.timedOut) "，超时" else ""}）")
+                        }
+                        val cmdName = agent.launchCmd.substringBefore(' ').trim().substringAfterLast('/')
+                        val rec = AgentStore.Record(
+                            channel = "apt",
+                            version = agent.version ?: "installed",
+                            entry = agent.entry ?: "/usr/bin/$cmdName",
+                            files = agent.files,
+                            configs = agent.configs,
+                        )
+                        if (!AgentStore.put(home, agent.id, rec)) error("写入安装记录失败")
+                    }
+                    "direct" -> {
+                        val url = agent.url?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+                            ?: error("清单缺少直链 url")
+                        val sha = agent.sha256?.takeIf { Regex("[0-9a-f]{64}").matches(it) }
+                            ?: error("清单缺少或非法 sha256")
+                        val destGuest = agent.installDir ?: "/root/.zhengdao/agents/${agent.id}"
+                        val fileName = (agent.id + "-" + (url.substringBefore('?').substringAfterLast('/')
+                            .takeIf { it.isNotBlank() } ?: "download"))
+                            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                        val archive = File(File(home, ".zhengdao/downloads").apply { mkdirs() }, fileName)
+                        mainHandler.post { logText += "下载 $url\n" }
+                        withContext(Dispatchers.IO) {
+                            RootfsDownloader.download(listOf(url), archive, onProgress = { done, total ->
+                                val pct = if (total > 0) (done * 100 / total).toInt() else -1
+                                mainHandler.post {
+                                    statusLine = if (pct >= 0) "下载 ${agent.name} $pct%" else "下载 ${agent.name}…"
+                                }
+                            })
+                            val out = AgentStore.extractDirect(home, rootfs, archive, destGuest, sha)
+                                ?: error("校验或解包失败（sha256 不匹配或归档格式不支持）")
+                            mainHandler.post { logText = (logText + "解包完成：$out\n").takeLast(12_000) }
+                        }
+                        val rec = AgentStore.Record(
+                            channel = "direct",
+                            version = agent.version ?: "installed",
+                            entry = agent.entry ?: destGuest,
+                            files = agent.files.ifEmpty { listOf(destGuest) },
+                            configs = agent.configs,
+                        )
+                        if (!AgentStore.put(home, agent.id, rec)) error("写入安装记录失败")
+                    }
+                    else -> error("未知渠道 ${agent.channel}")
+                }
+                mainHandler.post {
+                    statusLine = (if (isUpdate) "已更新 " else "已安装 ") + agent.name
+                    busyId = null
+                    tick++
+                }
+            } catch (t: Throwable) {
+                val msg = t.message ?: t::class.java.simpleName
+                RunLog.log("Agent 卡操作失败（${agent.id}）：$msg")
+                mainHandler.post {
+                    statusLine = "失败：$msg"
+                    logText = (logText + "错误：$msg\n").takeLast(12_000)
+                    busyId = null
+                }
+            }
+        }
+    }
+
+    fun performUninstall(agent: AppState.AgentInfo, clearConfig: Boolean) {
+        if (busyId != null) return
+        busyId = agent.id
+        logText = ""
+        statusLine = "正在卸载 ${agent.name}…"
+        scope.launch {
+            try {
+                if (agent.channel == "apt" && !agent.aptPackage.isNullOrBlank()) {
+                    val argv = SoftwareNative.plan(rootfs, "uninstall", agent.aptPackage)
+                        ?: error("无法生成 apt 卸载命令")
+                    mainHandler.post { logText += "$ ${argv.joinToString(" ")}\n" }
+                    val res = ProotExec.run(context, argv, 300_000L) { out ->
+                        mainHandler.post { logText = (logText + out).takeLast(12_000) }
+                    }
+                    if (!res.ok) error(res.error ?: "apt 卸载失败（退出码 ${res.code}）")
+                    if (clearConfig) {
+                        withContext(Dispatchers.IO) { AgentStore.uninstall(home, rootfs, agent.id, true) }
+                            ?: error("按清单清理配置失败")
+                    } else if (!AgentStore.delete(home, agent.id)) {
+                        error("删除安装记录失败")
+                    }
+                } else {
+                    val out = withContext(Dispatchers.IO) {
+                        AgentStore.uninstall(home, rootfs, agent.id, clearConfig)
+                    } ?: error("按清单卸载失败（安装记录缺失或清单路径非法）")
+                    mainHandler.post { logText = (logText + out + "\n").takeLast(12_000) }
+                }
+                mainHandler.post {
+                    statusLine = "已卸载 " + agent.name + if (clearConfig) "（已清理配置）" else "（已保留配置）"
+                    busyId = null
+                    tick++
+                }
+            } catch (t: Throwable) {
+                val msg = t.message ?: t::class.java.simpleName
+                RunLog.log("Agent 卸载失败（${agent.id}）：$msg")
+                mainHandler.post {
+                    statusLine = "卸载失败：$msg"
+                    logText = (logText + "错误：$msg\n").takeLast(12_000)
+                    busyId = null
+                }
+            }
+        }
     }
 
     Column(
@@ -133,18 +288,40 @@ internal fun AgentCardsContent() {
 
         agents.forEach { agent ->
             val state = states[agent.id] ?: AgentRepository.State.NotInstalled
+            val record = records[agent.id]
+            val hasUpdate = state == AgentRepository.State.Installed &&
+                !agent.version.isNullOrBlank() && record != null && record.version != agent.version
             AgentCardItem(
                 agent = agent,
                 state = state,
                 envInstalled = envInstalled,
-                preparing = preparingId == agent.id,
-                onAction = { action ->
-                    when (action) {
-                        AgentCardAction.Install, AgentCardAction.RetryInstall -> {
+                preparing = preparingId == agent.id || busyId == agent.id,
+                hasUpdate = hasUpdate,
+                onUpdate = {
+                    if (busyId == null) {
+                        if (agent.channel == "script") {
                             preparingId = agent.id
                             AgentInstaller.prepareInstall(context, agent) { cmd ->
                                 preparingId = null
                                 launchTerminal(agent.id, cmd)
+                            }
+                        } else {
+                            runChannelAction(agent, isUpdate = true)
+                        }
+                    }
+                },
+                onUninstall = { uninstallTarget = agent },
+                onAction = { action ->
+                    when (action) {
+                        AgentCardAction.Install, AgentCardAction.RetryInstall -> {
+                            if (agent.channel != "script") {
+                                runChannelAction(agent, isUpdate = false)
+                            } else {
+                                preparingId = agent.id
+                                AgentInstaller.prepareInstall(context, agent) { cmd ->
+                                    preparingId = null
+                                    launchTerminal(agent.id, cmd)
+                                }
                             }
                         }
                         AgentCardAction.Launch -> launchTerminal(agent.id, agent.launchCmd)
@@ -156,11 +333,81 @@ internal fun AgentCardsContent() {
             )
         }
 
+        if (statusLine != null || logText.isNotBlank()) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    statusLine?.let { line ->
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (line.startsWith("失败") || line.startsWith("卸载失败")) {
+                                MaterialTheme.colorScheme.error
+                            } else MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    if (logText.isNotBlank()) {
+                        Text(
+                            text = logText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
         Text(
             text = stringResource(R.string.agent_cards_footer),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp),
+        )
+    }
+
+    uninstallTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { if (busyId == null) uninstallTarget = null },
+            title = { Text("卸载 ${target.name}？") },
+            text = {
+                val cfgHint = if (target.configs.isNotEmpty()) {
+                    "选择「保留配置」会保留账号与配置文件；选择「连同配置」会一并删除清单列出的配置目录。"
+                } else {
+                    "该 Agent 没有登记额外配置目录，仅删除程序文件。"
+                }
+                Text("将按 installed.json 清单删除已安装文件。$cfgHint")
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(
+                        onClick = {
+                            uninstallTarget = null
+                            performUninstall(target, clearConfig = false)
+                        },
+                        enabled = busyId == null,
+                    ) { Text("保留配置卸载") }
+                    TextButton(
+                        onClick = {
+                            uninstallTarget = null
+                            performUninstall(target, clearConfig = true)
+                        },
+                        enabled = busyId == null,
+                    ) { Text("连同配置卸载") }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { uninstallTarget = null },
+                    enabled = busyId == null,
+                ) { Text("取消") }
+            },
         )
     }
 }
@@ -171,13 +418,19 @@ private fun AgentCardItem(
     state: AgentRepository.State,
     envInstalled: Boolean,
     preparing: Boolean,
+    hasUpdate: Boolean,
+    onUpdate: () -> Unit,
+    onUninstall: () -> Unit,
     onAction: (AgentCardAction) -> Unit,
 ) {
     val context = LocalContext.current
+    val hasInstallSource = !agent.installCmd.isNullOrBlank() ||
+        (agent.channel == "apt" && !agent.aptPackage.isNullOrBlank()) ||
+        (agent.channel == "direct" && !agent.url.isNullOrBlank())
     val action = AgentCardRules.action(
         state = state,
         envInstalled = envInstalled,
-        hasInstallCmd = !agent.installCmd.isNullOrBlank(),
+        hasInstallCmd = hasInstallSource,
     )
     val statusText = when (state) {
         AgentRepository.State.NotInstalled -> stringResource(R.string.agent_status_not_installed)
@@ -262,7 +515,22 @@ private fun AgentCardItem(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (state == AgentRepository.State.Installed) {
+                    if (hasUpdate) {
+                        OutlinedButton(
+                            onClick = onUpdate,
+                            enabled = !preparing,
+                            modifier = Modifier.padding(end = 8.dp),
+                        ) { Text(stringResource(R.string.agent_action_update)) }
+                    }
+                    OutlinedButton(
+                        onClick = onUninstall,
+                        enabled = !preparing,
+                        modifier = Modifier.padding(end = 8.dp),
+                    ) { Text(stringResource(R.string.agent_action_uninstall)) }
+                }
                 Button(
                     onClick = { onAction(action) },
                     enabled = action != AgentCardAction.Unavailable && !preparing,

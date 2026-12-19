@@ -36,6 +36,8 @@
     <string name="agent_action_install_env">Install environment</string>
     <string name="agent_action_unavailable">Unavailable</string>
     <string name="agent_action_preparing">Preparing install command…</string>
+    <string name="agent_action_update">Update</string>
+    <string name="agent_action_uninstall">Uninstall</string>
     <string name="agent_size_suffix">Uses %1$s</string>
     <string name="agent_version_label">Version %1$s</string>
 </resources>

@@ -69,6 +69,10 @@ object AgentManifest {
         val sha256: String? = null,
         val entry: String? = null,
         val acpCmd: String? = null,
+        val aptPackage: String? = null,
+        val installDir: String? = null,
+        val files: List<String> = emptyList(),
+        val configs: List<String> = emptyList(),
     )
 
     /**
@@ -116,9 +120,15 @@ object AgentManifest {
             fun str(key: String): String =
                 if (block.isEmpty()) ""
                 else Regex("\"$key\"\\s*:\\s*\"([^\"]*)\"").find(block)?.groupValues?.get(1) ?: ""
+            fun arr(key: String): List<String> =
+                if (block.isEmpty()) emptyList()
+                else Regex("\"$key\"\\s*:\\s*\\[([^\\]]*)\\]").find(block)?.groupValues?.get(1)
+                    ?.let { inner -> Regex("\"([^\"]*)\"").findAll(inner).map { it.groupValues[1] }.toList() }
+                    ?: emptyList()
             val name = str("name")
             val install = str("installCmd")
-            if (name.isBlank() || install.isBlank()) null
+            val channel = str("channel").lowercase().takeIf { it in setOf("apt", "direct", "script") } ?: "script"
+            if (name.isBlank() || (channel == "script" && install.isBlank())) null
             else Entry(
                 id = id,
                 name = name,
@@ -127,12 +137,16 @@ object AgentManifest {
                 installCmd = install,
                 npmPackage = str("npmPackage").takeIf { it.isNotBlank() && SAFE_NPM_PACKAGE.matches(it) && !it.contains("..") },
                 uninstallCmd = str("uninstall").ifBlank { null },
-                channel = str("channel").lowercase().takeIf { it in setOf("apt", "direct", "script") } ?: "script",
+                channel = channel,
                 version = str("version").ifBlank { null },
                 url = str("url").ifBlank { null },
                 sha256 = str("sha256").lowercase().takeIf { Regex("[0-9a-f]{64}").matches(it) },
                 entry = str("entry").ifBlank { null },
                 acpCmd = str("acpCmd").ifBlank { null },
+                aptPackage = str("aptPackage").takeIf { Regex("[a-z0-9][a-z0-9+.-]+").matches(it) },
+                installDir = str("installDir").trimEnd('/').takeIf { it.startsWith("/root/") && !it.contains("..") },
+                files = arr("files").filter { it.startsWith("/") && !it.contains("..") },
+                configs = arr("configs").filter { it.startsWith("/") && !it.contains("..") },
             )
         }
     }

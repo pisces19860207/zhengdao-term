@@ -67,6 +67,12 @@ object AppState {
         val version: String? = null,
         val url: String? = null,
         val acpCmd: String? = null,
+        val entry: String? = null,
+        val sha256: String? = null,
+        val aptPackage: String? = null,
+        val installDir: String? = null,
+        val files: List<String> = emptyList(),
+        val configs: List<String> = emptyList(),
         // 142：体积提示（实测占用），展示在描述末尾、次墨色、不新开一行（设计约束：
         // 别让用户装完才发现存储不够）。null = 没有实测值就不显示——不编数字。
         // manifest 条目不带这个字段（Entry 没有对应项）⇒ 未知 id 一律无提示。
@@ -208,6 +214,12 @@ object AppState {
                     version = m.version ?: known.version,
                     url = m.url ?: known.url,
                     acpCmd = m.acpCmd ?: known.acpCmd,
+                    entry = m.entry ?: known.entry,
+                    sha256 = m.sha256 ?: known.sha256,
+                    aptPackage = m.aptPackage ?: known.aptPackage,
+                    installDir = m.installDir ?: known.installDir,
+                    files = m.files.ifEmpty { known.files },
+                    configs = m.configs.ifEmpty { known.configs },
                     npmPackage = pkg ?: known.npmPackage,
                     installedVersion = pkg?.let { AgentManifest.installedVersion(ctx, it) },
                 )
@@ -223,6 +235,12 @@ object AppState {
                     version = m.version,
                     url = m.url,
                     acpCmd = m.acpCmd,
+                    entry = m.entry,
+                    sha256 = m.sha256,
+                    aptPackage = m.aptPackage,
+                    installDir = m.installDir,
+                    files = m.files,
+                    configs = m.configs,
                 )
             }
         }
@@ -246,6 +264,10 @@ object AppState {
                 desc = "Anthropic 官方编程助手，官方账号登录即用",
                 launchCmd = "claude",
                 installCmd = "curl -fsSL https://claude.ai/install.sh | bash",
+                channel = "script",
+                entry = "/root/.local/bin/claude",
+                files = listOf("/root/.local/bin/claude"),
+                configs = listOf("/root/.claude"),
                 installed = rootfsInstalled && firstExisting(
                     ctx, listOf("home/.local/bin/claude", "rootfs/usr/local/bin/claude")
                 ),
@@ -258,6 +280,10 @@ object AppState {
                 desc = "本项目通道的多技能 AI 助手",
                 launchCmd = "hermes",
                 installCmd = "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
+                channel = "script",
+                entry = "/root/.local/bin/hermes",
+                files = listOf("/root/.local/bin/hermes"),
+                configs = listOf("/root/.hermes"),
                 installed = rootfsInstalled && firstExisting(
                     ctx, listOf("home/.local/bin/hermes", "rootfs/usr/local/bin/hermes")
                 ),
@@ -271,6 +297,10 @@ object AppState {
                 sizeHint = "约 201MB",
                 launchCmd = "agy",
                 installCmd = "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+                channel = "script",
+                entry = "/root/.local/bin/agy",
+                files = listOf("/root/.local/bin/agy"),
+                configs = listOf("/root/.config/antigravity"),
                 installed = rootfsInstalled && firstExisting(
                     ctx, listOf(
                         "home/.local/bin/agy", "rootfs/usr/local/bin/agy",
@@ -292,6 +322,10 @@ object AppState {
                 // 不再考虑）。装到 ~/.local/bin/codex，不预置任何配置，装完走官方登录；
                 // 想换基底（DeepSeek 等）由用户自己在 guest 里配 —— 卡不做这件事。
                 installCmd = "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+                channel = "script",
+                entry = "/root/.local/bin/codex",
+                files = listOf("/root/.local/bin/codex", "/root/.codex/packages/standalone"),
+                configs = listOf("/root/.codex"),
                 installed = rootfsInstalled && firstExisting(
                     ctx, listOf(
                         "rootfs/usr/bin/codex", "rootfs/usr/local/bin/codex", "home/.local/bin/codex",

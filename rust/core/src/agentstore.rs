@@ -1,0 +1,632 @@
+// 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
+//! P2 Agent 管理页宿主侧纯逻辑：
+//! - `~/.zhengdao/installed.json` 读写（来源渠道 / 版本 / 入口 / 文件与配置清单）
+//! - 按安装清单安全卸载文件（可选清配置）
+//! - 直下 tar/tar.gz/tar.zst 包的校验与解包（复用 `extract::extract_pipeline`）
+//!
+//! 不碰 JNI，由 `ops::dispatch` 以 `agent.*` 暴露给 Kotlin 薄桥。
+
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::extract::extract_pipeline;
+
+const CHANNELS: [&str; 3] = ["apt", "direct", "script"];
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InstalledRecord {
+    pub channel: String,
+    pub version: String,
+    pub entry: String,
+    pub files: Vec<String>,
+    pub configs: Vec<String>,
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && id != "."
+        && id != ".."
+}
+
+fn valid_field(s: &str) -> bool {
+    if s.len() > 1024 {
+        return false;
+    }
+    !s.chars().any(|c| c.is_control() || c == '"' || c == '\\')
+}
+
+fn valid_guest_path(p: &str) -> bool {
+    if p.is_empty() || p.len() > 1024 || !p.starts_with('/') || p == "/" {
+        return false;
+    }
+    if p.chars().any(|c| c.is_control() || c == '"' || c == '\\') {
+        return false;
+    }
+    if p.split('/').any(|seg| seg == ".." || seg == ".") {
+        return false;
+    }
+    p == "/root"
+        || p.starts_with("/root/")
+        || ["/usr/", "/opt/", "/etc/", "/var/", "/bin/", "/lib/"]
+            .iter()
+            .any(|pref| p.starts_with(pref))
+}
+
+fn installed_path(home: &Path) -> PathBuf {
+    home.join(".zhengdao").join("installed.json")
+}
+
+fn agents_object_span(text: &str) -> Option<(usize, usize)> {
+    let key = text.find("\"agents\"")?;
+    let after_key = &text[key + "\"agents\"".len()..];
+    let colon = after_key.find(':')?;
+    let bytes = text.as_bytes();
+    let mut i = key + "\"agents\"".len() + colon + 1;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'{') {
+        return None;
+    }
+    let start = i + 1;
+    let mut depth = 1i32;
+    let mut in_str = false;
+    let mut esc = false;
+    i += 1;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == b'\\' {
+                esc = true;
+            } else if c == b'"' {
+                in_str = false;
+            }
+        } else {
+            match c {
+                b'"' => in_str = true,
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((start, i));
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 在 agents 对象中定位 `id` 对应记录的字节区间（含记录对象本身）。
+fn record_span(text: &str, id: &str) -> Option<(usize, usize)> {
+    let (start, end) = agents_object_span(text)?;
+    let bytes = text.as_bytes();
+    let mut i = start;
+    let mut expect_key = true;
+    let mut depth_obj = 0i32;
+    let mut depth_arr = 0i32;
+    let mut in_str = false;
+    let mut esc = false;
+    let mut str_start = 0usize;
+    while i < end {
+        let c = bytes[i];
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == b'\\' {
+                esc = true;
+            } else if c == b'"' {
+                in_str = false;
+                if expect_key && depth_obj == 0 && depth_arr == 0 {
+                    let key = &text[str_start..i];
+                    // 找到目标键后，下一段值对象就是该记录
+                    if key == id {
+                        let mut j = i + 1;
+                        while j < end && bytes[j].is_ascii_whitespace() {
+                            j += 1;
+                        }
+                        if bytes.get(j) == Some(&b':') {
+                            j += 1;
+                            while j < end && bytes[j].is_ascii_whitespace() {
+                                j += 1;
+                            }
+                            if bytes.get(j) == Some(&b'{') {
+                                let vstart = j;
+                                let mut d = 0i32;
+                                let mut s = false;
+                                let mut e = false;
+                                while j < end {
+                                    let ch = bytes[j];
+                                    if s {
+                                        if e {
+                                            e = false;
+                                        } else if ch == b'\\' {
+                                            e = true;
+                                        } else if ch == b'"' {
+                                            s = false;
+                                        }
+                                    } else {
+                                        match ch {
+                                            b'"' => s = true,
+                                            b'{' => d += 1,
+                                            b'}' => {
+                                                d -= 1;
+                                                if d == 0 {
+                                                    return Some((vstart, j + 1));
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    j += 1;
+                                }
+                            }
+                        }
+                        return None;
+                    }
+                    expect_key = false;
+                }
+            }
+        } else {
+            match c {
+                b'"' => {
+                    in_str = true;
+                    str_start = i + 1;
+                }
+                b'{' => depth_obj += 1,
+                b'}' => depth_obj -= 1,
+                b'[' => depth_arr += 1,
+                b']' => depth_arr -= 1,
+                b',' => {
+                    if depth_obj == 0 && depth_arr == 0 {
+                        expect_key = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn extract_string(block: &str, key: &str) -> String {
+    let needle = format!("\"{key}\"");
+    let Some(pos) = block.find(&needle) else { return String::new() };
+    let rest = &block[pos + needle.len()..];
+    let Some(colon) = rest.find(':') else { return String::new() };
+    let rest = rest[colon + 1..].trim_start();
+    if !rest.starts_with('"') {
+        return String::new();
+    }
+    let rest = &rest[1..];
+    let mut out = String::new();
+    let mut esc = false;
+    for c in rest.chars() {
+        if esc {
+            out.push(match c { 'n' => '\n', 'r' => '\r', 't' => '\t', _ => c });
+            esc = false;
+        } else if c == '\\' {
+            esc = true;
+        } else if c == '"' {
+            break;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn extract_array(block: &str, key: &str) -> Vec<String> {
+    let needle = format!("\"{key}\"");
+    let Some(pos) = block.find(&needle) else { return Vec::new() };
+    let rest = &block[pos + needle.len()..];
+    let Some(colon) = rest.find(':') else { return Vec::new() };
+    let rest = rest[colon + 1..].trim_start();
+    if !rest.starts_with('[') {
+        return Vec::new();
+    }
+    let Some(end) = rest.find(']') else { return Vec::new() };
+    let inner = &rest[1..end];
+    let mut out = Vec::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '"' {
+            continue;
+        }
+        let mut s = String::new();
+        let mut esc = false;
+        for d in chars.by_ref() {
+            if esc {
+                s.push(match d { 'n' => '\n', 'r' => '\r', 't' => '\t', _ => d });
+                esc = false;
+            } else if d == '\\' {
+                esc = true;
+            } else if d == '"' {
+                break;
+            } else {
+                s.push(d);
+            }
+        }
+        out.push(s);
+    }
+    out
+}
+
+fn parse_record(block: &str) -> InstalledRecord {
+    InstalledRecord {
+        channel: extract_string(block, "channel"),
+        version: extract_string(block, "version"),
+        entry: extract_string(block, "entry"),
+        files: extract_array(block, "files"),
+        configs: extract_array(block, "configs"),
+    }
+}
+
+fn serialize_record(r: &InstalledRecord, installed_at: u64) -> String {
+    fn arr(items: &[String]) -> String {
+        let parts: Vec<String> = items
+            .iter()
+            .map(|s| format!("\"{}\"", crate::json::json_escape(s)))
+            .collect();
+        format!("[{}]", parts.join(","))
+    }
+    format!(
+        "{{\"channel\":\"{}\",\"version\":\"{}\",\"entry\":\"{}\",\"files\":{},\"configs\":{},\"installedAt\":{}}}",
+        crate::json::json_escape(&r.channel),
+        crate::json::json_escape(&r.version),
+        crate::json::json_escape(&r.entry),
+        arr(&r.files),
+        arr(&r.configs),
+        installed_at,
+    )
+}
+
+fn encode_lines(lines: &[String]) -> String {
+    lines.join("\n")
+}
+
+fn parse_payload(payload: &str) -> Result<InstalledRecord, String> {
+    let mut r = InstalledRecord::default();
+    let mut section = 0u8; // 0 头部，1 files，2 configs
+    for (idx, raw) in payload.lines().enumerate() {
+        let line = raw.trim();
+        match idx {
+            0 => r.channel = line.to_string(),
+            1 => r.version = line.to_string(),
+            2 => r.entry = line.to_string(),
+            _ => {
+                if line == "--files" {
+                    section = 1;
+                    continue;
+                }
+                if line == "--configs" {
+                    section = 2;
+                    continue;
+                }
+                if line.is_empty() {
+                    continue;
+                }
+                if section == 1 {
+                    r.files.push(line.to_string());
+                } else if section == 2 {
+                    r.configs.push(line.to_string());
+                }
+            }
+        }
+    }
+    if !CHANNELS.contains(&r.channel.as_str()) {
+        return Err("channel 必须是 apt/direct/script".to_string());
+    }
+    if !valid_field(&r.version) || !valid_field(&r.entry) {
+        return Err("版本或入口字段非法".to_string());
+    }
+    for p in r.files.iter().chain(r.configs.iter()) {
+        if !valid_guest_path(p) {
+            return Err(format!("清单路径非法：{p}"));
+        }
+    }
+    Ok(r)
+}
+
+fn load_raw(home: &Path) -> String {
+    fs::read_to_string(installed_path(home))
+        .ok()
+        .filter(|s| agents_object_span(s).is_some())
+        .unwrap_or_else(|| "{\"schema\":1,\"agents\":{}}".to_string())
+}
+
+pub fn record_put(home: &Path, id: &str, payload: &str) -> Result<(), String> {
+    if !valid_id(id) {
+        return Err("Agent id 非法".to_string());
+    }
+    let rec = parse_payload(payload)?;
+    let mut raw = load_raw(home);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let obj = serialize_record(&rec, now);
+    let (start, end) = match agents_object_span(&raw) {
+        Some(v) => v,
+        None => return Err("installed.json 结构损坏".to_string()),
+    };
+    if let Some((rs, re)) = record_span(&raw, id) {
+        raw.replace_range(rs..re, &obj);
+    } else {
+        let inner = &raw[start..end];
+        let trimmed = inner.trim_end();
+        let sep = if trimmed.is_empty() { "" } else { "," };
+        let insert = format!("{sep}\"{id}\":{obj}");
+        raw.insert_str(end - (inner.len() - trimmed.len()), &insert);
+    }
+    let path = installed_path(home);
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("创建目录失败：{e}"))?;
+    }
+    let tmp = path.with_extension("json.part");
+    fs::write(&tmp, raw.as_bytes()).map_err(|e| format!("写入 installed.json 失败：{e}"))?;
+    fs::rename(&tmp, &path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("落盘 installed.json 失败：{e}")
+    })
+}
+
+pub fn record_get(home: &Path, id: &str) -> Result<String, String> {
+    if !valid_id(id) {
+        return Err("Agent id 非法".to_string());
+    }
+    let raw = load_raw(home);
+    let Some((start, end)) = record_span(&raw, id) else {
+        return Ok(String::new());
+    };
+    let rec = parse_record(&raw[start..end]);
+    let mut lines = vec![rec.channel, rec.version, rec.entry, "--files".to_string()];
+    lines.extend(rec.files);
+    lines.push("--configs".to_string());
+    lines.extend(rec.configs);
+    Ok(encode_lines(&lines))
+}
+
+pub fn record_delete(home: &Path, id: &str) -> Result<(), String> {
+    if !valid_id(id) {
+        return Err("Agent id 非法".to_string());
+    }
+    let mut raw = load_raw(home);
+    let Some((rs, re)) = record_span(&raw, id) else {
+        return Ok(());
+    };
+    let mut del_start = rs;
+    let bytes = raw.as_bytes();
+    // 回退到该条目 key 的起始引号
+    let mut j = rs;
+    while j > 0 {
+        if bytes[j - 1] == b'"' {
+            // 找到冒号前 key；再往前找 key 起始引号
+            let mut k = j - 1;
+            while k > 0 && bytes[k - 1] != b'"' {
+                k -= 1;
+            }
+            if k > 0 {
+                del_start = k - 1;
+            }
+            break;
+        }
+        j -= 1;
+    }
+    let mut del_end = re;
+    while del_end < bytes.len() && matches!(bytes[del_end], b' ' | b'\t' | b'\r' | b'\n') {
+        del_end += 1;
+    }
+    if bytes.get(del_end) == Some(&b',') {
+        del_end += 1;
+        while del_end < bytes.len() && matches!(bytes[del_end], b' ' | b'\t' | b'\r' | b'\n') {
+            del_end += 1;
+        }
+    } else if del_start > 0 {
+        let mut k = del_start;
+        while k > 0 && matches!(bytes[k - 1], b' ' | b'\t' | b'\r' | b'\n') {
+            k -= 1;
+        }
+        if k > 0 && bytes[k - 1] == b',' {
+            del_start = k - 1;
+        }
+    }
+    raw.replace_range(del_start..del_end, "");
+    let path = installed_path(home);
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("创建目录失败：{e}"))?;
+    }
+    let tmp = path.with_extension("json.part");
+    fs::write(&tmp, raw.as_bytes()).map_err(|e| format!("写入 installed.json 失败：{e}"))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("落盘 installed.json 失败：{e}"))
+}
+
+fn resolve_guest_path(home: &Path, rootfs: &Path, guest: &str) -> Result<PathBuf, String> {
+    if !valid_guest_path(guest) {
+        return Err(format!("清单路径非法：{guest}"));
+    }
+    let mut parts = guest.split('/').filter(|s| !s.is_empty());
+    let first = parts.next().ok_or("空路径")?;
+    let base = match first {
+        "root" => home,
+        "usr" | "opt" | "etc" | "var" | "bin" | "lib" => rootfs,
+        _ => return Err(format!("不在可卸载目录：{guest}")),
+    };
+    let mut out = base.to_path_buf();
+    for seg in parts {
+        let p = Path::new(seg);
+        if p.components().any(|c| !matches!(c, Component::Normal(_))) {
+            return Err(format!("路径穿越：{guest}"));
+        }
+        out.push(seg);
+    }
+    if out == home || out == rootfs || out == base {
+        return Err(format!("拒绝删除根目录：{guest}"));
+    }
+    Ok(out)
+}
+
+fn delete_path(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else { return false };
+    if meta.file_type().is_symlink() || meta.is_file() {
+        fs::remove_file(path).is_ok()
+    } else if meta.is_dir() {
+        fs::remove_dir_all(path).is_ok()
+    } else {
+        false
+    }
+}
+
+/// 按 installed.json 删除记录中声明的文件；`clear_config=true` 时同时清 configs。
+pub fn uninstall(home: &Path, rootfs: &Path, id: &str, clear_config: bool) -> Result<String, String> {
+    if !valid_id(id) {
+        return Err("Agent id 非法".to_string());
+    }
+    let raw = load_raw(home);
+    let Some((s, e)) = record_span(&raw, id) else {
+        return Err("未找到该 Agent 的安装记录".to_string());
+    };
+    let rec = parse_record(&raw[s..e]);
+    let mut removed = Vec::new();
+    for guest in &rec.files {
+        let p = resolve_guest_path(home, rootfs, guest)?;
+        if delete_path(&p) {
+            removed.push(format!("file\t{guest}"));
+        }
+    }
+    if clear_config {
+        for guest in &rec.configs {
+            let p = resolve_guest_path(home, rootfs, guest)?;
+            if delete_path(&p) {
+                removed.push(format!("config\t{guest}"));
+            }
+        }
+    }
+    record_delete(home, id)?;
+    Ok(removed.join("\n"))
+}
+
+/// 直下包校验 SHA256 后解包到 guest 路径（仅允许 /root/... 与系统安装目录）。
+pub fn extract_direct(home: &Path, rootfs: &Path, archive: &Path, dest_guest: &str, sha: &str) -> Result<String, String> {
+    if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("sha256 格式非法".to_string());
+    }
+    let dest = resolve_guest_path(home, rootfs, dest_guest)?;
+    fs::create_dir_all(&dest).map_err(|e| format!("创建目标目录失败：{e}"))?;
+    let report = extract_pipeline(archive, &dest, Some(sha), &mut |_| {})
+        .map_err(|e| format!("直下包校验/解包失败：{e}"))?;
+    Ok(format!("{} {} {}", report.entries, report.bytes_written, dest.display()))
+}
+
+pub fn dispatch(
+    op: &str,
+    a: Option<&str>,
+    b: Option<&str>,
+    c: Option<&str>,
+    d: Option<&str>,
+) -> Option<Result<String, String>> {
+    match op {
+        "agent.record.get" => Some((|| {
+            let home = a.filter(|s| !s.is_empty()).ok_or("home 为空")?;
+            let id = b.filter(|s| !s.is_empty()).ok_or("id 为空")?;
+            record_get(Path::new(home), id)
+        })()),
+        "agent.record.put" => Some((|| {
+            let home = a.filter(|s| !s.is_empty()).ok_or("home 为空")?;
+            let id = b.filter(|s| !s.is_empty()).ok_or("id 为空")?;
+            let payload = c.ok_or("payload 为空")?;
+            record_put(Path::new(home), id, payload).map(|_| "ok".to_string())
+        })()),
+        "agent.record.delete" => Some((|| {
+            let home = a.filter(|s| !s.is_empty()).ok_or("home 为空")?;
+            let id = b.filter(|s| !s.is_empty()).ok_or("id 为空")?;
+            record_delete(Path::new(home), id).map(|_| "ok".to_string())
+        })()),
+        "agent.uninstall" => Some((|| {
+            let home = a.filter(|s| !s.is_empty()).ok_or("home 为空")?;
+            let rootfs = b.filter(|s| !s.is_empty()).ok_or("rootfs 为空")?;
+            let id = c.filter(|s| !s.is_empty()).ok_or("id 为空")?;
+            let clear = matches!(d, Some("1" | "true"));
+            uninstall(Path::new(home), Path::new(rootfs), id, clear)
+        })()),
+        "agent.extract" => Some((|| {
+            let home = a.filter(|s| !s.is_empty()).ok_or("home 为空")?;
+            let rootfs = b.filter(|s| !s.is_empty()).ok_or("rootfs 为空")?;
+            let archive = c.filter(|s| !s.is_empty()).ok_or("archive 为空")?;
+            let dest_and_sha = d.ok_or("缺少目标路径与 sha256")?;
+            let (dest, sha) = dest_and_sha.split_once('\n').ok_or("目标路径与 sha256 格式非法")?;
+            extract_direct(Path::new(home), Path::new(rootfs), Path::new(archive), dest.trim(), sha.trim())
+        })()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let p = std::env::temp_dir().join(format!("zd_agent_{name}_{n}"));
+        fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn record_roundtrip_update_and_preserve_other_ids() {
+        let home = tmp("rec");
+        let p1 = "script\n1.0.0\nclaude\n--files\n/root/.local/bin/claude\n--configs\n/root/.claude";
+        record_put(&home, "claude-code", p1).unwrap();
+        let p2 = "direct\n2.0.0\ncodex\n--files\n/root/.local/bin/codex\n--configs\n/root/.codex";
+        record_put(&home, "codex", p2).unwrap();
+        let got = record_get(&home, "claude-code").unwrap();
+        assert!(got.contains("script\n1.0.0\nclaude"));
+        assert!(got.contains("/root/.local/bin/claude"));
+        assert!(got.contains("/root/.claude"));
+        record_put(&home, "claude-code", "apt\n1.1.0\nclaude\n--files\n/usr/bin/claude\n--configs\n").unwrap();
+        let got = record_get(&home, "claude-code").unwrap();
+        assert!(got.starts_with("apt\n1.1.0\nclaude"));
+        assert!(record_get(&home, "codex").unwrap().starts_with("direct\n2.0.0\ncodex"));
+        record_delete(&home, "codex").unwrap();
+        assert_eq!(record_get(&home, "codex").unwrap(), "");
+        assert!(record_get(&home, "claude-code").unwrap().starts_with("apt"));
+    }
+
+    #[test]
+    fn uninstall_only_removes_listed_paths_and_optional_configs() {
+        let base = tmp("uninst");
+        let home = base.join("home");
+        let rootfs = base.join("rootfs");
+        fs::create_dir_all(home.join(".local/bin")).unwrap();
+        fs::create_dir_all(home.join(".claude")).unwrap();
+        fs::create_dir_all(&rootfs).unwrap();
+        fs::write(home.join(".local/bin/tool"), b"x").unwrap();
+        fs::write(home.join(".claude/config"), b"cfg").unwrap();
+        fs::write(home.join("keep.txt"), b"keep").unwrap();
+        record_put(&home, "tool", "script\n1\n/root/.local/bin/tool\n--files\n/root/.local/bin/tool\n--configs\n/root/.claude").unwrap();
+        let removed = uninstall(&home, &rootfs, "tool", false).unwrap();
+        assert!(removed.contains("/root/.local/bin/tool"));
+        #[cfg(not(windows))]
+        assert!(!home.join(".local/bin/tool").exists());
+        assert!(home.join(".claude/config").exists());
+        assert!(home.join("keep.txt").exists());
+        assert_eq!(record_get(&home, "tool").unwrap(), "");
+    }
+
+    #[test]
+    fn rejects_traversal_and_missing_sha() {
+        let home = tmp("bad");
+        let rootfs = home.join("rootfs");
+        assert!(record_put(&home, "../x", "script\n1\nx\n--files\n--configs").is_err());
+        assert!(record_put(&home, "x", "script\n1\nx\n--files\n/root/../etc\n--configs").is_err());
+        assert!(extract_direct(&home, &rootfs, Path::new("no"), "/root/a", "abc").is_err());
+    }
+}

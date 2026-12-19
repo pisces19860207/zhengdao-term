@@ -84,4 +84,25 @@ class AgentManifestIdGuardTest {
         val out = AgentManifest.parse(manifest(entry("a("), entry("b["), entry("c*")))
         assertTrue(out.isEmpty())
     }
+
+    @Test
+    fun `apt 与 direct 渠道允许无 installCmd 并解析清单字段`() {
+        val apt = """{"id":"ripgrep","name":"rg","desc":"d","launchCmd":"rg","channel":"apt","aptPackage":"ripgrep","version":"14.1.0","files":["/usr/bin/rg"],"configs":["/root/.config/rg"]}"""
+        val direct = """{"id":"tool","name":"T","desc":"d","launchCmd":"tool","channel":"direct","version":"2.0","url":"https://example.com/tool.tar.gz","sha256":"${"a".repeat(64)}","entry":"/root/.local/bin/tool","installDir":"/root/.zhengdao/tool","files":["/root/.zhengdao/tool"]}"""
+        val bad = """{"id":"evil","name":"E","desc":"d","launchCmd":"e","channel":"direct","url":"https://example.com/e.tar.gz","sha256":"${"b".repeat(64)}","installDir":"/root/../etc","files":["/root/../etc/passwd"]}"""
+        val out = AgentManifest.parse(manifest(apt, direct, bad)).associateBy { it.id }
+        val rg = out.getValue("ripgrep")
+        assertEquals("apt", rg.channel)
+        assertEquals("ripgrep", rg.aptPackage)
+        assertEquals(listOf("/usr/bin/rg"), rg.files)
+        assertEquals(listOf("/root/.config/rg"), rg.configs)
+        assertEquals("", rg.installCmd)
+        val tool = out.getValue("tool")
+        assertEquals("direct", tool.channel)
+        assertEquals("/root/.zhengdao/tool", tool.installDir)
+        assertEquals("a".repeat(64), tool.sha256)
+        val evil = out.getValue("evil")
+        assertNull(evil.installDir)
+        assertTrue(evil.files.isEmpty())
+    }
 }
