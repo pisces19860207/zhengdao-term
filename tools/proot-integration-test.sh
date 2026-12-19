@@ -195,6 +195,7 @@ int main(int argc, char **argv) {
   ssize_t n = read(fd, buf, sizeof(buf) - 1);
   close(fd);
   if (n <= 0) { perror("read"); return 4; }
+  while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = 0;
   char link[128] = {0};
   ssize_t ln = readlinkat(dfd, "link.txt", link, sizeof(link) - 1);
   if (ln <= 0) { perror("readlinkat"); return 5; }
