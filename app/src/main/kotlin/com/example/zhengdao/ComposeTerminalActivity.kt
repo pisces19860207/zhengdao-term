@@ -365,6 +365,7 @@ class ComposeTerminalActivity : ComponentActivity() {
         val scheme = TerminalPrefs.scheme(this)
         TerminalPrefs.writePalette(scheme)
         SessionManager.session?.emulator?.mColors?.reset()
+        SessionManager.secondarySession?.emulator?.mColors?.reset()
         canvasBg.intValue = scheme.bg
         insetDp.intValue = TerminalPrefs.insetDp(this)
         verticalInsetDp.intValue = TerminalPrefs.spacing(this).paddingVerticalDp

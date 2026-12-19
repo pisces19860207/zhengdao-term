@@ -182,15 +182,7 @@ object TerminalPrefs {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putInt(KEY_SIZE_DP, dp) }
     }
 
-    /**
-     * ⚠️ 待删（第二十七批清单，2026-10-18）：零调用，且**不该再接**。
-     *
-     * 用户 2026-10-11 定稿：「字号 / 画布留白 / 配色按 2026-10-10 定稿的那一套当默认展示，
-     * **不再给选项**」（见 `ui/SettingsDataActivity.kt:455-458`）。设置页现在只读
-     * [scheme] 显示当前值，没有任何写入入口 ⇒ 这个函数永远不会有调用者。
-     * 留着它只会让下一次接线审计再报一遍"死函数"。
-     * 删除需一并处理 `KEY_SCHEME`：删掉后 [scheme] 恒回 [DEFAULT_SCHEME]（当前就是如此）。
-     */
+    /** 保存终端配色主题；设置页主题选择使用，回到终端页时由 applyTerminalAppearance 生效。 */
     fun saveScheme(ctx: Context, scheme: Scheme) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putString(KEY_SCHEME, scheme.id) }
     }

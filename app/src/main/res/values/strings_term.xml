@@ -69,6 +69,12 @@
     <string name="term_settings_section_font">字体大小与行高</string>
     <string name="term_settings_font_size">字号</string>
     <string name="term_settings_font_size_value">%1$s</string>
+    <string name="term_settings_theme">主题</string>
+    <string name="term_settings_theme_classic">经典</string>
+    <string name="term_settings_theme_amber">琥珀</string>
+    <string name="term_settings_theme_green">复古绿</string>
+    <string name="term_settings_theme_paper">浅色</string>
+    <string name="term_settings_theme_catppuccin">Catppuccin</string>
     <string name="term_settings_line_height">行高</string>
     <string name="term_settings_line_height_comfortable">舒适</string>
     <string name="term_settings_line_height_compact">紧凑</string>

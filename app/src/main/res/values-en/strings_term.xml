@@ -73,6 +73,12 @@
     <string name="term_settings_section_font">Text size and line height</string>
     <string name="term_settings_font_size">Text size</string>
     <string name="term_settings_font_size_value">%1$s</string>
+    <string name="term_settings_theme">Theme</string>
+    <string name="term_settings_theme_classic">Classic</string>
+    <string name="term_settings_theme_amber">Amber</string>
+    <string name="term_settings_theme_green">Green</string>
+    <string name="term_settings_theme_paper">Light</string>
+    <string name="term_settings_theme_catppuccin">Catppuccin</string>
     <string name="term_settings_line_height">Line height</string>
     <string name="term_settings_line_height_comfortable">Comfortable</string>
     <string name="term_settings_line_height_compact">Compact</string>

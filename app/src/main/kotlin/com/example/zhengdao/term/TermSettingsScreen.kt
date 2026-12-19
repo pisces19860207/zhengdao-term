@@ -77,6 +77,7 @@ internal fun TermSettingsScreen(onBack: () -> Unit) {
     }
 
     var sizeDp by remember { mutableIntStateOf(TerminalPrefs.sizeDp(context)) }
+    var schemeId by remember { mutableStateOf(TerminalPrefs.scheme(context).id) }
     var spacingId by remember { mutableStateOf(TerminalPrefs.spacing(context).id) }
     var env by remember { mutableStateOf<TermSettingsActions.EnvSnapshot?>(null) }
     var cacheBytes by remember { mutableLongStateOf(-1L) }
@@ -158,7 +159,7 @@ internal fun TermSettingsScreen(onBack: () -> Unit) {
                 stringResource(R.string.term_settings_font_size_value, "$sizeDp dp"),
             style = MaterialTheme.typography.bodyMedium,
         )
-        TerminalPrefs.SIZE_OPTIONS.chunked(3).forEach { rowOptions ->
+        TerminalPrefs.SIZE_OPTIONS.chunked(4).forEach { rowOptions ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 rowOptions.forEach { option ->
                     OptionButton(
@@ -168,6 +169,25 @@ internal fun TermSettingsScreen(onBack: () -> Unit) {
                         onClick = {
                             TerminalPrefs.saveSize(context, option)
                             sizeDp = option
+                        },
+                    )
+                }
+            }
+        }
+        Text(
+            text = stringResource(R.string.term_settings_theme),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        TerminalPrefs.Scheme.values().toList().chunked(4).forEach { rowSchemes ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                rowSchemes.forEach { scheme ->
+                    OptionButton(
+                        text = stringResource(themeLabelRes(scheme)),
+                        selected = scheme.id == schemeId,
+                        enabled = true,
+                        onClick = {
+                            TerminalPrefs.saveScheme(context, scheme)
+                            schemeId = scheme.id
                         },
                     )
                 }
@@ -627,6 +647,14 @@ private fun InfoRow(label: String, value: String) {
             color = MaterialTheme.colorScheme.onBackground,
         )
     }
+}
+
+private fun themeLabelRes(scheme: TerminalPrefs.Scheme): Int = when (scheme) {
+    TerminalPrefs.Scheme.CLASSIC -> R.string.term_settings_theme_classic
+    TerminalPrefs.Scheme.AMBER -> R.string.term_settings_theme_amber
+    TerminalPrefs.Scheme.GREEN -> R.string.term_settings_theme_green
+    TerminalPrefs.Scheme.PAPER -> R.string.term_settings_theme_paper
+    TerminalPrefs.Scheme.CATPPUCCIN_MOCHA -> R.string.term_settings_theme_catppuccin
 }
 
 @Composable
