@@ -26,7 +26,7 @@ for p in /bin/busybox /usr/bin/busybox; do
 done
 [ -n "$BUSYBOX" ] || fail "缺少 busybox-static（请先 apt-get install -y busybox-static）"
 
-echo "[1/5] 运行 aarch64 单元测试（页边界内存读取）并构建原生 zd_proot ..."
+echo "[1/7] 运行 aarch64 单元测试（页边界内存读取）并构建原生 zd_proot ..."
 (cd rust/proot && cargo test --lib --locked && cargo build --release --locked)
 PROOT="$ROOT/rust/proot/target/release/zd_proot"
 [ -x "$PROOT" ] || fail "未生成 $PROOT"
@@ -34,14 +34,18 @@ PROOT="$ROOT/rust/proot/target/release/zd_proot"
 WORK="$(mktemp -d /tmp/zd-proot-it.XXXXXX)"
 ROOTFS="$WORK/rootfs"
 HOST_BIND="$WORK/bind"
-cleanup() { rm -rf "$WORK"; }
+SHM_DIR=""
+cleanup() {
+  rm -rf "$WORK"
+  if [ -n "${SHM_DIR:-}" ]; then rm -rf "$SHM_DIR"; fi
+}
 trap cleanup EXIT
 
 mkdir -p "$ROOTFS/bin" "$ROOTFS/data" "$ROOTFS/work/sub" "$ROOTFS/tmp" "$HOST_BIND"
 cp "$BUSYBOX" "$ROOTFS/bin/busybox"
 chmod 0755 "$ROOTFS/bin/busybox"
 for app in sh cat echo mkdir mv rm test ln readlink stat id ls printf pwd touch \
-           head wc env true false sed grep sleep seq; do
+           head wc env true false sed grep sleep seq find chmod; do
   ln -s busybox "$ROOTFS/bin/$app"
 done
 
@@ -59,6 +63,28 @@ chmod 0755 "$ROOTFS/bin/hello-script"
 
 printf 'bind-ok\n' > "$HOST_BIND/bound.txt"
 
+# P0 第 8 项回归树：多级目录 + 软链，供递归 find/grep 压测（根/绑定均经软链别名传入）。
+mkdir -p "$ROOTFS/tree/a/b/c" "$HOST_BIND/tree/x/y/z"
+for i in 1 2 3 4 5 6; do
+  printf 'ZDNEEDLE root %s\n' "$i" > "$ROOTFS/tree/a/f$i.txt"
+  printf 'ZDNEEDLE bind %s\n' "$i" > "$HOST_BIND/tree/x/y/f$i.txt"
+done
+ln -s ../a/f1.txt "$ROOTFS/tree/link-rel.txt"
+ln -s f2.txt "$HOST_BIND/tree/x/link-rel.txt"
+cat > "$ROOTFS/bin/zd-findgrep-stress.sh" <<'SH'
+#!/bin/busybox sh
+i=0
+while [ "$i" -lt 15 ]; do
+  /bin/busybox find /tree -type f > /dev/null || exit 11
+  /bin/busybox find /mnt/tree -type f > /dev/null || exit 12
+  /bin/busybox grep -R -q ZDNEEDLE /tree || exit 13
+  /bin/busybox grep -R -q ZDNEEDLE /mnt/tree || exit 14
+  i=$((i + 1))
+done
+echo find-grep-stress-ok
+SH
+chmod 0755 "$ROOTFS/bin/zd-findgrep-stress.sh"
+
 # 动态 ELF 测试：把宿主 /bin/echo（动态 ELF）及其 ldd 依赖拷进 rootfs。
 # 特意放到 /opt/zd-dyn-echo，避免占用 /bin/echo 这个指向 busybox 的 applet 软链。
 DYN_ECHO="/opt/zd-dyn-echo"
@@ -69,6 +95,19 @@ copy_host_file_to_rootfs() {
   rm -f "$dst"
   mkdir -p "$(dirname "$dst")"
   cp -pL "$src" "$dst"
+}
+install_dynamic_fixture() {
+  local src="$1"
+  local guest="$2"
+  copy_host_file_to_rootfs "$src" "$guest"
+  ldd "$src" | while read -r line; do
+    case "$line" in
+      *"=> /"*) lib="$(printf '%s\n' "$line" | awk '{print $3}')" ;;
+      /*) lib="$(printf '%s\n' "$line" | awk '{print $1}')" ;;
+      *) continue ;;
+    esac
+    [ -e "$lib" ] && copy_host_file_to_rootfs "$lib"
+  done
 }
 if [ -x /bin/echo ] && command -v ldd >/dev/null 2>&1; then
   copy_host_file_to_rootfs /bin/echo "$DYN_ECHO"
@@ -105,7 +144,7 @@ expect_guest() {
   [ "$out" = "$expected" ] || fail "输出不符（期望 [$expected]，实际 [$(printf '%s' "$out" | tr '\n' '|')]）：$*"
 }
 
-echo "[2/5] 静态 ELF loader / 路径翻译 / shell / shebang ..."
+echo "[2/7] 静态 ELF loader / 路径翻译 / shell / shebang ..."
 expect_guest "hello-proot" -w / /bin/busybox sh -c 'echo hello-proot'
 expect_guest "alpha" -w / /bin/busybox sh -c 'cat /data/target.txt'
 expect_guest "rel-content" -w /work /bin/busybox cat ./rel.txt
@@ -117,7 +156,7 @@ expect_guest "/data/target.txt" -w / /bin/busybox readlink /link.txt
 expect_guest "shebang-ok" -w / /bin/hello-script
 expect_guest "alpha" -w / /bin/busybox sh -c 'exec /bin/cat /data/target.txt'
 
-echo "[3/5] fork/exec、文件操作、软/硬链接、伪 root、绑定挂载 ..."
+echo "[3/7] fork/exec、文件操作、软/硬链接、伪 root、绑定挂载 ..."
 expect_guest "write-ok" -w / /bin/busybox sh -c \
   'mkdir -p /tmp/t && echo write-ok > /tmp/t/a && mv /tmp/t/a /tmp/t/b && cat /tmp/t/b && rm /tmp/t/b && test ! -e /tmp/t/b'
 [ ! -e "$ROOTFS/tmp/t/b" ] || fail "guest 删除文件没有反映到 rootfs 宿主目录"
@@ -151,14 +190,14 @@ if run_guest -w / /bin/does-not-exist >/dev/null 2>&1; then
 fi
 
 if [ "$DYNAMIC_OK" = "1" ]; then
-  echo "[4/5] 动态 ELF + 解释器（PT_INTERP）..."
+  echo "[4/7] 动态 ELF + 解释器（PT_INTERP）..."
   expect_guest "dyn-ok" -w / "$DYN_ECHO" dyn-ok
   expect_guest "dyn-nested" -w / /bin/busybox sh -c "exec $DYN_ECHO dyn-nested"
 else
-  echo "[4/5] 跳过动态 ELF 测试（缺少 /bin/echo 或 ldd）"
+  echo "[4/7] 跳过动态 ELF 测试（缺少 /bin/echo 或 ldd）"
 fi
 
-echo "[5/5] dirfd 相对 syscall（openat/fstatat/readlinkat）+ 软链根路径 bind ..."
+echo "[5/7] dirfd 相对 syscall（openat/fstatat/readlinkat）+ 软链根路径 bind ..."
 # 回归 P0 第 8 项（递归 find/grep EXDEV）：dirfd 反查依赖 /proc/<tid>/fd readlink
 # 与 rootfs/bind 宿主路径前缀一致。binds 经软链路径传入时（如 Android 的 /data/data），
 # 必须先规范化宿主路径，否则 fd 相对 syscall 全被误判越界。
@@ -227,4 +266,81 @@ expect_guest "size=6 data=alpha link=/data/target.txt" -w / "$DIRFD_EXE" /dirfd
 expect_guest "size=6 data=alpha link=/data/target.txt" -w / -b "$WORK/home-alias:/root" "$DIRFD_EXE" /root
 # 伪 root 下 SO_PEERCRED 改写：uid/gid 必须呈现为 0（真实 pid 保留不校验）。
 expect_guest "peer_uid_gid=0:0" -0 -w / "$DIRFD_EXE" --peer
+
+echo "[6/7] aarch64 ptrace 行为夹具：SIGSYS 复位 / clone 线程 / syscall 矩阵 / link2symlink 回退 ..."
+# P0 第 9 项 + P5 第 29/31① 项：所有夹具均直接运行在 ARM64 Linux runner 的 proot 下。
+"$CC_BIN" -O2 -Wall -Wextra -o "$WORK/zd-seccomp" "$ROOT/tools/proot-fixtures/seccomp_reset.c"
+install_dynamic_fixture "$WORK/zd-seccomp" /opt/zd-seccomp
+if ! SEC_OUT="$(run_guest -w / /opt/zd-seccomp 2>"$WORK/seccomp_err")"; then
+  fail "SIGSYS 模拟复位夹具失败：[$(tr '\n' '|' < "$WORK/seccomp_err")]"
+fi
+for token in set_robust_list_sigsys_reset sigsys_other_enosys_reset; do
+  printf '%s\n' "$SEC_OUT" | grep -qx "OK $token" || fail "SIGSYS 夹具缺少 OK $token（实际：$SEC_OUT）"
+done
+
+"$CC_BIN" -O2 -Wall -Wextra -pthread -o "$WORK/zd-thread" "$ROOT/tools/proot-fixtures/thread_clone.c"
+install_dynamic_fixture "$WORK/zd-thread" /opt/zd-thread
+if ! THR_OUT="$(run_guest -w / /opt/zd-thread 2>"$WORK/thread_err")"; then
+  fail "fork/clone 线程夹具失败：[$(tr '\n' '|' < "$WORK/thread_err")]"
+fi
+for token in fork_clone pthread_clone_threads; do
+  printf '%s\n' "$THR_OUT" | grep -qx "OK $token" || fail "fork/clone 夹具缺少 OK $token（实际：$THR_OUT）"
+done
+
+"$CC_BIN" -O2 -Wall -Wextra -o "$WORK/zd-matrix" "$ROOT/tools/proot-fixtures/syscall_matrix.c"
+install_dynamic_fixture "$WORK/zd-matrix" /opt/zd-matrix
+if ! MATRIX_OUT="$(run_guest -0 -w / /opt/zd-matrix 2>"$WORK/matrix_err")"; then
+  fail "syscall 矩阵夹具失败：[$(tr '\n' '|' < "$WORK/matrix_err")]"
+fi
+printf '%s\n' "$MATRIX_OUT" | grep -qx 'MATRIX-DONE' || fail "syscall 矩阵夹具未跑到 MATRIX-DONE"
+for name in getuid geteuid getgid getegid getresuid getresgid \
+  setuid setgid setreuid setregid setresuid setresgid setgroups capset chroot \
+  getsockopt_so_peercred mkdirat mknodat openat openat2 faccessat faccessat2 \
+  fchmodat fchmodat2 utimensat truncate statfs fchown fchownat fstat newfstatat \
+  statx symlinkat readlinkat linkat renameat renameat2 unlinkat \
+  setxattr getxattr listxattr removexattr lsetxattr lgetxattr llistxattr lremovexattr \
+  inotify_add_watch chdir getcwd fchdir bind connect execveat clone3; do
+  printf '%s\n' "$MATRIX_OUT" | grep -qx "OK $name" || fail "syscall 矩阵缺少通过标记 OK $name"
+done
+
+# P5 第 29/31①：--link2symlink 下同文件系统保持内核硬链接语义；
+# 跨文件系统 linkat 返回 EXDEV 时回退为普通文件独立复制（非软链），且不覆盖已存在目标。
+[ -d /dev/shm ] && [ -w /dev/shm ] || fail "缺少可写 /dev/shm（需要独立 tmpfs 触发 linkat EXDEV 回退）"
+SHM_DIR="$(mktemp -d /dev/shm/zd-proot-shm.XXXXXX)"
+[ "$(stat -c %d "$WORK")" != "$(stat -c %d "$SHM_DIR")" ] \
+  || fail "rootfs 与 /dev/shm 位于同一文件系统，无法触发 EXDEV 回退夹具"
+run_link2symlink_guest() {
+  "$PROOT" --link2symlink -r "$ROOTFS" -b /dev -b /proc -b /sys -b "$SHM_DIR:/shm" "$@"
+}
+if ! SAME_OUT="$(run_link2symlink_guest -w / /bin/busybox sh -c \
+  'ln /data/target.txt /tmp/link2same && cat /tmp/link2same' 2>"$WORK/link2same_err")"; then
+  fail "link2symlink 同文件系统硬链接失败：[$(tr '\n' '|' < "$WORK/link2same_err")]"
+fi
+[ "$SAME_OUT" = "alpha" ] || fail "link2symlink 同文件系统硬链接内容异常：$SAME_OUT"
+[ "$(stat -c %i "$ROOTFS/data/target.txt")" = "$(stat -c %i "$ROOTFS/tmp/link2same")" ] \
+  || fail "link2symlink 不应把同文件系统硬链接退化为复制"
+if ! LINKFB_OUT="$(run_link2symlink_guest -w / /bin/busybox sh -c \
+  'set -e; mkdir -p /tmp/linkfb; printf "fallback-payload\n" > /tmp/linkfb/src; chmod 600 /tmp/linkfb/src; ln /tmp/linkfb/src /shm/copied; rm /tmp/linkfb/src; test -f /shm/copied; test ! -L /shm/copied; cat /shm/copied' \
+  2>"$WORK/linkfb_err")"; then
+  fail "link2symlink 跨文件系统回退失败：[$(tr '\n' '|' < "$WORK/linkfb_err")]"
+fi
+[ "$LINKFB_OUT" = "fallback-payload" ] || fail "link2symlink 回退内容异常：$LINKFB_OUT"
+[ -f "$SHM_DIR/copied" ] && [ ! -L "$SHM_DIR/copied" ] || fail "回退产物不是宿主上的普通文件"
+[ "$(stat -c %a "$SHM_DIR/copied")" = "600" ] || fail "回退产物权限不是 600：$(stat -c %a "$SHM_DIR/copied")"
+if run_link2symlink_guest -w / /bin/busybox ln /data/target.txt /shm/copied >/dev/null 2>&1; then
+  fail "link2symlink 回退覆盖了已存在的目标文件"
+fi
+grep -qx 'fallback-payload' "$SHM_DIR/copied" || fail "已存在目标内容被 link2symlink 回退破坏"
+
+echo "[7/7] P0 第 8 项显式回归：软链 rootfs/bind 路径下递归 find/grep 反复跑（禁止 EXDEV）..."
+ln -s "$ROOTFS" "$WORK/rootfs-alias"
+ln -s "$HOST_BIND" "$WORK/bind-alias"
+if ! STRESS_OUT="$("$PROOT" -r "$WORK/rootfs-alias" -b /dev -b /proc -b /sys \
+  -b "$WORK/bind-alias:/mnt" -w / /bin/zd-findgrep-stress.sh 2>"$WORK/stress_err")"; then
+  fail "递归 find/grep 压测失败：[$(tr '\n' '|' < "$WORK/stress_err")]"
+fi
+[ "$STRESS_OUT" = "find-grep-stress-ok" ] || fail "递归 find/grep 压测输出异常：$STRESS_OUT"
+if grep -Eqi 'EXDEV|cross-device' "$WORK/stress_err"; then
+  fail "递归 find/grep 出现 EXDEV：[$(tr '\n' '|' < "$WORK/stress_err")]"
+fi
 echo "[通过] PRoot aarch64 集成测试全部通过"

@@ -72,7 +72,7 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 
 | 文件 | 模块/来源 | 字节 | SHA256（小写） |
 |---|---|---|---|
-| `terminal-core/.../libzd_proot.so` | `rust/proot` | 700200 | `4990f29ebdca490dd06fdb7504ad519ac4f64cf2374325ac82922b4f0491137b` |
+| `terminal-core/.../libzd_proot.so` | `rust/proot` | 700200 | `a6f69581aa896a13a8db495d2f2e3d7789e834f1d3b54ec2d536319c21047c8a` |
 | `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d` + `rust/session`） | 13074408 | `db088cff22c316bbc602b84e82830f0dbee06770535c9425dc9c02b40fd78506` |
 
 > **P3/P4（2026-12-17）**：原 Termux proot 四件套（GPL-2.0/LGPL-3.0/BSD-3）与 `libzstd-jni` 已整体删除。
@@ -202,5 +202,7 @@ git 历史留在主仓；原 `zd/terminal` 下的上游改写已于 2026-12-18 �
 12. **P5 第 23 项 Rust 依赖瘦身（2026-12-19，未发版）**：移除直接依赖 `hex`、`pollster`、`num-bigint`、`num-traits`：新增第一方 `rust/core/src/hexcodec.rs`（小写编码 + 严格解码）、`rust/scene3d/src/block_on.rs`（std `Wake` + park/unpark 极简同步执行器，替换 `pollster::block_on`）；`rust/core/src/ed25519.rs` 的大整数改为第一方定长 `[u64; 4]` 256 位算术（模 p=2^255-19 快速约减 + 子群阶 L 约减，保留 RFC 8032 向量与真实 `rootfs/agents.json`+签名回归锁；不再依赖通用大整数库）。`num-traits` 仅作为 `wgpu → naga` 的传递依赖留在锁文件，本项目代码无直接依赖。核心单测 140 项通过（含 Ed25519 8 项、hexcodec 1 项），scene3d 编译通过；`libzd_jni.so` 更新为 7,429,336 B / `e8e2c4c8…683a`（`versionCode`/`versionName` 未改，未发版）。
 13. **P5 第 30 项 unsafe 边界审计（2026-12-20，未发版）**：新增 `docs/UNSAFE-AUDIT.md` 与 `tools/check-unsafe.py`（存量 145 处基线、新增仅限 11 个 FFI/syscall 薄封装模块且带 `SAFETY:`），`rust/vt` 加 `#![forbid(unsafe_code)]`；因 `rust/vt` 源码指纹变化重编 `libzd_jni.so`，更新为 7,429,336 B / `9d06b51c…b762`（4 个 PT_LOAD 均 0x4000 对齐；`versionCode`/`versionName` 未改，未发版）。
 14. **P5 第 24–29/31 项收尾（2026-12-20，未发版）**：去 OkHttp——第一方阻塞 HTTP/1.1 + `rustls`/`rustls-platform-verifier`（系统证书库）编入 core，Kotlin `RootfsDownloader`/`GithubMirror`/`AgentManifest` 均为 Rust 薄壳，OkHttp/Okio 与 MPL-2.0 退出；清 Kotlin 双实现（Ed25519/Docx/EnvSelfHeal/GitAccel/CacheCleaner/HermesEnv/ProotLauncher 脚本等单一 Rust 产出）；第 26 项 `zdjni` 改第一方 `src/jni_compat.rs` 最小 JNI 绑定（不再直接依赖 `jni` crate，平台证书验证器初始化经 `rust/core/src/android_jni.rs` 桥接），新增 `tools/jni_bridge_manifest.py` + `tools/jni-bridge.tsv` 单一来源清单（84 项）；第 27 项整屏打包快照 `nativeFillScreen`（一次 JNI + 复用 ByteArray + dirty 位图）与进度回调 1Hz 节流；第 29 项 `clone3` 显式 `ENOSYS`、trace 仅 debug 构建；`docs/PROOT-SYSCALL-MATRIX.md`、`docs/HERMES-PATCHES.md`。`libzd_jni.so` 更新为 13,074,408 B / `db088cff…8506`（首轮 CI 暴露的 3 项 Rust 单测修复后重编），`libzd_proot.so` 更新为 700,200 B / `4990f29e…137b`（`versionCode`/`versionName` 未改，未发版）。
+
+15. **P0 第 8/9 项 + P5 第 29/31① 项收尾（2026-12-20，未发版）**：`rust/proot` 抽出跨宿主编译的 `src/policy.rs`（clone3 fail-closed、link 回退 errno 集合、SIGSYS 模拟、debug 开关单测）；补齐 aarch64 CI 行为夹具 `tools/proot-fixtures/{syscall_matrix,seccomp_reset,thread_clone}.c` 与 `tools/proot-integration-test.sh` 的 58 条 syscall 标记、真实跨文件系统 EXDEV link2symlink 回退、SIGSYS 复位、pthread clone 压测、软链 rootfs/bind 递归 find/grep 压测；新增 `tools/check-proot-matrix.py` 门禁并重写 `docs/PROOT-SYSCALL-MATRIX.md`（58 条 syscall 对照）；`libzd_proot.so` 更新为 700,200 B / `a6f69581…7c8a`（`versionCode`/`versionName` 未改，未发版）。
 
 

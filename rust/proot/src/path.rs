@@ -543,6 +543,26 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    #[test]
+    fn resolve_rejects_embedded_nul_and_overlong_paths() {
+        let r = rf();
+        assert_eq!(r.resolve_bytes(b"/etc/a\0b", b"/", true), Err(EINVAL));
+        let overlong = {
+            let mut p = vec![b'/'];
+            p.extend(std::iter::repeat(b'a').take(4096));
+            p
+        };
+        assert_eq!(r.resolve_bytes(&overlong, b"/", true), Err(ENAMETOOLONG));
+        let max_len = {
+            let mut p = vec![b'/'];
+            p.extend(std::iter::repeat(b'a').take(4095));
+            p
+        };
+        let (host, guest) = r.resolve_bytes(&max_len, b"/", true).expect("4096 bytes path allowed");
+        assert_eq!(guest.len(), 4096);
+        assert_eq!(host.len(), "/data/app/rootfs".len() + 4096);
+    }
+
     #[cfg(unix)]
     #[test]
     fn canonicalize_host_bytes_resolves_symlinked_root_and_keeps_missing() {

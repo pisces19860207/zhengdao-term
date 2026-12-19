@@ -10,6 +10,7 @@
 
 pub mod elf;
 pub mod path;
+pub mod policy;
 pub mod scratch;
 
 #[cfg(all(unix, target_arch = "aarch64"))]

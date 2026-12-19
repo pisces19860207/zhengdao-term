@@ -70,6 +70,9 @@ jobs:
             (cd "$crate" && cargo test --quiet --locked)
           done
 
+      - name: proot syscall 对照矩阵与夹具门禁（P5 第 29 项）
+        run: python3 tools/check-proot-matrix.py
+
       # 统一 JNI 桥的 Android 目标代码（term_api / pty_api / probe_api / core_api）只在
       # target_os = "android" 下编译，主机 cargo test 覆盖不到，所以 CI 必须打一次 Android 目标。
       - name: 安装 aarch64 Rust 目标

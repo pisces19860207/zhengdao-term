@@ -136,6 +136,8 @@ python3 tools/check-purity-and-deps.py
 python3 tools/check-unsafe.py
 # JNI 桥单一来源清单门禁（Kotlin external 声明 / Rust 描述符 / docs/JNI-BRIDGE.md 一致）
 python3 tools/jni_bridge_manifest.py --check
+# PRoot syscall 对照矩阵 / 夹具标记 / 单测引用一致性门禁（P5 第 29 项）
+python3 tools/check-proot-matrix.py
 ```
 
 改动 Rust 源码后必须重建入库 `.so`，CI 会校验源码指纹、导出符号、16 KB 页对齐与许可证装配。参与开发或代理作业前必读 [`AGENTS.md`](AGENTS.md)（原生产物同提交、测试门禁、CI 结论核实与发布边界）。

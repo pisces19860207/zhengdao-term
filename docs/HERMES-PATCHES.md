@@ -6,14 +6,15 @@ Rust（`rust/core/src/ops.rs` + `rust/core/assets/hermes_env_repair.sh`），Kot
 
 | # | 补丁 | 实现位置 | Rust 收口情况 | 结论 |
 | --- | --- | --- | --- | --- |
-| 1 | `SO_PEERCRED` 在 `-0` 下把 peer uid/gid 改写为 0（修 `unsafe_control_peer`，T7） | `rust/proot/src/tracer.rs`（`Action::PeerCred`） | Rust 原生 | 保留，已配单测与 aarch64 CI |
-| 1b | `--link2symlink` 下 SELinux 拒 `linkat` 时普通文件改 `O_EXCL` 独立复制（修 `hermes update` 永久已有更新运行中，T12） | `rust/proot/src/tracer.rs`（`link_fallback` / `renameat2(RENAME_NOREPLACE)`） | Rust 原生 | 保留，已配 `link_fallback_*` 单测 |
+| 1 | `SO_PEERCRED` 在 `-0` 下把 peer uid/gid 改写为 0（修 `unsafe_control_peer`，T7） | `rust/proot/src/tracer.rs`（`Action::PeerCred`） | Rust 原生 | 保留；aarch64 CI 夹具 `syscall_matrix.c` 的 `PASS(getsockopt_so_peercred)` + `proot-integration-test.sh` 的 `zd-dirfd --peer`（`peer_uid_gid=0:0`），见 `docs/PROOT-SYSCALL-MATRIX.md` |
+| 1b | `--link2symlink` 下 SELinux 拒 `linkat` 时普通文件改独立复制（修 `hermes update` 永久已有更新运行中，T12） | `rust/proot/src/tracer.rs`（`link_fallback` / `renameat2(RENAME_NOREPLACE)`）、`rust/proot/src/policy.rs` | Rust 原生 | 保留；aarch64 CI 真实触发跨 `/dev/shm` EXDEV 回退、校验普通文件内容/权限/EEXIST 不覆盖，并验证同文件系统硬链接 inode 不变；另有 `link_fallback_*` 单测与 `policy.rs` errno 集合单测 |
 | 2 | 安装脚本 gateway/systemd 降级补丁 | `tools/...`/Kotlin `HermesInstallScript` 调 Rust op `hermes.patch_gateway` | 补丁内容与判定在 Rust op | 保留（官方脚本更新后需重新校验匹配） |
 | 3 | `facts.json` guest 路径映射、坏依赖代指针修复/备份、陈旧锁清理（`.recovery.lock` / `.repair-incomplete` / `.hermes-update-in-progress.lock`） | Kotlin `HermesEnv` + Rust `ops.rs`（`env.ensure_*`、guest 路径映射、repair 脚本） | repair 脚本已迁入 `rust/core/assets/hermes_env_repair.sh`；脚本/路径校验由 Rust op 产出 | 保留；`facts.json` 检查逻辑仍由 Kotlin 编排，待真机验证后再决定是否进一步下沉 |
 | 4 | uv 硬链接规避：`/etc/uv/uv.toml` `link-mode = "copy"` + `ensure_hermes_uv_wrappers` 扫描 `uv-*`（真身 `uv.real`，shim 强制 `UV_LINK_MODE=copy`），`ProotLauncher` 每次启动巡检 | Rust `ops.rs`（`env.ensure_uv`、`env.ensure_hermes_wrappers`、`hermes.uv_wrap_script`/`hermes.uv_wrapper_script`，内嵌 `HERMES_UV_WRAPPER_SCRIPT`） | Rust 单源产出 | 保留，Kotlin 不再内嵌脚本正文 |
 | 5 | `/usr/local/bin/hermes` → `/root/.local/bin/hermes`；`zz-local-bin-path.sh` 进 PATH；uv 缓存留私有 f2fs，npm/pip 缓存可进公共区 | Rust `proot.startup_script`（`cursor`/`npm_registry`/`local_bin_path`/`colors`/`banner`/`hermes_link`）与 `cache.guest_command` | Rust 单源产出 | 保留 |
 | 6 | 网络补丁：`GitAccel`（读操作走镜像、push 直连、HTTP/1.1）、`zz-npm-registry.sh`（`NPM_CONFIG_REGISTRY=https://registry.npmmirror.com`，按有效赋值行判重）、DNS 自愈 | Rust `gitaccel.*` op、`proot.startup_script("npm_registry")`、`env.ensure_dns`、第 24 项 HTTP 客户端 | Rust 单源产出 | 保留 |
-| 7 | 真机验收 | — | — | 本轮设备未连接，待复跑（见下） |
+| 7 | 递归 `find`/`grep` 偶发 EXDEV（P0 第 8 项） | `rust/proot/src/path.rs`（`canonicalize_host_bytes` 规范化 rootfs/bind 宿主路径） | Rust 原生 | 保留；aarch64 CI 以软链 rootfs/bind 别名跑 15 轮递归 find/grep（`zd-findgrep-stress.sh`），真机压测待设备 |
+| 8 | 真机验收 | — | — | 本轮设备未连接，待复跑（见下） |
 
 ## 真机验收清单（待设备连接后执行）
 
@@ -22,5 +23,6 @@ Rust（`rust/core/src/ops.rs` + `rust/core/assets/hermes_env_repair.sh`），Kot
 3. `hermes update`（能过锁并完成网络拉取）
 4. `hermes pm install/repair`（不报硬链接 EPERM）
 5. 重装/搬家后 `facts.json` 路径正确（guest `/root/...`）
+6. P0 第 8 项递归 `find`/`grep` 多轮压测无 `EXDEV`（见 `docs/PROOT-SYSCALL-MATRIX.md` 第 4 节）
 
-> 本轮桌面环境 `adb devices` 无设备，第 7 节未执行；相关改动不删除任何补丁，待真机验收后再评估去留。
+> 本轮桌面环境 `adb devices` 无设备，第 8 节未执行；相关改动不删除任何补丁，待真机验收后再评估去留。

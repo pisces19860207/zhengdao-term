@@ -121,18 +121,11 @@ const NR_STATX: i64 = 291;
 const NR_OPENAT2: i64 = 437;
 const NR_FACCESSAT2: i64 = 439;
 const NR_FCHMODAT2: i64 = 452;
-/// clone3(2)（aarch64 = 435）。tracer 的 fork/clone 状态交接依赖 clone(2) 的 x0 flags；
-/// clone3 的 flags 在结构体里，未纳入翻译，显式返回 ENOSYS 让 libc/pthread 回退 clone(2)。
-const NR_CLONE3: i64 = 435;
-
-/// 未覆盖的新 syscall 策略：明确 fail-closed（返回 ENOSYS，由调用方走兼容路径或失败），
-/// 绝不静默透传给宿主内核绕过翻译。新增条目必须同步 docs/PROOT-SYSCALL-MATRIX.md。
-fn unsupported_syscall_errno(nr: i64) -> Option<i32> {
-    match nr {
-        NR_CLONE3 => Some(libc::ENOSYS),
-        _ => None,
-    }
-}
+// 未覆盖的新 syscall 策略（实现与跨宿主单测见 crate::policy）。
+use crate::policy::{
+    debug_enabled_from, link_fallback_errno_supported, sigsys_emulated_ret,
+    unsupported_syscall_errno, NR_CLONE3,
+};
 
 const SYS_PROCESS_VM_READV: c_long = 270;
 const SYS_PROCESS_VM_WRITEV: c_long = 271;
@@ -287,11 +280,11 @@ fn proc_tgid_retry(tid: i32) -> Option<i32> {
 fn debug_enabled() -> bool {
     use std::sync::OnceLock;
     // 发布构建零开销：trace 仅调试构建 + 显式 ZD_PROOT_DEBUG 开关开启（P5 第 29 项）。
-    if !cfg!(debug_assertions) {
+    if !debug_enabled_from(cfg!(debug_assertions), false) {
         return false;
     }
     static DBG: OnceLock<bool> = OnceLock::new();
-    *DBG.get_or_init(|| std::env::var_os("ZD_PROOT_DEBUG").is_some())
+    *DBG.get_or_init(|| debug_enabled_from(cfg!(debug_assertions), std::env::var_os("ZD_PROOT_DEBUG").is_some()))
 }
 
 macro_rules! trace {
@@ -1538,7 +1531,7 @@ impl Tracer {
                     let si_code = i32::from_ne_bytes([si[8], si[9], si[10], si[11]]);
                     if r == 0 && si_code == 1 {
                         let nr = regs.regs[8] as i64;
-                        let ret: i64 = if nr == NR_SET_ROBUST_LIST { 0 } else { -38 };
+                        let ret: i64 = sigsys_emulated_ret(nr, NR_SET_ROBUST_LIST);
                         if let Some(insn) = vm_read(pid, regs.pc, 4) {
                             if insn.len() == 4 {
                                 let word = u32::from_le_bytes([insn[0], insn[1], insn[2], insn[3]]);
@@ -2079,7 +2072,7 @@ impl Tracer {
                 let ret = regs.regs[0] as i64;
                 if ret < 0 && self.opts.link2symlink {
                     let e = -ret;
-                    if matches!(e, 1 | 13 | 18 | 30 | 38 | 95) {
+                    if link_fallback_errno_supported(e) {
                         match link_fallback(&dest_host, &source_host, &source_guest) {
                             Ok(()) => {
                                 regs.regs[0] = 0;
