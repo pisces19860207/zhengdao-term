@@ -170,7 +170,7 @@ internal fun TerminalManagerPanel(onClose: () -> Unit) {
             0 -> ProcessTab()
             1 -> SoftwareTab()
             2 -> AgentManagerTab()
-            else -> PlaceholderTab("模型管理", "模型下载、切换与删除将在后续阶段接入。")
+            else -> ModelProviderTab()
         }
     }
 }

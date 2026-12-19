@@ -148,7 +148,7 @@
 
 ### P3 模型 / 供应商页（CC Switch 等价）
 
-18. 读写各家配置（`~/.claude/settings.json`、`~/.codex/config.toml`、`~/.gemini/settings.json`、kimi / qwen / dsh 等）：列出 / 新增 / 切换供应商（base_url / api_key / model）；切换前备份、格式校验、原子写。
+18. 读写各家配置（`~/.claude/settings.json`、`~/.codex/config.toml`、`~/.gemini/settings.json`、kimi / qwen / dsh 等）：列出 / 新增 / 切换供应商（base_url / api_key / model）；切换前备份、格式校验、原子写。（2026-12-19 本地已实现：Rust `providerstore.rs` 档案 `~/.zhengdao/providers.tsv` + `provider.list/put/switch/delete`，覆盖 claude/codex/gemini/kimi/qwen/dsh 配置文件；现有配置按 JSON/TOML 校验、生成内容二次校验、保存 `*.bak.<时间戳>` 备份、同目录临时文件原子替换；Codex 额外写 `~/.codex/auth.json`；Kotlin `ProviderStore.kt` 薄桥 + 管家面板「模型」页签支持新增/切换/删除与状态提示；Rust 4 个单测通过）
 
 ### P4 ACP 原生会话界面
 

@@ -27,6 +27,7 @@ pub mod kb;
 pub mod ops;
 pub mod prootexec;
 pub mod prootrules;
+pub mod providerstore;
 pub mod pure;
 pub mod rootfscache;
 pub mod rules;
