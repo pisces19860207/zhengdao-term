@@ -33,7 +33,7 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 | Compose（`ui` / `ui-graphics` / `material3` / BOM） | Apache-2.0 | 编译进 APK | 保留声明 | 同上 |
 | Kotlin 标准库 / Compose 编译器插件 | Apache-2.0 | 编译进 APK | 保留声明 | 同上 |
 | OkHttp | Apache-2.0；内置 Public Suffix List 数据为 MPL-2.0 | 编译进 APK（rootfs 断点续传） | 保留 Apache 声明；保留 Public Suffix List NOTICE 并附 MPL-2.0 正文 | `Apache-2.0.txt` ＋ `NOTICES.txt` ＋ `MPL-2.0.txt` |
-| Rust crates（`ruzstd` / `tar` / `flate2` / `sha2`(+`sha2-asm`) / `num-bigint` / `jni` / `libc` 等，版本锁定见各 `rust/*/Cargo.lock`） | MIT / Apache-2.0 | 静态编入自研 `libzd_jni.so` / `libzd_proot.so` | 保留版权与许可声明；不链接旧 `zstd` C 库 | 仓内 `LICENSE` / `THIRD-PARTY-LICENSES.md` 登记；分发文本见 `Apache-2.0.txt` |
+| Rust crates（`ruzstd` / `tar` / `flate2` / `sha2`(+`sha2-asm`) / `jni` / `libc` / `wgpu` 等，版本锁定见各 `rust/*/Cargo.lock`） | MIT / Apache-2.0 | 静态编入自研 `libzd_jni.so` / `libzd_proot.so` | 保留版权与许可声明；不链接旧 `zstd` C 库 | 仓内 `LICENSE` / `THIRD-PARTY-LICENSES.md` 登记；分发文本见 `Apache-2.0.txt` |
 
 > ~~Apache Commons Compress / Lang3~~ 已于 2026-12 从 `terminal-core` 依赖移除（rootfs 解包与安装落盘改由 Rust 核心完成），不再编译进 APK。
 

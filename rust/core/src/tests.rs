@@ -88,7 +88,7 @@ fn make_archive(dir: &Path, name: &str, gz: bool) -> (PathBuf, String) {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     h.update(&fs::read(&arch_path).unwrap());
-    sha = hex::encode(h.finalize());
+    sha = crate::hexcodec::encode(h.finalize());
     let _ = tar_path;
     (arch_path, sha)
 }
@@ -253,7 +253,7 @@ fn 纯tar包_无压缩壳_直接解压() {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     h.update(&fs::read(&tar_path).unwrap());
-    let tar_sha = hex::encode(h.finalize());
+    let tar_sha = crate::hexcodec::encode(h.finalize());
 
     let out = dir.join("out");
     let report = extract_pipeline(&tar_path, &out, Some(&tar_sha), &mut |_| {}).unwrap();
@@ -301,7 +301,7 @@ fn 空tar_报错而不是当成装成功() {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     h.update(&fs::read(&tar_path).unwrap());
-    let tar_sha = hex::encode(h.finalize());
+    let tar_sha = crate::hexcodec::encode(h.finalize());
 
     let out = dir.join("out");
     let err = extract_pipeline(&tar_path, &out, Some(&tar_sha), &mut |_| {}).unwrap_err();

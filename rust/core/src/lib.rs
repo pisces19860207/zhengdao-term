@@ -24,6 +24,7 @@ pub mod docx;
 pub mod ed25519;
 pub mod extract;
 pub mod gitaccel;
+pub mod hexcodec;
 pub mod install;
 pub mod json;
 pub mod kb;

@@ -3,112 +3,345 @@
 //
 //! ed25519 模块（v2.0 R2）：Ed25519 验签（RFC 8032 §5.1，从零实现）。
 //!
-//! 为什么要搬进 Rust：App 侧那套 Kotlin 实现（`app/src/main/kotlin/com/example/zhengdao/ui/
-//! AgentManifest.kt` 里的 `Ed25519`）原本是因为 Android 的 `KeyFactory("Ed25519")` 默认
-//! 路由到 AndroidKeystore、拒收外部公钥字节才被迫手写的；验签是「信任根」（manifest /
-//! 环境包索引都靠它），属于该常驻 native 的那类纯计算。本模块是那套实现的 1:1 移植：
-//! **同一批常量、同一套公式**，因此两条实现的结论必须逐位一致——`CoreNative.verifyEd25519`
-//! 里「Rust 先算、平台对拍、不一致则拒绝」的纪律见 docs/ERRATA.md E-051。
+//! 为什么在 Rust：App 侧 Kotlin 实现（`AgentManifest.kt` 里的 `Ed25519`）原本是因为
+//! Android 的 `KeyFactory("Ed25519")` 默认路由到 AndroidKeystore、拒收外部公钥字节
+//! 才被迫手写；验签是「信任根」（manifest / 环境包索引都靠它），属于该常驻 native
+//! 的纯计算。本模块与 Kotlin 版使用同一批常量、同一套公式，结论逐位一致；
+//! `CoreNative.verifyEd25519` 里「Rust 先算、平台对拍、不一致则拒绝」的纪律见
+//! docs/ERRATA.md E-051。
 //!
-//! 大整数用 `num-bigint`（通用大整数库，**不是**密码学库）：与 Kotlin 侧用
-//! `java.math.BigInteger` 同构，公式可以逐行对照，避免手写 255 位域运算引入的静默错误。
+//! P5 第 23 项起，大整数不再依赖 `num-bigint`/`num-traits`：改为第一方定长
+//! 256 位算术 `[u64; 4]`（模 p = 2^255 - 19 的域运算 + 子群阶 L 的约减）。
+//! 常量构造、公式与 RFC 8032 逐项对应，行为与之前 `BigUint` 版逐位一致。
 //!
 //! 已知边界：采用 RFC 8032 §5.1.7 允许的**朴素判定式**（S·B == R + h·A），不做小阶点拒绝
 //! —— 全零公钥/签名（阶为 4 的小阶点）会判通过；本项目公钥固化在 APK 内、攻击者只能控制
 //! R/S 而无法指定 A，故该路径不可达。语义与 Kotlin 版保持逐位一致，回归锁见本文件单测
 //! 与 ERRATA E-051。
 
-use num_bigint::BigUint;
-use num_traits::{One, Zero};
+use crate::hexcodec;
 use sha2::{Digest, Sha512};
+use std::cmp::Ordering;
 use std::sync::OnceLock;
+
+/// 定长 256 位无符号整数，小端 4 个 64 位 limb。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct U256([u64; 4]);
+
+impl U256 {
+    const ZERO: Self = Self([0; 4]);
+    const ONE: Self = Self([1, 0, 0, 0]);
+
+    const fn from_u64(v: u64) -> Self {
+        Self([v, 0, 0, 0])
+    }
+
+    fn is_zero(&self) -> bool {
+        self.0 == [0; 4]
+    }
+
+    fn bit(&self, i: usize) -> bool {
+        if i >= 256 {
+            return false;
+        }
+        (self.0[i / 64] >> (i % 64)) & 1 != 0
+    }
+
+    fn shr(&self, n: u32) -> Self {
+        let mut r = [0u64; 4];
+        let limb_shift = (n / 64) as usize;
+        let bit_shift = n % 64;
+        if limb_shift >= 4 {
+            return Self::ZERO;
+        }
+        for i in 0..4 {
+            let src = i + limb_shift;
+            if src >= 4 {
+                break;
+            }
+            let mut v = self.0[src] >> bit_shift;
+            if bit_shift != 0 && src + 1 < 4 {
+                v |= self.0[src + 1] << (64 - bit_shift);
+            }
+            r[i] = v;
+        }
+        Self(r)
+    }
+}
+
+impl Ord for U256 {
+    fn cmp(&self, other: &Self) -> Ordering {
+        for i in (0..4).rev() {
+            match self.0[i].cmp(&other.0[i]) {
+                Ordering::Equal => continue,
+                ord => return ord,
+            }
+        }
+        Ordering::Equal
+    }
+}
+
+impl PartialOrd for U256 {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn adc(a: u64, b: u64, carry: &mut u64) -> u64 {
+    let sum = a as u128 + b as u128 + *carry as u128;
+    *carry = (sum >> 64) as u64;
+    sum as u64
+}
+
+fn sbb(a: u64, b: u64, borrow: &mut u64) -> u64 {
+    let (r1, b1) = a.overflowing_sub(b);
+    let (r2, b2) = r1.overflowing_sub(*borrow);
+    *borrow = (b1 as u64) | (b2 as u64);
+    r2
+}
+
+fn add_raw(a: &U256, b: &U256) -> (U256, u64) {
+    let mut r = [0u64; 4];
+    let mut carry = 0u64;
+    for i in 0..4 {
+        r[i] = adc(a.0[i], b.0[i], &mut carry);
+    }
+    (U256(r), carry)
+}
+
+fn sub_raw(a: &U256, b: &U256) -> (U256, u64) {
+    let mut r = [0u64; 4];
+    let mut borrow = 0u64;
+    for i in 0..4 {
+        r[i] = sbb(a.0[i], b.0[i], &mut borrow);
+    }
+    (U256(r), borrow)
+}
+
+fn shl1(a: &U256) -> (U256, u64) {
+    let mut r = [0u64; 4];
+    let mut carry = 0u64;
+    for i in 0..4 {
+        let next = a.0[i] >> 63;
+        r[i] = (a.0[i] << 1) | carry;
+        carry = next;
+    }
+    (U256(r), carry)
+}
+
+/// p = 2^255 - 19（小端 limb）。
+const P: U256 = U256([
+    0xFFFF_FFFF_FFFF_FFED,
+    0xFFFF_FFFF_FFFF_FFFF,
+    0xFFFF_FFFF_FFFF_FFFF,
+    0x7FFF_FFFF_FFFF_FFFF,
+]);
+
+/// 子群阶 L = 2^252 + 27742317777372353535851937790883648493（小端 limb）。
+const L: U256 = U256([
+    0x5812_631A_5CF5_D3ED,
+    0x14DE_F9DE_A2F7_9CD6,
+    0x0000_0000_0000_0000,
+    0x1000_0000_0000_0000,
+]);
+
+const TWO: U256 = U256::from_u64(2);
+
+/// 模 p 加法（输入输出均要求/保持 < p）。
+fn add_mod(a: &U256, b: &U256) -> U256 {
+    let (mut s, carry) = add_raw(a, b);
+    if carry != 0 || s >= P {
+        s = sub_raw(&s, &P).0;
+    }
+    s
+}
+
+/// 模 p 减法；任何输入都不会下溢 panic（绝不 panic 跨 FFI 契约）。
+fn sub_mod(a: &U256, b: &U256) -> U256 {
+    let am = if *a >= P { sub_raw(a, &P).0 } else { *a };
+    let bm = if *b >= P { sub_raw(b, &P).0 } else { *b };
+    if am >= bm {
+        sub_raw(&am, &bm).0
+    } else {
+        let d = sub_raw(&bm, &am).0;
+        sub_raw(&P, &d).0
+    }
+}
+
+/// 256×256 → 512 位小学乘法（8 个 64 位 limb，小端）。
+fn mul_512(a: &U256, b: &U256) -> [u64; 8] {
+    let mut t = [0u64; 8];
+    for i in 0..4 {
+        let mut carry: u128 = 0;
+        for j in 0..4 {
+            let cur = t[i + j] as u128
+                + (a.0[i] as u128) * (b.0[j] as u128)
+                + carry;
+            t[i + j] = cur as u64;
+            carry = cur >> 64;
+        }
+        t[i + 4] = carry as u64;
+    }
+    t
+}
+
+/// 模 p 乘法。2^256 ≡ 38 (mod p)，把 512 位乘积按 `lo + 38 * hi` 折回 256 位。
+fn mul_mod(a: &U256, b: &U256) -> U256 {
+    let t = mul_512(a, b);
+    let mut r = [0u64; 4];
+    let mut carry: u128 = 0;
+    for i in 0..4 {
+        let cur = t[i] as u128 + (t[i + 4] as u128) * 38 + carry;
+        r[i] = cur as u64;
+        carry = cur >> 64;
+    }
+    while carry != 0 {
+        let mut add = carry * 38;
+        for limb in r.iter_mut() {
+            let cur = *limb as u128 + add;
+            *limb = cur as u64;
+            add = cur >> 64;
+            if add == 0 {
+                break;
+            }
+        }
+        carry = add;
+    }
+    let mut out = U256(r);
+    while out >= P {
+        out = sub_raw(&out, &P).0;
+    }
+    out
+}
+
+/// 模 p 快速幂。
+fn pow_mod(mut base: U256, exp: &U256) -> U256 {
+    let mut result = U256::ONE;
+    for i in 0..256 {
+        if exp.bit(i) {
+            result = mul_mod(&result, &base);
+        }
+        base = mul_mod(&base, &base);
+    }
+    result
+}
+
+/// 任意长度小端字节串对 `m` 取模（逐位长除；m 最高位 < 255）。
+fn reduce_bytes_le(bytes: &[u8], m: &U256) -> U256 {
+    let mut r = U256::ZERO;
+    for &b in bytes.iter().rev() {
+        for bit in (0..8).rev() {
+            let (mut shifted, _) = shl1(&r);
+            if (b >> bit) & 1 != 0 {
+                shifted = add_raw(&shifted, &U256::ONE).0;
+            }
+            if shifted >= *m {
+                shifted = sub_raw(&shifted, m).0;
+            }
+            r = shifted;
+        }
+    }
+    r
+}
+
+/// 小端 32 字节 → U256（不足补零，超过 32 字节返回 None）。
+fn le_bytes_to_u256(bytes: &[u8]) -> Option<U256> {
+    if bytes.len() > 32 {
+        return None;
+    }
+    let mut buf = [0u8; 32];
+    buf[..bytes.len()].copy_from_slice(bytes);
+    let mut limbs = [0u64; 4];
+    for i in 0..4 {
+        let mut v = 0u64;
+        for j in (0..8).rev() {
+            v = (v << 8) | buf[i * 8 + j] as u64;
+        }
+        limbs[i] = v;
+    }
+    Some(U256(limbs))
+}
+
+/// 十进制字节串 → U256；含非数字或超过 2^256 - 1 返回 None（绝不 panic）。
+fn dec(bytes: &[u8]) -> Option<U256> {
+    let mut v = U256::ZERO;
+    for &b in bytes {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        let mut carry = (b - b'0') as u128;
+        for limb in v.0.iter_mut() {
+            let cur = (*limb as u128) * 10 + carry;
+            *limb = cur as u64;
+            carry = cur >> 64;
+        }
+        if carry != 0 {
+            return None;
+        }
+    }
+    Some(v)
+}
 
 /// 曲线常量集合（首次调用时算一次并缓存）。
 struct Ctx {
-    /// p = 2^255 - 19
-    p: BigUint,
     /// d = -121665/121666 mod p
-    d: BigUint,
+    d: U256,
     /// 2d mod p
-    d2: BigUint,
-    /// L = 2^252 + 27742317777372353535851937790883648493（子群阶）
-    l: BigUint,
+    d2: U256,
+    /// L（子群阶）
+    l: U256,
     /// sqrt(-1) mod p
-    sqrt_m1: BigUint,
+    sqrt_m1: U256,
     /// 基点 B（RFC 8032 §5.1）
     base: Point,
 }
 
 /// 扩展坐标点 (X:Y:Z:T)，T = XY/Z；恒等元 = (0,1,1,0)。
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct Point {
-    x: BigUint,
-    y: BigUint,
-    z: BigUint,
-    t: BigUint,
+    x: U256,
+    y: U256,
+    z: U256,
+    t: U256,
 }
 
 impl Point {
-    /// 构造并规约（T 直接由 X·Y 算出——Kotlin 版把恒等元的 T 记为 null 再惰性补，
-    /// 这里统一算出来，数值等价且少一个分支）。
-    fn new(x: BigUint, y: BigUint, z: BigUint, p: &BigUint) -> Point {
-        let t = (&x * &y) % p;
-        Point { x: x % p, y: y % p, z: z % p, t }
+    /// 构造并规约（T 由 X·Y 算出）。
+    fn new(x: U256, y: U256, z: U256) -> Point {
+        let t = mul_mod(&x, &y);
+        Point { x, y, z, t }
     }
 
     fn identity() -> Point {
-        Point { x: BigUint::zero(), y: BigUint::one(), z: BigUint::one(), t: BigUint::zero() }
+        Point { x: U256::ZERO, y: U256::ONE, z: U256::ONE, t: U256::ZERO }
     }
-}
 
-fn add_mod(a: &BigUint, b: &BigUint, p: &BigUint) -> BigUint {
-    (a + b) % p
-}
-
-fn sub_mod(a: &BigUint, b: &BigUint, p: &BigUint) -> BigUint {
-    // 先各自 mod p，保证 am < p、bm < p；若 am < bm 用 am + (p - bm)，
-    // 任何输入都不会触发 BigUint 减法下溢 panic（绝不 panic 跨 FFI 契约）。
-    let am = a % p;
-    let bm = b % p;
-    if am >= bm {
-        am - bm
-    } else {
-        am + (p - bm)
+    fn with_t(mut self, t: U256) -> Point {
+        self.t = t;
+        self
     }
-}
-
-fn mul_mod(a: &BigUint, b: &BigUint, p: &BigUint) -> BigUint {
-    (a * b) % p
-}
-
-/// 把三条常量字面量读成大整数；读不进来 ⇒ `None`。
-///
-/// 改前三处直接 expect 崩：常量一旦被改坏，panic 就落在 JNI 调用栈上——整个进程没。
-/// 而本模块对外的契约是「任何参数非法或验签不过都返回 `false`——**绝不 panic 跨 FFI**」
-/// （见 [verify] 的 KDoc 与规范 #1），所以构造失败只能走 `None` 这条返回值。
-fn dec(bytes: &[u8]) -> Option<BigUint> {
-    BigUint::parse_bytes(bytes, 10)
 }
 
 /// 曲线常量的**构造**：任何一条字面量非法 ⇒ `None`，不 panic。
 fn build_ctx() -> Option<Ctx> {
-    let two = BigUint::from(2u8);
-    let p = two.pow(255) - BigUint::from(19u8);
-    // d = -121665/121666 mod p（费马小定理求逆：a^(p-2)，省掉额外依赖）
-    let inv = BigUint::from(121666u32).modpow(&(&p - BigUint::from(2u8)), &p);
-    let num = (BigUint::from(121665u32) * inv) % &p;
-    let d = sub_mod(&BigUint::zero(), &num, &p);
-    let d2 = mul_mod(&d, &two, &p);
-    let l = two.pow(252) + dec(b"27742317777372353535851937790883648493")?;
+    let p_minus_2 = sub_raw(&P, &TWO).0;
+    // d = -121665/121666 mod p（费马小定理求逆：a^(p-2)）
+    let inv = pow_mod(U256::from_u64(121666), &p_minus_2);
+    let num = mul_mod(&U256::from_u64(121665), &inv);
+    let d = sub_mod(&U256::ZERO, &num);
+    let d2 = mul_mod(&d, &TWO);
+    let l = dec(b"27742317777372353535851937790883648493")?;
+    let l = add_raw(&U256([0, 0, 0, 1u64 << 60]), &l).0; // 2^252 + c（L 由 dec 校验字面量）
+    debug_assert_eq!(l, L);
     // sqrt(-1) = 2^((p-1)/4) mod p
-    let sqrt_m1 = two.modpow(&((&p - BigUint::one()) / BigUint::from(4u8)), &p);
+    let exp_sqrt = sub_raw(&P, &U256::ONE).0.shr(2);
+    let sqrt_m1 = pow_mod(TWO, &exp_sqrt);
     let base = Point::new(
         dec(b"15112221349535400772501151409588531511454012693041857206046113283949847762202")?,
         dec(b"46316835694926478169428394003475163141307993866256225615783033603165251855960")?,
-        BigUint::one(),
-        &p,
+        U256::ONE,
     );
-    Some(Ctx { p, d, d2, l, sqrt_m1, base })
+    Some(Ctx { d, d2, l, sqrt_m1, base })
 }
 
 /// 缓存的常量集；`None` = 构造失败 ⇒ 调用方一律按「验签不过」处理。
@@ -118,70 +351,60 @@ fn ctx() -> Option<&'static Ctx> {
 }
 
 /// 统一加法（RFC 8032 §5.1.4，含倍点——公式对 P=Q 完备）。
-fn pt_add(a: &Point, b: &Point) -> Option<Point> {
-    let c = ctx()?;
-    let p = &c.p;
-    let aa = mul_mod(&sub_mod(&a.y, &a.x, p), &sub_mod(&b.y, &b.x, p), p);
-    let bb = mul_mod(&add_mod(&a.y, &a.x, p), &add_mod(&b.y, &b.x, p), p);
-    let cc = mul_mod(&mul_mod(&a.t, &c.d2, p), &b.t, p);
-    let dd = mul_mod(&mul_mod(&a.z, &b.z, p), &BigUint::from(2u8), p);
-    let ee = sub_mod(&bb, &aa, p);
-    let ff = sub_mod(&dd, &cc, p);
-    let gg = add_mod(&dd, &cc, p);
-    let hh = add_mod(&bb, &aa, p);
-    Some(
-        Point::new(
-            mul_mod(&ee, &ff, p),
-            mul_mod(&gg, &hh, p),
-            mul_mod(&ff, &gg, p),
-            p,
-        )
-        .with_t(mul_mod(&ee, &hh, p), p),
+fn pt_add(a: &Point, b: &Point) -> Point {
+    let c = ctx().expect("ctx 已由 verify 入口初始化");
+    let aa = mul_mod(&sub_mod(&a.y, &a.x), &sub_mod(&b.y, &b.x));
+    let bb = mul_mod(&add_mod(&a.y, &a.x), &add_mod(&b.y, &b.x));
+    let cc = mul_mod(&mul_mod(&a.t, &c.d2), &b.t);
+    let dd = mul_mod(&mul_mod(&a.z, &b.z), &TWO);
+    let ee = sub_mod(&bb, &aa);
+    let ff = sub_mod(&dd, &cc);
+    let gg = add_mod(&dd, &cc);
+    let hh = add_mod(&bb, &aa);
+    Point::new(
+        mul_mod(&ee, &ff),
+        mul_mod(&gg, &hh),
+        mul_mod(&ff, &gg),
     )
-}
-
-impl Point {
-    /// 覆写 T（pt_add 的 T 不是 X·Y/Z 的常规形态，必须显式给）。
-    fn with_t(mut self, t: BigUint, p: &BigUint) -> Point {
-        self.t = t % p;
-        self
-    }
+    .with_t(mul_mod(&ee, &hh))
 }
 
 /// 标量乘：LSB 双加（加法公式完备，无需显式倍点分支）。
-fn pt_mul(scalar: &BigUint, point: &Point) -> Option<Point> {
-    let c = ctx()?;
-    let l = &c.l;
-    let s = scalar % l;
+fn pt_mul(scalar: &U256, point: &Point) -> Point {
+    let c = ctx().expect("ctx 已由 verify 入口初始化");
+    let s = if *scalar >= c.l {
+        reduce_bytes_le(&scalar_bytes_le(scalar), &c.l)
+    } else {
+        *scalar
+    };
     let mut r = Point::identity();
-    let mut t = point.clone();
-    let bits = s.bits();
-    for i in 0..bits {
+    let mut t = *point;
+    for i in 0..256 {
         if s.bit(i) {
-            r = pt_add(&r, &t)?;
+            r = pt_add(&r, &t);
         }
-        t = pt_add(&t, &t)?;
+        t = pt_add(&t, &t);
     }
-    Some(r)
+    r
+}
+
+fn scalar_bytes_le(v: &U256) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for i in 0..4 {
+        out[i * 8..(i + 1) * 8].copy_from_slice(&v.0[i].to_le_bytes());
+    }
+    out
 }
 
 /// 投影坐标相等判定（X1·Z2 == X2·Z1 且 Y1·Z2 == Y2·Z1）。
 fn pt_equal(a: &Point, b: &Point) -> bool {
-    match ctx() {
-        None => false,
-        Some(c) => {
-            let p = &c.p;
-            mul_mod(&a.x, &b.z, p) == mul_mod(&b.x, &a.z, p)
-                && mul_mod(&a.y, &b.z, p) == mul_mod(&b.y, &a.z, p)
-        }
-    }
+    mul_mod(&a.x, &b.z) == mul_mod(&b.x, &a.z)
+        && mul_mod(&a.y, &b.z) == mul_mod(&b.y, &a.z)
 }
 
 /// 小端字节 → 大整数。
-fn le_to_uint(bytes: &[u8]) -> BigUint {
-    let mut be = bytes.to_vec();
-    be.reverse();
-    BigUint::from_bytes_be(&be)
+fn le_to_uint(bytes: &[u8]) -> Option<U256> {
+    le_bytes_to_u256(bytes)
 }
 
 /// 解码 32 字节压缩点（RFC 8032 §5.1.3）；非法返回 None。
@@ -190,30 +413,31 @@ fn decode_point(bytes: &[u8]) -> Option<Point> {
         return None;
     }
     let c = ctx()?;
-    let p = &c.p;
     let mut copy = bytes.to_vec();
     let x_odd = (copy[31] & 0x80) != 0;
     copy[31] &= 0x7F;
-    let y = le_to_uint(&copy);
-    if y >= *p {
+    let y = le_to_uint(&copy)?;
+    if y >= P {
         return None;
     }
-    let one = BigUint::one();
-    let u = sub_mod(&mul_mod(&y, &y, p), &one, p);
-    let v = add_mod(&mul_mod(&mul_mod(&c.d, &y, p), &y, p), &one, p);
+    let u = sub_mod(&mul_mod(&y, &y), &U256::ONE);
+    let y2 = mul_mod(&y, &y);
+    let v = add_mod(&mul_mod(&c.d, &y2), &U256::ONE);
     // x = u·v³·(u·v⁷)^((p-5)/8)
-    let three = BigUint::from(3u8);
-    let mut x = mul_mod(&u, &v.modpow(&three, p), p);
-    let uv7 = mul_mod(&u, &v.modpow(&BigUint::from(7u8), p), p);
-    let exp = (p - BigUint::from(5u8)) / BigUint::from(8u8);
-    x = mul_mod(&x, &uv7.modpow(&exp, p), p);
-    let vx2 = mul_mod(&mul_mod(&v, &x, p), &x, p);
+    let v2 = mul_mod(&v, &v);
+    let v3 = mul_mod(&v2, &v);
+    let v7 = mul_mod(&mul_mod(&v3, &v2), &v2);
+    let mut x = mul_mod(&u, &v3);
+    let uv7 = mul_mod(&u, &v7);
+    let exp = sub_raw(&P, &U256::from_u64(5)).0.shr(3);
+    x = mul_mod(&x, &pow_mod(uv7, &exp));
+    let vx2 = mul_mod(&mul_mod(&v, &x), &x);
     if vx2 == u {
         if x.is_zero() && x_odd {
             return None;
         }
-    } else if vx2 == sub_mod(p, &u, p) {
-        x = mul_mod(&x, &c.sqrt_m1, p);
+    } else if vx2 == sub_mod(&P, &u) {
+        x = mul_mod(&x, &c.sqrt_m1);
     } else {
         return None;
     }
@@ -221,9 +445,9 @@ fn decode_point(bytes: &[u8]) -> Option<Point> {
         return None;
     }
     if x.bit(0) != x_odd {
-        x = sub_mod(p, &x, p);
+        x = sub_mod(&P, &x);
     }
-    Some(Point::new(x, y, BigUint::one(), p))
+    Some(Point::new(x, y, U256::ONE))
 }
 
 /// 验签：`pub_key` 32 字节、`sig` 64 字节（R‖S）、`msg` 任意长度。
@@ -246,7 +470,10 @@ pub fn verify(pub_key: &[u8], sig: &[u8], msg: &[u8]) -> bool {
         Some(v) => v,
         None => return false,
     };
-    let s = le_to_uint(&sig[32..]);
+    let s = match le_to_uint(&sig[32..]) {
+        Some(v) => v,
+        None => return false,
+    };
     if s >= c.l {
         return false;
     }
@@ -255,28 +482,20 @@ pub fn verify(pub_key: &[u8], sig: &[u8], msg: &[u8]) -> bool {
     md.update(pub_key);
     md.update(msg);
     let digest = md.finalize();
-    let h = le_to_uint(digest.as_slice()) % &c.l;
-    let left = match pt_mul(&s, &c.base) {
-        Some(v) => v,
-        None => return false,
-    };
-    let ha = match pt_mul(&h, &a) {
-        Some(v) => v,
-        None => return false,
-    };
-    let right = match pt_add(&r, &ha) {
-        Some(v) => v,
-        None => return false,
-    };
+    let h = reduce_bytes_le(digest.as_slice(), &c.l);
+    let left = pt_mul(&s, &c.base);
+    let ha = pt_mul(&h, &a);
+    let right = pt_add(&r, &ha);
     pt_equal(&left, &right)
 }
 
 #[cfg(test)]
 mod tests {
     use super::verify;
+    use crate::hexcodec;
 
     fn h2b(s: &str) -> Vec<u8> {
-        hex::decode(s.replace([' ', '\n', '\r'], "")).expect("hex 字面量非法")
+        hexcodec::decode(s.replace([' ', '\n', '\r'], "").as_bytes()).expect("hex 字面量非法")
     }
 
 
@@ -328,11 +547,7 @@ mod tests {
         assert!(!verify(&[0u8; 32], &[0u8; 63], b"x"));
     }
 
-    /// 259-C#14：**常量读不进来时不许 panic**。改前这里根本没有可断言的东西——
-    /// `ctx()` 的返回类型是 `&'static Ctx`，三条 `BigUint::parse_bytes(...).expect("…常量字面量非法")`
-    /// 一旦命中就是跨 FFI 的 panic（进程没了，而不是"验签不过"）。改后构造走 `Option`，
-    /// 于是"非法字面量 ⇒ None ⇒ verify 返回 false"这条链第一次变得可测：
-    /// `dec` 对同一批字面量的合法/非法两侧各断言一次。
+    /// 259-C#14：**常量读不进来时不许 panic**。
     #[test]
     fn 常量构造走option_坏字面量返回none() {
         assert!(super::build_ctx().is_some(), "真常量必须能构造出来");
@@ -348,21 +563,35 @@ mod tests {
         }
     }
 
-    /// **已知边界（与 Kotlin 版逐位一致）**：全零公钥/签名解出来的都是阶为 4 的小阶点，
+    /// 已知边界（与 Kotlin 版逐位一致）：全零公钥/签名解出来的都是阶为 4 的小阶点，
     /// RFC 8032 §5.1.7 允许的朴素判定式（S·B == R + h·A）在这个退化输入上会**通过**。
-    /// 本项目的信任根是固化在 APK 里的公钥（32 字节非退化值），攻击者只能控制 R/S，
-    /// 无法把 A 换成小阶点 ⇒ 该路径不可达；这里把它固定成断言，
-    /// 是为了哪天有人"顺手换实现"时能立刻看见语义漂移（详见 ERRATA E-051）。
     #[test]
     fn sub_mod_任意大数不下溢panic() {
-        let p = num_bigint::BigUint::from(101u32);
-        // 旧实现 (a+p)-b 在 b > a+p 时会让 BigUint 减法 panic；新实现先 mod 再减。
-        assert_eq!(super::sub_mod(&num_bigint::BigUint::from(1u32), &num_bigint::BigUint::from(1000u32), &p), num_bigint::BigUint::from(11u32));
-        assert_eq!(super::sub_mod(&num_bigint::BigUint::from(0u32), &num_bigint::BigUint::from(0u32), &p), num_bigint::BigUint::from(0u32));
+        let one = super::U256::from_u64(1);
+        let thousand = super::U256::from_u64(1000);
+        let expected = super::sub_raw(&super::P, &super::U256::from_u64(999)).0;
+        assert_eq!(super::sub_mod(&one, &thousand), expected);
+        assert_eq!(super::sub_mod(&super::U256::ZERO, &super::U256::ZERO), super::U256::ZERO);
     }
 
     #[test]
     fn 全零退化输入_朴素判定式通过_已知边界() {
         assert!(verify(&[0u8; 32], &[0u8; 64], b"x"));
+    }
+
+    /// 真实出厂清单（rootfs/agents.json + 发布侧 Ed25519 签名）回归锁：
+    /// 确认第一方 `[u64; 4]` 算术与发布侧签名逐位兼容；正文多一字节必须失败。
+    #[test]
+    fn 真实agents清单_验签通过且篡改失败() {
+        let pub_key = h2b("2d6ec9b555c68991ab141165f31d709723c1b417b3eed34d5b3cf8021488e784");
+        let sig = h2b(
+            "2b99e5d5fd92d188654f173873c1ecf3f63dd2636caf9b1b4b57264d3d622d67\
+             d65dfa7577ad0edf645a7acd2be0be7da5da3c96ecfa68ba785067a8cc149a06",
+        );
+        let msg = include_bytes!("../../../rootfs/agents.json");
+        assert!(verify(&pub_key, &sig, msg));
+        let mut tampered = msg.to_vec();
+        tampered.push(b' ');
+        assert!(!verify(&pub_key, &sig, &tampered));
     }
 }

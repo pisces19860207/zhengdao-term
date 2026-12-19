@@ -8,13 +8,14 @@
 //! 本模块**不含任何 JNI 代码**——JNI 薄层统一在 `rust/zdjni`，
 //! 对应 Kotlin `com.example.zhengdao.rust.CoreNative.nativeSha256Hex` / `nativeSha256File`。
 
+use crate::hexcodec;
 use sha2::{Digest, Sha256};
 
 /// SHA-256 摘要（hex 小写输出）。
 pub fn sha256_hex(data: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(data);
-    hex::encode(hasher.finalize())
+    hexcodec::encode(hasher.finalize())
 }
 
 /// 流式版本：对大文件分块喂入，避免整块驻留内存（v2.0 校验 rootfs 归档的真实用法）。
@@ -32,7 +33,7 @@ impl Sha256Stream {
     }
 
     pub fn finalize_hex(self) -> String {
-        hex::encode(self.hasher.finalize())
+        hexcodec::encode(self.hasher.finalize())
     }
 }
 

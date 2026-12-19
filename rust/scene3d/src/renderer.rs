@@ -540,7 +540,7 @@ impl SceneRenderer {
             (wgpu::PowerPreference::LowPower, false),
             (wgpu::PowerPreference::LowPower, true),
         ] {
-            adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            adapter = crate::block_on::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: pref,
                 compatible_surface: None,
                 force_fallback_adapter: fallback,
@@ -552,7 +552,7 @@ impl SceneRenderer {
         let adapter = adapter.ok_or_else(|| {
             "没有可用的 GPU 图形适配器（Vulkan / 兜底适配器均不可用）；3D 工作台暂不可用，终端功能不受影响".to_string()
         })?;
-        let (device, queue) = pollster::block_on(adapter.request_device(
+        let (device, queue) = crate::block_on::block_on(adapter.request_device(
             &wgpu::DeviceDescriptor {
                 label: Some("zd-scene3d-device"),
                 required_features: wgpu::Features::empty(),

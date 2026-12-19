@@ -10,7 +10,6 @@ crate-type = ["rlib"]
 [dependencies]
 # —— sha256 模块（原 rust/sha256poc）——
 sha2 = "0.10"
-hex = "0.4"
 # —— extract 模块（原 rust/extract）——
 # zstd 解压：纯 Rust 解码器（ruzstd，MIT/Apache-2.0），只解压不压缩。
 # 2026-12 起不再用 zstd crate（zstd-sys → 静态链入 C libzstd 1.5.2，属第三方原生代码）。
@@ -23,10 +22,7 @@ ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 tar = { version = "0.4", default-features = false }
 flate2 = "1.0"
 # —— ed25519 模块（信任根：manifest / 环境包索引验签）——
-# 通用大整数库（**不是**密码学库）：与 Kotlin 侧 java.math.BigInteger 同构，
-# 让 RFC 8032 的公式能逐行对照移植，避免手写 255 位域运算的静默错误（E-051）
-num-bigint = "0.4"
-num-traits = "0.2"
+# 256 位定长算术为第一方实现（见 ed25519.rs），不再依赖 num-bigint / num-traits。
 
 [target.'cfg(target_os = "android")'.dependencies]
 # asm feature：启用 ARMv8 SHA2 硬件指令（aarch64 上与平台 MessageDigest 同吃硬件加速，

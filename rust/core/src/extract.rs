@@ -172,7 +172,7 @@ pub fn extract_pipeline_skip(
         }
         hasher.update(&buf[..n]);
     }
-    let archive_sha = hex::encode(hasher.finalize());
+    let archive_sha = crate::hexcodec::encode(hasher.finalize());
     if let Some(expected) = expected_sha256 {
         let expected = expected.trim().to_lowercase();
         if archive_sha != expected {

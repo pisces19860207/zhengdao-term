@@ -10,6 +10,7 @@
 //! - `gltf_min`：第一方极简 GLB/glTF 2.0 静态网格导入（不依赖 gltf/serde）；
 //! - `renderer`：wgpu 离屏渲染与 RGBA 回读（PBR + IBL + 阴影 + SSS）。
 
+pub mod block_on;
 pub mod cloth;
 pub mod gltf_min;
 pub mod math;

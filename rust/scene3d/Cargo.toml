@@ -11,4 +11,3 @@ crate-type = ["rlib"]
 
 [dependencies]
 wgpu = "0.20"
-pollster = "0.3"
