@@ -9,7 +9,7 @@ pub const REQUIRED_TOOL_NAMES: &[&str] = &["ffmpeg"];
 pub const PINNED_TOOL_NAMES: &[&str] = &["chromium", "agent-browser", "cua-driver"];
 pub const OPTIONAL_TOOL_NAMES: &[&str] = &[];
 pub const CORE_TOOL_NAMES: &[&str] = &[
-    "python", "node", "uv", "npm", "ripgrep", "rg", "busybox", "git", "tmux", "hermes",
+    "python", "node", "uv", "npm", "ripgrep", "rg", "busybox", "git", "hermes",
 ];
 
 fn hit(name: &str, names: &[&str]) -> bool {

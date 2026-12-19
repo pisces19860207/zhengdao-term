@@ -47,7 +47,7 @@ import com.example.zhengdao.core.kb.KnowledgeBase
  *
  * ## 「恢复会话会不会重复注入」
  * 注入只挂在**用户自己按回车**这一条路径上（[onUserCodePoint]）。App 启动会话时写的
- * 启动命令／tmux 预置走的是别的通道（[SessionManager.write]、ProotLauncher），
+ * 启动命令／会话宿主走的是别的通道（[SessionManager.write]、ProotLauncher），
  * 不经过这里 ⇒ **恢复会话不会重复注入**（DSH 给的范围约束由此天然满足）。
  */
 object KnowledgeBaseHints {

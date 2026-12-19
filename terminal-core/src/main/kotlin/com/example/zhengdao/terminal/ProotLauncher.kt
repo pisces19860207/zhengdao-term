@@ -37,8 +37,6 @@ object ProotLauncher {
         val args: Array<String>,
         val env: Array<String>,
         val isFallback: Boolean = false,
-        /** 会话是否由 tmux 保持（决定绿点分屏按钮是否可用） */
-        val usesTmux: Boolean = false,
     )
 
     /**
@@ -72,28 +70,8 @@ object ProotLauncher {
      *  - 已安装 Debian 13.7 环境（rootfs 目录存在且带完成标记）→ 经 proot 启动 guest bash；
      *  - 未安装 → 回退到系统自带 shell，App 端行为完全一致，用户无感降级。
      */
-    fun buildLaunchPlan(
-        context: Context,
-        tmuxSession: String = "zhengdao",
-        useTmux: Boolean = true,
-    ): LaunchPlan {
-        // N-5（审计第 2 期）：会话名会原样拼进交给 `bash -lc` 的命令串（见下方 tmux 分支）。
-        // 当前唯一调用方传的是常量，所以不可达；但这是 public API，一旦有人传外部字符串
-        // （工作区名 / 用户输入）而未加引号，就是一条 shell 注入。入口先按白名单封死。
-        require(isLegalSessionName(tmuxSession)) {
-            "非法 tmux 会话名（只允许 [A-Za-z0-9_-]）：$tmuxSession"
-        }
-        return RootfsInstaller.withPrepareLock("准备会话") { buildLaunchPlanLocked(context, tmuxSession, useTmux) }
-    }
-
-    /**
-     * tmux 会话名的白名单（纯函数，可单测）：只允许 ASCII 字母数字与 `-` `_`。
-     *
-     * 口径同 [com.example.zhengdao.core.ZhengdaoDirs.isLegalKind]：刻意不用 `Char.isLetterOrDigit()`
-     * —— 它是 Unicode 语义，会把中文放进来，而这个名字要进 guest 内 bash 的命令行。
-     */
-    internal fun isLegalSessionName(name: String): Boolean = name.isNotEmpty() && name.all {
-        it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_'
+    fun buildLaunchPlan(context: Context): LaunchPlan {
+        return RootfsInstaller.withPrepareLock("准备会话") { buildLaunchPlanLocked(context) }
     }
 
     /**
@@ -107,7 +85,7 @@ object ProotLauncher {
      * 而安装最后会**把整棵 rootfs 改名搬走再放新的**（[RootfsInstaller.swapIntoPlace]）
      * ⇒ 刚写的配置落进被丢弃的旧树，或写进正在被搬走的目录（§B 顺序 18，2026-10-12）。
      */
-    private fun buildLaunchPlanLocked(context: Context, tmuxSession: String, useTmux: Boolean): LaunchPlan {
+    private fun buildLaunchPlanLocked(context: Context): LaunchPlan {
         val files = context.filesDir
         val rootfsDir = File(files, "rootfs")
 
@@ -118,7 +96,7 @@ object ProotLauncher {
         val nativeDir = ProotBinaries.nativeLibDir(context)
         val prootBin = ProotBinaries.prootSo(context)
 
-        // 第⑳刀升级清理：旧方案（assets 释放）的 files/termux-proot/ 整目录删除
+        // 第⑳刀升级清理：旧方案（assets 释放）的旧版释放目录整目录删除
         //（含旧四件套与旧戳文件）。幂等；失败只记日志（残留无功能影响，下次再删）。
         ProotBinaries.cleanupLegacyProot(files)
 
@@ -219,8 +197,8 @@ object ProotLauncher {
         // "下载得动、上不了网"的第一大故障；App 每次启动前确保存在）。
         // 实现收口在 EnvSelfHeal（P7：与首页「环境体检→修复」共用同一份）
         EnvSelfHeal.ensureDnsFiles(File(rootfsDir, "etc/resolv.conf"), File(rootfsDir, "etc/hosts"))
-        // 时区同步（用户反馈：tmux 状态栏时钟比手机慢 8 小时）：rootfs 镜像构建时
-        // /etc/localtime 指向 Etc/UTC（实测 2026-10-05），guest 内 date/tmux 全按 UTC
+        // 时区同步（用户反馈：guest 内时钟比手机慢 8 小时）：rootfs 镜像构建时
+        // /etc/localtime 指向 Etc/UTC（实测 2026-10-05），guest 内 date 等全按 UTC
         // 显示。启动前把 /etc/localtime 改指 Asia/Shanghai 并补 /etc/timezone；
         // 写不进去不阻断启动，下面 TZ 环境变量兜底
         runCatching { EnvSelfHeal.ensureTimezone(rootfsDir) }
@@ -228,6 +206,11 @@ object ProotLauncher {
         // home 与系统分离（设计文档 §8）：用户数据放 App 私有目录，bind 挂到 guest 的 /root，
         // 这样「修复环境」重解压系统层时不碰用户数据
         val homeDir = File(files, "home").apply { mkdirs() }
+
+        // 升级清理：老设备 rootfs 里残留的旧会话管理器二进制与 home 托管配置段（幂等、尽力而为）。
+        runCatching { LegacySessionCleanup.cleanup(rootfsDir, homeDir) }
+            .onSuccess { n -> if (n > 0) RunLog.log("已清理旧会话管理器残留：$n 项") }
+            .onFailure { RunLog.log("清理旧会话管理器残留失败：${it.message}") }
 
         // 工作区解析（0.6 显性化）：唯一真相源 Workspace；bind/软链/人设/脚本落点共用。
         // 在所有预置块之前解析——AGENTS.md 人设的文件地图需要当前映射。
@@ -273,7 +256,7 @@ object ProotLauncher {
         // 幂等且非破坏：只在目标文件不存在时写入，绝不覆盖用户自己改过的 dotfile。
         // 只落 .profile —— PATH 逻辑就在它里面；.bashrc 会顺带改提示符与别名，
         // 与本项目自己的 banner/光标 profile.d 有交互风险，不引入。
-        // tmux 的每个 pane 都是 login shell（ps 里可见 `-bash`），会读 ~/.profile，
+        // 每个宿主 pane 都是 login shell（ps 里可见 `-bash`），会读 ~/.profile，
         // 故新开窗口立刻生效，不必重启 App。
         runCatching {
             val name = ".profile"
@@ -305,7 +288,7 @@ object ProotLauncher {
         // 每次启动统一巡检：ELF 真身挪为 uv.real、原路径放包装器（实现收口 EnvSelfHeal）
         runCatching { EnvSelfHeal.ensureHermesUvWrappers(homeDir) }
         // 细光标（用户反馈块太粗）：每个 login shell 启动时发 DECSCUSR 6（bar 闪烁）。
-        // tmux 可能随后覆盖，profile 方式让每个 shell（含分屏新 pane）重新声明。
+        // 交互 shell 可能随后覆盖，profile 方式让每个 shell（含分屏新 pane）重新声明。
         // 优化-2（E-085）：判据从"文件在就不管"改成**按内容比对后重写** —— 脚本正文会随 App
         // 版本更新，只判存在会让老环境永远停在旧脚本上（下面 zzclean 那段注释点名的就是这个反例）。
         // 这个文件是 App 自己放的（`zz-` 前缀、guest 里没有对应用户数据），所以判据取严格相等。
@@ -363,7 +346,7 @@ object ProotLauncher {
         // `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` —— 真机实测这个 shell
         // 拿到的正是这一串，`~/.local/bin` 不在里面（上面的 proot 环境变量 + skel 的 ~/.profile
         // 都被这一次重置盖掉了）。而 `/etc/profile.d/*.sh` 是在**重置之后**才 source 的，
-        // 所以把这条放这里：之后新开的每个 login shell（含 tmux 新窗口/分屏）都能拿到
+        // 所以把这条放这里：之后新开的每个 login shell（含分屏新 pane）都能拿到
         // claude / agy / hermes 装出来的命令。
         runCatching {
             val profileDir = File(rootfsDir, "etc/profile.d")
@@ -406,21 +389,7 @@ object ProotLauncher {
         runCatching { KnowledgeBase.refresh(context) }
             .onFailure { RunLog.log("资料库刷新失败：${it.message}") }
 
-        // tmux 预置（2026-10-05 补 / 2026-10-12 抽成纯函数 + 补第三条）：
-        // 需要追加什么由 `tmuxConfAppend()` 决定（纯函数，单测覆盖幂等性）。
-        // 已有配置时按需追加，不覆盖用户自有设置。
-        runCatching {
-            val f = File(homeDir, ".tmux.conf")
-            val cur = if (f.isFile) f.readText() else ""
-            val add = tmuxConfAppend(cur)
-            if (add.isNotEmpty()) {
-                f.writeText((if (cur.isBlank()) "" else cur.trimEnd() + "\n") + add)
-                add.lineSequence().filter { it.isNotBlank() }
-                    .forEach { RunLog.log("tmux 配置已补：$it") }
-            }
-        }
-
-        // TZ（双保险的第二层）：tmux server / date / Node 等都读它。带 zoneinfo 的
+        // TZ（双保险的第二层）：guest 内 date / Node 等都读它。带 zoneinfo 的
         // 环境用地理名；万一哪个 rootfs 变体没装 zoneinfo，glibc 解析不了地理名，
         // 就退到 POSIX 自包含写法 CST-8（= UTC+8，POSIX 偏移符号西正东负，零依赖）
         // TZ 取值规则搬到了 ProotLaunchRules.tzNameFor（第七十五批）：zoneinfo 的
@@ -519,15 +488,9 @@ object ProotLauncher {
             AppPrefs.prefs(context).getString("guest_mem_limit_mb", "0")
         )
         val memPrefix = ProotLaunchRules.memLimitPrefix(memLimitMb)
-        // 会话保持（用户第三批）：tmux new-session -A = 有名为 zhengdao 的会话则 attach，
-        // 没有则新建——终端断线重进不丢现场；Agent 经 autocmd 注入的命令同样落在会话内。
-        // 外层 bash -l 先读 /etc/profile（UV_LINK_MODE 全局生效），再 exec 进 tmux。
-        // P0 去 tmux：会话宿主（zd_session）接管会话保持与分屏后，这里不再把 tmux 当 pane 管理器，
-        // 直接让每个宿主 pane 的 proot 里跑 login bash；仍保留 tmux 分支给未接入宿主前的回退/测试。
-        val hasTmux = useTmux && File(rootfsDir, "usr/bin/tmux").isFile
-        if (!useTmux) RunLog.log("会话由 zd_session 宿主托管（guest 直接跑 /bin/bash -l，不经过 tmux）")
-        else if (!hasTmux) RunLog.log("rootfs 未带 tmux，降级为裸 bash 会话")
-        args.addAll(ProotLaunchRules.guestCommandArgs(tmuxSession, memPrefix, hasTmux))
+        // 会话由自研 zd_session 宿主托管，每个宿主 pane 的 proot 直接跑 login bash。
+        RunLog.log("会话由 zd_session 宿主托管（guest 直接跑 /bin/bash -l）")
+        args.addAll(ProotLaunchRules.guestCommandArgs(memPrefix))
 
         if (memLimitMb > 0) RunLog.log("guest 内存上限: ${memLimitMb}MB (ulimit -v)")
 
@@ -539,8 +502,8 @@ object ProotLauncher {
         // 每次 fresh 启动把提示文本写入 guest 的 /tmp，pane 内首个 bash 经 profile.d
         // `cat` 后删除。⚠️ 刻意不向 pty 键入命令——键入的命令会被 readline 回显，
         // 两行提示前面拖着三四行命令本体（真机实测，观感差）；文件方案纯输出、
-        // 天然无输入竞争。外层 bash -lc 也读 profile.d，但 TMUX 变量未置 →
-        // 不打印不消费（外层输出会被 tmux 全屏重绘吞掉，标记还被误耗）。
+        // 天然无输入竞争。外层 bash -lc 也会读到 profile.d，但此时 /tmp 的
+        // pending 文件尚未写入，不会误耗；真正 pane 内首个 bash 启动时才打印并删除。
         // pending 文件每次启动重写（上轮残留只会显示一次本轮内容，不会叠印）。
         // guest /tmp 是终端可用的硬前提（权限 1777、拒软链、配额清理）：校验失败必须阻断启动，
         // 不能放进下面「横幅写不进去不阻断启动」的 runCatching 里被吞掉。
@@ -560,9 +523,8 @@ object ProotLauncher {
             val bannerDir = File(rootfsDir, "etc/profile.d")
             if (bannerDir.isDirectory || bannerDir.mkdirs()) {
                 val f = File(bannerDir, "zz-banner.sh")
-                val guard = if (useTmux) "[ -n \"${'$'}{TMUX:-}\" ] && " else ""
                 val wantBanner = "# 证道启动横幅：首个 shell 打印即删\n" +
-                    "if ${guard}[ -f /tmp/.zhengdao-banner-pending ]; then\n" +
+                    "if [ -f /tmp/.zhengdao-banner-pending ]; then\n" +
                     "  cat /tmp/.zhengdao-banner-pending\n" +
                     "  rm -f /tmp/.zhengdao-banner-pending\n" +
                     "fi\n"
@@ -597,7 +559,6 @@ object ProotLauncher {
             cmd = prootBin.absolutePath,
             args = args.toTypedArray(),
             env = env.toTypedArray(),
-            usesTmux = hasTmux,
         )
     }
 
@@ -607,95 +568,6 @@ object ProotLauncher {
     )
     const val HERMES_UV_WRAPPER_B64 =
         "IyEvYmluL2Jhc2gKIyB6aGVuZ2RhbyBpbmplY3Rpb24gbGF5ZXI6IGhlcm1lcyBwbSBzdHJpcHMgVVZfKiBlbnYgdmFycyBhbmQgaWdub3JlcyB1diBjb25maWcKIyBmaWxlcyAoVVZfTk9fQ09ORklHPTEpIC0tIHdyYXBwaW5nIGl0cyBvd24gcGlubmVkIHV2IGJpbmFyeSBpcyB0aGUgb25seQojIHJlbGlhYmxlIGluamVjdGlvbiBwb2ludC4gVGhlIHJlYWwgYmluYXJ5IGxpdmVzIG5leHQgdG8gdGhpcyBhcyB1di5yZWFsLgpEPSIkKGNkICIkKGRpcm5hbWUgIiQwIikiICYmIHB3ZCkiClI9IiREL3V2LnJlYWwiCmlmIFsgISAteCAiJFIiIF07IHRoZW4KICBUPSIkKG1rdGVtcCAtZCAyPi9kZXYvbnVsbCB8fCBlY2hvIC90bXAvLnpkdXYuJCQpIgogIG1rZGlyIC1wICIkVCIKICBmb3IgVSBpbiBcCiAgICBodHRwczovL2dpdGh1Yi5jb20vYXN0cmFsLXNoL3V2L3JlbGVhc2VzL2Rvd25sb2FkLzAuMTIuMy91di1hYXJjaDY0LXVua25vd24tbGludXgtZ251LnRhci5neiBcCiAgICBodHRwczovL2hlcm1lcy1hc3NldHMubm91c3Jlc2VhcmNoLmNvbS91cHN0cmVhbS9zaGEyNTYvYmI2NmNiNTJlN2IxODIzYWVkMTE4MzYzMGQ4ZDhlNWM5NTg4NDBkNTg0YTRjNTVlYzEwYTRjZmMxNjhkY2NhMiA7IGRvCiAgICBjdXJsIC1Mc1NmICIkVSIgLW8gIiRUL3V2LnRneiIgJiYgYnJlYWsKICBkb25lCiAgaWYgWyAtZiAiJFQvdXYudGd6IiBdICYmIFsgIiQoc2hhMjU2c3VtICIkVC91di50Z3oiIDI+L2Rldi9udWxsIHwgY3V0IC1kJyAnIC1mMSkiID0gImJiNjZjYjUyZTdiMTgyM2FlZDExODM2MzBkOGQ4ZTVjOTU4ODQwZDU4NGE0YzU1ZWMxMGE0Y2ZjMTY4ZGNjYTIiIF07IHRoZW4KICAgIHRhciAteHpmICIkVC91di50Z3oiIC1DICIkVCIgMj4vZGV2L251bGwKICAgIEY9IiQoZmluZCAiJFQiIC1uYW1lIHV2IC10eXBlIGYgMj4vZGV2L251bGwgfCBoZWFkIC1uMSkiCiAgICBbIC1uICIkRiIgXSAmJiBtdiAiJEYiICIkUiIgJiYgY2htb2QgMDc1NSAiJFIiCiAgZmkKICBybSAtcmYgIiRUIgpmaQppZiBbICEgLXggIiRSIiBdOyB0aGVuCiAgZWNobyAiW3poZW5nZGFvXSB1diB3cmFwcGVyOiBwaW5uZWQgdXYgdW5hdmFpbGFibGUsIGZhbGxpbmcgYmFjayB0byBzeXN0ZW0gdXYiID4mMgogIFsgLXggL3Vzci9sb2NhbC9iaW4vdXYgXSAmJiBleGVjIC91c3IvbG9jYWwvYmluL3V2ICIkQCIKICBleGl0IDEyNwpmaQpleHBvcnQgVVZfTElOS19NT0RFPWNvcHkKZXhwb3J0IFRNUERJUj0iJHtUTVBESVI6LS9yb290L3RtcH0iCmV4ZWMgIiRSIiAiJEAiCg=="
-
-    /**
-     * 计算需要往 `~/.tmux.conf` 追加的内容（纯函数；返回空串 = 什么都不用加）。
-     *
-     * 三条设置各自独立判重（用 `(?m)` 行首锚点），**不覆盖用户自有配置** —— 用户已经写过
-     * 其中任何一条时，那一行不会再被追加。可重复调用（幂等）：把返回值追加到原文后，
-     * 再调用一次必定返回空串。
-     *
-     * 1. **`set -g mouse on`**（2026-10-05 补）—— 触摸滑动能滚动历史。背景见
-     *    终端视图滚动处理说明：tmux 采用全屏重绘，不产生本地回滚缓冲
-     *    （实测 `histRows=0`），必须把触摸滑动转成滚轮事件、且 tmux 端开启 mouse，
-     *    才能滚动 pane 自己的历史。
-     * 2. **`set -g set-clipboard on`**（2026-10-08 真机实测补）—— 三档负载
-     *    （100 / 9000 / 12345 字符）端到端验证「终端内的 OSC 52 → 手机剪贴板」这条链。
-     *    tmux 的 `set-clipboard` 默认是 `external`：实测这种模式下**pane 里应用发出的
-     *    OSC 52 不会被转发给外层终端**（App 收不到、剪贴板不变、也没有「已复制」提示）；
-     *    只有 `on` 模式下 tmux 才会既存自己的 buffer、又把 OSC 52 透传给 App。
-     *    因此必须显式开 `on`，否则 `TerminalEmulator` 里那套 OSC 52 处理（含 100 KiB
-     *    上限修复）在 tmux 里等于白做。
-     * 3. **`bind-key x kill-pane`**（2026-10-12 补 · §B 顺序 22 ②）—— tmux 默认的
-     *    `C-b x` 是 `confirm-before -p "kill-pane #P? (y/n)" kill-pane`，**要先答一次 y**。
-     *    客户端原先的处理是「发完 `C-b x` 再延迟 250 ms 盲发一个 y」：那条 `y` 没有任何
-     *    依据能保证此刻屏幕上是等待确认的提示符 —— 会话未启用 tmux、pane 数判断漂移、
-     *    或确认框还没起来时，这个 `y` 会**直接打进 pane 里前台程序的 stdin**（在跑 agent
-     *    TUI 时就是乱打字，审计报告 A4）。这里用一次绑定覆盖，把确认整段去掉：
-     *    客户端只发 `C-b x`，没有任何盲发按键，也没有时序竞态。
-     *    ⚠️ 生效范围：主会话每次启动都会先 `tmux kill-server`（见 [buildLaunchPlan]），
-     *    因此**主会话一进终端就吃到新绑定**；已经跑着的旧 server 要等它下次被重启
-     *    （副会话只是 attach 上现有 server，不负责读新配置）。
-     * 4. **copy-mode 的滚轮绑定改成 1 行/次**（2026-10-12 补 · 真机实测）—— tmux 默认
-     *    `WheelUpPane`/`WheelDownPane` 是每次滚 5 行，而客户端每滑过**一行**就发一个滚轮
-     *    事件（`TerminalGestureController.onScroll` 的 `rowsToScroll` 累加循环，实测
-     *    600 px 手指 = 9 次 `onScroll`）。两者相乘就是当年那句"滑动一顿一顿、不跟手"的
-     *    来源：**手指走 1 行，内容跳 5 行**（真机实测：两次 600 px 拖动让 tmux 的
-     *    `[位置/总行数]` 从 0 → 55 → 115，每次约 6 行/事件 = 5 行绑定 + 惯性补发）。
-     *    绑定成 `send -N1 -X scroll-up` 之后，手指 1 行 = 内容 1 行，且每次只跳一行 ——
-     *    与终端自己的本地回滚缓冲（也是 1 行 = 1 行）口径一致。
-     */
-    fun tmuxConfAppend(cur: String): String = buildString {
-        if (!Regex("(?m)^\\s*set(-option)?\\s+-g\\s+mouse\\b").containsMatchIn(cur)) {
-            append("set -g mouse on\n")
-        }
-        if (!Regex("(?m)^\\s*set(-option)?\\s+-g\\s+set-clipboard\\b").containsMatchIn(cur)) {
-            append("set -g set-clipboard on\n")
-        }
-        // 5. **OSC 8 超链接能力声明**（§B 顺序 29 · 2026-10-14 真机验收立账）——
-        //    tmux 默认不把 `hyperlinks` 当作本客户端的能力转发：guest 实测
-        //    `#{client_termfeatures}` = `bpaste,ccolour,clipboard,cstyle,focus,margins,title`，
-        //    没有 hyperlinks（tmux 3.5a / TERM=xterm-256color）⇒ A 路径（OSC 8）在终端里
-        //    既不画下划线、点了也没反应。**运行期**补 `set -as …` + `refresh-client` 实测无效
-        //    （能力在 attach 时定下），所以必须 attach 前就位。主会话每次启动都先
-        //    `tmux kill-server`（见 [buildLaunchPlan]），因此一进终端的新客户端就吃到。
-        //    判重口径比上面两条略宽：`terminal-features` 是 **server option**（`-s`），
-        //    用户写法可能是 `set -s` / `set -as` / `set-option -as` —— 只要该选项名出现过，
-        //    就算他自己管了这条能力，我们不插手（与「用户写过就不覆盖」同一原则）。
-        if (!Regex("(?m)^\\s*set(-option)?\\s+-[a-zA-Z]+\\s+terminal-features\\b").containsMatchIn(cur)) {
-            append("set -as terminal-features 'xterm*:hyperlinks'\n")
-        }
-        if (!Regex("(?m)^\\s*bind(-key)?\\s+x\\s+kill-pane\\b").containsMatchIn(cur)) {
-            append("bind-key x kill-pane\n")
-        }
-        // 四条各自判重（与上面三条同一原则：用户自己写过该表的滚轮绑定就不动它）。
-        appendWheelBindIfMissing(cur, "copy-mode", "WheelUpPane", "scroll-up")
-        appendWheelBindIfMissing(cur, "copy-mode", "WheelDownPane", "scroll-down")
-        appendWheelBindIfMissing(cur, "copy-mode-vi", "WheelUpPane", "scroll-up")
-        appendWheelBindIfMissing(cur, "copy-mode-vi", "WheelDownPane", "scroll-down")
-    }
-
-    /**
-     * 追加一条"滚轮 = 1 行"的 copy-mode 绑定。
-     *
-     * **只在完全没有该表该键的绑定时才补** —— 与 [tmuxConfAppend] 前三条同一原则：
-     * 用户自己写过（哪怕行数不是 1）就说明他有意见，我们不覆盖。想改回去的人，
-     * 自己写一条 `bind -T copy-mode WheelUpPane …` 即可让这四条全部让位。
-     */
-    private fun StringBuilder.appendWheelBindIfMissing(
-        cur: String,
-        table: String,
-        pane: String,
-        action: String,
-    ) {
-        val re = Regex(
-            "(?m)^\\s*bind(-key)?\\s+-T\\s+" + Regex.escape(table) +
-                "\\s+" + Regex.escape(pane) + "\\b"
-        )
-        if (!re.containsMatchIn(cur)) {
-            append("bind -T $table $pane send -N1 -X $action\n")
-        }
-    }
 
     /**
      * **要挂到公共区**的包缓存清单（`kind to /root/<rel>`）。纯函数，可单测。

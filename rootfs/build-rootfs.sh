@@ -136,11 +136,11 @@ mkdir -p /var/log/apt /var/log/dpkg
 touch /var/log/apt/history.log /var/log/apt/term.log
 
 STEP="2.2 基础依赖"
-echo "---- 2.2 基础依赖（git / tmux / libatomic1 / busybox 等）----"
+echo "---- 2.2 基础依赖（git / libatomic1 / busybox 等）----"
 apt-get update
 apt-get install -y --no-install-recommends \
   git curl wget ca-certificates gnupg \
-  tmux procps busybox ripgrep libatomic1 ffmpeg sqlite3 \
+  procps busybox ripgrep libatomic1 ffmpeg sqlite3 \
   locales bash-completion less xz-utils zstd sudo \
   tzdata
 
@@ -188,7 +188,7 @@ chmod 0644 /etc/uv/uv.toml
 
 STEP="2.7 时区/DNS/hosts"
 echo "---- 2.7 时区、DNS 与 hosts 兜底 ----"
-# 时区 = 北京时间（用户反馈：tmux 状态栏时钟慢 8 小时 = 镜像默认 UTC）。
+# 时区 = 北京时间（用户反馈：桌面状态栏时钟慢 8 小时 = 镜像默认 UTC）。
 # App 端 ProotLauncher 也有同样的启动时校准（老镜像用户升级 App 即生效，无需重装环境）
 ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime
 echo Asia/Shanghai > /etc/timezone
@@ -299,7 +299,7 @@ if ! GPU_SIM="$(apt-get -s -y purge libllvm19 2>&1)"; then
   annot "[2.8] apt 模拟卸载直接失败：$GPU_SIM"; exit 1
 fi
 echo "$GPU_SIM" | grep -E '^(Remv|Purg) ' | head -n 20 || true
-if echo "$GPU_SIM" | grep -E '^(Remv|Purg) (ffmpeg|ffprobe|libavdevice61|libsdl2-2\.0-0|libgbm1|libplacebo349|libvulkan1|libgl1|libglx0|libglvnd0|mesa-libgallium|nodejs|python3|git|tmux|busybox|ripgrep|coreutils)(:arm64)? '; then
+if echo "$GPU_SIM" | grep -E '^(Remv|Purg) (ffmpeg|ffprobe|libavdevice61|libsdl2-2\.0-0|libgbm1|libplacebo349|libvulkan1|libgl1|libglx0|libglvnd0|mesa-libgallium|nodejs|python3|git|busybox|ripgrep|coreutils)(:arm64)? '; then
   annot "[2.8] 卸载 libllvm19 会连带移除关键包，已中止：$(echo "$GPU_SIM" | grep -E '^(Remv|Purg) ' | head -n 20)"; exit 1
 fi
 if ! GPU_PURGE_OUT="$(apt-get -y purge libllvm19 2>&1)"; then
@@ -328,7 +328,6 @@ case "$NODE_VER" in
   *) annot "[断言失败] node=${NODE_VER}，期望 v${NODE_MAJOR}.x（NodeSource 官方源）"; exit 1 ;;
 esac
 dpkg -s libatomic1 >/dev/null 2>&1 || { annot "[断言失败] libatomic1 未安装"; exit 1; }
-command -v tmux    >/dev/null 2>&1 || { annot "[断言失败] tmux 未安装"; exit 1; }
 command -v git     >/dev/null 2>&1 || { annot "[断言失败] git 未安装"; exit 1; }
 command -v busybox >/dev/null 2>&1 || { annot "[断言失败] busybox 未安装"; exit 1; }
 command -v ffmpeg  >/dev/null 2>&1 || { annot "[断言失败] ffmpeg 未安装"; exit 1; }
@@ -353,9 +352,12 @@ ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc=size=64x64:rate=1 -frame
   || { annot "[断言失败] ffmpeg 编解码冒烟失败（剔除 GPU 栈后 ffmpeg 不可用）"; exit 1; }
 if dpkg --audit | grep -q .; then annot "[断言失败] dpkg --audit 有输出（依赖图破了）："; dpkg --audit; exit 1; fi
 apt-get check >/dev/null 2>&1 || { annot "[断言失败] apt-get check 失败（dpkg 依赖图破了）"; exit 1; }
-for TOOL in node python3 git tmux rg busybox sqlite3 curl zstd uv; do
+for TOOL in node python3 git rg busybox sqlite3 curl zstd uv; do
   command -v "$TOOL" >/dev/null 2>&1 || { annot "[断言失败] $TOOL 未安装"; exit 1; }
 done
+
+mkdir -p /var/lib/zhengdao
+dpkg-query -W -f='${binary:Package}\n' | LC_ALL=C sort > /var/lib/zhengdao/base-packages
 
 STEP="2.10 清理"
 echo "---- 2.10 清理（控制落盘体积）----"

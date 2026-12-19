@@ -57,7 +57,7 @@ jobs:
         run: ./gradlew :app:testDebugUnitTest :terminal-core:testDebugUnitTest --console=plain
 
       # Rust 核心单测（zd_pty / zd_probe / zd_vt）：终端仿真核心为 rust/vt（按规格独立实现，
-      # 规格驱动测试在 rust/vt/src/tests.rs），不再依赖旧 Termux 衍生 crate。
+      # 规格驱动测试在 rust/vt/src/tests.rs），不再依赖旧第三方衍生 crate。
       - name: Rust 核心单元测试
         run: |
           for crate in rust/core rust/pty rust/probe rust/vt rust/zdjni rust/proot rust/session; do

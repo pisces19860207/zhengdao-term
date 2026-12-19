@@ -46,7 +46,7 @@
     <string name="term_pick_file">Pick from files</string>
     <string name="term_reset_done">Terminal reset</string>
     <string name="term_session_not_ready">Session isn\'t ready yet — can\'t paste</string>
-    <string name="term_split_cd">tmux split (top/bottom)</string>
+    <string name="term_split_cd">Split screen (top/bottom)</string>
     <string name="term_start_download">Start download</string>
     <plurals name="term_copied_chars">
         <item quantity="one">Copied %1$d characters</item>

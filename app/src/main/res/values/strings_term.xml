@@ -46,7 +46,7 @@
     <string name="term_pick_file">从文件选择</string>
     <string name="term_reset_done">终端已重置</string>
     <string name="term_session_not_ready">会话未就绪，暂不能粘贴</string>
-    <string name="term_split_cd">tmux 上下分屏</string>
+    <string name="term_split_cd">上下分屏</string>
     <string name="term_start_download">开始下载</string>
     <plurals name="term_copied_chars">
         <item quantity="other">已复制 %1$d 个字符</item>

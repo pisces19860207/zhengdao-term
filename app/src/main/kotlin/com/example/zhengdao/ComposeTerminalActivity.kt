@@ -92,8 +92,6 @@ import com.example.zhengdao.terminal.TerminalPasteWriter
 import com.example.zhengdao.terminal.TerminalPrefs
 import com.example.zhengdao.terminal.deriveTerminalRequest
 import com.example.zhengdao.terminal.downloadPercentBucket
-import com.example.zhengdao.terminal.nextPaneCountAfterClose
-import com.example.zhengdao.terminal.nextPaneCountAfterSplit
 import com.example.zhengdao.ui.AgentRepository
 import com.example.zhengdao.ui.AppState
 import com.example.zhengdao.ui.InstallProgress
@@ -226,7 +224,6 @@ class ComposeTerminalActivity : ComponentActivity() {
     private var paneCount = -1
 
     // ── 宿主流程状态（原先在 TerminalActivity，随视图层替换一并迁入） ──
-    private var usesTmux = false
     private var fallbackActive = false
     private var pendingAutocmd: String? = null
     private var pendingAgentId: String? = null
@@ -499,15 +496,6 @@ class ComposeTerminalActivity : ComponentActivity() {
         ).show()
     }
 
-    private fun noTmuxHint() {
-        Toast.makeText(
-            this,
-            "分屏要靠 tmux（一个「关掉页面也不停」的会话管家）；当前会话没启用——" +
-                "环境装好后下次启动自动启用。长按圆点可看三个点的说明",
-            Toast.LENGTH_LONG,
-        ).show()
-    }
-
     /** 绿点：在自研 Rust 会话宿主里上下分屏（最多两块，每块独立 PTY、独立 bash）。 */
     private fun splitPane() {
         when {
@@ -671,7 +659,6 @@ class ComposeTerminalActivity : ComponentActivity() {
             startSessionOffMainThread()
             return
         }
-        usesTmux = SessionManager.usesTmux
         fallbackActive = SessionManager.isFallback
         fallback.value = fallbackActive
         attachStateToSession()
@@ -705,8 +692,6 @@ class ComposeTerminalActivity : ComponentActivity() {
                     Toast.makeText(this, "启动失败：会话没起来（详情见 设置 → 运行日志）", Toast.LENGTH_LONG).show()
                     return@runOnUiThread
                 }
-                usesTmux = started.usesTmux
-                SessionManager.usesTmux = started.usesTmux
                 fallbackActive = started.isFallback
                 fallback.value = started.isFallback
                 paneCount = 1
@@ -1174,11 +1159,11 @@ private const val TRAFFIC_LIGHTS_HELP =
         "● 黄点：收回一块，合回一屏\n" +
         "← 屏幕最左边往右滑：一样是关掉这个页面\n" +
         "\n" +
-        "关于「一个终端」：整个 App 只有这一条会话（tmux 里叫 zhengdao）。\n" +
+        "关于「一个终端」：整个 App 只有这一条会话（由自研会话宿主托管）。\n" +
         "· 点同一个 Agent：切回原来那个，不重启——聊到一半的上下文还在；\n" +
         "· 点别的 Agent / 点安装：这条会话整条换掉，不会两份东西并存；\n" +
         "· 分屏（绿点）是同一会话里分上下两块，不是开第二个会话。\n" +
-        "环境还没装好时 tmux 不可用，只有红点能用。\n" +
+        "环境还没装好时只有红点能用。\n" +
         "\n" +
         "想再看一次说明：长按任意一个圆点。"
 

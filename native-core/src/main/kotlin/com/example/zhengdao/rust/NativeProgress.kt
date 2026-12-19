@@ -6,7 +6,7 @@
 // （现在是 `InstallPulse` 在初始化时挂；将来别的东西要用也照挂，不需要本模块认识它们）。
 //
 // 纪律：sink 为空 ⇒ 什么都不做（静默，不抛、不日志刷屏）；本模块**不许** import
-// `com.example.zhengdao.rootfs.**` / `com.example.zhengdao.terminal.**` / `com.termux.**`。
+// `com.example.zhengdao.rootfs.**` / `com.example.zhengdao.terminal.**` / 旧第三方终端包。
 package com.example.zhengdao.rust
 
 /**

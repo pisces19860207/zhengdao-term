@@ -1,5 +1,5 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
-// 本文件只按 Android NDK 官方 JNI 文档与 POSIX 标准接口实现，未参考任何第三方同类应用（含 termux-app）的源码。
+// 本文件只按 Android NDK 官方 JNI 文档与 POSIX 标准接口实现，未参考任何第三方同类应用（含同类终端项目）的源码。
 // 可参考的官方资料清单见仓库根目录 PROVENANCE.md。
 // JNI 薄层（仅 Android 目标编译）。收编前是两份独立实现
 // （sha256poc 的 nativeSha256Hex、extract 的 nativeExtract + report_progress；

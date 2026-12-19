@@ -21,7 +21,7 @@ import java.io.File
  * ## 判据
  *
  * 1. 声明必须紧跟 `@Volatile`，且只有一处声明；
- * 2. 同款字段（`session` / `usesTmux` / `isFallback` / `currentAgentId`）的注解不许被顺手删掉
+ * 2. 同款字段（`session` / `isFallback` / `currentAgentId`）的注解不许被顺手删掉
  *    —— 它们是同一类跨线程读写的既有防线，删一个就是回退；
  * 3. **写点数量不变**：本单只允许加注解，不许改写入语义（三处赋值：登记、两处清零）。
  */
@@ -50,7 +50,7 @@ class SessionFieldVisibilityGateTest {
     @Test
     fun `P2-11_同款跨线程字段的注解不许被删`() {
         val src = code(sessionSrc)
-        listOf("currentAgentId", "session", "usesTmux", "isFallback").forEach { field ->
+        listOf("currentAgentId", "session", "isFallback").forEach { field ->
             assertTrue(
                 "$field 的 @Volatile 被删了（同类跨线程字段，删一个就是回退）",
                 Regex("@Volatile\\s*\\n\\s*var $field\\b").containsMatchIn(src),

@@ -1,5 +1,5 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
-// 本文件只按 POSIX 标准接口（execve / wait4 / pipe / lstat 等）与 Android 官方文档实现，未参考任何第三方同类应用（含 termux-app）的源码。
+// 本文件只按 POSIX 标准接口（execve / wait4 / pipe / lstat 等）与 Android 官方文档实现，未参考任何第三方同类应用（含同类终端项目）的源码。
 // 可参考的官方资料清单见仓库根目录 PROVENANCE.md。
 package com.example.zhengdao.terminal
 
@@ -71,7 +71,7 @@ object StorageAudit {
     val OPTIONAL_TOOL_NAMES = emptyList<String>()
 
     /** 核心运行时：清掉等于把 hermes 弄瘸，任何清理入口都不许碰。 */
-    internal val CORE_TOOL_NAMES = listOf("python", "node", "uv", "npm", "ripgrep", "rg", "busybox", "git", "tmux", "hermes")
+    internal val CORE_TOOL_NAMES = listOf("python", "node", "uv", "npm", "ripgrep", "rg", "busybox", "git", "hermes")
 
     /** 明细的一行。`removable = true` 的才会被一键清理波及。 */
     data class Item(

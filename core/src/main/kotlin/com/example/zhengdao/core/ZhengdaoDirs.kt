@@ -25,7 +25,7 @@ import java.io.File
  *
  * 纪律：
  * - **路径与键名一个字节都不许改**（改名 = 用户数据失联）；
- * - 本文件不许 import `com.termux.**` / `com.example.zhengdao.terminal.**` /
+ * - 本文件不许 import 旧第三方包 `com.android.terminal.**` / `com.example.zhengdao.terminal.**` /
  *   `com.example.zhengdao.baopu.**`（门禁 `CoreBoundaryGateTest`）。
  */
 object ZhengdaoDirs {

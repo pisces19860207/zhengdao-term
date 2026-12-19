@@ -281,7 +281,7 @@ mod tests {
     fn stale_temp_name_matches_rules() {
         assert!(is_stale_temp_name("mat-debug-123.log"));
         assert!(is_stale_temp_name(".0123456789abcdef-12345678.so"));
-        assert!(!is_stale_temp_name("tmux-0"));
+        assert!(!is_stale_temp_name("agent-0"));
         assert!(!is_stale_temp_name(".ses"));
         assert!(!is_stale_temp_name(".ABCDEF0123456789-12345678.so"));
     }

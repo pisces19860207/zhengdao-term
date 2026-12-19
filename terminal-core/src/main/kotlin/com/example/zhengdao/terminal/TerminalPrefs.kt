@@ -58,7 +58,7 @@ object TerminalPrefs {
      * 为什么用 assets 而不是 `res/font/`：字体 10+ MB，放 `res/font` 会被 AAPT
      * 处理（压缩/校验，且 res 资源名有限制），assets 按原样打进 APK 更合适。
      * 为什么选 JetBrains Maple Mono NF：中英文严格 2:1（中文恰好占 2 个字符格），
-     * 且带 Nerd Font 图标区，配 tmux/CLI 工具链不缺字形。
+     * 且带 Nerd Font 图标区，配 CLI 工具链不缺字形。
      * 来源与许可见仓库根目录 `PROVENANCE.md`（OFL 1.1）。
      */
     private const val FONT_ASSET = "fonts/JetBrainsMapleMono-NF-Regular.ttf"

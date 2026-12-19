@@ -1183,7 +1183,7 @@ impl Tracer {
 
     /// 翻译 AF_UNIX 套接字地址里的路径（bind/connect）。
     ///
-    /// guest 里 tmux / 各类守护进程会把 `/tmp/...`、`/run/...` 作为 sun_path；
+    /// guest 里各类守护进程会把 `/tmp/...`、`/run/...` 作为 sun_path；
     /// 原样交给宿主内核会因为宿主没有对应路径而返回 ENOENT。这里把 sun_path
     /// 按 rootfs 规则翻译后放进 tracee 的 scratch 槽，再改写地址指针和长度。
     /// 仅处理**路径名套接字**（sun_path[0] != 0）；抽象命名空间与空路径不碰。
@@ -1537,7 +1537,7 @@ impl Tracer {
                             // seccomp TRAP 不产生 syscall-exit 停：这里必须把该线程的
                             // 进出配对复位，否则下一次 syscall-entry 会被误当成 exit，
                             // 之后整条线程的“进/出”判断全部错位——路径翻译在入口不再生效
-                            // （如 tmux server 的 bind 拿到未翻译的 /tmp/... → ENOENT），
+                            // （如守护进程的 bind 拿到未翻译的 /tmp/... → ENOENT），
                             // 退出覆写还会落到下一个系统调用的参数上。
                             if let Some(st) = self.tasks.get_mut(&pid) {
                                 st.in_syscall = false;

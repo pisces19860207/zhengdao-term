@@ -31,9 +31,9 @@ import com.example.zhengdao.core.notify.AppNotifications
  *
  * 2026-10-13（用户拍板）上面的长期问题落地——**锁改为跟「终端有无活动」走**：
  * - 30 秒一轮汇总本 App UID 全部进程的 CPU jiffies（[GuestCpuCounter]）：agent 在跑时
- *   jiffies 持续增长，tmux 空转时不再增长；
+ *   jiffies 持续增长，会话宿主空转时不再增长；
  * - 连续 [WakeLockIdlePolicy.DEFAULT_IDLE_TICKS] 轮（10 分钟）无增长 ⇒ 释放 WakeLock
- *   （[WakeLockIdlePolicy]）。前台服务、通知、tmux 会话一律不动——只是允许系统睡眠；
+ *   （[WakeLockIdlePolicy]）。前台服务、通知、宿主会话一律不动——只是允许系统睡眠；
  * - 检测到 CPU 回升立即补取（[IdleDecision.ACQUIRE]），通知文案随之在
  *   「会话运行中」⇄「空闲休眠」之间切换；
  * - 释放期间暂停调用 [renewWakeLockIfLost]：否则刚释放的锁会被下一轮「补取」原样取回
@@ -71,7 +71,7 @@ class SessionService : Service() {
         internal const val REQ_TOGGLE_KEEPALIVE = 4105
         /**
          * 通知栏口径的 RSS 警告阈值（MB）：超过则在通知里明示（骨架 §6 软监控，不主动杀）。
-         * 只量**会话 shell 这一个进程**，而它下面挂着 agent（node/python/tmux），正常就能上 GB
+         * 只量**会话 shell 这一个进程**，而它下面挂着 agent（node/python/bash），正常就能上 GB
          * ⇒ 比体检卡那个阈值高得多。两处阈值**故意不同**，集中登记在 [RssThresholds]。
          */
         private const val NOTIFY_RSS_WARN_MB = RssThresholds.NOTIFY_MB
@@ -435,7 +435,7 @@ enum class IdleDecision {
  * 1. **读不到 / 无基线 / 计数倒退 ⇒ 一律按"有活动"**：jiffies 读数是推断证据里最弱的一类，
  *    任何"读不到所以当空闲"都会变成悄悄放锁；
  * 2. **单轮阈值 [DEFAULT_ACTIVE_JIFFIES]（2 jiffy ≈ 20ms CPU / 30s ≈ 0.07% 单核）**：
- *    低于它视为"这轮没干活"。tmux 空转的噪声（状态栏默认 15s 重绘一次）通常 <1 jiffy/30s；
+ *    低于它视为"这轮没干活"。会话宿主空转的噪声通常 <1 jiffy/30s；
  * 3. **窗口累计预算 [DEFAULT_STREAK_BUDGET]**：慢速 I/O 型任务（trickle 下载）单轮可能
  *    只有 1 jiffy，但 20 轮累计不低——累计超预算同样判为活动、清零空闲计数，
  *    宁可永不释放也不能把下载中的任务放睡着（睡了网络就断，任务假死比费电更糟）；
@@ -524,7 +524,7 @@ class WakeLockIdlePolicy(
  * 「本 App 全部进程 CPU jiffies」读取器。
  *
  * 为什么量 **UID 全体**而不是只量会话 shell 进程：
- * - 终端里的真实负载（agent、编译、下载）跑在 tmux server 之下，而 tmux server 是
+ * - 终端里的真实负载（agent、编译、下载）跑在会话宿主之下，而宿主是
  *   **daemonize 出去的**——它的真实 ppid 是 init，**不在**会话进程的子树里
  *   （与「双 fork 守护进程会跑出 proot」是同一件事的进程树侧写）；
  *   按父子树从会话 pid 往下爬会漏掉全部 agent ⇒ 必须按 UID 圈定。
@@ -543,7 +543,7 @@ object GuestCpuCounter {
      *
      * ⚠️ 这四个字段在 **stat** 里而不是 status 里（status 只有 VmRSS 等内存行）；
      * stat 的第 2 字段 comm 是**括号包裹、可含空格与括号**的进程名
-     * （如 `tmux: server`）⇒ 以**最后一个 `)`** 为界，其后才是空格分隔的数字字段：
+     * （如 `(进程名: server)`）⇒ 以**最后一个 `)`** 为界，其后才是空格分隔的数字字段：
      * `state ppid pgrp session tty_nr tpgid flags minflt cminflt majflt cmajflt utime stime cutime cstime …`
      * （state 是去头后的第 0 项，utime 起 = 第 11~14 项）。
      *

@@ -123,7 +123,7 @@ object TermSettingsLogic {
     /**
      * 在 `~/.profile` 里维护一个**只属于本 App** 的块：块外一个字节不动，重复写入幂等。
      *
-     * 为什么是 `~/.profile`：home 层 bind 到 guest 的 `/root`，tmux 的每个 pane 都是 login shell、
+     * 为什么是 `~/.profile`：home 层 bind 到 guest 的 `/root`，宿主每个 pane 都是 login shell、
      * 会读它（ProotLauncher 自己也往这里落 skel 骨架）；而 rootfs 里的 `/etc/profile.d/` 属于
      * 环境本体——派工单 §1 S4 明确「不写进 rootfs 里改文件」。
      */
@@ -162,7 +162,7 @@ object TermSettingsLogic {
         }
         if (pip.isNotEmpty() && isSingleLineValue(pip)) {
             // ⚠️ 这里以前是 `"export PIP_INDEX_URL=\"$pip\""`：用户输入被**原样**拼进一行 shell，
-            // 而这一行会进 `~/.profile` 的托管块、每个 tmux pane 都是 login shell 会读它
+            // 而这一行会进 `~/.profile` 的托管块、每个宿主 pane 都是 login shell 会读它
             // ⇒ 填 `https://x"; curl …|sh; #` 就在每次开终端时执行（自己打自己，但同时
             // 也会让含引号/美元符的**合法**值直接写坏 .profile）。现在一律走单引号字面量。
             lines += "export PIP_INDEX_URL=${shellSingleQuote(pip)}"

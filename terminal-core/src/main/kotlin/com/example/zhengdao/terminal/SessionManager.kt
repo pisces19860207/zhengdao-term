@@ -11,17 +11,17 @@ import com.example.zhengdao.zd.terminal.TerminalSession
 import com.example.zhengdao.zd.terminal.TerminalSessionClient
 
 /**
- * M2/M3 会话持有者（**全局单会话模型**）：自研 Rust PTY + `zd_vt` 仿真核心 + tmux 客户端
+ * M2/M3 会话持有者（**全局单会话模型**）：自研 Rust PTY + `zd_vt` 仿真核心 + zd_session 会话宿主
  * 归本进程级对象所有，终端 UI 只是挂上来的视图——UI 关闭 ≠ 会话死。
  *
  * 生命周期：start() 创建会话对象（进程尚未 spawn）→ 视图 attachSession →
  * 首次 updateSize 时 spawn → onEmulatorSet 回调（视图层注入 autocmd）。
- * 进程级语义：proot/tmux 是本进程子进程，进程被杀全部消亡——前台服务的
+ * 进程级语义：proot 是宿主子进程，进程被杀全部消亡——前台服务的
  * 职责是「阻止被杀」；重进 App 时进程活着 → attach 恢复，死了 → 全新启动。
  *
  * ⚠️ 单会话模型的硬约束（用户 2026-10-07 定稿）：
- *   全局**只有一条** tmux 会话（[TMUX_SESSION]，名字固定不做参数化），
- *   分屏用 tmux 的 pane（`C-b %` / `C-b "`），**不开第二个窗口、也不开第二个会话**。
+ *   全局**只有一条**会话（由 zd_session 宿主托管），
+ *   分屏用宿主 pane（绿点加副屏 / 黄点收屏），**不开第二个独立会话**。
  *   换 Agent = 把这条会话整条 kill 掉再起一条新的——不存在"并存"。
  *   因此本对象只需记一个 [currentAgentId]（这条会话里跑的是谁），
  *   不需要"扫进程判重"那套东西。
@@ -32,15 +32,6 @@ object SessionManager {
     private const val KEY_CURRENT_AGENT = "current_agent"
     private val mainHandler = Handler(Looper.getMainLooper())
     private var appContext: Context? = null
-
-    /**
-     * 全局唯一的 tmux 会话名。
-     *
-     * 为什么是常量而不是参数：单会话模型下名字必须**处处一致**，否则"换个入口
-     * 就 attach 到另一条会话"，用户会看到自己刚跑的东西凭空消失。
-     * 终端里 `tmux ls` 永远只该有一行 `zhengdao:`。
-     */
-    const val TMUX_SESSION = "zhengdao"
 
     /**
      * 当前这条会话里跑的是哪个 Agent（null = 只有裸 bash / 不适用）。
@@ -80,8 +71,6 @@ object SessionManager {
     @Volatile
     var startedAtMs: Long = 0L
         private set
-    @Volatile
-    var usesTmux: Boolean = false
 
     /** 当前会话是否为回退系统 shell（无 Debian 环境）。视图层据此拦下 autocmd 注入。 */
     @Volatile
@@ -183,7 +172,7 @@ object SessionManager {
      * 两者互不依赖（plan 只读文件系统状态、kill 只动进程）⇒ 交换无副作用。
      */
     fun prepareLaunchPlan(context: Context): ProotLauncher.LaunchPlan =
-        ProotLauncher.buildLaunchPlan(context, TMUX_SESSION, useTmux = false)
+        ProotLauncher.buildLaunchPlan(context)
 
     /**
      * 起会话。**必须在有 Looper 的线程上（主线程）调用** —— 原因见 [prepareLaunchPlan] 的警告。
@@ -195,10 +184,10 @@ object SessionManager {
         // ⚠️ clearAgent=false：start() 的语义是"给**当前** Agent 起一条干净会话"，
         //    调用方（TerminalActivity 的路由）已经把它登记好了，这里不能抹掉。
         killInternal(context, clearAgent = false)
-        val p = plan ?: ProotLauncher.buildLaunchPlan(context, TMUX_SESSION, useTmux = false)
+        val p = plan ?: ProotLauncher.buildLaunchPlan(context)
         val hostCwd = context.filesDir.absolutePath
         // P0：会话由自研 Rust 宿主（zd_session）托管——主 pane 立即启动 proot→guest bash，
-        // 分屏是宿主里的第二个 pane，不再经过 tmux。宿主创建失败直接抛错（fail-closed）。
+        // 分屏是宿主里的第二个 pane。宿主创建失败直接抛错（fail-closed）。
         val created = SessionHostNative.create(
             p.cmd, hostCwd, p.args, p.env,
             INITIAL_ROWS, INITIAL_COLS, INITIAL_CELL_W, INITIAL_CELL_H,
@@ -230,7 +219,6 @@ object SessionManager {
         secondarySession = null
         startedAtMs = System.currentTimeMillis()
         isFallback = p.isFallback
-        usesTmux = false
         // 2026-12-08：删掉了这里的 `putLong("started_at", …)`。
         // 那份 pref **只写不读**（全仓没有任何 getLong("started_at")），是纯死状态；
         // 而且不能"补一个读回来"——App 进程被杀时 proot 子进程一起死，会话根本不存在，
@@ -460,7 +448,7 @@ object SessionManager {
                 secondarySession = null
                 destroyHostLocked()
                 startedAtMs = 0L
-                // 会话是「自己结束」的（用户敲了 exit / tmux 会话被拆掉），
+                // 会话是「自己结束」的（用户敲了 exit / 宿主 pane 被关闭），
                 // 说明那条会话里已经什么都不跑了 —— 清掉记录，下次进终端不该再
                 // 拿一个已经退出的 Agent 去"恢复"。注意：App 进程被杀时本回调
                 // **不会触发**（进程直接消失），所以"杀 App 再开还是它"仍然成立。

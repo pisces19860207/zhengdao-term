@@ -3,7 +3,6 @@
 //! Proot 启动计划纯逻辑（Kotlin `ProotLaunchRules` 的 Rust 对等实现，2026-12 第四轮 Rust 化）。
 //! 只做「值进值出」：env 表、argv 拼接、路径/内存上限/会话命令判定；不碰 Android Context 与文件系统。
 
-const MAIN_TMUX_SESSION: &str = "zhengdao";
 pub const MEM_LIMIT_MAX_MB: i32 = 1024 * 1024;
 
 pub fn base_args(proot_bin: &str, rootfs: &str, home: &str) -> Vec<String> {
@@ -61,30 +60,14 @@ pub fn mem_limit_prefix(mem_limit_mb: i32) -> String {
     }
 }
 
-pub fn guest_command_args(tmux_session: &str, mem_prefix: &str, has_tmux: bool) -> Vec<String> {
-    if has_tmux {
-        if tmux_session == MAIN_TMUX_SESSION {
-            vec![
-                "/bin/bash".to_string(),
-                "-lc".to_string(),
-                format!(
-                    "{mem_prefix}tmux kill-server 2>/dev/null; exec tmux new-session -A -s {MAIN_TMUX_SESSION}"
-                ),
-            ]
-        } else {
-            vec![
-                "/bin/bash".to_string(),
-                "-lc".to_string(),
-                format!("{mem_prefix}exec tmux new-session -A -s '{tmux_session}' /bin/bash -l"),
-            ]
-        }
-    } else {
-        vec![
-            "/bin/bash".to_string(),
-            "-lc".to_string(),
-            format!("{mem_prefix}exec /bin/bash -l"),
-        ]
-    }
+/// 会话宿主直接以登录 bash 作为 guest 入口；参数位置沿用旧 ABI：
+/// `(a=会话占位, b=内存前缀, c=兼容占位)`，旧 `.so` 与新源码都返回同一条命令。
+pub fn guest_command_args(mem_prefix: &str) -> Vec<String> {
+    vec![
+        "/bin/bash".to_string(),
+        "-lc".to_string(),
+        format!("{mem_prefix}exec /bin/bash -l"),
+    ]
 }
 
 pub fn shared_storage_allowed(granted: bool, ws_shared: bool) -> bool {
@@ -137,10 +120,8 @@ pub fn dispatch(
             Ok(mem_limit_prefix(mb))
         })(),
         "proot.guest_command_args" => (|| {
-            let session = a.ok_or("tmuxSession 为空")?;
             let mem_prefix = b.unwrap_or("");
-            let has_tmux = bool_arg(c);
-            Ok(guest_command_args(session, mem_prefix, has_tmux).join("\n"))
+            Ok(guest_command_args(mem_prefix).join("\n"))
         })(),
         "proot.shared_storage_allowed" => Ok(if shared_storage_allowed(bool_arg(a), bool_arg(b)) {
             "1".to_string()
@@ -190,14 +171,15 @@ mod tests {
     #[test]
     fn guest_commands_match_kotlin() {
         assert_eq!(
-            guest_command_args("zhengdao", "ulimit -v 524288; ", true)[2],
-            "ulimit -v 524288; tmux kill-server 2>/dev/null; exec tmux new-session -A -s zhengdao"
+            guest_command_args("ulimit -v 524288; ")[2],
+            "ulimit -v 524288; exec /bin/bash -l"
         );
+        assert_eq!(guest_command_args("")[2], "exec /bin/bash -l");
+        // 兼容旧 ABI：a 是会话占位、b 是内存前缀、c 忽略。
         assert_eq!(
-            guest_command_args("taiji", "", true)[2],
-            "exec tmux new-session -A -s 'taiji' /bin/bash -l"
+            dispatch("proot.guest_command_args", Some("bash"), Some("ulimit -v 1; "), Some("0"), None),
+            Some(Ok("/bin/bash\n-lc\nulimit -v 1; exec /bin/bash -l".to_string()))
         );
-        assert_eq!(guest_command_args("x", "", false)[2], "exec /bin/bash -l");
     }
 
     #[test]

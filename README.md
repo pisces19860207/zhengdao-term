@@ -1,26 +1,26 @@
 # 证道终端（Zhengdao Terminal）
 
-装在手机上的 Linux 终端与 Agent 运行环境：真 PTY、Debian rootfs、自研 Rust 内核。**免 root、免 Termux、免 Shizuku，不用连电脑。**
+装在手机上的 Linux 终端与 Agent 运行环境：真 PTY、Debian rootfs、自研 Rust 内核。**免 root、免第三方终端套件、免 Shizuku，不用连电脑。**
 
 它从 [证道](https://github.com/pisces19860207/zhengdao) 拆出，是一个独立 App：不依赖抱朴，也不由抱朴接管。
 
 > **当前状态（2026-12-19）**
 >
 > - **定型 / 维护模式**：Rust 核心与 Kotlin/Compose 界面已收口，3D 工作台完成真机验收并冻结；后续除非使用中发现问题，不再规划新功能。
-> - **维护期 proot 修复（0.1.18）**：fork/SIGSTOP 交接补登记、seccomp-SIGSYS 模拟后 syscall 状态复位、`SO_PEERCRED` 在伪 root 下改写 uid/gid，修复 hermes 停在 tracing stop、首次开终端 tmux `ENOENT` 与 `unsafe_control_peer`。
+> - **维护期 proot 修复（0.1.18）**：fork/SIGSTOP 交接补登记、seccomp-SIGSYS 模拟后 syscall 状态复位、`SO_PEERCRED` 在伪 root 下改写 uid/gid，修复 hermes 停在 tracing stop、首次开终端 `ENOENT` 与 `unsafe_control_peer`。
 > - **安全 / 稳定性加固（0.1.19，T8–T11 四轮审查 60 项）**：proot/probe 23 项（scratch 槽位独占、ELF 映射防覆盖与溢出、clone 子状态竞态、ptrace sysinfo 探测等）；core/pty/vt 16 项（tar 硬链路径穿越、wait/exec 错误路径、copy_tree 保留硬链与 mtime、越界软链拒绝等）；core/zdjni/vt 14 项（JSON 深度、JNI 数组与 docx/b64 上限、句柄重入与 panic 失效、知识库扫描上限等）；ChatGPT 审查 7 项（syscall 替换失败 fail-closed、glTF 外部 buffer TOCTOU/预算、JNI 总预算、Bitmap 所有权、scratch 握手解耦、rootfs 复制/解包语义报告）。`libzd_jni.so` 6,952,984 B，`libzd_proot.so` 685,664 B。
-> - 终端核心已全部自研 Rust：PTY、终端仿真（`zd_vt`）、proot 引擎（ptrace + 用户态 ELF loader）、能力探测、rootfs 解包/落盘、哈希/签名、环境逻辑等。**不再依赖 Termux 的 `terminal-emulator`、`libtermux.so` 或原 proot 四件套。**
+> - 终端核心已全部自研 Rust：PTY、终端仿真（`zd_vt`）、proot 引擎（ptrace + 用户态 ELF loader）、能力探测、rootfs 解包/落盘、哈希/签名、环境逻辑等。**不再依赖任何第三方终端模拟器、PTY 库或旧 proot 四件套。**
 > - JNI 统一收口为 `rust/zdjni` → `libzd_jni.so`；proot 引擎另编为独立可执行 `libzd_proot.so`。
 > - UI 层已收敛：旧 `TerminalActivity`、`zd/view/**`、`zd/textselection/**` 与旧布局已删除；唯一终端页是第一方 **Compose 终端视图层**（`ComposeTerminalActivity` + `zd/compose/`）。首页、设置页、终端页均已适配状态栏；终端顶栏保持三灯与 17sp 标题。
-> - `zd/terminal/` 下的 `WcWidth`、`ByteQueue`、`TerminalSession`、`TerminalColors`、`TerminalColorScheme`、`TextStyle` 已全部重写为第一方 Kotlin 实现，原 `KeyHandler` 已删除；App 内不再有 Termux 衍生源码。
+> - `zd/terminal/` 下的 `WcWidth`、`ByteQueue`、`TerminalSession`、`TerminalColors`、`TerminalColorScheme`、`TextStyle` 已全部重写为第一方 Kotlin 实现，原 `KeyHandler` 已删除；App 内终端代码均为第一方实现。
 > - 非核心逻辑已完成部分 Rust 化：rootfs 索引/标记/补丁元数据解析与解包落盘、Ed25519 验签、环境包缓存遍历/清理、环境自愈配置生成、Hermes 安装脚本生成与补丁等均调用 `rust/core`；仍留在 Kotlin 的主要是 Android 侧编排与接入（`SessionManager`/`SessionService` 的会话生命周期、OkHttp 下载与断点续传/镜像回退、设置页 SharedPreferences/SAF、Agent 安装流程调度等）。目标形态是 **Rust 做核心，Kotlin 只留外壳、UI 与系统接入**。
 
 ## 它是什么
 
-- **真 PTY**：PTY 与终端仿真核心由自研 Rust 实现，vim / htop / tmux 这类全屏程序可正常运行。
+- **真 PTY**：PTY 与终端仿真核心由自研 Rust 实现，vim / htop 这类全屏 TUI 程序可正常运行。
 - **真 Debian**：首次在 App 内下载 Debian rootfs（约 200 MB，需联网），之后 `apt` 可用。当前运行时环境包为 **Debian 13.8**（`rootfs-13.8-2026.12.18`，签名索引已发布）；环境更新支持增量补丁（13.7→13.8 补丁已发布；命中基线时走 `RootfsDelta`，失败自动回退全量）。
-- **免 root**：自研 Rust proot 引擎 `zd_proot` 把 rootfs 映射进来——不需要 root、不需要 Termux、不需要 Shizuku。
-- **单会话 tmux**：固定一个 tmux 会话 `zhengdao`，分屏在 tmux 内进行；离开终端页不结束会话（前台服务保活）。App 进程若被系统杀掉，会话也随之结束，重进是全新会话。
+- **免 root**：自研 Rust proot 引擎 `zd_proot` 把 rootfs 映射进来——不需要 root、不需要第三方终端套件、不需要 Shizuku。
+- **单主会话 + 原生分屏**：自研 `zd_session` 宿主托管主会话与至多一个分屏 pane；离开终端页不结束会话（前台服务保活）。App 进程若被系统杀掉，会话也随之结束，重进是全新会话。
 - **Agent 安装卡**：Hermes / Claude Code / Codex / AGY CLI 都**不是预装**，点了安装才有；安装进度与报错在终端可见，失败可重试。
 - **工作台**：首页入口的通用工具箱，5 个页签：任务、环境、文件/服务、3D、Agent。3D 页由自研 Rust 核心离屏渲染，内置程序化 3D 人体（4 套服装、6 种衣色、4 种肤色、身高/体型调节），支持写实高模 / 写实 LOD / 经典低模切换：Loop 细分曲面（高模 2 次 / LOD 1 次）、XPBD 垂坠布料、Cook-Torrance PBR + 程序化 split-sum IBL + 阴影 + 预积分皮肤 SSS + 皮肤双叶高光与毛孔/血色噪声法线、眼睛角膜 Fresnel 反光与虹膜/瞳孔层次、hair cards 发片、ACES 色调映射与 FXAA 近似抗锯齿，并显示顶点/面数/构建与渲染耗时；可一键导出「定妆四视图」（前/右/后/左，统一俯仰与缩放）并附角色参数存档 JSON 以便复现，生成期间预览自动让路，产物先写临时文件再统一改名、失败可整体回滚；预览区支持拖动旋转、双指缩放与双击复位视角；也支持从 `/root/3d/` 或系统文件选择器加载 GLB/glTF 模型（导入按 64 MB 上限边拷边计数、先写临时文件再原子改名，导入前还会在解析层校验 JSON 值预算、buffer 数量与预估累计字节、GLB 声明长度自洽、图元/节点/顶点/索引上限）。真机压测与验收数据见 `docs/验收-3D工作台-2026-12-18.md`。
 
@@ -33,13 +33,13 @@
 | `rust/zdjni` | `libzd_jni.so` | 统一 JNI 桥 `ZdJni`：参数转换、模块调度、统一错误、资源句柄、回调；静态编入 core / vt / pty / probe / scene3d |
 | `rust/core` | 静态库（`rlib`） | 纯 Rust 核心：SHA-256、Ed25519 验签、tar/zstd 解包（`ruzstd`）、rootfs 落盘安装、目录统计、ops、Git 加速、知识库与 `.docx` 正文解析、缓存判定、终端视图层纯算法（`pure.rs`）与终端纯规则（`rules.rs`）、存储审计等 |
 | `rust/vt` | 静态库（`rlib`） | 终端仿真核心 `zd_vt`：按 ECMA-48 / DEC VT100 / VT220 / xterm ctlseqs / terminfo / UCD 公开规格独立实现；parser、emulator、buffer、row、termcap、wcwidth、真彩色、256 色、组合字符 |
-| `rust/pty` | 静态库（`rlib`） | 自研 PTY 核心 `zd_pty`，替换原 Termux `libtermux.so` |
+| `rust/pty` | 静态库（`rlib`） | 自研 PTY 核心 `zd_pty`，替换旧第三方 PTY 库 |
 | `rust/proot` | `libzd_proot.so`（独立可执行） | clean-room 自研 Rust proot 引擎 `zd_proot`：ptrace 系统调用翻译、路径/bind 映射、用户态 ELF loader、伪 root、`--link2symlink` |
 | `rust/probe` | 静态库（`rlib`） | 内核能力探测 `zd_probe`（`no_new_privs` / seccomp / ptrace） |
 | `rust/scene3d` | 静态库（`rlib`） | 自研 3D 渲染核心 `zhengdao_scene3d`：第一方 Vec3/Mat4 数学、程序化人体基模/换装/体型调节、Loop 细分曲面与高模/LOD、XPBD 布料、写实向程序化人体、程序化环境/BRDF LUT/皮肤预积分 LUT、Cook-Torrance PBR + split-sum IBL + 阴影 + SSS + 皮肤双叶高光/毛孔噪声、眼睛角膜反光与虹膜层次、hair cards、ACES + FXAA、极简 GLB/glTF 2.0 解析；GPU 抽象使用 `wgpu` |
 
-- `rust/vt`、`rust/pty`、`rust/proot` 均为**第一方自研**，不再携带 Termux 衍生源码；旧的 `rust/term`（`zd_term`）已删除。
-- 原 Termux proot 四件套（`libproot.so` / loader / talloc / shmem）与 `zstd-jni` 已删除。仓库内 `jniLibs` 只有第一方预编产物：`libzd_jni.so`、`libzd_proot.so`。
+- `rust/vt`、`rust/pty`、`rust/proot` 均为**第一方自研**，不再携带第三方终端源码；旧的 `rust/term`（`zd_term`）已删除。
+- 原第三方 proot 四件套（`libproot.so` / loader / talloc / shmem）与 `zstd-jni` 已删除。仓库内 `jniLibs` 只有第一方预编产物：`libzd_jni.so`、`libzd_proot.so`。
 - CI 校验 `libzd_jni.so` 的源码指纹与导出符号、入库 `.so` 的 16 KB 页对齐，并在 aarch64 Linux 上跑 proot 真实行为集成测试（`tools/proot-integration-test.sh`）。
 
 ### Kotlin 外壳与界面
@@ -93,7 +93,7 @@
 
 - 本仓第一方代码为项目原创；自 2026-10-11 起「保留所有权利」，只允许浏览/克隆源码与安装官方包，不允许自行构建、修改、反向工程或再分发（法律强制允许的除外）；商业使用需事先取得书面许可。条款见 [`LICENSE`](LICENSE)。
 - 第三方组件与数据（完整清单见 [`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md)，来源与改动见 [`PROVENANCE.md`](PROVENANCE.md)）：
-  - 当前仓内无 Termux 衍生源码：原 Kotlin 模型/辅助文件已全部重写为第一方实现，视图层、选区层与旧布局已删除，终端仿真核心 `rust/vt` 为独立规格实现。本项目未聚合 termux-app 主应用本体（GPL-3.0）。
+  - 当前仓内无第三方终端项目衍生源码：原 Kotlin 模型/辅助文件已全部重写为第一方实现，视图层、选区层与旧布局已删除，终端仿真核心 `rust/vt` 为独立规格实现。本项目未聚合任何第三方终端主应用本体（GPL-3.0）。
   - AndroidX / Compose / Kotlin / OkHttp 与 Rust 依赖 crate（Apache-2.0 / MIT 等；含 Compose 传递依赖带入的 `libandroidx.graphics.path.so`）。
   - `MPL-2.0`：OkHttp 内置的 Public Suffix List 数据；随包附带 `MPL-2.0.txt` 与对应 NOTICE。
   - `Unicode License V3`：`rust/vt/src/wcwidth_tables.rs` 的显示宽度区间表由 Unicode Character Database 15.1.0 生成；随包附带 `UNICODE-LICENSE.txt`。
@@ -136,7 +136,7 @@ python3 rust/vt/tools/gen_wcwidth.py
 
 ## 致谢
 
-- [Termux](https://github.com/termux/termux-packages) —— 早期终端形态的灵感来源；当前仓内已无 Termux 衍生源码或二进制
+- 早期终端形态的灵感来源是第三方 Android 终端项目；当前仓内已无其衍生源码或二进制
 - [Debian](https://www.debian.org/) —— 终端环境底座
 - [astral-sh/uv](https://github.com/astral-sh/uv) —— Hermes 等 Agent 安装依赖用的 Python 包管理器
 - [JetBrains Maple Mono](https://github.com/subframe7536/maple-font) —— 终端字体（OFL-1.1）
@@ -145,4 +145,4 @@ python3 rust/vt/tools/gen_wcwidth.py
 
 ---
 
-**English (short)**: Zhengdao Terminal is a standalone Android app for a Linux terminal and Agent environment: a real PTY, Debian rootfs, and a self-developed Rust kernel (terminal emulation `zd_vt`, PTY, clean-room proot engine, rootfs extraction/installation, hashing/signing and more) behind a unified JNI layer (`libzd_jni.so`) plus standalone `libzd_proot.so`. The old Kotlin terminal view, selection layer and layouts are removed; the only terminal page is a first-party Kotlin/Compose view, and all former `zd/terminal` helpers are now first-party implementations. No Termux-derived source or binaries remain. Kotlin keeps the shell/UI and some logic still being migrated. Requires Android 16+ on arm64. The terminal is **not a security sandbox** — run only commands you trust. Full details, licenses and build commands are above.
+**English (short)**: Zhengdao Terminal is a standalone Android app for a Linux terminal and Agent environment: a real PTY, Debian rootfs, and a self-developed Rust kernel (terminal emulation `zd_vt`, PTY, clean-room proot engine, rootfs extraction/installation, hashing/signing and more) behind a unified JNI layer (`libzd_jni.so`) plus standalone `libzd_proot.so`. The old Kotlin terminal view, selection layer and layouts are removed; the only terminal page is a first-party Kotlin/Compose view, and all former `zd/terminal` helpers are now first-party implementations. No third-party terminal-derived source or binaries remain. Kotlin keeps the shell/UI and some logic still being migrated. Requires Android 16+ on arm64. The terminal is **not a security sandbox** — run only commands you trust. Full details, licenses and build commands are above.

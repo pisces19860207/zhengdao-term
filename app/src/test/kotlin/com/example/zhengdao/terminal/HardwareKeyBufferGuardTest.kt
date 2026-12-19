@@ -22,7 +22,7 @@ import java.io.File
  */
 class HardwareKeyBufferGuardTest {
 
-    /** Gradle 单测的工作目录是模块目录 `app/`（与 TmuxConfAppendTest 同一约定）。 */
+    /** Gradle 单测的工作目录是模块目录 `app/`（单测以模块目录为工作目录）。 */
     private fun appFile(rel: String): File =
         File(rel).let { if (it.exists()) it else File("app/$rel") }
 

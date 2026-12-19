@@ -13,7 +13,7 @@ import java.io.File
  * ### 为什么只量自己 UID 的进程
  * Android 的 `/proc` 对**其他应用**的进程不可读（Android 10+ 限制了 /proc 可见性），
  * 但**自己 UID** 的进程完整可读。抱朴的 opencode serve 是 App 自己 fork 的（宿主
- * bionic，见故障排查手册坑 #0），PRoot guest 及其子进程（bash / tmux / node…）也都在
+ * bionic，见故障排查手册坑 #0），PRoot guest 及其子进程（bash / node…）也都在
  * 同一 UID 下 ⇒ 按 UID 聚合就是"证道占了多少"，既不漏也不越界。
  *
  * ### 为什么 CPU 要采两次

@@ -11,7 +11,7 @@
 // - **不碰 File 读写 / Session 写 / Android Context**：文件查询、软链刷新、
 //   mkdirs、缓存 bind、AppPrefs 读、RunLog、持锁调用全部留在 `ProotLauncher`
 //   的编排里；这里只做「给定值 ⇒ 给定串/表/布尔」的纯计算。
-// - 已存在于 `ProotLauncher` 的纯函数（`isLegalSessionName` / `tmuxConfAppend` /
+// - 已存在于 `ProotLauncher` 的纯函数（`isLegalSessionName` /
 //   `sharedCacheBindings`）不搬进来，避免两份实现；它们是本文件的文风样板。
 package com.example.zhengdao.terminal
 
@@ -26,9 +26,6 @@ import java.io.File
  * 拼成 env / args / 判定结果。两边合起来的行为与拆分前完全一致。
  */
 object ProotLaunchRules {
-
-    /** 主 tmux 会话名（唯一会 `kill-server` 兜底的会话；副会话 attach 同一 server）。 */
-    private const val MAIN_TMUX_SESSION = "zhengdao"
 
     /**
      * 内存上限的合理上界（MB）= 1 TB 虚拟地址空间。
@@ -194,43 +191,17 @@ object ProotLaunchRules {
     }
 
     /**
-     * guest 收尾命令（原 `:593`–`:628` 的等值搬移）：proot 选项必须全部在前
-     * （2026-10-04 修复：存储 bind 被追加到 bash 之后时，bash 会把 bind 参数当
-     * 脚本路径执行，exit 127），命令永远排在最后。
+     * guest 收尾命令：proot 选项必须全部在前（2026-10-04 修复：存储 bind 被追加到
+     * bash 之后时，bash 会把 bind 参数当脚本路径执行，exit 127），命令永远排在最后。
+     * 自研会话宿主直接以登录 bash 为 pane 入口。
      *
-     * - 有 tmux 且是**主会话**：先 `tmux kill-server` 兜底（孤儿 server 会让
-     *   attach 失败），再 `new-session -A`；
-     * - 有 tmux 的副会话：不 kill、直接 attach-or-create（副会话与主会话共存于
-     *   同一 server，kill 会连带杀掉它们）；
-     * - 没有 tmux：降级裸 `bash -l`（旧 rootfs 不带 tmux，不报 command not found）。
-     *
-     * `hasTmux` 的 File 查询留在调用点；[tmuxSession] 进命令串时的单引号包裹
-     * 与原实现一致（白名单前置校验见 `ProotLauncher.isLegalSessionName`）。
+     * 参数位置沿用旧 ABI：`(a=会话占位, b=memPrefix, c=兼容占位)`，旧 `.so` 与新源码
+     * 返回同一条命令；调用点传 `"bash"` 与 `"0"` 即可。
      */
-    fun guestCommandArgs(tmuxSession: String, memPrefix: String, hasTmux: Boolean): List<String> {
-        CoreNative.op("proot.guest_command_args", tmuxSession, memPrefix, if (hasTmux) "1" else "0")
+    fun guestCommandArgs(memPrefix: String): List<String> {
+        CoreNative.op("proot.guest_command_args", "bash", memPrefix, "0")
             ?.let { return it.split('\n') }
-        return if (hasTmux) {
-            if (tmuxSession == MAIN_TMUX_SESSION) {
-                // 主会话：kill-server 兜底。⚠️ 仅主会话可 kill。
-                listOf(
-                    "/bin/bash",
-                    "-lc",
-                    "${memPrefix}tmux kill-server 2>/dev/null; " +
-                        "exec tmux new-session -A -s $MAIN_TMUX_SESSION",
-                )
-            } else {
-                // 副会话：不 kill、直接 attach-or-create。
-                listOf(
-                    "/bin/bash",
-                    "-lc",
-                    "${memPrefix}exec tmux new-session -A -s '$tmuxSession' /bin/bash -l",
-                )
-            }
-        } else {
-            // rootfs 未带 tmux，降级为裸 bash 会话（调用点记一行日志）。
-            listOf("/bin/bash", "-lc", "${memPrefix}exec /bin/bash -l")
-        }
+        return listOf("/bin/bash", "-lc", "${memPrefix}exec /bin/bash -l")
     }
 
     /**

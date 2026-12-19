@@ -204,8 +204,8 @@ object EnvSelfHeal {
         }
     }
 
-    /** 时区同步（用户反馈：tmux 状态栏时钟比手机慢 8 小时）：rootfs 镜像构建时
-     * /etc/localtime 指向 Etc/UTC，guest 内 date/tmux 全按 UTC 显示。改指
+    /** 时区同步（用户反馈：状态栏时钟比手机慢 8 小时）：rootfs 镜像构建时
+     * /etc/localtime 指向 Etc/UTC，guest 内 date 等全按 UTC 显示。改指
      * Asia/Shanghai 并补 /etc/timezone；已是目标值时跳过（幂等）。 */
     fun ensureTimezone(rootfsDir: File): Boolean {
         return try {
@@ -234,7 +234,7 @@ object EnvSelfHeal {
         IssueCenter.report(
             id = "selfheal-timezone",
             title = "时区没能校准",
-            detail = "${t.javaClass.simpleName}: ${t.message}；guest 里 date/tmux 会按 UTC 显示" +
+            detail = "${t.javaClass.simpleName}: ${t.message}；guest 里 date 会按 UTC 显示" +
                 "（慢 8 小时），会话内由 TZ 环境变量兜底。",
             actionLabel = "去修复",
             actionId = IssueCenter.ACTION_REPAIR_ENV,

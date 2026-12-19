@@ -1789,7 +1789,7 @@ mod tests {
     fn stale_temp_name_matches_kotlin_rules() {
         assert!(is_stale_temp_name("mat-debug-1234.log"));
         assert!(is_stale_temp_name(".0123456789abcdef-12345678.so"));
-        assert!(!is_stale_temp_name("tmux-0"));
+        assert!(!is_stale_temp_name("agent-0"));
         assert!(!is_stale_temp_name(".task.123.so"));
     }
 

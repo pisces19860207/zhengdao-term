@@ -101,7 +101,7 @@ object CacheCleaner {
             runCatching { com.example.zhengdao.rootfs.RootfsCache.dir(ctx) }.getOrNull(),
             runCatching { File(ZhengdaoDirs.root(ctx), "opencode") }.getOrNull(),
         )
-        // 二档报的是"真正会被删掉的量"，**不是**整个 /tmp 目录——tmux socket、
+        // 二档报的是"真正会被删掉的量"，**不是**整个 /tmp 目录——会话 socket、
         // V8 编译缓存、锁文件、opencode 子目录都在里面，那些不归清理管，算进去就是虚报。
         out["临时文件"] = bytesToMb(staleTempBytes(ctx.filesDir, System.currentTimeMillis()))
         return out
@@ -344,7 +344,7 @@ esac
      *   无法从本仓库溯源，所以只按"名字指纹 + 年龄"这两条保守依据判定。
      * - `mat-debug-<pid>.log`：0 字节空日志。
      *
-     * 反例（**必须保留**，单测里逐条锁住）：`tmux-0`（tmux socket 目录，删了 session 断）、
+     * 反例（**必须保留**，单测里逐条锁住）：`x-0`（旧会话 socket 目录，删了 session 断）、
      * `.ses`（会话标记）、`node-compile-cache`（V8 官方编译缓存目录）、各类 `*.lock`、
      * `opencode` 子目录、`.zhengdao-banner-pending`（启动横幅）。
      */
@@ -458,7 +458,7 @@ esac
      * 执行清理：删掉 [agentCacheTargets] 里的目录，返回实际释放的字节数。
      *
      * ⚠️ **不因为"终端会话还活着"就拒绝执行**（真机教训，2026-10-09）：会话是常驻的
-     * （tmux + 后台 ptmx），拿 `busy()` 当门就等于这个按钮几乎永远点不动 —— 第一次实现
+     * （会话宿主 + 后台 ptmx），拿 `busy()` 当门就等于这个按钮几乎永远点不动 —— 第一次实现
      * 正是这样，真机上点了没反应。改成**由 UI 提示风险、用户自己决定**：
      * 可能被影响的是"此刻正在装依赖"的那次安装（缓存被删会重下），已经装好的东西不受影响。
      */

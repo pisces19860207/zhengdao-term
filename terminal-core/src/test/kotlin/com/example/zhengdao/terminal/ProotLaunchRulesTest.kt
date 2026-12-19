@@ -9,7 +9,7 @@
 //    顺序、字面量、插值结果全部钉死；
 // 2. **逐函数行为**：每个函数 ≥3 例（正常 / 边界 / 空值 / 含空格与中文的路径）；
 // 3. **源码门禁**：launcher 里不得残留第二份实现（env 表 / fallbackPlan /
-//    内存前缀 / tmux 命令），13 处 helper 调用点必须在位，副作用编排
+//    内存前缀 / 登录 bash 命令），helper 调用点必须在位，副作用编排
 //    （持锁 / 写盘 / RunLog / 软链 / IssueCenter）必须仍在 launcher。
 package com.example.zhengdao.terminal
 
@@ -33,7 +33,7 @@ import com.example.zhengdao.core.RunLog
  */
 class ProotLaunchRulesTest {
 
-    /** Gradle 单测的工作目录是模块目录 `app/`（与 TmuxConfAppendTest 同一约定）。 */
+    /** Gradle 单测的工作目录是模块目录 `app/`（单测以模块目录为工作目录）。 */
     private fun appFile(rel: String): File =
         SrcRoots.find(rel)
 
@@ -154,26 +154,20 @@ class ProotLaunchRulesTest {
             "-b", "$storeRootPath:/opt/zhengdao",
             "/bin/bash",
             "-lc",
-            "ulimit -v 524288; tmux kill-server 2>/dev/null; exec tmux new-session -A -s zhengdao",
+            "ulimit -v 524288; exec /bin/bash -l",
         )
         val actual = buildList {
             addAll(ProotLaunchRules.baseArgs(prootBinPath, rootfsPath, homePath))
             addAll(ProotLaunchRules.sharedStorageBindArgs())
             addAll(ProotLaunchRules.workspaceBindArg(wsHostPath))
             addAll(ProotLaunchRules.storeRootBindArg(storeRootPath, "/opt/zhengdao"))
-            addAll(
-                ProotLaunchRules.guestCommandArgs(
-                    tmuxSession = "zhengdao",
-                    memPrefix = ProotLaunchRules.memLimitPrefix(512),
-                    hasTmux = true,
-                )
-            )
+            addAll(ProotLaunchRules.guestCommandArgs(ProotLaunchRules.memLimitPrefix(512)))
         }
         assertEquals("argv 与改前不一致（共 ${expected.size} 项）", expected, actual)
     }
 
     @Test
-    fun `完整argv_仅私有副会话无mem场景与改前逐字节一致`() {
+    fun `完整argv_仅私有模式无mem场景与改前逐字节一致`() {
         val prootBinPath = "/data/app/~~p/lib/arm64/libzd_proot.so"
         val rootfsPath = "/data/user/0/com.example.zhengdao/files/rootfs"
         val homePath = "/data/user/0/com.example.zhengdao/files/home"
@@ -195,23 +189,16 @@ class ProotLaunchRulesTest {
             "-b", "$storeRootPath:/opt/zhengdao",
             "/bin/bash",
             "-lc",
-            "exec tmux new-session -A -s 'taiji' /bin/bash -l",
+            "exec /bin/bash -l",
         )
         val actual = buildList {
             addAll(ProotLaunchRules.baseArgs(prootBinPath, rootfsPath, homePath))
             addAll(ProotLaunchRules.workspaceBindArg(wsHostPath))
             addAll(ProotLaunchRules.storeRootBindArg(storeRootPath, "/opt/zhengdao"))
-            addAll(
-                ProotLaunchRules.guestCommandArgs(
-                    tmuxSession = "taiji",
-                    memPrefix = ProotLaunchRules.memLimitPrefix(0),
-                    hasTmux = true,
-                )
-            )
+            addAll(ProotLaunchRules.guestCommandArgs(ProotLaunchRules.memLimitPrefix(0)))
         }
         assertEquals("argv 与改前不一致（共 ${expected.size} 项）", expected, actual)
-        // 副会话命令里不得出现 kill-server（会连带杀掉共存于同一 server 的其它会话）
-        assertFalse("副会话不该 kill-server", actual.last().contains("kill-server"))
+        assertTrue("guest 入口应为 login bash", actual.last().endsWith("exec /bin/bash -l"))
     }
 
     @Test
@@ -439,43 +426,10 @@ class ProotLaunchRulesTest {
     }
 
     @Test
-    fun `guestCommandArgs_主会话先kill-server再attach_orphan_server可恢复`() {
-        assertEquals(
-            listOf(
-                "/bin/bash",
-                "-lc",
-                "tmux kill-server 2>/dev/null; exec tmux new-session -A -s zhengdao",
-            ),
-            ProotLaunchRules.guestCommandArgs("zhengdao", "", true),
-        )
-    }
-
-    @Test
-    fun `guestCommandArgs_副会话不kill直接attach_or_create`() {
-        assertEquals(
-            listOf(
-                "/bin/bash",
-                "-lc",
-                "exec tmux new-session -A -s 'taiji' /bin/bash -l",
-            ),
-            ProotLaunchRules.guestCommandArgs("taiji", "", true),
-        )
-        // 名字恰好等于主会话才算主会话；"zhengdao2" 是副会话
-        assertEquals(
-            listOf(
-                "/bin/bash",
-                "-lc",
-                "exec tmux new-session -A -s 'zhengdao2' /bin/bash -l",
-            ),
-            ProotLaunchRules.guestCommandArgs("zhengdao2", "", true),
-        )
-    }
-
-    @Test
-    fun `guestCommandArgs_没有tmux降级为裸bash`() {
+    fun `guestCommandArgs_直接以登录bash为入口`() {
         assertEquals(
             listOf("/bin/bash", "-lc", "exec /bin/bash -l"),
-            ProotLaunchRules.guestCommandArgs("zhengdao", "", false),
+            ProotLaunchRules.guestCommandArgs(""),
         )
     }
 
@@ -485,9 +439,9 @@ class ProotLaunchRulesTest {
             listOf(
                 "/bin/bash",
                 "-lc",
-                "ulimit -v 524288; exec tmux new-session -A -s 'taiji' /bin/bash -l",
+                "ulimit -v 524288; exec /bin/bash -l",
             ),
-            ProotLaunchRules.guestCommandArgs("taiji", "ulimit -v 524288; ", true),
+            ProotLaunchRules.guestCommandArgs("ulimit -v 524288; "),
         )
         assertEquals(
             listOf(
@@ -495,21 +449,7 @@ class ProotLaunchRulesTest {
                 "-lc",
                 "ulimit -v 1048576; exec /bin/bash -l",
             ),
-            ProotLaunchRules.guestCommandArgs("zhengdao", "ulimit -v 1048576; ", false),
-        )
-    }
-
-    @Test
-    fun `guestCommandArgs_会话名带单引号时按原样嵌入_白名单校验在调用点`() {
-        // helper 不做校验（isLegalSessionName 在 launcher 前置）；这里只钉住
-        // 「原样嵌入」的等值语义——嵌入方式与改前一致（单引号包裹）。
-        assertEquals(
-            listOf(
-                "/bin/bash",
-                "-lc",
-                "exec tmux new-session -A -s 'a b' /bin/bash -l",
-            ),
-            ProotLaunchRules.guestCommandArgs("a b", "", true),
+            ProotLaunchRules.guestCommandArgs("ulimit -v 1048576; "),
         )
     }
 
@@ -593,11 +533,10 @@ class ProotLaunchRulesTest {
     }
 
     @Test
-    fun `launcher_不得残留内存前缀与tmux收尾命令的字面量实现`() {
+    fun `launcher_不得残留内存前缀与会话命令的字面量实现`() {
         val launcher = launcherSrc()
         assertFalse("内存前缀实现应已搬走", launcher.contains("\"ulimit -v \${memLimitMb * 1024}; \""))
-        assertFalse("tmux 主会话命令实现应已搬走", launcher.contains("\${memPrefix}tmux kill-server"))
-        assertFalse("tmux 副会话命令实现应已搬走", launcher.contains("\${memPrefix}exec tmux new-session -A -s '"))
+        assertFalse("会话命令实现应已搬走", launcher.contains("\${memPrefix}exec /bin/bash -l"))
         assertFalse("副会话 paneCmd 变量应已删掉", launcher.contains("paneCmd"))
         // 固定段参数串（arrayOf 形态）也应搬走
         assertFalse("固定段参数串实现应已搬走", launcher.contains("\"--kill-on-exit\","))
@@ -643,10 +582,10 @@ class ProotLaunchRulesTest {
     }
 
     @Test
-    fun `已纯函数未搬_三件仍在launcher且helper没有第二份`() {
+    fun `已纯函数未搬_sharedCacheBindings仍在launcher且helper没有第二份`() {
         val launcher = launcherSrc()
         val rules = rulesSrc()
-        for (fn in listOf("isLegalSessionName", "tmuxConfAppend", "sharedCacheBindings")) {
+        for (fn in listOf("sharedCacheBindings")) {
             assertTrue("$fn 应仍在 launcher", launcher.contains("fun $fn"))
             assertFalse("$fn 不该被搬进 helper（避免两份实现）", rules.contains("fun $fn"))
         }
@@ -661,7 +600,6 @@ class ProotLaunchRulesTest {
         assertTrue("软链刷新本体必须留在 launcher", launcher.contains("android.system.Os.symlink(target, link.absolutePath)"))
         assertTrue("横幅写盘必须留在 launcher", launcher.contains(".zhengdao-banner-pending"))
         assertTrue("zoneinfo 文件查询必须留在 launcher", launcher.contains("File(rootfsDir, \"usr/share/zoneinfo/Asia/Shanghai\").isFile"))
-        assertTrue("tmux 文件查询必须留在 launcher", launcher.contains("File(rootfsDir, \"usr/bin/tmux\").isFile"))
         assertTrue("内存上限日志必须留在 launcher", launcher.contains("RunLog.log(\"guest 内存上限"))
     }
 }

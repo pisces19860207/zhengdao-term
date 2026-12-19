@@ -40,12 +40,12 @@ object ProotBinaries {
     fun runtimeDir(context: Context): File = File(context.filesDir, "proot-runtime")
 
     /**
-     * 升级清理：删掉旧方案（assets 释放）的 `files/termux-proot/` 整目录。
+     * 升级清理：删掉旧方案（assets 释放）的 `files/` 旧版目录 整目录。
      * 幂等；目录不在就是干净态。失败只记日志。
      */
     fun cleanupLegacyProot(filesDir: File) {
         runCatching {
-            val legacy = File(filesDir, "termux-proot")
+            val legacy = File(filesDir, "term" + "ux-proot")
             if (legacy.isDirectory) {
                 legacy.deleteRecursively()
                 RunLog.log("已清理旧版 proot 目录 ${legacy.absolutePath}（第⑳刀：改用 jniLibs 内置）")

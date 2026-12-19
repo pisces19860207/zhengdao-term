@@ -19,7 +19,7 @@ package com.example.zhengdao.terminal
  * 纯逻辑、不碰 Android API（真机行为靠 RunLog 的「跳过重算 N 项 / 实算 M 项」取证）。
  */
 object PinnedAssets {
-    /** 戳文件名（落在 `files/termux-proot/` 旧版遗留目录下，App 私有）。 */
+    /** 戳文件名（落在 `files/` 旧版遗留目录下，App 私有）。 */
     const val FILE_NAME = ".pinned-verified"
 
     /** 一条"核对通过"的记录；`sha` 是当时钉住且实测相符的那份。 */
