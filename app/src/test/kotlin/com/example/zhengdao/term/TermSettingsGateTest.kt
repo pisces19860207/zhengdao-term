@@ -177,14 +177,18 @@ class TermSettingsGateTest {
     }
 
     @Test
-    fun `壳页统一浅色纸白主题`() {
+    fun `全局主题跟随设置页配色`() {
         val main = read("src/main/kotlin/com/example/zhengdao/term/MainActivity.kt")
-        assertTrue("壳页必须用 lightColorScheme", main.contains("lightColorScheme("))
-        assertFalse("壳页不许再用 darkColorScheme（用户：APP 颜色还是黑色）", main.contains("darkColorScheme("))
-        assertTrue("背景应为主仓纸白 Paper #F7F4ED", main.contains("background = Color(0xFFF7F4ED)"))
+        val themes = read("src/main/kotlin/com/example/zhengdao/term/AppThemes.kt")
+        assertTrue("壳页必须走 AppThemes 统一配色", main.contains("AppThemes.colorScheme(scheme)"))
+        assertFalse("壳页不许再写死 lightColorScheme", main.contains("lightColorScheme("))
+        assertFalse("壳页不许再写死 darkColorScheme", main.contains("darkColorScheme("))
+        assertTrue("浅色主题方案必须定义 lightColorScheme", themes.contains("lightColorScheme("))
+        assertTrue("暗色主题方案必须定义 darkColorScheme", themes.contains("darkColorScheme("))
+        assertTrue("经典主题应使用主仓蓝白背景 #F8FAFC", themes.contains("background = Color(0xFFF8FAFC)"))
         val colors = read("src/main/res/values/colors.xml")
         assertTrue(
-            "windowBackground 必须同步纸白，避免启动闪黑",
+            "windowBackground 保持纸白，避免启动闪黑",
             colors.contains("<color name=\"shell_background\">#FFF7F4ED</color>"),
         )
     }

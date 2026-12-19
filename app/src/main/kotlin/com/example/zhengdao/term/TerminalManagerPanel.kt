@@ -25,11 +25,11 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -59,17 +59,47 @@ import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
-// 与壳页同一套「纸墨黛青」浅色主题（MainActivity TermTheme），管家面板不再用深色。
-private val PanelPaper = Color(0xFFF7F4ED)
-private val PanelCard = Color(0xFFFFFFFF)
-private val PanelInk1 = Color(0xFF1F1E1B)
-private val PanelInk2 = Color(0xFF57544C)
-private val PanelInk3 = Color(0xFF8A857A)
-private val PanelAccent = Color(0xFF2C5F54)
-private val PanelSoftFill = Color(0xFFEDE8DC)
-private val PanelOutline = Color(0xFFDCD7C9)
-private val PanelWarn = Color(0xFF856018)
-private val PanelError = Color(0xFFA8402B)
+// 管家面板不再自己写死一套浅色：全部跟随全局 MaterialTheme（设置页选中的主题）。
+private val PanelPaper: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = MaterialTheme.colorScheme.background
+private val PanelCard: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = MaterialTheme.colorScheme.surface
+private val PanelInk1: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = MaterialTheme.colorScheme.onBackground
+private val PanelInk2: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = MaterialTheme.colorScheme.onSurfaceVariant
+private val PanelInk3: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = MaterialTheme.colorScheme.outline
+private val PanelAccent: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = MaterialTheme.colorScheme.primary
+private val PanelSoftFill: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = MaterialTheme.colorScheme.surfaceVariant
+private val PanelOutline: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = MaterialTheme.colorScheme.outlineVariant
+private val PanelWarn: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = MaterialTheme.colorScheme.tertiary
+private val PanelError: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = MaterialTheme.colorScheme.error
 
 /**
  * 终端顶栏「管家」展开的全屏管理面板（覆盖顶栏以下的终端区域，不新建 Activity）。
@@ -80,30 +110,6 @@ internal fun TerminalManagerPanel(onClose: () -> Unit) {
     var tab by remember { mutableIntStateOf(0) }
     val tabs = listOf("进程", "软件", "Agent", "模型")
 
-    MaterialTheme(
-        colorScheme = lightColorScheme(
-            primary = PanelAccent,
-            onPrimary = Color.White,
-            primaryContainer = Color(0xFFE3EDE7),
-            onPrimaryContainer = PanelAccent,
-            secondary = PanelInk2,
-            onSecondary = Color.White,
-            secondaryContainer = PanelSoftFill,
-            onSecondaryContainer = PanelInk1,
-            tertiary = PanelWarn,
-            onTertiary = Color.White,
-            error = PanelError,
-            onError = Color.White,
-            background = PanelPaper,
-            onBackground = PanelInk1,
-            surface = PanelCard,
-            onSurface = PanelInk1,
-            surfaceVariant = PanelSoftFill,
-            onSurfaceVariant = PanelInk2,
-            outline = PanelInk3,
-            outlineVariant = PanelOutline,
-        ),
-    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -152,7 +158,7 @@ internal fun TerminalManagerPanel(onClose: () -> Unit) {
                 ) {
                     Text(
                         text = label,
-                        color = if (selected) Color.White else PanelInk2,
+                        color = if (selected) MaterialTheme.colorScheme.onPrimary else PanelInk2,
                         fontSize = 13.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                     )
@@ -166,7 +172,6 @@ internal fun TerminalManagerPanel(onClose: () -> Unit) {
             2 -> AgentManagerTab()
             else -> PlaceholderTab("模型管理", "模型下载、切换与删除将在后续阶段接入。")
         }
-    }
     }
 }
 

@@ -81,6 +81,7 @@ import java.util.Locale
 fun WorkbenchScreen(
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
+    onSchemeChange: (TerminalPrefs.Scheme) -> Unit = {},
 ) {
     val context = LocalContext.current
     var tab by remember { mutableStateOf(0) }
@@ -148,7 +149,7 @@ fun WorkbenchScreen(
         Spacer(Modifier.height(8.dp))
         when (tab) {
             0 -> TaskCenterTab()
-            1 -> EnvironmentTab(onOpenSettings = onOpenSettings)
+            1 -> EnvironmentTab(onOpenSettings = onOpenSettings, onSchemeChange = onSchemeChange)
             2 -> FilesAndServicesTab()
             3 -> Scene3DWorkbench()
             else -> AgentToolsTab()
@@ -259,7 +260,10 @@ private fun TaskCenterTab() {
 // ───────────────────────────── 环境管理 ─────────────────────────────
 
 @Composable
-private fun EnvironmentTab(onOpenSettings: () -> Unit) {
+private fun EnvironmentTab(
+    onOpenSettings: () -> Unit,
+    onSchemeChange: (TerminalPrefs.Scheme) -> Unit = {},
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var snapshot by remember { mutableStateOf(TermSettingsActions.snapshot(context)) }
@@ -358,6 +362,7 @@ private fun EnvironmentTab(onOpenSettings: () -> Unit) {
                 }.getOrElse { "导入失败：${it.message ?: "文件格式不对"}" }
             }
             resultText = msg
+            onSchemeChange(TerminalPrefs.scheme(context))
             refresh()
         }
     }

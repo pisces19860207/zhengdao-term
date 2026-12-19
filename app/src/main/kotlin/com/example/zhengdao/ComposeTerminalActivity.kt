@@ -51,7 +51,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -94,6 +93,7 @@ import com.example.zhengdao.terminal.TerminalPrefs
 import com.example.zhengdao.terminal.deriveTerminalRequest
 import com.example.zhengdao.terminal.downloadPercentBucket
 import com.example.zhengdao.ui.AgentRepository
+import com.example.zhengdao.term.AppThemes
 import com.example.zhengdao.term.TerminalManagerPanel
 import com.example.zhengdao.ui.AppState
 import com.example.zhengdao.ui.InstallProgress
@@ -217,6 +217,7 @@ class ComposeTerminalActivity : ComponentActivity() {
 
     // 界面外观状态（与旧 Activity 的 View 属性一一对应）。
     private val canvasBg = mutableIntStateOf(0xFF1C1B18.toInt())
+    private val appScheme = mutableStateOf(TerminalPrefs.Scheme.default())
     private val insetDp = mutableIntStateOf(TerminalPrefs.DEFAULT_INSET_DP)
     private val verticalInsetDp = mutableIntStateOf(4)
     private val fallback = mutableStateOf(false)
@@ -325,7 +326,8 @@ class ComposeTerminalActivity : ComponentActivity() {
         fallback.value = fallbackActive
 
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            val scheme = appScheme.value
+            MaterialTheme(colorScheme = AppThemes.colorScheme(scheme)) {
                 ComposeTerminalScreen(
                     state = state,
                     canvasBg = canvasBg.intValue,
@@ -363,12 +365,18 @@ class ComposeTerminalActivity : ComponentActivity() {
 
     private fun applyTerminalAppearance() {
         val scheme = TerminalPrefs.scheme(this)
+        appScheme.value = scheme
         TerminalPrefs.writePalette(scheme)
         SessionManager.session?.emulator?.mColors?.reset()
         SessionManager.secondarySession?.emulator?.mColors?.reset()
         canvasBg.intValue = scheme.bg
         insetDp.intValue = TerminalPrefs.insetDp(this)
         verticalInsetDp.intValue = TerminalPrefs.spacing(this).paddingVerticalDp
+        val lightBars = AppThemes.isLight(scheme)
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = lightBars
+            isAppearanceLightNavigationBars = lightBars
+        }
     }
 
     override fun onResume() {
@@ -1192,6 +1200,7 @@ private fun ComposeTerminalScreen(
     onPaneFocused: (Int) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
     var showTrafficHelp by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -1248,7 +1257,7 @@ private fun ComposeTerminalScreen(
                         historyItems.take(8).forEach { item ->
                             Text(
                                 text = item.lineSequence().firstOrNull().orEmpty().take(80),
-                                color = Color(0xFF2C5F54),
+                                color = colors.primary,
                                 fontSize = 13.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -1265,7 +1274,7 @@ private fun ComposeTerminalScreen(
                         }
                         Text(
                             text = "清空历史",
-                            color = Color(0xFFB4432F),
+                            color = colors.error,
                             fontSize = 13.sp,
                             modifier = Modifier
                                 .clickable {
@@ -1303,21 +1312,21 @@ private fun ComposeTerminalScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.White)
+            .background(colors.background)
             .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.ime))
             .padding(4.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF1C1B18)),
+                .background(colors.background),
         ) {
             // ── 顶栏：红黄绿三灯 + 居中标题 + 管家/复制（原复制位改管家，复制挪到最右） ──
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
-                    .background(Color(0xFFF7F4ED))
+                    .background(colors.background)
                     .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1335,7 +1344,7 @@ private fun ComposeTerminalScreen(
                 ) {
                     Text(
                         text = title,
-                        color = Color(0xFF1F1E1B),
+                        color = colors.onBackground,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -1347,7 +1356,7 @@ private fun ComposeTerminalScreen(
                 // 原复制位置改为「管家」开关；复制挪到最右（原粘贴位置），长按仍看复制历史。
                 Text(
                     text = stringResource(R.string.manager_text),
-                    color = if (managerOpen) Color(0xFF1F1E1B) else Color(0xFF2C5F54),
+                    color = if (managerOpen) colors.onBackground else colors.primary,
                     fontSize = 13.sp,
                     fontWeight = if (managerOpen) FontWeight.Bold else FontWeight.Normal,
                     maxLines = 1,
@@ -1359,7 +1368,7 @@ private fun ComposeTerminalScreen(
                 )
                 Text(
                     text = stringResource(R.string.copy_text),
-                    color = Color(0xFF2C5F54),
+                    color = colors.primary,
                     fontSize = 13.sp,
                     maxLines = 1,
                     modifier = Modifier
@@ -1380,7 +1389,7 @@ private fun ComposeTerminalScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(1.dp)
-                    .background(Color(0xFFDCD7C9)),
+                    .background(colors.outlineVariant),
             )
 
             // ── 状态横幅（安装/网络提示，默认没有内容时不占位） ──
@@ -1388,14 +1397,14 @@ private fun ComposeTerminalScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFFEDE8DC))
+                        .background(colors.surfaceVariant)
                         .clickable { onDismissBanner() }
                         .padding(horizontal = 14.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = bannerText,
-                        color = Color(0xFF856018),
+                        color = colors.tertiary,
                         fontSize = 12.sp,
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
@@ -1434,7 +1443,7 @@ private fun ComposeTerminalScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(1.dp)
-                                .background(Color(0xFF4A4840)),
+                                .background(colors.outlineVariant),
                         )
                         TerminalView(
                             state = splitState,
@@ -1451,7 +1460,7 @@ private fun ComposeTerminalScreen(
                 if (state.emulator == null) {
                     Text(
                         text = stringResource(R.string.term_compose_starting),
-                        color = Color(0xFF9E9A90),
+                        color = colors.onSurfaceVariant,
                         fontSize = 13.sp,
                         modifier = Modifier.align(Alignment.Center),
                     )
@@ -1462,11 +1471,11 @@ private fun ComposeTerminalScreen(
                             .align(Alignment.TopEnd)
                             .padding(4.dp)
                             .size(28.dp)
-                            .background(Color(0xAA262624), CircleShape)
+                            .background(colors.surfaceVariant, CircleShape)
                             .clickable { showSearch = true },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("查", color = Color(0xFFF2EFE6), fontSize = 12.sp)
+                        Text("查", color = colors.onSurfaceVariant, fontSize = 12.sp)
                     }
                 }
                 if (showSearch) {
@@ -1474,31 +1483,31 @@ private fun ComposeTerminalScreen(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
-                            .background(Color(0xFF262624))
+                            .background(colors.surface)
                             .padding(8.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .background(Color(0xFF3A3A36), RoundedCornerShape(4.dp))
+                                    .background(colors.surfaceVariant, RoundedCornerShape(4.dp))
                                     .padding(horizontal = 8.dp, vertical = 7.dp),
                             ) {
                                 if (searchQuery.isEmpty()) {
-                                    Text("搜索回滚内容…", color = Color(0xFF9E9A90), fontSize = 13.sp)
+                                    Text("搜索回滚内容…", color = colors.onSurfaceVariant, fontSize = 13.sp)
                                 }
                                 BasicTextField(
                                     value = searchQuery,
                                     onValueChange = { searchQuery = it; searchDone = false },
                                     singleLine = true,
-                                    textStyle = TextStyle(color = Color(0xFFF2EFE6), fontSize = 13.sp),
-                                    cursorBrush = SolidColor(Color(0xFFF2EFE6)),
+                                    textStyle = TextStyle(color = colors.onSurface, fontSize = 13.sp),
+                                    cursorBrush = SolidColor(colors.primary),
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }
                             Text(
                                 text = "搜索",
-                                color = Color(0xFFF2EFE6),
+                                color = colors.onSurface,
                                 fontSize = 13.sp,
                                 modifier = Modifier
                                     .clickable {
@@ -1511,7 +1520,7 @@ private fun ComposeTerminalScreen(
                             )
                             Text(
                                 text = "历史",
-                                color = Color(0xFF9ED8C7),
+                                color = colors.primary,
                                 fontSize = 12.sp,
                                 modifier = Modifier
                                     .clickable {
@@ -1522,7 +1531,7 @@ private fun ComposeTerminalScreen(
                             )
                             Text(
                                 text = "关闭",
-                                color = Color(0xFF9E9A90),
+                                color = colors.onSurfaceVariant,
                                 fontSize = 12.sp,
                                 modifier = Modifier
                                     .clickable {
@@ -1534,14 +1543,14 @@ private fun ComposeTerminalScreen(
                         }
                         if (searchDone && searchHits.isEmpty() && searchQuery.isNotBlank()) {
                             Spacer(Modifier.height(6.dp))
-                            Text("没有找到匹配的行", color = Color(0xFF9E9A90), fontSize = 11.sp)
+                            Text("没有找到匹配的行", color = colors.onSurfaceVariant, fontSize = 11.sp)
                         }
                         if (searchHits.isNotEmpty()) {
                             Spacer(Modifier.height(6.dp))
                             searchHits.forEach { hit ->
                                 Text(
                                     text = "${hit.lineNo}: ${hit.text.trim()}",
-                                    color = Color(0xFFD8D4C8),
+                                    color = colors.onSurface,
                                     fontSize = 11.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -1558,7 +1567,7 @@ private fun ComposeTerminalScreen(
                                 )
                             }
                             if (searchTruncated) {
-                                Text("只显示前 5 条命中（最多扫描 50 条）", color = Color(0xFF9E9A90), fontSize = 10.sp)
+                                Text("只显示前 5 条命中（最多扫描 50 条）", color = colors.onSurfaceVariant, fontSize = 10.sp)
                             }
                         }
                     }
@@ -1569,7 +1578,7 @@ private fun ComposeTerminalScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFFF5F5F7))
+                    .background(colors.surfaceVariant)
                     .padding(vertical = 4.dp),
             ) {
                 Row(
@@ -1683,7 +1692,7 @@ private fun ComposeTerminalScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(top = 49.dp)
-                    .background(Color(0xFF171614)),
+                    .background(colors.background),
             ) {
                 TerminalManagerPanel(onClose = { managerOpen = false })
             }
@@ -1723,12 +1732,13 @@ private fun ComposeKey(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(if (danger) 6.dp else 8.dp)
     val bg = when {
-        danger -> if (pressed) Color(0xFFB0241B) else Color(0xFFD93025)
-        else -> if (pressed) Color(0xFFD7D9DE) else Color(0xFFFFFFFF)
+        danger -> colors.error
+        else -> if (pressed) colors.surfaceVariant else colors.surface
     }
-    val borderColor = if (danger) null else if (pressed) Color(0xFFC8CAD0) else Color(0xFFE3E3E8)
+    val borderColor = if (danger) null else colors.outlineVariant
     Box(
         modifier = modifier
             .height(48.dp)
@@ -1751,9 +1761,9 @@ private fun ComposeKey(
         Text(
             text = label,
             color = when {
-                danger -> Color.White
-                active -> Color(0xFF0F7A0F)
-                else -> Color(0xFF191919)
+                danger -> colors.onError
+                active -> colors.primary
+                else -> colors.onSurface
             },
             fontSize = if (danger) 12.sp else fontSize,
             fontWeight = if (danger) FontWeight.Bold else FontWeight.Normal,

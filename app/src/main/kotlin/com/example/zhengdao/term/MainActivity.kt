@@ -31,25 +31,28 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.compose.runtime.DisposableEffect
 import com.example.zhengdao.ComposeTerminalActivity
 import com.example.zhengdao.core.EnvironmentScope
+import com.example.zhengdao.terminal.TerminalPrefs
 import com.example.zhengdao.ui.AppState
 
 /**
@@ -82,7 +85,27 @@ class MainActivity : ComponentActivity() {
         }
         enableEdgeToEdge()
         setContent {
-            TermTheme {
+            val context = LocalContext.current
+            var scheme by remember { mutableStateOf(TerminalPrefs.scheme(context)) }
+            val lifeOwner = LocalLifecycleOwner.current
+            // 从终端页/系统设置回来时重新读一次，保证主题与持久化选择一致。
+            DisposableEffect(lifeOwner) {
+                val obs = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        scheme = TerminalPrefs.scheme(context)
+                    }
+                }
+                lifeOwner.lifecycle.addObserver(obs)
+                onDispose { lifeOwner.lifecycle.removeObserver(obs) }
+            }
+            val view = LocalView.current
+            SideEffect {
+                val controller = WindowCompat.getInsetsController(window, view)
+                val light = AppThemes.isLight(scheme)
+                controller.isAppearanceLightStatusBars = light
+                controller.isAppearanceLightNavigationBars = light
+            }
+            TermTheme(scheme) {
                 var showSettings by remember { mutableStateOf(false) }
                 var showWorkbench by remember { mutableStateOf(false) }
                 // 返回键先给设置页 / 工作台（同一 Activity 里的一屏），再谈退出。
@@ -95,13 +118,17 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.background,
                 ) {
                     when {
-                        showSettings -> TermSettingsScreen(onBack = { showSettings = false })
+                        showSettings -> TermSettingsScreen(
+                            onBack = { showSettings = false },
+                            onSchemeChange = { scheme = it },
+                        )
                         showWorkbench -> WorkbenchScreen(
                             onBack = { showWorkbench = false },
                             onOpenSettings = {
                                 showWorkbench = false
                                 showSettings = true
                             },
+                            onSchemeChange = { scheme = it },
                         )
                         else -> EntryScreen(
                             onGrant = ::openAllFilesAccessSettings,
@@ -276,41 +303,13 @@ private fun StepRow(index: Int, label: String, done: Boolean) {
 }
 
 /**
- * 壳页浅色主题：与主仓证道同一套「纸墨黛青」（2026-12-16 用户要求统一成白色）。
- *
- * 背景用纸白 `#F7F4ED`（不是纯白刺眼，主仓同款 `Paper`），卡片/日志框用纯白 `CardSurface`，
- * 正文墨黑 `Ink1`，次要文字次墨 `Ink2`，强调色黛青 `DaiQing`；终端页仍是自己的深色终端配色，
- * 不受这里影响（TerminalActivity 用独立主题）。
+ * 全局主题：跟随设置页选中的 [TerminalPrefs.Scheme]（由 [AppThemes] 统一映射成 Material 配色）。
+ * 壳页、设置页、工作台、终端顶栏与管家面板全部读取 MaterialTheme.colorScheme，不再各自写死颜色。
  */
 @Composable
-private fun TermTheme(content: @Composable () -> Unit) {
+private fun TermTheme(scheme: TerminalPrefs.Scheme, content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = lightColorScheme(
-            primary = Color(0xFF2C5F54),
-            onPrimary = Color.White,
-            primaryContainer = Color(0xFFE3EDE7),
-            onPrimaryContainer = Color(0xFF2C5F54),
-            secondary = Color(0xFF57544C),
-            onSecondary = Color.White,
-            secondaryContainer = Color(0xFFEDE8DC),
-            onSecondaryContainer = Color(0xFF1F1E1B),
-            tertiary = Color(0xFF856018),
-            onTertiary = Color.White,
-            tertiaryContainer = Color(0xFFEDE8DC),
-            onTertiaryContainer = Color(0xFF856018),
-            error = Color(0xFFA8402B),
-            onError = Color.White,
-            errorContainer = Color(0xFFF7E5E0),
-            onErrorContainer = Color(0xFFA8402B),
-            background = Color(0xFFF7F4ED),
-            onBackground = Color(0xFF1F1E1B),
-            surface = Color(0xFFFFFFFF),
-            onSurface = Color(0xFF1F1E1B),
-            surfaceVariant = Color(0xFFEDE8DC),
-            onSurfaceVariant = Color(0xFF57544C),
-            outline = Color(0xFF8A857A),
-            outlineVariant = Color(0xFFDCD7C9),
-        ),
+        colorScheme = AppThemes.colorScheme(scheme),
         content = content,
     )
 }
