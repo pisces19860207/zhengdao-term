@@ -71,8 +71,7 @@
     <string name="term_settings_theme_classic">经典</string>
     <string name="term_settings_theme_amber">琥珀</string>
     <string name="term_settings_theme_green">复古绿</string>
-    <string name="term_settings_theme_paper">浅色</string>
-    <string name="term_settings_theme_catppuccin">Catppuccin</string>
+    <string name="term_settings_theme_system">跟随系统</string>
     <string name="term_settings_line_height">行高</string>
     <string name="term_settings_line_height_comfortable">舒适</string>
     <string name="term_settings_line_height_compact">紧凑</string>

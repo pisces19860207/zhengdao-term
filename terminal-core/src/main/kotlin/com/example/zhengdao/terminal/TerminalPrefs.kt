@@ -64,30 +64,6 @@ private val CATPPUCCIN_MOCHA_ANSI = intArrayOf(
 )
 
 /**
- * Catppuccin Latte（浅色）16 色，供「Catppuccin 跟随系统」在系统浅色时使用。
- * 与 Mocha 同构：Normal/Bright 的 red/green/yellow/blue/magenta/cyan 同色，
- * 只有 black / white 分两档。
- */
-private val CATPPUCCIN_LATTE_ANSI = intArrayOf(
-    0xFF5C5F77.toInt(), //  0 black           · subtext1
-    0xFFD20F39.toInt(), //  1 red             · red
-    0xFF40A02B.toInt(), //  2 green           · green
-    0xFFDF8E1D.toInt(), //  3 yellow          · yellow
-    0xFF1E66F5.toInt(), //  4 blue            · blue
-    0xFFEA76CB.toInt(), //  5 magenta         · pink
-    0xFF179299.toInt(), //  6 cyan            · teal
-    0xFFACB0BE.toInt(), //  7 white           · surface2
-    0xFF6C6F85.toInt(), //  8 bright black    · subtext0
-    0xFFD20F39.toInt(), //  9 bright red      · 同 normal red
-    0xFF40A02B.toInt(), // 10 bright green    · 同 normal green
-    0xFFDF8E1D.toInt(), // 11 bright yellow   · 同 normal yellow
-    0xFF1E66F5.toInt(), // 12 bright blue     · 同 normal blue
-    0xFFEA76CB.toInt(), // 13 bright magenta  · 同 normal magenta
-    0xFF179299.toInt(), // 14 bright cyan     · 同 normal cyan
-    0xFFBCC0CC.toInt(), // 15 bright white    · surface1
-)
-
-/**
  * 终端外观偏好（字号 + 配色 + 字体），存 SharedPreferences，设置页可调，进终端时应用。
  *
  * ⚠️ 三个易错点（改这里时务必留意）：
@@ -127,8 +103,8 @@ object TerminalPrefs {
     /** 默认字号（dp）。12dp 在 3.5 密度屏上约 50 列 × 29 行，接近桌面终端的信息密度。 */
     const val DEFAULT_SIZE_DP = 12
 
-    /** 出厂默认配色（2026-10-10 起是 Catppuccin Mocha）。用户没选过、或存的 id 认不出来时用它。 */
-    private const val DEFAULT_SCHEME = "catppuccin_mocha"
+    /** 出厂默认配色：跟随系统（浅色=纸白，暗色=Catppuccin Mocha）。 */
+    private const val DEFAULT_SCHEME = "system"
 
     /**
      * 默认画布留白（dp）。0 表示文字贴边（旧观感）。
@@ -203,18 +179,20 @@ object TerminalPrefs {
         ),
         AMBER("amber", "琥珀 · 黑底橙字", 0xFF14100A.toInt(), 0xFFFFB000.toInt(), 0xFFFFD48A.toInt()),
         GREEN("green", "复古绿 · 黑底绿字", 0xFF001208.toInt(), 0xFF3DF53D.toInt(), 0xFF8CFF8C.toInt()),
-        PAPER("paper", "浅色 · 白底黑字", 0xFFF6F6F6.toInt(), 0xFF1A1A1A.toInt(), 0xFF666666.toInt()),
-        CATPPUCCIN_MOCHA(
-            // 2026-10-22 第一百三十七批：底色/默认前景跟到全站墨底（§15.2「让终端也是墨底成立」），
-            // 16 个 ANSI 色仍是 Catppuccin Mocha 官方值——那是用户命令输出的色彩，属内容不属皮肤。
-            "catppuccin_mocha", "Catppuccin Mocha",
-            0xFF1C1B18.toInt(), 0xFFEDE9DF.toInt(), 0xFFF5E0DC.toInt(),
-            0xFF585B70.toInt(), CATPPUCCIN_MOCHA_ANSI,
+        SYSTEM(
+            // 2026-12-19 用户定：原「浅色」「Catppuccin」合成一个「跟随系统」——
+            // 系统浅色 = 纸白黑字（此处字段值），系统暗色 = Catppuccin Mocha（见 writeAdaptivePalette）。
+            "system", "跟随系统",
+            0xFFF6F6F6.toInt(), 0xFF1A1A1A.toInt(), 0xFF666666.toInt(),
         ),
         ;
 
         companion object {
-            fun of(id: String?): Scheme = values().firstOrNull { it.id == id } ?: default()
+            /** 旧版已保存的 id 归并到跟随系统。 */
+            private val LEGACY_SYSTEM_IDS = setOf("paper", "catppuccin_mocha")
+
+            fun of(id: String?): Scheme = values().firstOrNull { it.id == id }
+                ?: if (id in LEGACY_SYSTEM_IDS) SYSTEM else default()
 
             /** 出厂默认配色。跟 [DEFAULT_SCHEME] 必须指向同一项（新装用户走这里）。 */
             fun default(): Scheme = values().first { it.id == DEFAULT_SCHEME }
@@ -323,37 +301,26 @@ object TerminalPrefs {
     }
 
     /**
-     * 跟随系统的配色写入（用户 2026-12-19 指定：Catppuccin 与 浅色跟随系统深浅色）：
-     * - Catppuccin：系统暗色 → Mocha，系统浅色 → Latte；
-     * - 浅色：系统浅色 → 白底黑字，系统暗色 → 墨底浅字；
-     * - 经典 / 琥珀 / 复古绿保持各自固定配色。
+     * 跟随系统的配色写入：系统浅色用纸白黑字，系统暗色切 Catppuccin Mocha。
+     * 经典 / 琥珀 / 复古绿保持各自固定配色。
      */
     fun writeAdaptivePalette(scheme: Scheme, systemDark: Boolean) {
-        when {
-            scheme == Scheme.CATPPUCCIN_MOCHA && !systemDark -> applyPalette(
-                bg = 0xFFEFF1F5.toInt(),
-                fg = 0xFF4C4F69.toInt(),
-                cursor = 0xFFDC8A78.toInt(),
-                selection = 0xFFCCD0DA.toInt(),
-                ansi = CATPPUCCIN_LATTE_ANSI,
+        if (scheme == Scheme.SYSTEM && systemDark) {
+            applyPalette(
+                bg = 0xFF1C1B18.toInt(),
+                fg = 0xFFEDE9DF.toInt(),
+                cursor = 0xFFF5E0DC.toInt(),
+                selection = 0xFF585B70.toInt(),
+                ansi = CATPPUCCIN_MOCHA_ANSI,
             )
-            scheme == Scheme.PAPER && systemDark -> applyPalette(
-                bg = 0xFF1A1A1A.toInt(),
-                fg = 0xFFF6F6F6.toInt(),
-                cursor = 0xFF9A9A9A.toInt(),
-                selection = 0xFF3A3A3A.toInt(),
-                ansi = null,
-            )
-            else -> writePalette(scheme)
+        } else {
+            writePalette(scheme)
         }
     }
 
     /** 与 [writeAdaptivePalette] 同口径的画布背景色（Compose 画布底色必须和调色板一致）。 */
-    fun adaptiveBackground(scheme: Scheme, systemDark: Boolean): Int = when {
-        scheme == Scheme.CATPPUCCIN_MOCHA && !systemDark -> 0xFFEFF1F5.toInt()
-        scheme == Scheme.PAPER && systemDark -> 0xFF1A1A1A.toInt()
-        else -> scheme.bg
-    }
+    fun adaptiveBackground(scheme: Scheme, systemDark: Boolean): Int =
+        if (scheme == Scheme.SYSTEM && systemDark) 0xFF1C1B18.toInt() else scheme.bg
 
     private fun applyPalette(
         bg: Int,

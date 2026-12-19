@@ -11,9 +11,11 @@ import com.example.zhengdao.terminal.TerminalPrefs
  * 全局 App 主题：设置页选中的配色方案不只改终端画布，也同步驱动壳页、设置页、工作台、
  * 终端顶栏/快捷键条与管家面板（统一走 MaterialTheme.colorScheme）。
  *
- * 五套方案与 [TerminalPrefs.Scheme] 一一对应：经典/浅色为浅色界面，琥珀/复古绿/Catppuccin 为暗色界面；
- * 其中 **浅色** 与 **Catppuccin** 跟随系统深浅色（用户 2026-12-19 指定）：
- * 浅色 系统浅色=白底黑字、系统暗色=墨底浅字；Catppuccin 系统暗色=Mocha、系统浅色=Latte。
+ * 四套方案与 [TerminalPrefs.Scheme] 一一对应：
+ * - 经典：主仓蓝白纸墨（固定浅色）
+ * - 琥珀：黑底橙字（固定暗色）
+ * - 复古绿：黑底绿字（固定暗色）
+ * - 跟随系统：系统浅色 = 纸白黑字，系统暗色 = Catppuccin Mocha（用户 2026-12-19 定）
  */
 object AppThemes {
 
@@ -23,9 +25,7 @@ object AppThemes {
         TerminalPrefs.Scheme.AMBER,
         TerminalPrefs.Scheme.GREEN,
         -> false
-        TerminalPrefs.Scheme.PAPER,
-        TerminalPrefs.Scheme.CATPPUCCIN_MOCHA,
-        -> !systemDark
+        TerminalPrefs.Scheme.SYSTEM -> !systemDark
     }
 
     fun colorScheme(scheme: TerminalPrefs.Scheme, systemDark: Boolean): ColorScheme = when (scheme) {
@@ -113,65 +113,8 @@ object AppThemes {
             outlineVariant = Color(0xFF143C20),
         )
 
-        // 浅色：跟随系统 —— 系统浅色为白底黑字，系统暗色为墨底浅字
-        TerminalPrefs.Scheme.PAPER -> if (systemDark) {
-            darkColorScheme(
-                primary = Color(0xFFE6E6E6),
-                onPrimary = Color(0xFF1A1A1A),
-                primaryContainer = Color(0xFF3A3A3A),
-                onPrimaryContainer = Color(0xFFF6F6F6),
-                secondary = Color(0xFFB5B5B5),
-                onSecondary = Color(0xFF1A1A1A),
-                secondaryContainer = Color(0xFF303030),
-                onSecondaryContainer = Color(0xFFF6F6F6),
-                tertiary = Color(0xFFCCCCCC),
-                onTertiary = Color(0xFF1A1A1A),
-                tertiaryContainer = Color(0xFF303030),
-                onTertiaryContainer = Color(0xFFF6F6F6),
-                error = Color(0xFFFF8A80),
-                onError = Color(0xFF1A1A1A),
-                errorContainer = Color(0xFF4A1F1A),
-                onErrorContainer = Color(0xFFFFC7C2),
-                background = Color(0xFF1A1A1A),
-                onBackground = Color(0xFFF6F6F6),
-                surface = Color(0xFF242424),
-                onSurface = Color(0xFFF6F6F6),
-                surfaceVariant = Color(0xFF303030),
-                onSurfaceVariant = Color(0xFFB5B5B5),
-                outline = Color(0xFF8A8A8A),
-                outlineVariant = Color(0xFF444444),
-            )
-        } else {
-            lightColorScheme(
-                primary = Color(0xFF1A1A1A),
-                onPrimary = Color.White,
-                primaryContainer = Color(0xFFE5E5E5),
-                onPrimaryContainer = Color(0xFF1A1A1A),
-                secondary = Color(0xFF666666),
-                onSecondary = Color.White,
-                secondaryContainer = Color(0xFFEAEAEA),
-                onSecondaryContainer = Color(0xFF1A1A1A),
-                tertiary = Color(0xFF444444),
-                onTertiary = Color.White,
-                tertiaryContainer = Color(0xFFEAEAEA),
-                onTertiaryContainer = Color(0xFF1A1A1A),
-                error = Color(0xFFB4432F),
-                onError = Color.White,
-                errorContainer = Color(0xFFF7E5E0),
-                onErrorContainer = Color(0xFFB4432F),
-                background = Color(0xFFF6F6F6),
-                onBackground = Color(0xFF1A1A1A),
-                surface = Color.White,
-                onSurface = Color(0xFF1A1A1A),
-                surfaceVariant = Color(0xFFEAEAEA),
-                onSurfaceVariant = Color(0xFF666666),
-                outline = Color(0xFF9A9A9A),
-                outlineVariant = Color(0xFFD4D4D4),
-            )
-        }
-
-        // Catppuccin：跟随系统 —— 系统暗色 Mocha，系统浅色 Latte
-        TerminalPrefs.Scheme.CATPPUCCIN_MOCHA -> if (systemDark) {
+        // 跟随系统：系统浅色 = 纸白黑字，系统暗色 = Catppuccin Mocha
+        TerminalPrefs.Scheme.SYSTEM -> if (systemDark) {
             darkColorScheme(
                 primary = Color(0xFF89B4FA),
                 onPrimary = Color(0xFF11111B),
@@ -200,30 +143,30 @@ object AppThemes {
             )
         } else {
             lightColorScheme(
-                primary = Color(0xFF1E66F5),
+                primary = Color(0xFF1A1A1A),
                 onPrimary = Color.White,
-                primaryContainer = Color(0xFFCCD0DA),
-                onPrimaryContainer = Color(0xFF4C4F69),
-                secondary = Color(0xFF6C6F85),
+                primaryContainer = Color(0xFFE5E5E5),
+                onPrimaryContainer = Color(0xFF1A1A1A),
+                secondary = Color(0xFF666666),
                 onSecondary = Color.White,
-                secondaryContainer = Color(0xFFCCD0DA),
-                onSecondaryContainer = Color(0xFF4C4F69),
-                tertiary = Color(0xFFDF8E1D),
-                onTertiary = Color(0xFF4C4F69),
-                tertiaryContainer = Color(0xFFCCD0DA),
-                onTertiaryContainer = Color(0xFF4C4F69),
-                error = Color(0xFFD20F39),
+                secondaryContainer = Color(0xFFEAEAEA),
+                onSecondaryContainer = Color(0xFF1A1A1A),
+                tertiary = Color(0xFF444444),
+                onTertiary = Color.White,
+                tertiaryContainer = Color(0xFFEAEAEA),
+                onTertiaryContainer = Color(0xFF1A1A1A),
+                error = Color(0xFFB4432F),
                 onError = Color.White,
-                errorContainer = Color(0xFFF2D5DA),
-                onErrorContainer = Color(0xFFD20F39),
-                background = Color(0xFFEFF1F5),
-                onBackground = Color(0xFF4C4F69),
-                surface = Color(0xFFE6E9EF),
-                onSurface = Color(0xFF4C4F69),
-                surfaceVariant = Color(0xFFCCD0DA),
-                onSurfaceVariant = Color(0xFF6C6F85),
-                outline = Color(0xFF9CA0B0),
-                outlineVariant = Color(0xFFBCC0CC),
+                errorContainer = Color(0xFFF7E5E0),
+                onErrorContainer = Color(0xFFB4432F),
+                background = Color(0xFFF6F6F6),
+                onBackground = Color(0xFF1A1A1A),
+                surface = Color.White,
+                onSurface = Color(0xFF1A1A1A),
+                surfaceVariant = Color(0xFFEAEAEA),
+                onSurfaceVariant = Color(0xFF666666),
+                outline = Color(0xFF9A9A9A),
+                outlineVariant = Color(0xFFD4D4D4),
             )
         }
     }

@@ -6,37 +6,30 @@ import com.example.zhengdao.zd.terminal.TerminalColors
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** 浅色 / Catppuccin 跟随系统深浅色的调色板回归。 */
+/** 「跟随系统」主题在系统深浅色之间切换的调色板回归。 */
 class AdaptivePaletteTest {
 
     @Test
-    fun `catppuccin follows system between latte and mocha`() {
-        val s = TerminalPrefs.Scheme.CATPPUCCIN_MOCHA
+    fun `system theme switches between paper light and catppuccin mocha dark`() {
+        val s = TerminalPrefs.Scheme.SYSTEM
         TerminalPrefs.writeAdaptivePalette(s, systemDark = false)
-        val palette = TerminalColors.COLOR_SCHEME.mDefaultColors
-        assertEquals(
-            "系统浅色时 Catppuccin 画布必须切到 Latte",
-            0xFFEFF1F5.toInt(),
-            palette[TextStyle.COLOR_INDEX_BACKGROUND],
-        )
-        assertEquals(0xFF4C4F69.toInt(), palette[TextStyle.COLOR_INDEX_FOREGROUND])
-        assertEquals(0xFF1E66F5.toInt(), palette[4])
-        assertEquals(0xFFEFF1F5.toInt(), TerminalPrefs.adaptiveBackground(s, systemDark = false))
+        val light = TerminalColors.COLOR_SCHEME.mDefaultColors
+        assertEquals(0xFFF6F6F6.toInt(), light[TextStyle.COLOR_INDEX_BACKGROUND])
+        assertEquals(0xFF1A1A1A.toInt(), light[TextStyle.COLOR_INDEX_FOREGROUND])
+        assertEquals(0xFFF6F6F6.toInt(), TerminalPrefs.adaptiveBackground(s, systemDark = false))
 
         TerminalPrefs.writeAdaptivePalette(s, systemDark = true)
+        val dark = TerminalColors.COLOR_SCHEME.mDefaultColors
+        assertEquals(0xFF1C1B18.toInt(), dark[TextStyle.COLOR_INDEX_BACKGROUND])
+        assertEquals(0xFFEDE9DF.toInt(), dark[TextStyle.COLOR_INDEX_FOREGROUND])
+        assertEquals(0xFF89B4FA.toInt(), dark[4])
         assertEquals(0xFF1C1B18.toInt(), TerminalPrefs.adaptiveBackground(s, systemDark = true))
     }
 
     @Test
-    fun `paper follows system between light and dark paper`() {
-        val s = TerminalPrefs.Scheme.PAPER
-        TerminalPrefs.writeAdaptivePalette(s, systemDark = false)
-        assertEquals(0xFFF6F6F6.toInt(), TerminalPrefs.adaptiveBackground(s, systemDark = false))
-
-        TerminalPrefs.writeAdaptivePalette(s, systemDark = true)
-        val palette = TerminalColors.COLOR_SCHEME.mDefaultColors
-        assertEquals(0xFF1A1A1A.toInt(), palette[TextStyle.COLOR_INDEX_BACKGROUND])
-        assertEquals(0xFFF6F6F6.toInt(), palette[TextStyle.COLOR_INDEX_FOREGROUND])
-        assertEquals(0xFF1A1A1A.toInt(), TerminalPrefs.adaptiveBackground(s, systemDark = true))
+    fun `fixed schemes ignore system dark mode`() {
+        val s = TerminalPrefs.Scheme.AMBER
+        assertEquals(0xFF14100A.toInt(), TerminalPrefs.adaptiveBackground(s, systemDark = false))
+        assertEquals(0xFF14100A.toInt(), TerminalPrefs.adaptiveBackground(s, systemDark = true))
     }
 }

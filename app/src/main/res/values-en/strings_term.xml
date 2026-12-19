@@ -75,8 +75,7 @@
     <string name="term_settings_theme_classic">Classic</string>
     <string name="term_settings_theme_amber">Amber</string>
     <string name="term_settings_theme_green">Green</string>
-    <string name="term_settings_theme_paper">Light</string>
-    <string name="term_settings_theme_catppuccin">Catppuccin</string>
+    <string name="term_settings_theme_system">System</string>
     <string name="term_settings_line_height">Line height</string>
     <string name="term_settings_line_height_comfortable">Comfortable</string>
     <string name="term_settings_line_height_compact">Compact</string>

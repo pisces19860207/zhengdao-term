@@ -651,8 +651,7 @@ private fun themeLabelRes(scheme: TerminalPrefs.Scheme): Int = when (scheme) {
     TerminalPrefs.Scheme.CLASSIC -> R.string.term_settings_theme_classic
     TerminalPrefs.Scheme.AMBER -> R.string.term_settings_theme_amber
     TerminalPrefs.Scheme.GREEN -> R.string.term_settings_theme_green
-    TerminalPrefs.Scheme.PAPER -> R.string.term_settings_theme_paper
-    TerminalPrefs.Scheme.CATPPUCCIN_MOCHA -> R.string.term_settings_theme_catppuccin
+    TerminalPrefs.Scheme.SYSTEM -> R.string.term_settings_theme_system
 }
 
 @Composable

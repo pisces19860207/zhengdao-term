@@ -186,7 +186,9 @@ class TermSettingsGateTest {
         assertTrue("浅色主题方案必须定义 lightColorScheme", themes.contains("lightColorScheme("))
         assertTrue("暗色主题方案必须定义 darkColorScheme", themes.contains("darkColorScheme("))
         assertTrue("经典主题应使用主仓蓝白背景 #F8FAFC", themes.contains("background = Color(0xFFF8FAFC)"))
-        assertTrue("Catppuccin 跟随系统浅色时应切到 Latte", themes.contains("background = Color(0xFFEFF1F5)"))
+        assertTrue("跟随系统暗色应使用 Catppuccin Mocha 背景", themes.contains("background = Color(0xFF1C1B18)"))
+        assertFalse("浅色不再作为独立主题保留", themes.contains("Scheme.PAPER"))
+        assertFalse("Catppuccin 不再作为独立主题保留", themes.contains("CATPPUCCIN_MOCHA"))
         val colors = read("src/main/res/values/colors.xml")
         assertTrue(
             "windowBackground 保持纸白，避免启动闪黑",
