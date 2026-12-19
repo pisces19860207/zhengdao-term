@@ -73,10 +73,13 @@ class CatppuccinPaletteTest {
     }
 
     @Test
-    fun `only catppuccin defines a selection color`() {
+    fun `only classic and catppuccin define a selection color`() {
         TerminalPrefs.Scheme.values().forEach { scheme ->
-            if (scheme == mocha) assertEquals(0xFF585B70.toInt(), scheme.selection)
-            else assertEquals("${scheme.id} 应保持反色选区（老行为）", 0, scheme.selection)
+            when (scheme) {
+                mocha -> assertEquals(0xFF585B70.toInt(), scheme.selection)
+                TerminalPrefs.Scheme.CLASSIC -> assertEquals(0xFFDBEAFE.toInt(), scheme.selection)
+                else -> assertEquals("${scheme.id} 应保持反色选区（老行为）", 0, scheme.selection)
+            }
         }
     }
 
@@ -92,16 +95,17 @@ class CatppuccinPaletteTest {
     }
 
     @Test
-    fun `switching back to classic restores factory ansi colors`() {
-        val factory = TerminalColorScheme().mDefaultColors.copyOf()
-        TerminalPrefs.writePalette(TerminalPrefs.Scheme.CLASSIC)
+    fun `switching back to classic restores classic ansi colors`() {
+        val classic = TerminalPrefs.Scheme.CLASSIC
+        TerminalPrefs.writePalette(mocha)
+        TerminalPrefs.writePalette(classic)
         val palette = TerminalColors.COLOR_SCHEME.mDefaultColors
         assertArrayEquals(
-            "切回经典后 16 个 ANSI 色不能残留 Catppuccin 的值",
-            factory.copyOfRange(0, 16),
+            "切回经典后 16 个 ANSI 色必须还原成证道蓝白色板，不能残留 Catppuccin 的值",
+            classic.ansi!!,
             palette.copyOfRange(0, 16),
         )
-        assertEquals(0, palette[TextStyle.COLOR_INDEX_SELECTION])
+        assertEquals(classic.selection, palette[TextStyle.COLOR_INDEX_SELECTION])
     }
 
     @Test

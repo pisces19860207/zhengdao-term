@@ -11,6 +11,30 @@ import com.example.zhengdao.zd.terminal.TextStyle
 import com.example.zhengdao.zd.terminal.TerminalColors
 
 /**
+ * 经典主题的 16 个 ANSI 色：取自证道主仓 UI 设计源图（蓝白山水 / 纸墨浅色）的设计令牌，
+ * 背景 #F8FAFC、正文 #1F2937、主色 #4F8CFF，成功 #22C55E / 警告 #F59E0B / 危险 #EF4444 / 信息 #3B82F6。
+ * 序号 7/15（white / bright white）在浅底上改用次墨灰与深墨，保证浅色背景下的可读性。
+ */
+private val CLASSIC_ANSI = intArrayOf(
+    0xFF1F2937.toInt(), //  0 black           · 文本主
+    0xFFEF4444.toInt(), //  1 red             · 危险
+    0xFF22C55E.toInt(), //  2 green           · 成功
+    0xFFF59E0B.toInt(), //  3 yellow          · 警告
+    0xFF4F8CFF.toInt(), //  4 blue            · 主品牌
+    0xFF8B5CF6.toInt(), //  5 magenta         · 紫
+    0xFF0EA5E9.toInt(), //  6 cyan            · 清青
+    0xFF6B7280.toInt(), //  7 white           · 文本次
+    0xFF9CA3AF.toInt(), //  8 bright black    · 文本弱
+    0xFFDC2626.toInt(), //  9 bright red      · 深红
+    0xFF16A34A.toInt(), // 10 bright green    · 深绿
+    0xFFD97706.toInt(), // 11 bright yellow   · 深琥珀
+    0xFF3B82F6.toInt(), // 12 bright blue     · 信息
+    0xFF7C3AED.toInt(), // 13 bright magenta  · 深紫
+    0xFF38BDF8.toInt(), // 14 bright cyan     · 亮青
+    0xFF374151.toInt(), // 15 bright white    · 深墨（浅底可读）
+)
+
+/**
  * Catppuccin Mocha 的 16 个 ANSI 色（0–7 normal，8–15 bright），ARGB。
  *
  * ⚠️ 看着像「复制粘贴错了」的地方**不是错**：Bright 的 red/green/yellow/blue/magenta/cyan
@@ -146,7 +170,12 @@ object TerminalPrefs {
          */
         val ansi: IntArray? = null,
     ) {
-        CLASSIC("classic", "经典 · 黑底白字", 0xFF000000.toInt(), 0xFFD8D8D8.toInt(), 0xFF9E9E9E.toInt()),
+        CLASSIC(
+            // 2026-12-19：经典主题改用主仓设计源图的蓝白纸墨色板（浅底 #F8FAFC + 墨字 #1F2937 + 主蓝 #4F8CFF）。
+            "classic", "经典 · 证道蓝白",
+            0xFFF8FAFC.toInt(), 0xFF1F2937.toInt(), 0xFF4F8CFF.toInt(),
+            0xFFDBEAFE.toInt(), CLASSIC_ANSI,
+        ),
         AMBER("amber", "琥珀 · 黑底橙字", 0xFF14100A.toInt(), 0xFFFFB000.toInt(), 0xFFFFD48A.toInt()),
         GREEN("green", "复古绿 · 黑底绿字", 0xFF001208.toInt(), 0xFF3DF53D.toInt(), 0xFF8CFF8C.toInt()),
         PAPER("paper", "浅色 · 白底黑字", 0xFFF6F6F6.toInt(), 0xFF1A1A1A.toInt(), 0xFF666666.toInt()),
