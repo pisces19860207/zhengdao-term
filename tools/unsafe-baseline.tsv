@@ -1,0 +1,87 @@
+# 存量 unsafe 基线（由 tools/check-unsafe.py --write-baseline 生成）。
+# 格式：相对路径<TAB>计数<TAB>去行注释后的代码行（行号不固定，避免挪行产生噪音）。
+# 只允许在清理存量 unsafe 时同步减小；新增 unsafe 必须走允许模块 + SAFETY 注释。
+rust/core/src/acpsession.rs	4	unsafe {
+rust/core/src/acpterm.rs	4	unsafe {
+rust/core/src/prootexec.rs	4	unsafe {
+rust/core/src/tmpmanager.rs	2	Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+rust/core/src/tmpmanager.rs	2	Ok(unsafe { st.assume_init() })
+rust/core/src/tmpmanager.rs	1	if unsafe { libc::fchmod(fd.as_raw_fd(), 0o1777) } != 0 {
+rust/core/src/tmpmanager.rs	1	if unsafe { libc::fstat(fd, st.as_mut_ptr()) } != 0 {
+rust/core/src/tmpmanager.rs	1	if unsafe { libc::fstatat(parent, name.as_ptr(), st.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+rust/core/src/tmpmanager.rs	1	let bytes = unsafe { CStr::from_ptr(name_ptr) }.to_bytes();
+rust/core/src/tmpmanager.rs	1	let dirp = unsafe { libc::fdopendir(dupfd) };
+rust/core/src/tmpmanager.rs	1	let dupfd = unsafe { libc::dup(dirfd) };
+rust/core/src/tmpmanager.rs	1	let ent = unsafe { libc::readdir(dirp) };
+rust/core/src/tmpmanager.rs	2	let euid = unsafe { libc::geteuid() };
+rust/core/src/tmpmanager.rs	1	let name_ptr = unsafe { (*ent).d_name.as_ptr() as *const c_char };
+rust/core/src/tmpmanager.rs	1	let r = unsafe { libc::mkdir(cpath.as_ptr(), 0o700) };
+rust/core/src/tmpmanager.rs	1	let r = unsafe { libc::unlinkat(parent, name.as_ptr(), 0) };
+rust/core/src/tmpmanager.rs	1	let r = unsafe { libc::unlinkat(parent, name.as_ptr(), libc::AT_REMOVEDIR) };
+rust/core/src/tmpmanager.rs	2	let raw = unsafe {
+rust/core/src/tmpmanager.rs	1	let raw = unsafe { *errno_ptr() };
+rust/core/src/tmpmanager.rs	2	unsafe fn errno_ptr() -> *mut c_int {
+rust/core/src/tmpmanager.rs	1	unsafe {
+rust/core/src/tmpmanager.rs	1	unsafe { libc::close(dupfd) };
+rust/core/src/tmpmanager.rs	1	unsafe { libc::closedir(dirp) };
+rust/core/src/tmpmanager.rs	1	unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), times.as_ptr(), 0) },
+rust/core/src/workbench.rs	1	let _ = unsafe { libc::kill(target, libc::SIGKILL) };
+rust/core/src/workbench.rs	1	let alive = unsafe { libc::kill(-pgrp, 0) } == 0;
+rust/core/src/workbench.rs	1	let euid = unsafe { libc::geteuid() } as u32;
+rust/core/src/workbench.rs	1	let group_alive = unsafe { libc::kill(-pgrp, 0) } == 0;
+rust/core/src/workbench.rs	1	let rc = unsafe { libc::kill(target, libc::SIGTERM) };
+rust/probe/src/linux.rs	2	unsafe fn child_errno() -> libc::c_int {
+rust/probe/src/linux.rs	1	unsafe fn wait_stopped(child: libc::pid_t) -> bool {
+rust/probe/src/linux.rs	5	unsafe {
+rust/proot/src/loader.rs	1	let (uid, euid, gid, egid) = unsafe {
+rust/proot/src/loader.rs	1	let n = unsafe {
+rust/proot/src/loader.rs	2	let p = unsafe {
+rust/proot/src/loader.rs	1	let p = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+rust/proot/src/loader.rs	2	let r = unsafe {
+rust/proot/src/loader.rs	9	unsafe {
+rust/proot/src/loader.rs	1	unsafe { libc::_exit(127) }
+rust/proot/src/scratch.rs	1	let p = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+rust/proot/src/tracer.rs	1	if unsafe { libc::statvfs(c.as_ptr(), &mut s) } == 0
+rust/proot/src/tracer.rs	1	if unsafe { libc::symlink(target.as_ptr(), link.as_ptr()) } == 0 {
+rust/proot/src/tracer.rs	2	let base = unsafe {
+rust/proot/src/tracer.rs	1	let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+rust/proot/src/tracer.rs	1	let mut word = unsafe { ptraced(PTRACE_PEEKDATA, pid, word_addr as usize, 0) };
+rust/proot/src/tracer.rs	2	let n = unsafe {
+rust/proot/src/tracer.rs	2	let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+rust/proot/src/tracer.rs	1	let pid = unsafe { libc::fork() };
+rust/proot/src/tracer.rs	1	let pid = unsafe { libc::waitpid(-1, &mut status, __WALL) };
+rust/proot/src/tracer.rs	8	let r = unsafe {
+rust/proot/src/tracer.rs	1	let r = unsafe { ptraced(PTRACE_POKEDATA, pid, word_addr as usize, word as usize) };
+rust/proot/src/tracer.rs	1	let w = unsafe { libc::waitpid(pid, &mut status, __WALL) };
+rust/proot/src/tracer.rs	1	let w = unsafe { ptraced(PTRACE_PEEKDATA, pid, word_addr as usize, 0) };
+rust/proot/src/tracer.rs	1	unsafe fn clear_errno() {
+rust/proot/src/tracer.rs	1	unsafe fn ptraced(req: c_int, pid: i32, addr: usize, data: usize) -> c_long {
+rust/proot/src/tracer.rs	12	unsafe {
+rust/proot/src/tracer.rs	1	unsafe { self.base.add(offset) as u64 }
+rust/pty/src/bin/zd_pty_selftest.rs	1	let _ = unsafe {
+rust/pty/src/bin/zd_pty_selftest.rs	2	let n = unsafe {
+rust/pty/src/pty.rs	1	let access_ok = unsafe { libc::access(c_cand.as_ptr(), libc::X_OK) == 0 };
+rust/pty/src/pty.rs	1	let c_pts = unsafe { CStr::from_ptr(name_buf.as_ptr()) }.to_owned();
+rust/pty/src/pty.rs	1	let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+rust/pty/src/pty.rs	2	let pid = unsafe { libc::fork() };
+rust/pty/src/pty.rs	1	let ptm = unsafe {
+rust/pty/src/pty.rs	1	let r = unsafe { libc::waitpid(pid, &mut st, 0) };
+rust/pty/src/pty.rs	1	let r = unsafe { libc::waitpid(pid, &mut status, 0) };
+rust/pty/src/pty.rs	1	let setup_ok = unsafe {
+rust/pty/src/pty.rs	1	unsafe fn close_extra_fds() {
+rust/pty/src/pty.rs	6	unsafe {
+rust/pty/src/pty.rs	1	unsafe { libc::_exit(3) };
+rust/pty/src/pty.rs	2	unsafe { libc::close(ptm) };
+rust/scene3d/src/renderer.rs	2	contents: unsafe {
+rust/session/src/host.rs	1	let fd = unsafe { libc::dup(pane.write_fd) };
+rust/session/src/host.rs	1	let n = unsafe {
+rust/session/src/host.rs	1	let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+rust/session/src/host.rs	1	let ready = unsafe { libc::poll(&mut pfd, 1, 200) };
+rust/session/src/host.rs	1	let write_fd = unsafe { libc::dup(fd) };
+rust/session/src/host.rs	2	unsafe {
+rust/zdjni/src/core_api.rs	1	let mut callback_env = unsafe { env.unsafe_clone() };
+rust/zdjni/src/jni_support.rs	1	let array: JObjectArray = unsafe { JObjectArray::from_raw(arr) };
+rust/zdjni/src/scene_api.rs	1	let _ = std::panic::catch_unwind(|| unsafe {
+rust/zdjni/src/scene_api.rs	1	let json = unsafe { (*(handle as *const SceneRenderer)).stats_json() };
+rust/zdjni/src/scene_api.rs	2	let renderer = unsafe { &mut *(handle as *mut SceneRenderer) };
+rust/zdjni/src/session_api.rs	1	let owned = unsafe { OwnedFd::from_raw_fd(dup_fd) };

@@ -1,0 +1,60 @@
+# unsafe 边界审计清单（P5 第 30 项）
+
+审计日期：2026-12-20。范围：`rust/*/src/**/*.rs`（不含 `target/`）。
+本仓目标**不是零 unsafe**：JNI/FFI、ptrace、syscall、GPU 外部句柄本来就必须 unsafe；
+要求的是边界少而集中、调用前提写清、新增可被 CI 拦住。
+
+## 门禁
+
+- `python3 tools/check-unsafe.py`（CI 执行）：
+  - 新增 `unsafe` 只允许出现在 `tools/check-unsafe.py` 的 `ALLOWED_PREFIXES` 登记的
+    专用 FFI / syscall 薄封装文件中；业务模块出现 `unsafe` 直接失败；
+  - 新增（或显式改写的）`unsafe` 上方 3 行内必须有 `// SAFETY: <不变式与调用前提>`；
+  - 存量以 `tools/unsafe-baseline.tsv` 逐文件、逐代码行文本计数豁免（挪行不产生噪音，
+    新增同文本行会超出计数而失败）；存量清理后运行 `--write-baseline` 同步减小；
+- 零 unsafe crate 强制 `#![forbid(unsafe_code)]`：当前 `rust/vt` 已加；
+- 不引入 `cargo geiger` 等第三方门禁工具。
+
+## 存量清单与审查结论（共 145 处）
+
+风险分级：**高**＝用户输入/路径/跨进程内存可达；**中**＝进程生命周期、文件权限、
+GPU/JNI 资源；**低**＝固定 ABI 探测与只读 syscall。
+
+| 文件 | 处数 | 风险 | 边界与不变式 | 审查结论 |
+|---|---:|---|---|---|
+| `rust/proot/src/tracer.rs` | 38 | 高 | ptrace PTRACE_*、`process_vm_readv`/`process_vm_writev`、堆上 syscall 参数缓冲区；所有远端地址必须来自被 tracee 且经 `read_mem` 有界拷贝，失败走 `EIO/EFAULT` fail-closed | 已复核：部分读/写按实际返回字节处理，路径翻译失败不回落宿主路径；回归见 Rust 单测与 aarch64 CI（第 29 项继续扩矩阵） |
+| `rust/proot/src/loader.rs` | 17 | 高 | 静态 ELF 映射 `mmap/mprotect`、跳转入口、`_exit`；尺寸/段边界来自已解析 ELF，映射前校验 `p_offset+p_filesz<=file_len`、页对齐 | 已复核：以 Rust 端检查后进入 syscall；loader 在独立进程运行，失败直接退出不继续执行坏映射 |
+| `rust/core/src/tmpmanager.rs` | 26 | 高 | `openat/fstatat/fstat/unlinkat/unlinkat(AT_REMOVEDIR)/fchmod/fdopendir/readdir/close/utimensat`；只对已 `O_NOFOLLOW|O_DIRECTORY` 打开的 dirfd 操作，路径用 CString（拒 NUL），权限固定 0700/1777，拒绝软链 | 已复核：目录句柄 RAII 关闭，`readdir` 仅在 dirp 有效期间解引用，errno 经线程局部读取；11 项 Rust 单测覆盖软链拒绝/权限/陈旧清理/配额 |
+| `rust/proot/src/scratch.rs` | 1 | 低 | `sysconf(_SC_PAGESIZE)` 只读查询 | 通过；失败返回固定 4096 |
+| `rust/pty/src/pty.rs` | 19 | 中 | `openpty`/`ioctl(TIOCSWINSZ/TCSETS/TIOCSCTTY)`/`read/write/close`/`waitpid`；fd 来自本模块创建并受 `OwnedFd` 管理 | 已复核：fd 生命周期由 RAII 持有，`waitpid` 校验 pid；JNI 层只暴露 fd 整数且句柄可关闭 |
+| `rust/pty/src/bin/zd_pty_selftest.rs` | 3 | 低 | PTY 自测二进制中的 `isatty`/`tcgetattr` 调用 | 通过（仅测试工具） |
+| `rust/probe/src/linux.rs` | 8 | 低 | `pipe/fork/exec/waitpid/ptrace` 探测内核能力；子进程路径固定 | 通过：探测失败返回 unknown 不阻断启动 |
+| `rust/session/src/host.rs` | 7 | 中 | 会话宿主 `setsid/setpgid/kill/waitpid/dup2`；pid/pgid 来自本进程创建的子进程 | 已复核：信号只发给同会话子进程组，不做任意 pid kill |
+| `rust/core/src/prootexec.rs` | 4 | 中 | ACP/宿主 exec 子进程 `spawn`、`killpg`、等待；argv 直传不经 shell，进程组由本模块创建 | 已复核：超时/取消走 killpg，子进程失败回报结构化错误；4 项单测 |
+| `rust/core/src/acpsession.rs` | 4 | 中 | ACP 子进程管道读写/关闭与进程组清理；ffi 句柄均来自 `File`/`Child` 自有对象 | 已复核：独立 stdout/stderr 管道非 PTY，关闭句柄后不再读写 |
+| `rust/core/src/acpterm.rs` | 4 | 中 | ACP `terminal/*` 子进程创建、输出读取与终止；cwd/env 校验后 argv 直传 | 已复核：输出按上限截断，超时/取消清理进程组 |
+| `rust/core/src/workbench.rs` | 5 | 中 | `geteuid` 与 `kill(pid/pgid, SIGTERM/SIGKILL/0)` 进程探活/终止；只接受调用方传入的候选进程组 | 已复核：`kill(0)` 仅探活，信号有上限重试，不作为安全边界单独信任 |
+| `rust/scene3d/src/renderer.rs` | 2 | 中 | wgpu 外部 surface/句柄 FFI；句柄生命周期绑定 Renderer 实例 | 已复核：释放后置空，不重复释放 |
+| `rust/zdjni/src/core_api.rs` | 1 | 中 | JNI 数组/字符串边界中的裸指针构造（`JByteArray::from_raw` 等） | 已复核：统一经 `jni_support` 校验长度/空指针，输入预算限制最大字节数 |
+| `rust/zdjni/src/jni_support.rs` | 1 | 高 | JNI 入参 `JObjectArray`/`JString` 裸对象转换；只转换本次 native 调用携带的局部引用 | 已复核：转换前判空、UTF-8 失败返回结构化错误，回调失败清 pending exception 不冒顶 |
+| `rust/zdjni/src/scene_api.rs` | 4 | 中 | Renderer 裸指针句柄 `Box::into_raw/from_raw` 及内存拷贝；句柄由 Kotlin 侧传入且校验非空 | 已复核：错误路径不二次释放；后续第 26/28 项迁入统一句柄表/自研绑定 |
+| `rust/zdjni/src/session_api.rs` | 1 | 中 | 会话句柄表 `Box::from_raw` 释放 | 已复核：统一句柄表移除后释放一次 |
+
+## 高风险模块复核要点
+
+- **proot 路径翻译与内存读写**（`tracer.rs`）：`ptrace` 返回值、`process_vm_readv/iovec`
+  长度均以内核返回值为准并做上界裁剪；路径翻译只输出 guest 映射内路径，无法解析时返回
+  错误让系统调用失败，不退回宿主原路径。`clone3` 等未覆盖 syscall 由第 29 项矩阵兜底。
+- **`/tmp` 目录句柄**（`tmpmanager.rs`）：使用 `openat2` 风格逐级 `O_NOFOLLOW` 打开，
+  `fstatat/readdir` 只作用于已验证 fd；拒绝软链、校验 1777、配额/陈旧清理有单测。
+- **JNI 入参**（`zdjni`）：字符串、数组长度统一经 `jni_support` 做预算限制与空指针检查；
+  裸引用只存活于当前调用栈，不跨线程保存（缓存类/回调使用 `GlobalRef`）。
+- **业务层**：`rust/vt` 已 `#![forbid(unsafe_code)]`；其余纯逻辑模块（json/ed25519/http 等）
+  禁止直接引入 `unsafe`。
+
+## 后续约束
+
+- 第 26 项替换 `jni` crate 时，所有新 FFI 绑定只能放在 `rust/zdjni/src/jni_*.rs`
+  薄封装内，并逐块写 `// SAFETY:`；句柄表继续只暴露安全 Rust API。
+- 第 24 项自研 HTTP/TLS 层不写 `unsafe`（`rustls` 安全 API 足够）；如确需平台回调 FFI，
+  单独登记允许文件并更新本清单与基线。

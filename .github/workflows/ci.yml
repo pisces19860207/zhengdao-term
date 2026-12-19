@@ -167,6 +167,9 @@ jobs:
       - name: 语言纯度 / 去旧会话管理器 / 依赖理由门禁
         run: python3 tools/check-purity-and-deps.py
 
+      - name: unsafe 边界门禁（新增须在允许模块且带 SAFETY 说明）
+        run: python3 tools/check-unsafe.py
+
       - name: 校验 JNI 方法描述符（参数与返回类型）
         run: python3 tools/check_jni_signatures.py
 
