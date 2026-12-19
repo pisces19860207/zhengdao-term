@@ -177,6 +177,22 @@ class GitAccelTest {
         assertTrue(sh.contains("""elif [ -z "${'$'}DEST" ]; then DEST="${'$'}arg""""))
     }
 
+    @Test
+    fun `fetch 有单源与总预算超时，慢直连会在 Hermes 300s 前换镜像`() {
+        val sh = GitAccel.wrapperScript()
+        assertTrue(sh.contains("""TOTAL_TIMEOUT="${'$'}{ZZ_GIT_TOTAL_TIMEOUT:-240}""""))
+        assertTrue(sh.contains("""DIRECT_TIMEOUT="${'$'}{ZZ_GIT_DIRECT_TIMEOUT:-60}""""))
+        assertTrue(sh.contains("""ATTEMPT_TIMEOUT="${'$'}{ZZ_GIT_ATTEMPT_TIMEOUT:-90}""""))
+        assertTrue(sh.contains("""TOTAL_TIMEOUT="${'$'}{ZZ_GIT_TOTAL_TIMEOUT:-0}""""))
+        assertTrue(sh.contains("""TIMEOUT_BIN" -k 5 "${'$'}CAP" "${'$'}REAL" "${'$'}@""""))
+        assertTrue(sh.contains("""zz_log "timeout(${'$'}{CAP}s) ${'$'}{src}""""))
+        assertTrue(sh.contains("budget exhausted"))
+        // Hermes 的 status/checkout 在 blob:none partial clone 里的 lazy fetch 也必须走镜像
+        assertTrue(sh.contains("""_first_m="${'$'}{MIRRORS%% *}""""))
+        assertTrue(sh.contains("""GIT_CONFIG_KEY_0="url.${'$'}{_first_m}https://github.com/.insteadOf""""))
+        assertTrue(sh.contains("status|checkout|switch|restore|reset|merge"))
+    }
+
     // ── 落盘 ───────────────────────────────────────────────────────────────────
 
     @Test

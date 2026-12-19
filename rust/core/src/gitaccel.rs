@@ -112,6 +112,10 @@ const WRAPPER_TEMPLATE: &str = r#"#!/bin/sh
 # 由证道 App 生成（2026-10-11）。删掉本文件即恢复系统 git；正文每次开终端按内容比对重写。
 # 只给「取数」类子命令临时注入国内镜像；push 等写操作**永远**直连真实 git。
 # 开关：ZZ_NO_GIT_WRAPPER=1 完全绕过；ZZ_GIT_DIRECT=1 只直连；ZZ_GIT_MIRROR_RETRIES=N 改重试次数。
+# 超时：fetch/pull 每源默认 90s（直连首轮 60s）、总预算 240s（Hermes update 的 git 硬超时是 300s，
+#       慢在直连 33KB/s 而镜像 150KB/s 时必须在 300s 前换源）；ls-remote/archive/submodule 更短；
+#       clone 默认不限。用 ZZ_GIT_ATTEMPT_TIMEOUT / ZZ_GIT_DIRECT_TIMEOUT / ZZ_GIT_TOTAL_TIMEOUT
+#       覆盖（秒，0=不限）。
 
 REAL=""
 for cand in /usr/bin/git /bin/git /usr/lib/git-core/git /usr/local/libexec/git-core/git; do
@@ -157,14 +161,61 @@ for arg in "$@"; do
   fi
 done
 
+MIRRORS="__MIRRORS__"
 case "$CMD" in
   clone|fetch|pull|ls-remote|submodule|archive) : ;;
+  status|checkout|switch|restore|reset|merge|rebase|cherry-pick|revert|stash|diff|log|show|rev-list|blame|grep|cat-file|ls-files|ls-tree|read-tree|update-index|update-ref|merge-base|rev-parse|branch|tag|describe|gc|maintenance|fsck|repack|pack-objects|prune|count-objects|verify-pack|worktree|clean)
+    # 本地命令在 partial clone / promisor 仓库（Hermes 是 blob:none）里也可能触发 lazy fetch；
+    # 单次注入首选镜像、不重试（避免 diff 等非零退出被误判）。push 永远直连，不在此列。
+    if [ -z "${ZZ_GIT_DIRECT:-}" ]; then
+      _first_m="${MIRRORS%% *}"
+      if [ -n "$_first_m" ]; then
+        GIT_CONFIG_COUNT=1
+        GIT_CONFIG_KEY_0="url.${_first_m}https://github.com/.insteadOf"
+        GIT_CONFIG_VALUE_0="https://github.com/"
+        export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+      fi
+    fi
+    exec "$REAL" "$@"
+    ;;
   *) exec "$REAL" "$@" ;;
 esac
 
 if [ -n "${ZZ_GIT_DIRECT:-}" ]; then
   zz_log "direct(forced) $CMD"
   exec "$REAL" "$@"
+fi
+
+# 单源 / 总预算超时：没有它，直连慢但没断（lowSpeedLimit 只管 <1KB/s 的僵死连接）会把
+# 调用方（如 Hermes update 的 subprocess timeout=300）整个耗死，包装器永远走不到下面的镜像。
+ATTEMPT_TIMEOUT="0"
+DIRECT_TIMEOUT="0"
+TOTAL_TIMEOUT="0"
+case "$CMD" in
+  fetch|pull)
+    ATTEMPT_TIMEOUT="${ZZ_GIT_ATTEMPT_TIMEOUT:-90}"
+    DIRECT_TIMEOUT="${ZZ_GIT_DIRECT_TIMEOUT:-60}"
+    TOTAL_TIMEOUT="${ZZ_GIT_TOTAL_TIMEOUT:-240}"
+    ;;
+  ls-remote|archive|submodule)
+    ATTEMPT_TIMEOUT="${ZZ_GIT_ATTEMPT_TIMEOUT:-60}"
+    DIRECT_TIMEOUT="${ZZ_GIT_DIRECT_TIMEOUT:-30}"
+    TOTAL_TIMEOUT="${ZZ_GIT_TOTAL_TIMEOUT:-120}"
+    ;;
+  *)
+    ATTEMPT_TIMEOUT="${ZZ_GIT_ATTEMPT_TIMEOUT:-0}"
+    DIRECT_TIMEOUT="${ZZ_GIT_DIRECT_TIMEOUT:-0}"
+    TOTAL_TIMEOUT="${ZZ_GIT_TOTAL_TIMEOUT:-0}"
+    ;;
+esac
+TIMEOUT_BIN=""
+if [ "$ATTEMPT_TIMEOUT" != 0 ] || [ "$DIRECT_TIMEOUT" != 0 ] || [ "$TOTAL_TIMEOUT" != 0 ]; then
+  command -v timeout >/dev/null 2>&1 && TIMEOUT_BIN="timeout"
+fi
+START=""
+if [ "$TOTAL_TIMEOUT" != 0 ]; then
+  _now="$(date +%s 2>/dev/null || echo '')"
+  case "$_now" in ''|*[!0-9]*) : ;; *) START="$_now" ;; esac
 fi
 
 # clone 的目标目录（`git clone <repo> [<dir>]`）：只用于"失败后还要不要继续换源"的判断。
@@ -174,7 +225,6 @@ if [ "$CMD" = clone ] && [ -z "$DEST" ]; then
   DEST="${DEST%.git}"
 fi
 
-MIRRORS="__MIRRORS__"
 RETRIES="${ZZ_GIT_MIRROR_RETRIES:-2}"
 LIST="-"
 for m in $MIRRORS; do
@@ -197,10 +247,36 @@ for src in $LIST; do
     export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
     zz_log "mirror ${src}: $CMD"
   fi
-  "$REAL" "$@"
+  CAP="$ATTEMPT_TIMEOUT"
+  if [ "$src" = "-" ] && [ "$DIRECT_TIMEOUT" != 0 ]; then CAP="$DIRECT_TIMEOUT"; fi
+  if [ -n "$START" ] && [ "$TOTAL_TIMEOUT" != 0 ]; then
+    _now="$(date +%s 2>/dev/null || echo '')"
+    case "$_now" in
+      ''|*[!0-9]*) : ;;
+      *)
+        ELAPSED=$((_now - START))
+        REMAIN=$((TOTAL_TIMEOUT - ELAPSED))
+        if [ "$REMAIN" -le 5 ]; then
+          zz_log "budget exhausted (${ELAPSED}s/${TOTAL_TIMEOUT}s) $CMD"
+          CODE=124
+          break
+        fi
+        if [ "$CAP" = 0 ] || [ "$CAP" -gt "$REMAIN" ]; then CAP="$REMAIN"; fi
+        ;;
+    esac
+  fi
+  if [ -n "$TIMEOUT_BIN" ] && [ "$CAP" != 0 ]; then
+    "$TIMEOUT_BIN" -k 5 "$CAP" "$REAL" "$@"
+  else
+    "$REAL" "$@"
+  fi
   CODE=$?
   if [ "$CODE" = 0 ]; then exit 0; fi
-  zz_log "fail($CODE) ${src}"
+  if [ "$CODE" = 124 ] || [ "$CODE" = 137 ]; then
+    zz_log "timeout(${CAP}s) ${src}"
+  else
+    zz_log "fail($CODE) ${src}"
+  fi
   if [ "$CMD" = clone ] && [ -n "$DEST" ]; then
     if [ -d "$DEST" ] && [ -n "$(ls -A "$DEST" 2>/dev/null)" ]; then
       echo "zz-git: clone 失败，且 $DEST 已存在且非空 —— 不再换源（避免动到已有内容）。" >&2
@@ -210,6 +286,12 @@ for src in $LIST; do
   fi
 done
 
+if [ "$CODE" = 124 ]; then
+  echo "zz-git: $CMD 在超时预算内没完成（最近一次退出码 124）。" >&2
+  echo "        看尝试记录：tail -n 20 $LOG" >&2
+  echo "        放宽/只走直连：ZZ_GIT_TOTAL_TIMEOUT=0 ZZ_GIT_DIRECT=1 git $CMD …" >&2
+  exit "$CODE"
+fi
 echo "zz-git: 直连与镜像都失败了（最后退出码 $CODE）。" >&2
 echo "        看尝试记录：tail -n 20 $LOG" >&2
 echo "        只走直连：ZZ_GIT_DIRECT=1 git $CMD …" >&2
@@ -292,5 +374,22 @@ mod tests {
         assert!(sh.contains("GIT_CONFIG_COUNT=1"));
         assert!(sh.contains("MIRRORS=\"https://a/ https://b/\""));
         assert!(sh.ends_with("exit \"$CODE\""));
+    }
+
+    #[test]
+    fn wrapper_bounds_slow_sources_before_hermes_timeout() {
+        let sh = wrapper_script("https://a/ https://b/", "/root/.zz-git-accel.log");
+        // Hermes update 的 git fetch 硬超时是 300s；包装器必须在它之前换源/收尾。
+        assert!(sh.contains("TOTAL_TIMEOUT=\"${ZZ_GIT_TOTAL_TIMEOUT:-240}\""));
+        assert!(sh.contains("DIRECT_TIMEOUT=\"${ZZ_GIT_DIRECT_TIMEOUT:-60}\""));
+        assert!(sh.contains("ATTEMPT_TIMEOUT=\"${ZZ_GIT_ATTEMPT_TIMEOUT:-90}\""));
+        assert!(sh.contains("\"$TIMEOUT_BIN\" -k 5 \"$CAP\" \"$REAL\" \"$@\""));
+        assert!(sh.contains("zz_log \"timeout(${CAP}s) ${src}\""));
+        assert!(sh.contains("budget exhausted"));
+        // Hermes 的 status/checkout 在 blob:none partial clone 里会触发 lazy fetch，也必须走镜像。
+        assert!(sh.contains("_first_m=\"${MIRRORS%% *}\""));
+        assert!(sh.contains("GIT_CONFIG_KEY_0=\"url.${_first_m}https://github.com/.insteadOf\""));
+        assert!(sh.contains("status|checkout|switch|restore|reset|merge"));
+        assert!(!sh.contains('§'));
     }
 }

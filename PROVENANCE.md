@@ -73,7 +73,7 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 | 文件 | 模块/来源 | 字节 | SHA256（小写） |
 |---|---|---|---|
 | `terminal-core/.../libzd_proot.so` | `rust/proot` | 698392 | `dc5bafa4e2251a6912bbc54a6a64c56e21b7a44988a7fca076f0dc650581fd72` |
-| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d`） | 6952984 | `66404447b2ff2bdf564873fc16642efbf0f47eb085ee35be0a2310d525bc5cca` |
+| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d`） | 6956520 | `2dafb7ff5e2d1b4ac1ca9ceb12b0055c4325036c24efe6509970b9347fa9e7aa` |
 
 > **P3/P4（2026-12-17）**：原 Termux proot 四件套（GPL-2.0/LGPL-3.0/BSD-3）与 `libzstd-jni` 已整体删除。
 > `rust/core` 的 zstd 解码改为纯 Rust `ruzstd`（不再有 zstd crate / 静态 C libzstd）；
@@ -194,3 +194,4 @@ git 历史留在主仓；原 `zd/terminal` 下的上游改写已于 2026-12-18 �
    3D 线冻结后终端转入定型 / 维护模式。
 5. **v0.1.18 维护修复（2026-12-18）**：修复 proot fork/SIGSTOP 子进程交接、seccomp-SIGSYS 模拟后的 syscall 状态复位与伪 root 下 `SO_PEERCRED` uid/gid，对应 hermes tracing stop、首次开终端 tmux ENOENT 与 `unsafe_control_peer`。
 6. **v0.1.19 审查加固发版（2026-12-19）**：合并 T8–T11 四轮审查的 60 项安全 / 稳定性加固（proot/probe 23、core/pty/vt 16、core/zdjni/vt 14、ChatGPT 审查 7），`versionCode` 20 / `versionName` `0.1.19`；当前入库 `libzd_proot.so` 685,664 B / `585c5b63…4e1e`、`libzd_jni.so` 6,952,984 B / `66404447…5cca`，与 `ProotBinaries.PINNED` / PROVENANCE 一致。
+7. **T13 Git 加速超时修复（2026-12-19，未发版）**：Git 包装器对 `fetch|pull` 加单源/总预算超时（直连 60s、单源 90s、总预算 240s，保证在 Hermes 300s 前换镜像或收尾），`ls-remote|archive|submodule` 为 30/60/120s，超时退出 124/137 记日志并切换镜像；对 `status|checkout|reset|merge` 等本地命令在 promisor / partial clone 下注入首选镜像，避免 lazy fetch 绕过镜像。`libzd_jni.so` 更新为 6,956,520 B / `2dafb7ff…e7aa`（`versionCode`/`versionName` 未改，未发版）。
