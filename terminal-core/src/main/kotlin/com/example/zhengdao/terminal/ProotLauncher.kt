@@ -358,6 +358,33 @@ object ProotLauncher {
                 }
             }
         }.onFailure { RunLog.log("写入 ~/.local/bin PATH 兜底失败：${it.message}") }
+        // 终端彩色提示符 + 彩色命令输出（2026-12-19 用户要）：root 红、普通用户绿，主机/路径青色，
+        // 同时打开 ls/grep/diff 等自动着色（终端仿真器本来就支持 16/256/真彩 ANSI）。
+        // 只写 App 自己的 zz-colors.sh，按内容比对重写；不覆盖用户自己的 dotfile。
+        runCatching {
+            val profileDir = File(rootfsDir, "etc/profile.d")
+            if (profileDir.isDirectory || profileDir.mkdirs()) {
+                val f = File(profileDir, "zz-colors.sh")
+                val want = "# 证道终端：彩色提示符与彩色常用命令输出（App 启动时注入，按内容比对重写）\n" +
+                    "if [ \"${'$'}(id -u)\" = \"0\" ]; then\n" +
+                    "  PS1='\\[\\e[1;31m\\]\\u@\\h\\[\\e[0m\\]:\\[\\e[1;36m\\]\\w\\[\\e[0m\\]# '\n" +
+                    "else\n" +
+                    "  PS1='\\[\\e[1;32m\\]\\u@\\h\\[\\e[0m\\]:\\[\\e[1;36m\\]\\w\\[\\e[0m\\]\\${'$'} '\n" +
+                    "fi\n" +
+                    "alias ls='ls --color=auto'\n" +
+                    "alias ll='ls -alF --color=auto'\n" +
+                    "alias la='ls -A --color=auto'\n" +
+                    "alias grep='grep --color=auto'\n" +
+                    "alias egrep='egrep --color=auto'\n" +
+                    "alias fgrep='fgrep --color=auto'\n" +
+                    "alias diff='diff --color=auto'\n" +
+                    "export GREP_COLORS='mt=01;31:fn=35:ln=32:se=36'\n" +
+                    "export CLICOLOR=1\n"
+                if (!f.isFile || f.readText() != want) {
+                    f.writeText(want)
+                }
+            }
+        }.onFailure { RunLog.log("写入 zz-colors.sh 失败：${it.message}") }
         // uv 系统级配置（belt；主防护是 hermes 内嵌 uv 包装器巡检）：
         // hermes 的 install.sh 全局 UV_NO_CONFIG=1 且 pm 剥 UV_* 环境变量、重定向
         // XDG_CONFIG_HOME——用户级 uv.toml 全失效。/etc/uv/uv.toml 是 uv 官方配置

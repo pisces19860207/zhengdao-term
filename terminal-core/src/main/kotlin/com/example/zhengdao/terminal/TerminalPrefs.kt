@@ -172,7 +172,8 @@ object TerminalPrefs {
     ) {
         CLASSIC(
             // 2026-12-19：经典主题改用主仓设计源图的蓝白纸墨色板（浅底 #F8FAFC + 墨字 #1F2937 + 主蓝 #4F8CFF）。
-            "classic", "经典 · 证道蓝白",
+            // 名字保持短标签「经典」，与设置页其它主题按钮同宽同样式；不把色板描述塞进按钮。
+            "classic", "经典",
             0xFFF8FAFC.toInt(), 0xFF1F2937.toInt(), 0xFF4F8CFF.toInt(),
             0xFFDBEAFE.toInt(), CLASSIC_ANSI,
         ),
