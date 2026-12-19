@@ -286,6 +286,13 @@ internal fun AgentCardsContent() {
             )
         }
 
+        OutlinedButton(
+            onClick = {
+                context.startActivity(Intent(context, com.example.zhengdao.AcpSessionActivity::class.java))
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("ACP 原生会话（stdio JSON-RPC）") }
+
         agents.forEach { agent ->
             val state = states[agent.id] ?: AgentRepository.State.NotInstalled
             val record = records[agent.id]

@@ -239,6 +239,14 @@ impl ExecControl {
     pub fn pid(&self) -> i32 {
         self.pid.load(Ordering::SeqCst)
     }
+
+    pub fn set_pid(&self, pid: i32) {
+        self.pid.store(pid, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
 }
 
 impl Default for ExecControl {

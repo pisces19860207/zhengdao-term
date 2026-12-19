@@ -474,7 +474,7 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 // ── 精简 JSON AST：用于格式校验与保留其它字段的合并 ─────────────────────
 
 #[derive(Debug, Clone, PartialEq)]
-enum J {
+pub(crate) enum J {
     Null,
     Bool(bool),
     Num(String),
@@ -716,7 +716,7 @@ impl<'a> JParser<'a> {
     }
 }
 
-fn parse_json(text: &str, what: &str) -> Result<J, String> {
+pub(crate) fn parse_json(text: &str, what: &str) -> Result<J, String> {
     if text.len() > MAX_CONFIG_BYTES {
         return Err(format!("{what}超过 2MB 上限"));
     }
@@ -736,7 +736,7 @@ fn parse_json_optional(existing: &str, what: &str) -> Result<J, String> {
     }
 }
 
-fn escape_json_str(s: &str) -> String {
+pub(crate) fn escape_json_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {

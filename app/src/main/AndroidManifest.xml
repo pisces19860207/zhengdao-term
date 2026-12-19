@@ -62,6 +62,13 @@
             </intent-filter>
         </activity>
 
+        <!-- P4 ACP 原生会话页（Compose + Rust stdio JSON-RPC，无 WebView/端口） -->
+        <activity
+            android:name="com.example.zhengdao.AcpSessionActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|density|uiMode" />
+
         <!-- Compose 视图层终端页（唯一终端视图层） -->
         <activity
             android:name="com.example.zhengdao.ComposeTerminalActivity"
