@@ -15,6 +15,10 @@ pub mod dispatch;
 pub mod error;
 pub mod event_pump;
 pub mod handles;
+#[cfg(target_os = "android")]
+mod jni_compat;
+#[cfg(target_os = "android")]
+pub mod http_api;
 
 /// 当前 Rust 源码树（zdjni/core/term/pty/probe 源码与 Cargo 锁文件）的 SHA-256 指纹。
 /// 由 `build.rs` 注入；二进制内的 `SOURCE_MARKER` 供 CI 校验入库 `.so` 是否与源码一致。

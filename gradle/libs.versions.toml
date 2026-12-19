@@ -18,8 +18,6 @@ composeBom = "2025.05.01"
 junit = "4.13.2"
 # 单测里的 org.json 真实实现（android.jar 的 stub 一律 "not mocked"）
 jsonVersion = "20240303"
-# 终端内核（:terminal-core）要的：rootfs 下载/解压、PTY 依赖
-okhttp = "5.5.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -32,8 +30,6 @@ androidx-compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "u
 androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 json = { group = "org.json", name = "json", version.ref = "jsonVersion" }
-# 第二百四十八批（第四刀）：随终端内核一起进来的运行时依赖（版本与主仓一致）
-okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 androidx-compose-runtime = { group = "androidx.compose.runtime", name = "runtime" }
 # Compose 视图层（terminal-core 的 zd/compose 自研终端组件）
 androidx-compose-foundation = { group = "androidx.compose.foundation", name = "foundation" }

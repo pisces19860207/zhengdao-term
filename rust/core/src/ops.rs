@@ -17,6 +17,9 @@ pub fn dispatch(
     c: Option<&str>,
     d: Option<&str>,
 ) -> Result<String, String> {
+    if let Some(r) = crate::http::dispatch(op, a, b, c, d) {
+        return r;
+    }
     if let Some(r) = crate::kb::dispatch(op, a, b, c, d) {
         return r;
     }
@@ -54,6 +57,9 @@ pub fn dispatch(
         return r;
     }
     if let Some(r) = crate::acpsession::dispatch(op, a, b, c, d) {
+        return r;
+    }
+    if let Some(r) = crate::agents::dispatch(op, a, b, c, d) {
         return r;
     }
     match op {
@@ -106,9 +112,31 @@ pub fn dispatch(
             Ok(hermes_stage_ladder(script, wrap))
         }
         "hermes.uv_wrap_script" => {
-            let shim = req(a, "shim")?;
+            let shim = a.filter(|s| !s.is_empty()).unwrap_or(HERMES_UV_WRAPPER_SCRIPT);
             Ok(hermes_uv_wrap_script(shim))
         }
+        "hermes.uv_wrapper_script" => Ok(HERMES_UV_WRAPPER_SCRIPT.to_string()),
+        "hermes.repair_script" => Ok(HERMES_ENV_REPAIR_SCRIPT.to_string()),
+        "cache.zzclean_script" => Ok(cache_zzclean_script()),
+        "cache.guest_command" => Ok(cache_guest_command()),
+        "proot.startup_script" => match a.unwrap_or("") {
+            "cursor" => Ok("printf '\\u001B[6 q'\n".to_string()),
+            "npm_registry" => Ok(format!(
+                "export NPM_CONFIG_REGISTRY=https://registry.npmmirror.com\n"
+            )),
+            "local_bin_path" => Ok("export PATH=\"/root/.local/bin:$PATH\"\n".to_string()),
+            "colors" => Ok(PROOT_COLORS_SCRIPT.to_string()),
+            "banner" => Ok(PROOT_BANNER_SCRIPT.to_string()),
+            "banner_text" => {
+                let notice = b.unwrap_or("").trim();
+                Ok(format!(
+                    "[提示] 不要执行 apt upgrade（可能损坏环境）；优先用 pip / npm 装依赖\n[网络] 安装失败时：检查代理 App 的「分应用代理」是否已勾选证道\n{}",
+                    if notice.is_empty() { String::new() } else { format!("[环境] {notice}\n") }
+                ))
+            }
+            "hermes_link" => Ok("/root/.local/bin/hermes".to_string()),
+            other => Err(format!("未知 proot.startup_script: {other}")),
+        },
         // ── 环境自愈 ────────────────────────────────────────────────────
         "env.ensure_dns" => {
             let resolv = req(a, "resolv")?;
@@ -129,7 +157,9 @@ pub fn dispatch(
         }
         "env.ensure_hermes_wrappers" => {
             let home = req(a, "home")?;
-            let script = req(b, "script")?;
+            let script = b
+                .filter(|s| !s.is_empty())
+                .unwrap_or(HERMES_UV_WRAPPER_SCRIPT);
             let changed = ensure_hermes_uv_wrappers(Path::new(home), script)
                 .map_err(|e| format!("hermes uv 包装巡检失败: {e}"))?;
             Ok(if changed { "1" } else { "0" }.to_string())
@@ -600,6 +630,122 @@ fn hermes_stage_ladder(script: &str, wrap: &str) -> String {
     s.push_str("__zd_stage \"$s\" || { __zd_rc=$?; echo \"[证道] 阶段 $s 失败，停止安装\"; break; }; ");
     s.push_str("done; ");
     s
+}
+
+pub const HERMES_ENV_REPAIR_SCRIPT: &str = include_str!("../assets/hermes_env_repair.sh");
+
+pub const HERMES_UV_WRAPPER_SCRIPT: &str = r#"#!/bin/sh
+# zhengdao: proot 无硬链接；hermes pm 会剥 UV_* 环境变量，只能在这里注入
+export UV_LINK_MODE=copy
+export TMPDIR="${TMPDIR:-/root/tmp}"
+R="$(dirname "$0")/uv.real"
+if [ ! -x "$R" ]; then
+  if [ -x /usr/local/bin/uv ]; then exec /usr/local/bin/uv "$@"; fi
+  echo "[zhengdao] uv wrapper: uv.real missing" >&2
+  exit 127
+fi
+exec "$R" "$@"
+"#;
+
+pub const PROOT_COLORS_SCRIPT: &str = r#"# 证道终端：彩色提示符与彩色常用命令输出（App 启动时注入，按内容比对重写）
+if [ "$(id -u)" = "0" ]; then
+  PS1='\[\e[1;31m\]\u@\h\[\e[0m\]:\[\e[1;36m\]\w\[\e[0m\]# '
+else
+  PS1='\[\e[1;32m\]\u@\h\[\e[0m\]:\[\e[1;36m\]\w\[\e[0m\]$ '
+fi
+alias ls='ls --color=auto'
+alias ll='ls -alF --color=auto'
+alias la='ls -A --color=auto'
+alias grep='grep --color=auto'
+alias egrep='egrep --color=auto'
+alias fgrep='fgrep --color=auto'
+alias diff='diff --color=auto'
+export GREP_COLORS='mt=01;31:fn=35:ln=32:se=36'
+export CLICOLOR=1
+"#;
+
+pub const PROOT_BANNER_SCRIPT: &str = r#"# 证道启动横幅：首个 shell 打印即删
+if [ -f /tmp/.zhengdao-banner-pending ]; then
+  cat /tmp/.zhengdao-banner-pending
+  rm -f /tmp/.zhengdao-banner-pending
+fi
+"#;
+
+pub const CACHE_TIER1_ACTIONS: [(&str, &str); 5] = [
+    ("npm 缓存", "npm cache clean --force 2>/dev/null"),
+    ("uv 缓存", "uv cache prune 2>/dev/null"),
+    ("pip 缓存", "pip cache purge 2>/dev/null"),
+    ("apt 缓存", "apt-get clean 2>/dev/null; apt-get autoclean 2>/dev/null"),
+    ("Agent 升级残留", "rm -rf /root/.hermes/tools/*.tmp 2>/dev/null"),
+];
+
+pub const CACHE_GUEST_PATHS: [(&str, &str); 6] = [
+    ("npm", "/root/.npm/_cacache"),
+    ("uv（默认路径）", "/root/.cache/uv"),
+    ("uv（hermes 重定位）", "/root/.hermes/cache/uv"),
+    ("pip", "/root/.cache/pip"),
+    ("apt archives", "/var/cache/apt/archives"),
+    ("apt lists", "/var/lib/apt/lists"),
+];
+
+pub fn cache_guest_command() -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for (name, cmd) in CACHE_TIER1_ACTIONS {
+        parts.push(format!("echo '[清理] {name}…'"));
+        parts.push(cmd.to_string());
+    }
+    parts.push("echo '[清理] 完成（三档白名单：tools/rootfs/home 用户数据永不清）'".to_string());
+    parts.join("; ")
+}
+
+pub fn cache_zzclean_script() -> String {
+    let status = CACHE_GUEST_PATHS
+        .iter()
+        .map(|(name, path)| {
+            format!(
+                "  if [ -d \"{path}\" ]; then printf '%-8s %s\\n' \"$(du -sh \"{path}\" 2>/dev/null | cut -f1)\" \"{name}\"; else printf '%-8s %s\\n' '-' \"{name}（不存在）\"; fi"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let clean = CACHE_TIER1_ACTIONS
+        .iter()
+        .map(|(name, cmd)| format!("  echo \"[清理] {name}…\"\n  {cmd}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let body = r#"#!/bin/sh
+# zhengdao zzclean —— 终端内缓存清理（由 App 在每次启动会话前写入；手改会在下次启动被覆盖）
+#
+# 用法：
+#   zzclean            清理一档缓存（npm / uv / pip / apt 官方命令 + Agent 升级残留）
+#   zzclean --status   只看占用，不删任何东西
+#
+# 边界（与 App「设置 → 缓存清理」同一套三档白名单）：
+#   一档 = 官方 CLI 缓存，可清；
+#   二档 = rootfs/tmp 里的残留，**本命令不碰**——指纹判定在 App 侧，guest 里看不到规则；
+#   三档 = .hermes/tools、rootfs 系统层、home 用户数据，**永远不清**。
+set -u
+
+status() {
+  echo "=== 证道缓存占用（只读，未删任何文件）==="
+__STATUS__
+  echo "（不含「安装包缓存」：它只存在于 App 侧，环境里没有这个路径）"
+}
+
+clean() {
+  echo "=== 开始清理一档缓存 ==="
+__CLEAN__
+  echo "[清理] 完成（三档白名单：tools / rootfs 系统层 / home 用户数据 永不清）"
+}
+
+case "${1:-}" in
+  -h|--help)   sed -n '2,/^set -u/{/^set -u/d;p}' "$0" ;;
+  -s|--status) status ;;
+  "")          clean ;;
+  *)           echo "未知参数：$1（用 zzclean --help 看用法）"; exit 2 ;;
+esac
+"#;
+    body.replace("__STATUS__", &status).replace("__CLEAN__", &clean)
 }
 
 fn hermes_uv_wrap_script(shim: &str) -> String {

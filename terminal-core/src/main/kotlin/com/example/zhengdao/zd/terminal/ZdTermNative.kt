@@ -108,6 +108,9 @@ internal object ZdTermNative {
 
     fun nativeGetRowLinks(handle: Long, externalRow: Int): String? = ZdJni.nativeGetRowLinks(handle, externalRow)
 
+    fun nativeFillScreen(handle: Long, firstRow: Int, rowCount: Int, out: ByteArray): Int =
+        ZdJni.nativeFillScreen(handle, firstRow, rowCount, out)
+
     // ── 调色板 ──
     fun nativeCopyColors(handle: Long, out: IntArray) = ZdJni.nativeCopyColors(handle, out)
 

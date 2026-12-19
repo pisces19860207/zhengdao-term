@@ -7,9 +7,9 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
-use jni::objects::{GlobalRef, JString, JValue};
-use jni::sys::{jboolean, jint, jlong, jobjectArray, JNI_FALSE, JNI_TRUE};
-use jni::JNIEnv;
+use crate::jni_compat::objects::{GlobalRef, JString, JValue};
+use crate::jni_compat::sys::{jboolean, jint, jlong, jobjectArray, JNI_FALSE, JNI_TRUE};
+use crate::jni_compat::JNIEnv;
 
 use zhengdao_core::prootexec::{
     build_plan, needs_apt_lock, spawn_exec, AptLease, ExecControl, ExecOutcome,
@@ -46,7 +46,7 @@ fn cache_exec_class(env: &mut JNIEnv) -> Result<(), ZdError> {
     Ok(())
 }
 
-fn exec_class(env: &mut JNIEnv) -> jni::errors::Result<GlobalRef> {
+fn exec_class(env: &mut JNIEnv) -> crate::jni_compat::errors::Result<GlobalRef> {
     let mut cached = EXEC_CLASS.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(c) = cached.as_ref() {
         return Ok(c.clone());
@@ -60,7 +60,7 @@ fn exec_class(env: &mut JNIEnv) -> jni::errors::Result<GlobalRef> {
 #[no_mangle]
 pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_prootExecStart(
     mut env: JNIEnv,
-    _clazz: jni::objects::JClass,
+    _clazz: crate::jni_compat::objects::JClass,
     proot_bin: JString,
     rootfs: JString,
     home: JString,
@@ -92,7 +92,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_prootExecStart(
 
         let vm_out = vm.clone();
         let output = Arc::new(move |chunk: &str| {
-            let _ = with_env(&vm_out, |env| -> jni::errors::Result<()> {
+            let _ = with_env(&vm_out, |env| -> crate::jni_compat::errors::Result<()> {
                 let cls = exec_class(env)?;
                 let text = env.new_string(chunk)?;
                 env.call_static_method(
@@ -106,7 +106,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_prootExecStart(
         });
         let vm_exit = vm.clone();
         let exit = move |outcome: ExecOutcome| {
-            let _ = with_env(&vm_exit, |env| -> jni::errors::Result<()> {
+            let _ = with_env(&vm_exit, |env| -> crate::jni_compat::errors::Result<()> {
                 let cls = exec_class(env)?;
                 env.call_static_method(
                     &cls,
@@ -143,7 +143,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_prootExecStart(
 #[no_mangle]
 pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_prootExecCancel(
     _env: JNIEnv,
-    _clazz: jni::objects::JClass,
+    _clazz: crate::jni_compat::objects::JClass,
     handle: jlong,
 ) -> jboolean {
     let ok = guard(|| -> Result<bool, ZdError> {
@@ -162,7 +162,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_prootExecCancel(
 #[no_mangle]
 pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_prootExecRelease(
     _env: JNIEnv,
-    _clazz: jni::objects::JClass,
+    _clazz: crate::jni_compat::objects::JClass,
     handle: jlong,
 ) {
     let _ = guard(|| -> Result<(), ZdError> {

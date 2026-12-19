@@ -13,7 +13,7 @@
 > - JNI 统一收口为 `rust/zdjni` → `libzd_jni.so`；proot 引擎另编为独立可执行 `libzd_proot.so`。
 > - UI 层已收敛：旧 `TerminalActivity`、`zd/view/**`、`zd/textselection/**` 与旧布局已删除；唯一终端页是第一方 **Compose 终端视图层**（`ComposeTerminalActivity` + `zd/compose/`）。首页、设置页、终端页均已适配状态栏；终端顶栏保持三灯与 17sp 标题。
 > - `zd/terminal/` 下的 `WcWidth`、`ByteQueue`、`TerminalSession`、`TerminalColors`、`TerminalColorScheme`、`TextStyle` 已全部重写为第一方 Kotlin 实现，原 `KeyHandler` 已删除；App 内终端代码均为第一方实现。
-> - 非核心逻辑已完成部分 Rust 化：rootfs 索引/标记/补丁元数据解析与解包落盘、Ed25519 验签、环境包缓存遍历/清理、环境自愈配置生成、Hermes 安装脚本生成与补丁等均调用 `rust/core`；仍留在 Kotlin 的主要是 Android 侧编排与接入（`SessionManager`/`SessionService` 的会话生命周期、OkHttp 下载与断点续传/镜像回退、设置页 SharedPreferences/SAF、Agent 安装流程调度等）。目标形态是 **Rust 做核心，Kotlin 只留外壳、UI 与系统接入**。
+> - 非核心逻辑已完成部分 Rust 化：rootfs 索引/标记/补丁元数据解析与解包落盘、Ed25519 验签、环境包缓存遍历/清理、环境自愈配置生成、Hermes 安装脚本生成与补丁、HTTP 客户端（自研 HTTP/1.1 + rustls，替代 OkHttp）与断点续传/镜像回退等均调用 `rust/core`；仍留在 Kotlin 的主要是 Android 侧编排与接入（`SessionManager`/`SessionService` 的会话生命周期、设置页 SharedPreferences/SAF、Agent 安装流程调度等）。目标形态是 **Rust 做核心，Kotlin 只留外壳、UI 与系统接入**。
 
 ## 它是什么
 
@@ -94,13 +94,12 @@
 - 本仓第一方代码为项目原创；自 2026-10-11 起「保留所有权利」，只允许浏览/克隆源码与安装官方包，不允许自行构建、修改、反向工程或再分发（法律强制允许的除外）；商业使用需事先取得书面许可。条款见 [`LICENSE`](LICENSE)。
 - 第三方组件与数据（完整清单见 [`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md)，来源与改动见 [`PROVENANCE.md`](PROVENANCE.md)）：
   - 当前仓内无第三方终端项目衍生源码：原 Kotlin 模型/辅助文件已全部重写为第一方实现，视图层、选区层与旧布局已删除，终端仿真核心 `rust/vt` 为独立规格实现。本项目未聚合任何第三方终端主应用本体（GPL-3.0）。
-  - AndroidX / Compose / Kotlin / OkHttp 与 Rust 依赖 crate（Apache-2.0 / MIT 等；含 Compose 传递依赖带入的 `libandroidx.graphics.path.so`）。
-  - `MPL-2.0`：OkHttp 内置的 Public Suffix List 数据；随包附带 `MPL-2.0.txt` 与对应 NOTICE。
+  - AndroidX / Compose / Kotlin 与 Rust 依赖 crate（Apache-2.0 / MIT / ISC 等；含 Compose 传递依赖带入的 `libandroidx.graphics.path.so`；TLS 用 `rustls` + `rustls-platform-verifier`，曾用的 OkHttp/MPL-2.0 已随 P5 第 24 项移除）。
   - `Unicode License V3`：`rust/vt/src/wcwidth_tables.rs` 的显示宽度区间表由 Unicode Character Database 15.1.0 生成；随包附带 `UNICODE-LICENSE.txt`。
   - Debian rootfs 及其中的软件包（各自许可证；当前运行时 13.8）。
   - JetBrains Maple Mono 字体（OFL-1.1，已子集化）。
 - 原第三方 proot 四件套（GPL/LGPL/BSD）与 `zstd-jni` 已删除；proot 引擎、PTY、终端仿真、rootfs 解包/落盘均为本仓自研 Rust（zstd 解码用纯 Rust `ruzstd`）。仓库 `jniLibs` 无第三方预编译库。
-- 许可证正文在 [`licenses/`](licenses/)；APK 已随包装配第三方清单、Apache-2.0、MPL-2.0、Unicode 许可、NOTICE 与字体 OFL 全文，并可在「设置 → 查看随包许可证」内阅读。
+- 许可证正文在 [`licenses/`](licenses/)；APK 已随包装配第三方清单、Apache-2.0、Unicode 许可、NOTICE 与字体 OFL 全文，并可在「设置 → 查看随包许可证」内阅读。
 
 ## 构建与测试
 
@@ -135,6 +134,8 @@ python3 rust/vt/tools/gen_wcwidth.py
 python3 tools/check-purity-and-deps.py
 # unsafe 边界门禁（新增只许在允许模块 + 紧邻 SAFETY 说明；存量见 docs/UNSAFE-AUDIT.md）
 python3 tools/check-unsafe.py
+# JNI 桥单一来源清单门禁（Kotlin external 声明 / Rust 描述符 / docs/JNI-BRIDGE.md 一致）
+python3 tools/jni_bridge_manifest.py --check
 ```
 
 改动 Rust 源码后必须重建入库 `.so`，CI 会校验源码指纹、导出符号、16 KB 页对齐与许可证装配。参与开发或代理作业前必读 [`AGENTS.md`](AGENTS.md)（原生产物同提交、测试门禁、CI 结论核实与发布边界）。

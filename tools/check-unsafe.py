@@ -32,6 +32,7 @@ ALLOWED_PREFIXES = (
     "rust/pty/src/",            # openpty/ioctl/termios 系统调用 ABI
     "rust/session/src/host.rs", # 会话宿主进程组/信号/PTY syscall
     "rust/zdjni/src/",          # JNI FFI：唯一 Kotlin↔Rust 边界
+    "rust/core/src/android_jni.rs",  # jni 0.21 指针桥接（仅平台证书验证器初始化）
     "rust/scene3d/src/renderer.rs",  # wgpu 外部句柄/GPU 资源 FFI
     "rust/core/src/tmpmanager.rs",   # /tmp openat/fstatat/unlinkat 目录句柄
     "rust/core/src/prootexec.rs",    # proot 子进程 spawn/kill/wait syscall

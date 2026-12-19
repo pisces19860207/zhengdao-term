@@ -8,3 +8,5 @@
 # 自研终端/rootfs 入口保留类名（native 侧按类名绑定）
 -keep class com.example.zhengdao.terminal.** { *; }
 -keep class com.example.zhengdao.rootfs.** { *; }
+# rustls-platform-verifier 的 Android 桥（Rust 侧按类名/方法名反射调用系统 TrustManager）
+-keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }

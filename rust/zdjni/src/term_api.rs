@@ -17,9 +17,9 @@
 use crate::event_pump::EventPump;
 use crate::handles::HandleTable;
 use crate::jni_support::{clear_pending, jstring_from};
-use jni::objects::{GlobalRef, JByteArray, JClass, JIntArray, JObject, JString, JValue};
-use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
-use jni::{JNIEnv, JavaVM};
+use crate::jni_compat::objects::{GlobalRef, JByteArray, JClass, JIntArray, JObject, JString, JValue};
+use crate::jni_compat::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
+use crate::jni_compat::{JNIEnv, JavaVM};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, OnceLock};
 use zd_vt::emulator::{Emulator, Output, SessionClient};
@@ -82,7 +82,7 @@ fn query_cursor_style(env: &mut JNIEnv, client: &JObject) -> Option<i32> {
     if client.as_raw().is_null() {
         return None;
     }
-    let call = (|| -> jni::errors::Result<Option<i32>> {
+    let call = (|| -> crate::jni_compat::errors::Result<Option<i32>> {
         let value = env.call_method(
             client,
             "getTerminalCursorStyle",
@@ -108,6 +108,8 @@ fn query_cursor_style(env: &mut JNIEnv, client: &JObject) -> Option<i32> {
 struct TerminalHandle {
     emulator: Emulator,
     sink: Arc<CallbackSink>,
+    /// P5 第 27 项：整屏快照的行内容哈希，用于生成 dirty 行位图（Kotlin 跳过未变行的重建）。
+    row_hashes: std::collections::HashMap<i32, u64>,
 }
 
 static TERMINAL_HANDLES: OnceLock<HandleTable<TerminalHandle>> = OnceLock::new();
@@ -207,7 +209,7 @@ fn dispatch_one(sink: &Arc<CallbackSink>, event: CallbackEvent) {
     match event {
             CallbackEvent::Write(data) => {
                 let output = &sink.output;
-                let _ = crate::callback::with_env(&sink.vm, |env| -> jni::errors::Result<()> {
+                let _ = crate::callback::with_env(&sink.vm, |env| -> crate::jni_compat::errors::Result<()> {
                     let arr = env.byte_array_from_slice(&data)?;
                     let obj = JObject::from(arr);
                     env.call_method(
@@ -225,7 +227,7 @@ fn dispatch_one(sink: &Arc<CallbackSink>, event: CallbackEvent) {
             }
             CallbackEvent::TitleChanged(old_title, new_title) => {
                 let output = &sink.output;
-                let _ = crate::callback::with_env(&sink.vm, |env| -> jni::errors::Result<()> {
+                let _ = crate::callback::with_env(&sink.vm, |env| -> crate::jni_compat::errors::Result<()> {
                     let old_obj = match old_title {
                         Some(s) => JObject::from(env.new_string(s)?),
                         None => JObject::null(),
@@ -245,7 +247,7 @@ fn dispatch_one(sink: &Arc<CallbackSink>, event: CallbackEvent) {
             }
             CallbackEvent::CopyToClipboard(text) => {
                 let output = &sink.output;
-                let _ = crate::callback::with_env(&sink.vm, |env| -> jni::errors::Result<()> {
+                let _ = crate::callback::with_env(&sink.vm, |env| -> crate::jni_compat::errors::Result<()> {
                     let obj = JObject::from(env.new_string(text)?);
                     env.call_method(
                         output.as_obj(),
@@ -258,21 +260,21 @@ fn dispatch_one(sink: &Arc<CallbackSink>, event: CallbackEvent) {
             }
             CallbackEvent::PasteFromClipboard => {
                 let output = &sink.output;
-                let _ = crate::callback::with_env(&sink.vm, |env| -> jni::errors::Result<()> {
+                let _ = crate::callback::with_env(&sink.vm, |env| -> crate::jni_compat::errors::Result<()> {
                     env.call_method(output.as_obj(), "onPasteTextFromClipboard", "()V", &[])?;
                     Ok(())
                 });
             }
             CallbackEvent::Bell => {
                 let output = &sink.output;
-                let _ = crate::callback::with_env(&sink.vm, |env| -> jni::errors::Result<()> {
+                let _ = crate::callback::with_env(&sink.vm, |env| -> crate::jni_compat::errors::Result<()> {
                     env.call_method(output.as_obj(), "onBell", "()V", &[])?;
                     Ok(())
                 });
             }
             CallbackEvent::ColorsChanged => {
                 let output = &sink.output;
-                let _ = crate::callback::with_env(&sink.vm, |env| -> jni::errors::Result<()> {
+                let _ = crate::callback::with_env(&sink.vm, |env| -> crate::jni_compat::errors::Result<()> {
                     env.call_method(output.as_obj(), "onColorsChanged", "()V", &[])?;
                     Ok(())
                 });
@@ -281,7 +283,7 @@ fn dispatch_one(sink: &Arc<CallbackSink>, event: CallbackEvent) {
                 let Some(client) = sink.client_ref() else {
                     return;
                 };
-                let _ = crate::callback::with_env(&sink.vm, |env| -> jni::errors::Result<()> {
+                let _ = crate::callback::with_env(&sink.vm, |env| -> crate::jni_compat::errors::Result<()> {
                     env.call_method(
                         client.as_obj(),
                         "onTerminalCursorStateChange",
@@ -296,7 +298,7 @@ fn dispatch_one(sink: &Arc<CallbackSink>, event: CallbackEvent) {
                     return;
                 };
                 let method = if error { "logError" } else { "logWarn" };
-                let _ = crate::callback::with_env(&sink.vm, |env| -> jni::errors::Result<()> {
+                let _ = crate::callback::with_env(&sink.vm, |env| -> crate::jni_compat::errors::Result<()> {
                     let tag_obj = JObject::from(env.new_string(tag)?);
                     let msg_obj = JObject::from(env.new_string(message)?);
                     env.call_method(
@@ -326,7 +328,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeNew(
     transcript_rows: jint,
     default_colors: JIntArray,
 ) -> jlong {
-    let result = catch_unwind(AssertUnwindSafe(|| -> jni::errors::Result<jlong> {
+    let result = catch_unwind(AssertUnwindSafe(|| -> crate::jni_compat::errors::Result<jlong> {
         let initial_cursor_style = query_cursor_style(&mut env, &client);
         let output_ref = env.new_global_ref(&output)?;
         let client_ref = if client.as_raw().is_null() {
@@ -361,6 +363,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeNew(
         let handle = handles().insert(TerminalHandle {
             emulator,
             sink: sink.clone(),
+            row_hashes: std::collections::HashMap::new(),
         });
         kick_dispatch(&sink);
         Ok(handle)
@@ -806,8 +809,8 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeGetRowStyles(
     _class: JClass,
     handle: jlong,
     external_row: jint,
-) -> jni::sys::jlongArray {
-    let result = catch_unwind(AssertUnwindSafe(|| -> jni::errors::Result<jni::sys::jlongArray> {
+) -> crate::jni_compat::sys::jlongArray {
+    let result = catch_unwind(AssertUnwindSafe(|| -> crate::jni_compat::errors::Result<crate::jni_compat::sys::jlongArray> {
         let styles = with_handle(handle, |h| h.emulator.row_snapshot(external_row).styles)
             .unwrap_or_default();
         let array = env.new_long_array(styles.len() as jint)?;
@@ -845,6 +848,127 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeGetRowLinks(
         Ok(Some(text)) => jstring_from(&mut env, &text),
         _ => jstring_from(&mut env, ""),
     }
+}
+
+// ───────────────────────────── 整屏打包快照（P5 第 27 项） ─────────────────────────────
+//
+// 旧路径每行 3 次 JNI（GetRowText/Styles/Links），60 行 = 180 次/帧且每行新建对象。
+// 这里一次调用把 [firstRow, firstRow+rowCount) 的文本(UTF-16LE)/样式(u64 LE)/链接(UTF-8)
+// 与 dirty 行位图写入调用方复用的 ByteArray，Kotlin 侧整屏只过界一次并复用 TerminalRow。
+//
+// 编码（小端）：
+//   magic u32 = 0x3152535A ("ZSR1")
+//   cols u16, row_count u16, dirty_count u16, reserved u16
+//   dirty 行相对下标: u16 * dirty_count
+//   每行:
+//     text_units u16, style_count u16, link_count u16, reserved u16
+//     styles: u64 * style_count
+//     text:   u16 * text_units
+//     links:  (start u16, end u16, uri_len u16, uri bytes UTF-8) * link_count
+
+fn fnv_mix(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    h
+}
+
+fn encode_screen_packed(h: &mut TerminalHandle, first_row: i32, row_count: i32) -> Vec<u8> {
+    let count = row_count.clamp(0, 4096) as usize;
+    let cols = h.emulator.columns();
+    let mut rows: Vec<(i32, zd_vt::emulator::RowSnapshot, u64)> = Vec::with_capacity(count);
+    let mut dirty: Vec<u16> = Vec::new();
+    for i in 0..count {
+        let external = first_row.saturating_add(i as i32);
+        let snap = h.emulator.row_snapshot(external);
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        hash = fnv_mix(hash, &(snap.text.len() as u32).to_le_bytes());
+        for u in snap.text.encode_utf16() {
+            hash = fnv_mix(hash, &u.to_le_bytes());
+        }
+        hash = fnv_mix(hash, &(snap.styles.len() as u32).to_le_bytes());
+        for s in &snap.styles {
+            hash = fnv_mix(hash, &s.to_le_bytes());
+        }
+        hash = fnv_mix(hash, &(snap.links.len() as u32).to_le_bytes());
+        for (s, e, uri) in &snap.links {
+            hash = fnv_mix(hash, &(*s as u32).to_le_bytes());
+            hash = fnv_mix(hash, &(*e as u32).to_le_bytes());
+            hash = fnv_mix(hash, uri.as_bytes());
+        }
+        if h.row_hashes.get(&external) != Some(&hash) {
+            dirty.push(i as u16);
+            h.row_hashes.insert(external, hash);
+        }
+        rows.push((external, snap, hash));
+    }
+
+    let mut out: Vec<u8> = Vec::with_capacity(64 + count * (cols * 10 + 16));
+    out.extend_from_slice(&0x3152_535Au32.to_le_bytes());
+    out.extend_from_slice(&(cols as u16).to_le_bytes());
+    out.extend_from_slice(&(count as u16).to_le_bytes());
+    out.extend_from_slice(&(dirty.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    for d in &dirty {
+        out.extend_from_slice(&d.to_le_bytes());
+    }
+    for (_, snap, _) in &rows {
+        let units: Vec<u16> = snap.text.encode_utf16().collect();
+        let text_len = units.len().min(u16::MAX as usize) as u16;
+        let style_len = snap.styles.len().min(u16::MAX as usize) as u16;
+        let link_count = snap.links.len().min(u16::MAX as usize) as u16;
+        out.extend_from_slice(&text_len.to_le_bytes());
+        out.extend_from_slice(&style_len.to_le_bytes());
+        out.extend_from_slice(&link_count.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        for s in snap.styles.iter().take(style_len as usize) {
+            out.extend_from_slice(&s.to_le_bytes());
+        }
+        for u in units.iter().take(text_len as usize) {
+            out.extend_from_slice(&u.to_le_bytes());
+        }
+        for (s, e, uri) in snap.links.iter().take(link_count as usize) {
+            let bytes = uri.as_bytes();
+            let len = bytes.len().min(u16::MAX as usize) as u16;
+            out.extend_from_slice(&(*s as u16).to_le_bytes());
+            out.extend_from_slice(&(*e as u16).to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&bytes[..len as usize]);
+        }
+    }
+    out
+}
+
+/// Kotlin: `ZdJni.nativeFillScreen(handle, firstRow, rowCount, out): Int`
+///
+/// 返回写入字节数（≥0）或 `-所需字节数`（缓冲区不足，调用方扩容后重试）。
+#[no_mangle]
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeFillScreen(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    first_row: jint,
+    row_count: jint,
+    out: JByteArray,
+) -> jint {
+    let data = match catch_unwind(AssertUnwindSafe(|| {
+        with_handle(handle, |h| encode_screen_packed(h, first_row, row_count))
+    })) {
+        Ok(Some(v)) => v,
+        _ => return 0,
+    };
+    let needed = data.len() as jint;
+    let cap = env.get_array_length(&out).unwrap_or(-1);
+    if cap < data.len() as jint {
+        return -needed;
+    }
+    let signed: Vec<i8> = data.iter().map(|b| *b as i8).collect();
+    if env.set_byte_array_region(&out, 0, &signed).is_err() {
+        clear_pending(&mut env);
+        return 0;
+    }
+    needed
 }
 
 // ───────────────────────────── 调色板 ─────────────────────────────

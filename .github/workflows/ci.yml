@@ -50,6 +50,11 @@ jobs:
       - name: 授权 gradlew
         run: chmod +x gradlew
 
+      # 第 24 项：rustls-platform-verifier 的 Android AAR 随 crates.io 包提供，
+      # settings.gradle.kts 从 ~/.cargo/registry/src 扫描它；先预取 Cargo 依赖再跑 Gradle。
+      - name: 预取 Rust 依赖（供 Gradle 解析 rustls-platform-verifier-android AAR）
+        run: cargo fetch --locked --manifest-path rust/core/Cargo.toml
+
       - name: 编译 Debug APK
         run: ./gradlew :app:assembleDebug --console=plain
 
@@ -170,6 +175,9 @@ jobs:
       - name: unsafe 边界门禁（新增须在允许模块且带 SAFETY 说明）
         run: python3 tools/check-unsafe.py
 
+      - name: 校验 JNI 桥单一来源清单（Kotlin/Rust/文档一致）
+        run: python3 tools/jni_bridge_manifest.py --check
+
       - name: 校验 JNI 方法描述符（参数与返回类型）
         run: python3 tools/check_jni_signatures.py
 
@@ -255,7 +263,6 @@ jobs:
           done <<'EOF'
           licenses/THIRD-PARTY-LICENSES.md|THIRD-PARTY-LICENSES.md
           licenses/Apache-2.0.txt|licenses/Apache-2.0.txt
-          licenses/MPL-2.0.txt|licenses/MPL-2.0.txt
           licenses/UNICODE-LICENSE.txt|licenses/UNICODE-LICENSE.txt
           licenses/NOTICES.txt|licenses/NOTICES.txt
           fonts/OFL.txt|app/src/main/assets/fonts/OFL.txt

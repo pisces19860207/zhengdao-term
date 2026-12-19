@@ -17,6 +17,8 @@
 //! 一律走平台实现，调用方无感知）。
 
 pub mod acpfs;
+#[cfg(target_os = "android")]
+pub mod android_jni;
 pub mod acpsession;
 pub mod acpterm;
 pub mod dirsize;
@@ -25,6 +27,7 @@ pub mod ed25519;
 pub mod extract;
 pub mod gitaccel;
 pub mod hexcodec;
+pub mod http;
 pub mod install;
 pub mod json;
 pub mod kb;
@@ -37,6 +40,7 @@ pub mod rootfscache;
 pub mod rules;
 pub mod sha256;
 pub mod agentstore;
+pub mod agents;
 pub mod software;
 pub mod storageaudit;
 pub mod tmpmanager;

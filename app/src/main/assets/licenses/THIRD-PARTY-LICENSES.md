@@ -11,11 +11,9 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 
 ## 1. 一句话结论
 
-- **Apache-2.0**（OkHttp、AndroidX/Compose/Kotlin）：
+- **Apache-2.0 / MIT / ISC**（AndroidX/Compose/Kotlin、rustls、rustls-platform-verifier、ring 等）：
   义务是保留版权与许可声明、附带 NOTICE（若有）⇒ 由 `licenses/Apache-2.0.txt` ＋
   `licenses/NOTICES.txt` 覆盖。
-- **MPL-2.0**（OkHttp 内置的 Public Suffix List 数据）：保留其 NOTICE 归属声明并随包附带
-  `licenses/MPL-2.0.txt` 正文 ⇒ 由 `licenses/NOTICES.txt` ＋ `licenses/MPL-2.0.txt` 覆盖。
 - **Unicode License V3（Unicode Data Files）**：`rust/vt` 的显示宽度区间表由 UCD 15.1.0 生成；
   随包附带版权与许可声明 `licenses/UNICODE-LICENSE.txt`。
 - **P3/P4（2026-12-17）起不再分发任何 GPL/LGPL 或预编译第三方原生二进制**：原 Termux proot 四件套
@@ -32,7 +30,9 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 | AndroidX `core-ktx` / `activity-compose` / `graphics-path` | Apache-2.0 | 编译进 APK；`graphics-path` 通过 Compose `ui-graphics` 传递依赖带入 `libandroidx.graphics.path.so`（约 10 KB） | 保留声明 | `Apache-2.0.txt` |
 | Compose（`ui` / `ui-graphics` / `material3` / BOM） | Apache-2.0 | 编译进 APK | 保留声明 | 同上 |
 | Kotlin 标准库 / Compose 编译器插件 | Apache-2.0 | 编译进 APK | 保留声明 | 同上 |
-| OkHttp | Apache-2.0；内置 Public Suffix List 数据为 MPL-2.0 | 编译进 APK（rootfs 断点续传） | 保留 Apache 声明；保留 Public Suffix List NOTICE 并附 MPL-2.0 正文 | `Apache-2.0.txt` ＋ `NOTICES.txt` ＋ `MPL-2.0.txt` |
+| `rustls`（TLS 1.2/1.3 协议栈，crate 直接依赖） | Apache-2.0 OR ISC OR MIT | 静态编入 `libzd_jni.so`（P5 第 24 项自研 HTTP 客户端，替代 OkHttp 的 TLS） | 保留版权与许可声明 | `Apache-2.0.txt`；crate 内 LICENSE-APACHE/ISC/MIT |
+| `rustls-platform-verifier`（Android 系统证书库校验，crate 直接依赖） | MIT OR Apache-2.0 | 静态编入 `libzd_jni.so`；经 `init_hosted` 复用 Android 系统 TrustManager，运行时另带 Maven AAR `org.rustls:rustls-platform-verifier-android:0.1.1`（同许可） | 保留版权与许可声明 | `Apache-2.0.txt`；crate 内 LICENSE-MIT/APACHE |
+| `ring`（rustls 的密码学原语，传递依赖） | ISC 风格（另含 OpenSSL/BSD 风格声明） | 静态编入 `libzd_jni.so`（仅由 rustls 使用） | 保留版权与许可声明 | crate 内 `LICENSE`；`Apache-2.0.txt` 覆盖其中 Apache 部分 |
 | Rust crates（`ruzstd` / `tar` / `flate2` / `sha2`(+`sha2-asm`) / `jni` / `libc` / `wgpu` 等，版本锁定见各 `rust/*/Cargo.lock`） | MIT / Apache-2.0 | 静态编入自研 `libzd_jni.so` / `libzd_proot.so` | 保留版权与许可声明；不链接旧 `zstd` C 库 | 仓内 `LICENSE` / `THIRD-PARTY-LICENSES.md` 登记；分发文本见 `Apache-2.0.txt` |
 
 > ~~Apache Commons Compress / Lang3~~ 已于 2026-12 从 `terminal-core` 依赖移除（rootfs 解包与安装落盘改由 Rust 核心完成），不再编译进 APK。
@@ -76,11 +76,11 @@ APK 内另有 AndroidX 传递依赖带入的 `libandroidx.graphics.path.so`（Ap
 
 已落地：
 
-1. 第三方正文入库 `licenses/`（`Apache-2.0.txt`、`MPL-2.0.txt`、`UNICODE-LICENSE.txt`、`NOTICES.txt`，另加字体 `OFL.txt`），逐份记字节数 / 行数 / SHA256，见 `licenses/README.md`；
+1. 第三方正文入库 `licenses/`（`Apache-2.0.txt`、`UNICODE-LICENSE.txt`、`NOTICES.txt`，另加字体 `OFL.txt`），逐份记字节数 / 行数 / SHA256，见 `licenses/README.md`；原 OkHttp 内置 Public Suffix List 的 `MPL-2.0.txt` 已随 P5 第 24 项去 OkHttp 一并删除。
 2. ~~GPL/LGPL 组件的源码获取方式~~（P3 已移除 GPL/LGPL 组件，不再适用）；P4 起不再随仓分发第三方预编译二进制（APK 内 AndroidX `graphics-path` 与本仓 Rust 依赖的 `sha2-asm` 汇编除外，见 §1/§2）。
 3. 二进制入库时记 sha256（`PROVENANCE.md` §4 表），CI 做存在性 + 16KB 页对齐检查。
-4. 正文已装配进 APK：`app/src/main/assets/licenses/` 随包携带 `THIRD-PARTY-LICENSES.md`、`Apache-2.0.txt`、`MPL-2.0.txt`、`UNICODE-LICENSE.txt`、`NOTICES.txt`，字体 `OFL.txt` 随 `assets/fonts/` 打包；单测与 CI 校验副本与仓根一致。
-5. App 内已有「查看随包许可证」阅读页（设置页入口），读取并展示清单 + Apache-2.0 + MPL-2.0 + Unicode + NOTICE + 字体 OFL 全文。
+4. 正文已装配进 APK：`app/src/main/assets/licenses/` 随包携带 `THIRD-PARTY-LICENSES.md`、`Apache-2.0.txt`、`UNICODE-LICENSE.txt`、`NOTICES.txt`，字体 `OFL.txt` 随 `assets/fonts/` 打包；单测与 CI 校验副本与仓根一致。
+5. App 内已有「查看随包许可证」阅读页（设置页入口），读取并展示清单 + Apache-2.0 + Unicode + NOTICE + 字体 OFL 全文。
 
 ## 8. 不属于第三方的东西
 

@@ -67,6 +67,9 @@ class StorageAuditTest {
 
     @Test
     fun `明细里没有一个 hermes 工具是可清的`() {
+        // 目录体积统计已收归 Rust `fs.file_lengths`（JVM 单测无 .so 时 fail-closed 返回 0），
+        // 无 Rust 桥时该行为由 Rust 单测/proot-integration-arm64 覆盖。
+        org.junit.Assume.assumeTrue(com.example.zhengdao.rust.CoreNative.isRustAvailable())
         val tools = tmp.newFolder("tools")
         dirWith(tools, "cua-driver-0.3.0-linux-arm64", 2)
         dirWith(tools, "chromium-1208-linux-arm64", 3)

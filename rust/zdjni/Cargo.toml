@@ -20,5 +20,7 @@ zd_pty = { path = "../pty" }
 zd_probe = { path = "../probe" }
 zd_session = { path = "../session" }
 
-[target.'cfg(target_os = "android")'.dependencies]
-jni = { version = "0.21", default-features = false }
+# 第 26 项：JNI 绑定改为第一方 `src/jni_compat.rs`，不再直接依赖 jni crate。
+# （rustls-platform-verifier 的 Android 平台证书库初始化经 `zhengdao_core::android_jni`
+#  桥接，zdjni 也不直接依赖 rustls-platform-verifier；jni 0.21 仅作为 core 的
+#  Android 目标依赖保留。）

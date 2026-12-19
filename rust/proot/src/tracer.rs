@@ -121,6 +121,18 @@ const NR_STATX: i64 = 291;
 const NR_OPENAT2: i64 = 437;
 const NR_FACCESSAT2: i64 = 439;
 const NR_FCHMODAT2: i64 = 452;
+/// clone3(2)（aarch64 = 435）。tracer 的 fork/clone 状态交接依赖 clone(2) 的 x0 flags；
+/// clone3 的 flags 在结构体里，未纳入翻译，显式返回 ENOSYS 让 libc/pthread 回退 clone(2)。
+const NR_CLONE3: i64 = 435;
+
+/// 未覆盖的新 syscall 策略：明确 fail-closed（返回 ENOSYS，由调用方走兼容路径或失败），
+/// 绝不静默透传给宿主内核绕过翻译。新增条目必须同步 docs/PROOT-SYSCALL-MATRIX.md。
+fn unsupported_syscall_errno(nr: i64) -> Option<i32> {
+    match nr {
+        NR_CLONE3 => Some(libc::ENOSYS),
+        _ => None,
+    }
+}
 
 const SYS_PROCESS_VM_READV: c_long = 270;
 const SYS_PROCESS_VM_WRITEV: c_long = 271;
@@ -274,6 +286,10 @@ fn proc_tgid_retry(tid: i32) -> Option<i32> {
 
 fn debug_enabled() -> bool {
     use std::sync::OnceLock;
+    // 发布构建零开销：trace 仅调试构建 + 显式 ZD_PROOT_DEBUG 开关开启（P5 第 29 项）。
+    if !cfg!(debug_assertions) {
+        return false;
+    }
     static DBG: OnceLock<bool> = OnceLock::new();
     *DBG.get_or_init(|| std::env::var_os("ZD_PROOT_DEBUG").is_some())
 }
@@ -1621,6 +1637,10 @@ impl Tracer {
             // 注意：loader 自己也可能 execve? 不会。
             return;
         }
+        if let Some(err) = unsupported_syscall_errno(nr) {
+            skip_with_errno(tid, st, &mut regs, err);
+            return;
+        }
         if nr == NR_CLONE {
             // 记下 clone flags：PTRACE_EVENT_CLONE 到来时若 /proc/<child>/status 读不到 tgid，
             // 靠 CLONE_THREAD 位区分「新线程」还是「新进程」，不靠猜。
@@ -2763,6 +2783,13 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty(), "失败/成功路径不得遗留临时文件: {leftovers:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clone3_is_explicitly_unsupported_with_enosys() {
+        assert_eq!(unsupported_syscall_errno(NR_CLONE3), Some(libc::ENOSYS));
+        assert_eq!(unsupported_syscall_errno(NR_OPENAT), None);
+        assert_eq!(unsupported_syscall_errno(NR_CLONE), None);
     }
 
     #[test]

@@ -39,11 +39,10 @@ object TermSettingsActions {
     /** 随包的第三方许可证清单（与仓根 `THIRD-PARTY-LICENSES.md` 同源，门禁钉住一致性）。 */
     const val LICENSE_ASSET = "licenses/THIRD-PARTY-LICENSES.md"
 
-    /** 设置页「查看随包许可证」依次展示的完整正文（清单 + Apache-2.0 + MPL-2.0 + Unicode + NOTICE + 字体 OFL）。 */
+    /** 设置页「查看随包许可证」依次展示的完整正文（清单 + Apache-2.0 + Unicode + NOTICE + 字体 OFL）。 */
     private val LICENSE_ASSETS = listOf(
         "licenses/THIRD-PARTY-LICENSES.md",
         "licenses/Apache-2.0.txt",
-        "licenses/MPL-2.0.txt",
         "licenses/UNICODE-LICENSE.txt",
         "licenses/NOTICES.txt",
         "fonts/OFL.txt",

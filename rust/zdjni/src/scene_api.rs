@@ -3,9 +3,9 @@
 
 use crate::error::ZdError;
 use crate::jni_support::{guard, jstring_from, opt_string};
-use jni::objects::{JClass, JString};
-use jni::sys::{jbyteArray, jfloat, jint, jlong, jstring};
-use jni::JNIEnv;
+use crate::jni_compat::objects::{JClass, JString};
+use crate::jni_compat::sys::{jbyteArray, jfloat, jint, jlong, jstring};
+use crate::jni_compat::JNIEnv;
 use std::ffi::c_void;
 use std::sync::Mutex;
 use zhengdao_scene3d::{SceneOptions, SceneRenderer};

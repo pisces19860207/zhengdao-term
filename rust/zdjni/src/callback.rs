@@ -9,16 +9,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use jni::objects::{GlobalRef, JValue};
-use jni::JNIEnv;
-use jni::JavaVM;
+use crate::jni_compat::objects::{GlobalRef, JValue};
+use crate::jni_compat::JNIEnv;
+use crate::jni_compat::JavaVM;
 
 use crate::jni_support::clear_pending;
 
 /// 在已附着或新附着的 JNIEnv 上执行回调；任何 Java 异常都会被清掉，不冒顶。
 pub fn with_env<R>(
     vm: &JavaVM,
-    f: impl FnOnce(&mut JNIEnv) -> jni::errors::Result<R>,
+    f: impl FnOnce(&mut JNIEnv) -> crate::jni_compat::errors::Result<R>,
 ) -> Option<R> {
     if let Ok(mut env) = vm.get_env() {
         let res = f(&mut env);
@@ -48,6 +48,9 @@ static PROGRESS_CLOCK: OnceLock<Instant> = OnceLock::new();
 static PROGRESS_RETRY_AT_MS: AtomicU64 = AtomicU64::new(0);
 /// 缓存 `ZdJni` 类的全局引用，避免高频进度回调每次都 `find_class`。
 static PROGRESS_CLASS: Mutex<Option<GlobalRef>> = Mutex::new(None);
+/// P5 第 27 项：Rust→Kotlin 进度回调 1Hz 合并节流（同一通道名 1 秒内只发一次）。
+static PROGRESS_LAST: Mutex<Option<(u64, String)>> = Mutex::new(None);
+const PROGRESS_MIN_INTERVAL_MS: u64 = 1000;
 
 fn progress_now_ms() -> u64 {
     PROGRESS_CLOCK
@@ -62,7 +65,7 @@ fn progress_suppressed() -> bool {
     retry_at != 0 && progress_now_ms() < retry_at
 }
 
-fn progress_class(env: &mut JNIEnv) -> jni::errors::Result<GlobalRef> {
+fn progress_class(env: &mut JNIEnv) -> crate::jni_compat::errors::Result<GlobalRef> {
     let mut cached = PROGRESS_CLASS.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(cls) = cached.as_ref() {
         return Ok(cls.clone());
@@ -81,7 +84,17 @@ pub fn report_progress(env: &mut JNIEnv, entries: u64, name: &str) {
     if progress_suppressed() {
         return;
     }
-    let result = (|| -> jni::errors::Result<()> {
+    let now = progress_now_ms();
+    {
+        let mut last = PROGRESS_LAST.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((at, prev_name)) = last.as_ref() {
+            if prev_name == name && now.saturating_sub(*at) < PROGRESS_MIN_INTERVAL_MS {
+                return;
+            }
+        }
+        *last = Some((now, name.to_string()));
+    }
+    let result = (|| -> crate::jni_compat::errors::Result<()> {
         let cls = progress_class(env)?;
         let jentries = env.new_string(format!("{entries}"))?;
         let jname = env.new_string(name)?;

@@ -594,4 +594,36 @@ mod tests {
         tampered.push(b' ');
         assert!(!verify(&pub_key, &sig, &tampered));
     }
+
+    /// 真实发布索引（rootfs-13.7-2026.10.28 的 rootfs-index.json 511 B）回归锁：
+    /// 对应原 Kotlin `RootfsIndexSignatureTest` 的生产密钥链用例（Python 迁移到 Rust 对等通过）。
+    #[test]
+    fn 真实rootfs索引_验签通过且篡改与错钥匙失败() {
+        const REAL_INDEX: &str = concat!(
+            "{\n",
+            "  \"schema\": 2,\n",
+            "  \"distro\": \"debian-13.7\",\n",
+            "  \"version\": \"13.7\",\n",
+            "  \"env\": \"f29b58512d083c96\",\n",
+            "  \"builtAt\": \"2026-10-23T06:42:08Z\",\n",
+            "  \"url\": \"https://github.com/pisces19860207/zhengdao-term/releases/download/rootfs-13.7-2026.10.28/debian-13.7-base-arm64.tar.zst\",\n",
+            "  \"sha256\": \"8d2f32e5a505ef0680b29e93d8b7422e0c0ea7b4212cd0df09c1adebdd473683\",\n",
+            "  \"size\": 200223802,\n",
+            "  \"manifestUrl\": \"https://github.com/piscs19860207/zhengdao-term/releases/download/rootfs-13.7-2026.10.28/rootfs-manifest.txt\",\n",
+            "  \"patch\": null\n",
+            "}\n",
+        );
+        let pub_key = crate::agents::decode_b64("o504TEF3eRPtLicRzp7qBF5AJyTam4voaO89tGYgxxk=").unwrap();
+        let sig = crate::agents::decode_b64(
+            "+rDO0SK9gepszpq/eLRBzQyQh94QcDiUyZR48xYwWqy7J6i1ZBGLeQnlbX/bd3+utcjpTKl1AVGdc2erJjNgBA==",
+        )
+        .unwrap();
+        assert_eq!(REAL_INDEX.len(), 511);
+        assert!(verify(&pub_key, &sig, REAL_INDEX.as_bytes()));
+        let mut tampered = REAL_INDEX.as_bytes().to_vec();
+        tampered[10] ^= 1;
+        assert!(!verify(&pub_key, &sig, &tampered));
+        let zero_sig = vec![0u8; 64];
+        assert!(!verify(&pub_key, &zero_sig, REAL_INDEX.as_bytes()));
+    }
 }

@@ -21,10 +21,18 @@ ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 # 去掉它既**少一个依赖**又让 .so 能在本机重建。2026-10-09 Rust 化审计发现。
 tar = { version = "0.4", default-features = false }
 flate2 = "1.0"
+# —— 自研 HTTP/1.1 客户端（P5 第 24 项，去 OkHttp）——
+# 协议层第一方实现（http.rs），TLS 使用 rustls + 系统证书库验证器（Android TrustManager /
+# 桌面系统证书）；不引 reqwest/hyper/tokio。ring 提供密码学原语（MIT/Apache/ISC/BSD 风格）。
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
+rustls-platform-verifier = "0.6.2"
+# rustls-platform-verifier 的 Android init_with_env 签名使用 jni 0.21 类型；
+# 仅在 android_jni.rs 桥接一次（P5 第 26 项），已随该 crate 传递引入，许可证 MIT/Apache-2.0。
 # —— ed25519 模块（信任根：manifest / 环境包索引验签）——
 # 256 位定长算术为第一方实现（见 ed25519.rs），不再依赖 num-bigint / num-traits。
 
 [target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.21", default-features = false }
 # asm feature：启用 ARMv8 SHA2 硬件指令（aarch64 上与平台 MessageDigest 同吃硬件加速，
 # 计时对比才公平——2026-10-07 首轮计时 27ms vs 5ms 即因漏开此 feature，结论已修正）
 sha2 = { version = "0.10", features = ["asm"] }

@@ -2,9 +2,9 @@
 //! JNI 参数转换与错误封壳（统一入口，避免各模块各写一套 GetString/throw/catch）。
 
 use crate::error::ZdError;
-use jni::objects::{JByteArray, JObjectArray, JString};
-use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
-use jni::JNIEnv;
+use crate::jni_compat::objects::{JByteArray, JObjectArray, JString};
+use crate::jni_compat::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
+use crate::jni_compat::JNIEnv;
 
 pub fn clear_pending(env: &mut JNIEnv) {
     if let Ok(true) = env.exception_check() {
@@ -39,7 +39,7 @@ pub fn read_string_array(env: &mut JNIEnv, arr: jobject_array_t) -> Result<Vec<S
     if arr.is_null() {
         return Ok(Vec::new());
     }
-    let array: JObjectArray = unsafe { JObjectArray::from_raw(arr) };
+    let array: JObjectArray = JObjectArray::from_raw(arr);
     let len_i = env
         .get_array_length(&array)
         .map_err(|e| ZdError::internal(format!("GetArrayLength failed: {e}")))?;
@@ -89,7 +89,7 @@ pub fn read_byte_array(
         .map_err(|e| ZdError::internal(format!("读取字节数组 {what} 失败: {e}")))
 }
 
-pub type jobject_array_t = jni::sys::jobjectArray;
+pub type jobject_array_t = crate::jni_compat::sys::jobjectArray;
 
 pub fn jstring_from(env: &mut JNIEnv, s: &str) -> jstring {
     match env.new_string(s) {

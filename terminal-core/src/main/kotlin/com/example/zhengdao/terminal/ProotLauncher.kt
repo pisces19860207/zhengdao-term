@@ -13,6 +13,7 @@ import com.example.zhengdao.core.IssueCenter
 import com.example.zhengdao.core.RunLog
 import com.example.zhengdao.core.ZhengdaoDirs
 import com.example.zhengdao.core.kb.KnowledgeBase
+import com.example.zhengdao.rust.CoreNative
 import java.io.File
 import java.io.IOException
 import com.example.zhengdao.rootfs.RootfsInstaller
@@ -278,7 +279,7 @@ object ProotLauncher {
             if (File(homeDir, ".local/bin/hermes").isFile) {
                 val link = File(rootfsDir, "usr/local/bin/hermes")
                 if (!link.exists()) {
-                    android.system.Os.symlink("/root/.local/bin/hermes", link.absolutePath)
+                    android.system.Os.symlink(startupText("hermes_link"), link.absolutePath)
                 }
             }
         }
@@ -296,7 +297,7 @@ object ProotLauncher {
             val profileDir2 = File(rootfsDir, "etc/profile.d")
             if (profileDir2.isDirectory || profileDir2.mkdirs()) {
                 val f = File(profileDir2, "zz-cursor-bar.sh")
-                val want = "printf '\\u001B[6 q'\n"
+                val want = startupText("cursor")
                 if (!f.isFile || f.readText() != want) {
                     f.writeText(want)
                 }
@@ -334,7 +335,7 @@ object ProotLauncher {
                 // 那一行（`# export NPM_CONFIG_REGISTRY=…npmmirror…`）同样能骗过它，于是镜像
                 // 其实没生效、每次启动还都判成"已就绪"。改成**逐行找一条真正生效的赋值**：
                 // 用户自己往里加的行不动它（不是严格相等，避免抹掉用户的追加）。
-                val want = "export NPM_CONFIG_REGISTRY=https://registry.npmmirror.com"
+                val want = startupText("npm_registry")
                 val active = f.isFile && f.readText().lineSequence().any { it.trim() == want }
                 if (!active) {
                     f.writeText("$want\n")
@@ -352,7 +353,7 @@ object ProotLauncher {
             val profileDir = File(rootfsDir, "etc/profile.d")
             if (profileDir.isDirectory || profileDir.mkdirs()) {
                 val f = File(profileDir, "zz-local-bin-path.sh")
-                val want = "export PATH=\"/root/.local/bin:\$PATH\"\n"
+                val want = startupText("local_bin_path")
                 if (!f.isFile || f.readText() != want) {
                     f.writeText(want)
                 }
@@ -365,21 +366,7 @@ object ProotLauncher {
             val profileDir = File(rootfsDir, "etc/profile.d")
             if (profileDir.isDirectory || profileDir.mkdirs()) {
                 val f = File(profileDir, "zz-colors.sh")
-                val want = "# 证道终端：彩色提示符与彩色常用命令输出（App 启动时注入，按内容比对重写）\n" +
-                    "if [ \"${'$'}(id -u)\" = \"0\" ]; then\n" +
-                    "  PS1='\\[\\e[1;31m\\]\\u@\\h\\[\\e[0m\\]:\\[\\e[1;36m\\]\\w\\[\\e[0m\\]# '\n" +
-                    "else\n" +
-                    "  PS1='\\[\\e[1;32m\\]\\u@\\h\\[\\e[0m\\]:\\[\\e[1;36m\\]\\w\\[\\e[0m\\]\\${'$'} '\n" +
-                    "fi\n" +
-                    "alias ls='ls --color=auto'\n" +
-                    "alias ll='ls -alF --color=auto'\n" +
-                    "alias la='ls -A --color=auto'\n" +
-                    "alias grep='grep --color=auto'\n" +
-                    "alias egrep='egrep --color=auto'\n" +
-                    "alias fgrep='fgrep --color=auto'\n" +
-                    "alias diff='diff --color=auto'\n" +
-                    "export GREP_COLORS='mt=01;31:fn=35:ln=32:se=36'\n" +
-                    "export CLICOLOR=1\n"
+                val want = startupText("colors")
                 if (!f.isFile || f.readText() != want) {
                     f.writeText(want)
                 }
@@ -550,11 +537,7 @@ object ProotLauncher {
             val bannerDir = File(rootfsDir, "etc/profile.d")
             if (bannerDir.isDirectory || bannerDir.mkdirs()) {
                 val f = File(bannerDir, "zz-banner.sh")
-                val wantBanner = "# 证道启动横幅：首个 shell 打印即删\n" +
-                    "if [ -f /tmp/.zhengdao-banner-pending ]; then\n" +
-                    "  cat /tmp/.zhengdao-banner-pending\n" +
-                    "  rm -f /tmp/.zhengdao-banner-pending\n" +
-                    "fi\n"
+                val wantBanner = startupText("banner")
                 if (!f.isFile || f.readText() != wantBanner) {
                     f.writeText(wantBanner)
                 }
@@ -576,9 +559,7 @@ object ProotLauncher {
                 ""
             }
             File(rootfsDir, "tmp/.zhengdao-banner-pending").writeText(
-                "[提示] 不要执行 apt upgrade（可能损坏环境）；优先用 pip / npm 装依赖\n" +
-                    "[网络] 安装失败时：检查代理 App 的「分应用代理」是否已勾选证道\n" +
-                    if (installNotice.isNotBlank()) "[环境] $installNotice\n" else ""
+                startupText("banner_text", installNotice)
             )
         } // 写不进去不阻断启动（横幅只是提示）
 
@@ -589,12 +570,9 @@ object ProotLauncher {
         )
     }
 
-    @Deprecated(
-        "2026-12-08 起停用：改用 EnvSelfHeal.HERMES_UV_WRAPPER_SCRIPT（纯 shim、不钉版本）。" +
-            "保守起见保留原常量一个版本，下一轮清理删除。"
-    )
-    const val HERMES_UV_WRAPPER_B64 =
-        "IyEvYmluL2Jhc2gKIyB6aGVuZ2RhbyBpbmplY3Rpb24gbGF5ZXI6IGhlcm1lcyBwbSBzdHJpcHMgVVZfKiBlbnYgdmFycyBhbmQgaWdub3JlcyB1diBjb25maWcKIyBmaWxlcyAoVVZfTk9fQ09ORklHPTEpIC0tIHdyYXBwaW5nIGl0cyBvd24gcGlubmVkIHV2IGJpbmFyeSBpcyB0aGUgb25seQojIHJlbGlhYmxlIGluamVjdGlvbiBwb2ludC4gVGhlIHJlYWwgYmluYXJ5IGxpdmVzIG5leHQgdG8gdGhpcyBhcyB1di5yZWFsLgpEPSIkKGNkICIkKGRpcm5hbWUgIiQwIikiICYmIHB3ZCkiClI9IiREL3V2LnJlYWwiCmlmIFsgISAteCAiJFIiIF07IHRoZW4KICBUPSIkKG1rdGVtcCAtZCAyPi9kZXYvbnVsbCB8fCBlY2hvIC90bXAvLnpkdXYuJCQpIgogIG1rZGlyIC1wICIkVCIKICBmb3IgVSBpbiBcCiAgICBodHRwczovL2dpdGh1Yi5jb20vYXN0cmFsLXNoL3V2L3JlbGVhc2VzL2Rvd25sb2FkLzAuMTIuMy91di1hYXJjaDY0LXVua25vd24tbGludXgtZ251LnRhci5neiBcCiAgICBodHRwczovL2hlcm1lcy1hc3NldHMubm91c3Jlc2VhcmNoLmNvbS91cHN0cmVhbS9zaGEyNTYvYmI2NmNiNTJlN2IxODIzYWVkMTE4MzYzMGQ4ZDhlNWM5NTg4NDBkNTg0YTRjNTVlYzEwYTRjZmMxNjhkY2NhMiA7IGRvCiAgICBjdXJsIC1Mc1NmICIkVSIgLW8gIiRUL3V2LnRneiIgJiYgYnJlYWsKICBkb25lCiAgaWYgWyAtZiAiJFQvdXYudGd6IiBdICYmIFsgIiQoc2hhMjU2c3VtICIkVC91di50Z3oiIDI+L2Rldi9udWxsIHwgY3V0IC1kJyAnIC1mMSkiID0gImJiNjZjYjUyZTdiMTgyM2FlZDExODM2MzBkOGQ4ZTVjOTU4ODQwZDU4NGE0YzU1ZWMxMGE0Y2ZjMTY4ZGNjYTIiIF07IHRoZW4KICAgIHRhciAteHpmICIkVC91di50Z3oiIC1DICIkVCIgMj4vZGV2L251bGwKICAgIEY9IiQoZmluZCAiJFQiIC1uYW1lIHV2IC10eXBlIGYgMj4vZGV2L251bGwgfCBoZWFkIC1uMSkiCiAgICBbIC1uICIkRiIgXSAmJiBtdiAiJEYiICIkUiIgJiYgY2htb2QgMDc1NSAiJFIiCiAgZmkKICBybSAtcmYgIiRUIgpmaQppZiBbICEgLXggIiRSIiBdOyB0aGVuCiAgZWNobyAiW3poZW5nZGFvXSB1diB3cmFwcGVyOiBwaW5uZWQgdXYgdW5hdmFpbGFibGUsIGZhbGxpbmcgYmFjayB0byBzeXN0ZW0gdXYiID4mMgogIFsgLXggL3Vzci9sb2NhbC9iaW4vdXYgXSAmJiBleGVjIC91c3IvbG9jYWwvYmluL3V2ICIkQCIKICBleGl0IDEyNwpmaQpleHBvcnQgVVZfTElOS19NT0RFPWNvcHkKZXhwb3J0IFRNUERJUj0iJHtUTVBESVI6LS9yb290L3RtcH0iCmV4ZWMgIiRSIiAiJEAiCg=="
+    private fun startupText(kind: String, arg: String? = null): String =
+        CoreNative.op("proot.startup_script", kind, arg)
+            ?: throw IllegalStateException("Rust proot.startup_script($kind) 不可用（fail-closed）")
 
     /**
      * **要挂到公共区**的包缓存清单（`kind to /root/<rel>`）。纯函数，可单测。

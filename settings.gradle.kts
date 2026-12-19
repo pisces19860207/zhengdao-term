@@ -26,6 +26,21 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // rustls-platform-verifier 的 Android 桥 AAR 随 Rust crate 分发（cargo registry 源码目录内）。
+        // CI 在 Gradle 之前执行 `cargo fetch --manifest-path rust/core/Cargo.toml`，这里按本机 cargo 缓存定位。
+        val cargoHome = System.getenv("CARGO_HOME")?.takeIf { it.isNotBlank() }?.let(::file)
+            ?: file(System.getProperty("user.home")).resolve(".cargo")
+        val registrySrc = cargoHome.resolve("registry").resolve("src")
+        registrySrc.listFiles()?.forEach { indexDir ->
+            indexDir.listFiles()?.forEach { crateDir ->
+                if (crateDir.isDirectory && crateDir.name.startsWith("rustls-platform-verifier-android-")) {
+                    val mavenDir = crateDir.resolve("maven")
+                    if (mavenDir.isDirectory) {
+                        maven { url = mavenDir.toURI() }
+                    }
+                }
+            }
+        }
         // 共享层（:core / :native-core）已于 2026-10-28 整模块搬进本仓，直接 project 依赖。
         // 因此**不依赖 mavenLocal**，也不要求主仓先发布 —— 克隆本仓直接能编，CI 同理。
         // 两仓仍**不共享源码**：本仓自带一份，这是"断链"的定义。

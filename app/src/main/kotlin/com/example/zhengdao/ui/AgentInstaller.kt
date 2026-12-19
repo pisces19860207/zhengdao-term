@@ -217,19 +217,11 @@ object AgentInstaller {
                 append(installCmd)
                 append("; __zd_rc=\$?; ")
                 if (agent.id == "hermes") {
-                    // 2026-10-23 / 2026-12-08（用户「UV 怎么总是追新版」）：官方每升一次
-                    // UV pin（0.12.3 → 0.13.5），宿主预置目录就失效 ⇒ ensure_uv 重新下载
-                    // 新目录，裸奔一次就撞硬链接（uv sync exited 2）。现在不再预置固定版本，
-                    // 但保留这道兜底：安装失败时扫所有 uv-* 目录，把 ELF 挪成 uv.real、写
-                    // 通用 shim（export UV_LINK_MODE=copy），然后**自动重跑一遍**。
+                    // 安装失败时跑 Rust 生成的「阶段前重新包 uv」脚本，再自动重跑一次。
+                    // 不再在 Kotlin 里内嵌 shim 文本（唯一真源：Rust `hermes.uv_wrap_script`）。
                     append("if [ \$__zd_rc -ne 0 ]; then ")
-                    append("for d in /root/.hermes/tools/uv-*-linux-arm64; do ")
-                    append("[ -x \"\$d/uv\" ] && [ ! -e \"\$d/uv.real\" ] || continue; ")
-                    append("mv \"\$d/uv\" \"\$d/uv.real\"; ")
-                    append("printf '#!/bin/sh\\nexport UV_LINK_MODE=copy\\nexec \"\$(dirname \"\$0\")/uv.real\" \"\$@\"\\n' > \"\$d/uv\"; ")
-                    append("chmod 755 \"\$d/uv\"; echo \"[证道] 新 pinned uv 已套 copy 包装器：\$d\"; ")
-                    append("done; ")
-                    append("echo \"[证道] 首次安装失败，uv 已修复，自动重跑一次…\"; ")
+                    append("bash ${ZhengdaoDirs.GUEST_PRIVATE_SCRIPTS_DIR}/$HERMES_UV_WRAP_NAME; ")
+                    append("echo \"[证道] 首次安装失败，uv 已重新包装，自动重跑一次…\"; ")
                     append(installCmd)
                     append("; __zd_rc=\$?; fi; ")
                 }
@@ -278,20 +270,9 @@ object AgentInstaller {
      * 在 `~/.hermes/tools/.py314bin` 放一个 `python3 -> python3.14` 的 shim 并只
      * 把该目录前置到 PATH。**不动 /usr/bin/python3**（apt 依赖它），也不影响其它会话。
      */
-    internal fun hermesPy314Prefix(): String = CoreNative.op("hermes.py314_prefix") ?: buildString {
-        fun find() = "for d in /root/.local/share/uv/python/cpython-3.14-*/bin; do " +
-            "[ -x \"\$d/python3.14\" ] && PY314=\"\$d\" && break; done; "
-        append("PY314=\"\"; ")
-        append(find())
-        append("if [ -z \"\$PY314\" ]; then uv python install 3.14 >/dev/null 2>&1 || true; ")
-        append(find())
-        append("fi; ")
-        append("if [ -n \"\$PY314\" ]; then ")
-        append("mkdir -p /root/.hermes/tools/.py314bin; ")
-        append("ln -sf \"\$PY314/python3.14\" /root/.hermes/tools/.py314bin/python3; ")
-        append("export PATH=/root/.hermes/tools/.py314bin:\$PATH; ")
-        append("fi; ")
-    }
+    internal fun hermesPy314Prefix(): String =
+        CoreNative.op("hermes.py314_prefix")
+            ?: throw IllegalStateException("Rust hermes.py314_prefix 不可用（fail-closed）")
 
     /** guest 侧「阶段前重新包 uv」脚本的文件名（宿主侧落盘到私有脚本目录）。 */
     internal const val HERMES_UV_WRAP_NAME = "hermes-uv-wrap.sh"
@@ -312,44 +293,8 @@ object AgentInstaller {
      * - `repository`：**仅当**盘上源码树可用而对象库已坏时跳过（见 [__zd_broken]）。
      */
     internal fun hermesStageLadder(script: String, wrap: String): String =
-        CoreNative.op("hermes.stage_ladder", script, wrap) ?: buildString {
-        append("__zd_wrap() { bash \"$wrap\"; }; ")
-        // 源码树完整的最低判据：pm/runtime.py 算环境身份时必须读这几个文件（实测缺
-        // pm/uv.lock 直接 FileNotFoundError）。2026-12-16 真机：partial clone/checkout
-        // 中断留下 ` D pm/uv.lock / uv.lock / flake.lock` 的半截工作树。
-        append("__zd_tree_ok() { R=/root/.hermes/hermes-agent; ")
-        append("[ -f \"\$R/pm/lock.json\" ] && [ -f \"\$R/pm/uv.lock\" ] && ")
-        append("[ -f \"\$R/uv.lock\" ] && [ -f \"\$R/pyproject.toml\" ]; }; ")
-        // 从本地对象库/远端懒取补回工作树被删的跟踪文件（无输出时 xargs -r 不执行）。
-        append("__zd_repair() { R=/root/.hermes/hermes-agent; [ -d \"\$R/.git\" ] || return 1; ")
-        append("git -C \"\$R\" ls-files -d -z 2>/dev/null | xargs -0 -r git -C \"\$R\" checkout --; }; ")
-        // 对象库坏 = HEAD 解析不出来，或 pack 里有**悬空软链**（proot --link2symlink 把
-        // git 的硬链接降级成指向临时 clone 目录的软链，install.sh 把目录 mv 走后就悬空）。
-        append("__zd_broken() { R=/root/.hermes/hermes-agent; [ -d \"\$R\" ] || return 1; ")
-        append("[ -f \"\$R/pm/lock.json\" ] || return 1; ")
-        append("git -C \"\$R\" rev-parse --verify HEAD >/dev/null 2>&1 || return 0; ")
-        append("for f in \"\$R\"/.git/objects/pack/pack-*.pack; do ")
-        append("[ -L \"\$f\" ] || continue; [ -e \"\$f\" ] && continue; return 0; done; return 1; }; ")
-        append("__zd_stage() { s=\"\$1\"; ")
-        append("if [ \"\$s\" = repository ]; then ")
-        append("__zd_repair; ")
-        append("if __zd_broken && __zd_tree_ok; then ")
-        append("echo \"[证道] 仓库对象库已损坏（proot 把硬链接降级成了悬空软链），跳过 repository 阶段、沿用盘上源码树；hermes update 暂时不可用\"; return 0; fi; fi; ")
-        append("__zd_wrap; ")
-        append("bash \"$script\" --stage \"\$s\" --non-interactive --no-gateway-service; rc=\$?; ")
-        append("if [ \$rc -ne 0 ]; then ")
-        append("echo \"[证道] 阶段 \$s 失败（rc=\$rc），重新包 uv 后重试一次…\"; ")
-        append("__zd_wrap; ")
-        append("bash \"$script\" --stage \"\$s\" --non-interactive --no-gateway-service; rc=\$?; fi; ")
-        append("if [ \"\$s\" = repository ] && [ \$rc -eq 0 ]; then ")
-        append("__zd_repair; ")
-        append("if ! __zd_tree_ok; then echo \"[证道] 仓库工作树不完整（缺 pm/uv.lock 或 uv.lock），请检查网络后重试\"; rc=1; fi; fi; ")
-        append("return \$rc; }; ")
-        append("__zd_rc=0; ")
-        append("for s in prerequisites repository venv python-deps config products complete; do ")
-        append("__zd_stage \"\$s\" || { __zd_rc=\$?; echo \"[证道] 阶段 \$s 失败，停止安装\"; break; }; ")
-        append("done; ")
-    }
+        CoreNative.op("hermes.stage_ladder", script, wrap)
+            ?: throw IllegalStateException("Rust hermes.stage_ladder 不可用（fail-closed）")
 
     /**
      * guest 侧「重新包 uv」脚本（纯函数，JVM 可测）：扫 `/root/.hermes/tools/uv-*`，
@@ -360,23 +305,8 @@ object AgentInstaller {
      * shim 覆盖回真二进制，宿主侧来不及）。内容用 heredoc 内联同一个 shim，避免两处漂移。
      */
     internal fun hermesUvWrapScript(): String =
-        CoreNative.op("hermes.uv_wrap_script", com.example.zhengdao.terminal.EnvSelfHeal.HERMES_UV_WRAPPER_SCRIPT)
-            ?: buildString {
-        append("#!/bin/sh\n")
-        append("# zhengdao: 阶段前重新包 hermes 自带的 uv（pm 会按 pm/lock.json 的哈希把 shim 覆盖回真二进制）\n")
-        append("for d in /root/.hermes/tools/uv-*; do\n")
-        append("  [ -d \"\$d\" ] || continue\n")
-        append("  [ -x \"\$d/uv\" ] || continue\n")
-        append("  magic=\"\$(head -c 4 \"\$d/uv\" 2>/dev/null | od -An -tx1 | tr -d ' \\n')\"\n")
-        append("  [ \"\$magic\" = 7f454c46 ] || continue\n")
-        append("  mv -f \"\$d/uv\" \"\$d/uv.real\" || continue\n")
-        append("  cat > \"\$d/uv\" <<'ZD_UV_SHIM'\n")
-        append(com.example.zhengdao.terminal.EnvSelfHeal.HERMES_UV_WRAPPER_SCRIPT)
-        append("ZD_UV_SHIM\n")
-        append("  chmod 755 \"\$d/uv\"\n")
-        append("  echo \"[证道] uv 已重新包装：\$d\"\n")
-        append("done\n")
-    }
+        CoreNative.op("hermes.uv_wrap_script")
+            ?: throw IllegalStateException("Rust hermes.uv_wrap_script 不可用（fail-closed）")
 
     /**
      * hermes 的 uv 包装器：**宿主侧直接落盘**，不走终端。

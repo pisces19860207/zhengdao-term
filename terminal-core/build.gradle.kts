@@ -74,9 +74,8 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.foundation)
 
-    // RootFS 下载：OkHttp 断点续传；tar/gzip/zstd 解包与安装落盘全在自研 Rust 核心
+    // RootFS 下载：第一方 Rust HTTP 客户端（P5 第 24 项移除 OkHttp）；tar/gzip/zstd 解包与安装落盘全在自研 Rust 核心
     // （2026-12 起 commons-compress / commons-lang3 已移除）
-    implementation(libs.okhttp)
 
     testImplementation(libs.junit)
     // 单测运行期 classpath：compose-ui 1.8.2 传递依赖的 activity-ktx 1.7.0 不在本机缓存，

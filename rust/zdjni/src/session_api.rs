@@ -7,9 +7,9 @@
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::OnceLock;
 
-use jni::objects::{JByteArray, JClass, JIntArray, JString};
-use jni::sys::{jboolean, jint, jlong, jobjectArray, JNI_FALSE, JNI_TRUE};
-use jni::JNIEnv;
+use crate::jni_compat::objects::{JByteArray, JClass, JIntArray, JString};
+use crate::jni_compat::sys::{jboolean, jint, jlong, jobjectArray, JNI_FALSE, JNI_TRUE};
+use crate::jni_compat::JNIEnv;
 
 use crate::error::ZdError;
 use crate::handles::HandleTable;

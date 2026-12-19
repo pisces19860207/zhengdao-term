@@ -20,8 +20,8 @@ use crate::error::ZdError;
 use crate::jni_support::{read_byte_array, throw_runtime, to_json_raw, MAX_BYTE_ARRAY_BYTES};
 use zhengdao_core::extract::{extract_pipeline_skip, Progress};
 
-use jni::objects::{JByteArray, JClass, JString};
-use jni::JNIEnv;
+use crate::jni_compat::objects::{JByteArray, JClass, JString};
+use crate::jni_compat::JNIEnv;
 
 /// 进度回调限频：每 +200 条目通知 Java 一次（避免 JNI 边界成为热点）。
 const PROGRESS_STEP: u64 = 200;
@@ -33,7 +33,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeSha256Hex(
     mut env: JNIEnv,
     _class: JClass,
     data: JByteArray,
-) -> jni::sys::jstring {
+) -> crate::jni_compat::sys::jstring {
     let bytes = match read_byte_array(&mut env, &data, MAX_BYTE_ARRAY_BYTES, "data") {
         Ok(b) => b,
         Err(_) => return std::ptr::null_mut(),
@@ -54,7 +54,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeSha256File(
     mut env: JNIEnv,
     _class: JClass,
     path: JString,
-) -> jni::sys::jstring {
+) -> crate::jni_compat::sys::jstring {
     let result = (|| -> Result<String, String> {
         let p: String = String::from(
             env.get_string(&path).map_err(|e| e.to_string())?,
@@ -83,7 +83,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeVerifyEd25519
     pub_key: JByteArray,
     sig: JByteArray,
     msg: JByteArray,
-) -> jni::sys::jboolean {
+) -> crate::jni_compat::sys::jboolean {
     // 验签参数也有边界：公钥/签名固定 32/64 字节，消息按统一字节数组上限读取。
     const MAX_KEY_BYTES: usize = 4096;
     let (Ok(pub_key), Ok(sig), Ok(msg)) = (
@@ -91,12 +91,12 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeVerifyEd25519
         read_byte_array(&mut env, &sig, MAX_KEY_BYTES, "sig"),
         read_byte_array(&mut env, &msg, MAX_BYTE_ARRAY_BYTES, "msg"),
     ) else {
-        return jni::sys::JNI_FALSE;
+        return crate::jni_compat::sys::JNI_FALSE;
     };
     if zhengdao_core::ed25519::verify(&pub_key, &sig, &msg) {
-        jni::sys::JNI_TRUE
+        crate::jni_compat::sys::JNI_TRUE
     } else {
-        jni::sys::JNI_FALSE
+        crate::jni_compat::sys::JNI_FALSE
     }
 }
 
@@ -118,7 +118,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeDirSizeBytes(
     mut env: JNIEnv,
     _class: JClass,
     path: JString,
-) -> jni::sys::jlong {
+) -> crate::jni_compat::sys::jlong {
     let p: String = match env.get_string(&path) {
         Ok(s) => String::from(s),
         Err(_) => return -1,
@@ -137,7 +137,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeExtract(
     archive_path: JString,
     target_dir: JString,
     expected_sha: JString,
-) -> jni::sys::jstring {
+) -> crate::jni_compat::sys::jstring {
     let result = extract_impl(&mut env, &archive_path, &target_dir, &expected_sha, &[]);
     to_json(&mut env, result)
 }
@@ -157,7 +157,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeExtractSkip(
     target_dir: JString,
     expected_sha: JString,
     skip_names: JString,
-) -> jni::sys::jstring {
+) -> crate::jni_compat::sys::jstring {
     let skips = read_skip_names(&mut env, &skip_names);
     let result = match skips {
         Ok(list) => extract_impl(&mut env, &archive_path, &target_dir, &expected_sha, &list),
@@ -259,7 +259,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeWriteMarker(
     env_id: JString,
     installed_at: JString,
     archive_sha: JString,
-) -> jni::sys::jstring {
+) -> crate::jni_compat::sys::jstring {
     let result = (|| -> Result<String, String> {
         let tmp = req_string(&mut env, &tmp_dir, "tmpDir")?;
         let distro = opt_string(&mut env, &distro)?;
@@ -289,7 +289,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeWriteLastArch
     _class: JClass,
     files_dir: JString,
     sha256: JString,
-) -> jni::sys::jboolean {
+) -> crate::jni_compat::sys::jboolean {
     let outcome = (|| -> Result<bool, ZdError> {
         let dir = req_string(&mut env, &files_dir, "filesDir")?;
         let sha = opt_string(&mut env, &sha256)?;
@@ -302,15 +302,15 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeWriteLastArch
     match outcome {
         Ok(ok) => {
             if ok {
-                jni::sys::JNI_TRUE
+                crate::jni_compat::sys::JNI_TRUE
             } else {
-                jni::sys::JNI_FALSE
+                crate::jni_compat::sys::JNI_FALSE
             }
         }
         Err(e) => {
             // I/O 失败不再静默吞成 false：让上层显式处理（调用方仍可捕获后继续安装）。
             throw_runtime(&mut env, e);
-            jni::sys::JNI_FALSE
+            crate::jni_compat::sys::JNI_FALSE
         }
     }
 }
@@ -322,8 +322,8 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeSwap(
     _class: JClass,
     tmp_dir: JString,
     rootfs_dir: JString,
-    defer_old: jni::sys::jboolean,
-) -> jni::sys::jstring {
+    defer_old: crate::jni_compat::sys::jboolean,
+) -> crate::jni_compat::sys::jstring {
     let result = (|| -> Result<String, String> {
         let tmp = req_string(&mut env, &tmp_dir, "tmpDir")?;
         let rootfs = req_string(&mut env, &rootfs_dir, "rootfsDir")?;
@@ -352,7 +352,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeCleanupPartia
     mut env: JNIEnv,
     _class: JClass,
     files_dir: JString,
-) -> jni::sys::jstring {
+) -> crate::jni_compat::sys::jstring {
     let result = (|| -> Result<String, String> {
         let dir = req_string(&mut env, &files_dir, "filesDir")?;
         let out = zhengdao_core::install::cleanup_partial(std::path::Path::new(&dir));
@@ -372,8 +372,8 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeReadFirstMemb
     _class: JClass,
     archive_path: JString,
     member_name: JString,
-    max_bytes: jni::sys::jint,
-) -> jni::sys::jstring {
+    max_bytes: crate::jni_compat::sys::jint,
+) -> crate::jni_compat::sys::jstring {
     let result = (|| -> Result<Option<String>, String> {
         let archive = req_string(&mut env, &archive_path, "archivePath")?;
         let name = req_string(&mut env, &member_name, "memberName")?;
@@ -403,7 +403,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeOp(
     b: JString,
     c: JString,
     d: JString,
-) -> jni::sys::jstring {
+) -> crate::jni_compat::sys::jstring {
     let result = (|| -> Result<String, ZdError> {
         let op_s = req_string(&mut env, &op, "op")?;
         let a_s = opt_string(&mut env, &a)?;
@@ -435,7 +435,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeOp(
 /// 失败分支走 [`zhengdao_core::json::error_json`]（P2-18：消息必须转义，否则 Kotlin 侧
 /// JSONObject 解析崩，真正的错误原因反而丢了）；纯逻辑与单测都在 json.rs
 /// （PC 上 `cargo test` 直接跑——JNI 薄层只在 android 目标编译，跑不了测试）。
-fn to_json(env: &mut JNIEnv, result: Result<String, String>) -> jni::sys::jstring {
+fn to_json(env: &mut JNIEnv, result: Result<String, String>) -> crate::jni_compat::sys::jstring {
     to_json_raw(env, result.map_err(ZdError::from_message))
 }
 

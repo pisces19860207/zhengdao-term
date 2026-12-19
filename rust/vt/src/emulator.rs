@@ -352,6 +352,14 @@ impl Emulator {
         (self.main.transcript_len() + self.main.rows()) as i32
     }
 
+    pub fn columns(&self) -> usize {
+        self.columns
+    }
+
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+
     pub fn link_at(&self, screen_row: i32, column: usize) -> Option<&str> {
         self.buf().external_row(screen_row)?.link_at(column)
     }

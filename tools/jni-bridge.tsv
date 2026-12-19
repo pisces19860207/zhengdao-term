@@ -1,0 +1,86 @@
+# JNI 桥单一来源清单（P5 第 28 项）：name<TAB>descriptor<TAB>Kotlin 声明<TAB>Rust 文件<TAB>说明
+# 修改后运行：python3 tools/jni_bridge_manifest.py --generate（生成 ZdJni.kt / bridge_generated.rs / 文档）
+prootExecStart	(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;JJ)J	external fun prootExecStart(prootBin: String, rootfs: String, home: String, argv: Array<String>, timeoutMs: Long, callbackToken: Long): Long	rust/zdjni/src/prootexec_api.rs	core：ProotExec 一次性命令通道
+prootExecCancel	(J)Z	external fun prootExecCancel(handle: Long): Boolean	rust/zdjni/src/prootexec_api.rs	core：ProotExec 一次性命令通道
+prootExecRelease	(J)V	external fun prootExecRelease(handle: Long)	rust/zdjni/src/prootexec_api.rs	core：ProotExec 一次性命令通道
+nativeSha256Hex	([B)Ljava/lang/String;	external fun nativeSha256Hex(data: ByteArray): String?	rust/zdjni/src/core_api.rs	core：哈希 / 验签 / 体积
+nativeSha256File	(Ljava/lang/String;)Ljava/lang/String;	external fun nativeSha256File(path: String): String?	rust/zdjni/src/core_api.rs	core：哈希 / 验签 / 体积
+nativeVerifyEd25519	([B[B[B)Z	external fun nativeVerifyEd25519(pubKey: ByteArray, sig: ByteArray, msg: ByteArray): Boolean	rust/zdjni/src/core_api.rs	core：哈希 / 验签 / 体积
+nativeDirSizeBytes	(Ljava/lang/String;)J	external fun nativeDirSizeBytes(path: String): Long	rust/zdjni/src/core_api.rs	core：哈希 / 验签 / 体积
+nativeExtract	(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;	external fun nativeExtract(archivePath: String, targetDir: String, expectedSha256: String?): String?	rust/zdjni/src/core_api.rs	core：解压 / 安装
+nativeExtractSkip	(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;	external fun nativeExtractSkip(archivePath: String, targetDir: String, expectedSha256: String?, skipNamesJoined: String?): String?	rust/zdjni/src/core_api.rs	core：解压 / 安装
+nativeWriteMarker	(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;	external fun nativeWriteMarker(tmpDir: String, distro: String?, env: String?, installedAt: String?, archiveSha256: String?): String?	rust/zdjni/src/core_api.rs	core：解压 / 安装
+nativeWriteLastArchiveSha	(Ljava/lang/String;Ljava/lang/String;)Z	external fun nativeWriteLastArchiveSha(filesDir: String, sha256: String?): Boolean	rust/zdjni/src/core_api.rs	core：解压 / 安装
+nativeSwap	(Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/String;	external fun nativeSwap(tmpDir: String, rootfsDir: String, deferOld: Boolean): String?	rust/zdjni/src/core_api.rs	core：解压 / 安装
+nativeCleanupPartial	(Ljava/lang/String;)Ljava/lang/String;	external fun nativeCleanupPartial(filesDir: String): String?	rust/zdjni/src/core_api.rs	core：解压 / 安装
+nativeReadFirstMember	(Ljava/lang/String;Ljava/lang/String;I)Ljava/lang/String;	external fun nativeReadFirstMember(archivePath: String, memberName: String, maxBytes: Int): String?	rust/zdjni/src/core_api.rs	core：解压 / 安装
+nativeHttpInit	(Ljava/lang/Object;)Z	external fun nativeHttpInit(context: Any): Boolean	rust/zdjni/src/http_api.rs	core：第一方 HTTP 客户端（P5 第 24 项）
+nativeHttpFetch	(Ljava/lang/String;ILjava/lang/String;I)[B	external fun nativeHttpFetch(url: String, maxBytes: Int, proxy: String?, timeoutMs: Int): ByteArray?	rust/zdjni/src/http_api.rs	core：第一方 HTTP 客户端（P5 第 24 项）
+nativeHttpDownload	(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;	external fun nativeHttpDownload(urlsJoined: String, dest: String, expectedSha: String?, options: String?): String?	rust/zdjni/src/http_api.rs	core：第一方 HTTP 客户端（P5 第 24 项）
+nativeHttpReleaseIdle	()V	external fun nativeHttpReleaseIdle()	rust/zdjni/src/http_api.rs	core：第一方 HTTP 客户端（P5 第 24 项）
+nativeHttpCancel	(Ljava/lang/String;)V	external fun nativeHttpCancel(token: String)	rust/zdjni/src/http_api.rs	core：第一方 HTTP 客户端（P5 第 24 项）
+nativeOp	(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;	external fun nativeOp(op: String, a: String?, b: String?, c: String?, d: String?): String?	rust/zdjni/src/core_api.rs	core：第一方 HTTP 客户端（P5 第 24 项）
+nativeSceneCreate	(IILjava/lang/String;Ljava/lang/String;IIIFFI)J	external fun nativeSceneCreate(width: Int, height: Int, kind: String?, modelPath: String?, outfit: Int, skinColor: Int, clothColor: Int, heightScale: Float, buildScale: Float, humanStyle: Int): Long	rust/zdjni/src/scene_api.rs	scene3d：3D 工作台离屏渲染
+nativeSceneUpdate	(JLjava/lang/String;Ljava/lang/String;IIIFFI)I	external fun nativeSceneUpdate(handle: Long, kind: String?, modelPath: String?, outfit: Int, skinColor: Int, clothColor: Int, heightScale: Float, buildScale: Float, humanStyle: Int): Int	rust/zdjni/src/scene_api.rs	scene3d：3D 工作台离屏渲染
+nativeSceneRender	(JFFF)[B	external fun nativeSceneRender(handle: Long, yawDeg: Float, pitchDeg: Float, zoom: Float): ByteArray?	rust/zdjni/src/scene_api.rs	scene3d：3D 工作台离屏渲染
+nativeSceneDestroy	(J)V	external fun nativeSceneDestroy(handle: Long)	rust/zdjni/src/scene_api.rs	scene3d：3D 工作台离屏渲染
+nativeSceneInfo	(J)Ljava/lang/String;	external fun nativeSceneInfo(handle: Long): String?	rust/zdjni/src/scene_api.rs	scene3d：3D 工作台离屏渲染
+nativeSceneLastError	()Ljava/lang/String;	external fun nativeSceneLastError(): String?	rust/zdjni/src/scene_api.rs	scene3d：3D 工作台离屏渲染
+nativeNew	(Ljava/lang/Object;Ljava/lang/Object;IIIII[I)J	external fun nativeNew(output: Any, client: Any?, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int, transcriptRows: Int, defaultColors: IntArray): Long	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeDestroy	(J)V	external fun nativeDestroy(handle: Long)	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeAppend	(J[BI)V	external fun nativeAppend(handle: Long, buffer: ByteArray, length: Int)	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeResize	(JIIII)V	external fun nativeResize(handle: Long, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int)	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeReset	(J)V	external fun nativeReset(handle: Long)	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativePaste	(JLjava/lang/String;)V	external fun nativePaste(handle: Long, text: String)	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeSendMouseEvent	(JIIIZ)V	external fun nativeSendMouseEvent(handle: Long, mouseButton: Int, column: Int, row: Int, pressed: Boolean)	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeUpdateClient	(JLjava/lang/Object;)V	external fun nativeUpdateClient(handle: Long, client: Any?)	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeSetCursorStyle	(JI)V	external fun nativeSetCursorStyle(handle: Long, style: Int)	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeGetTitle	(J)Ljava/lang/String;	external fun nativeGetTitle(handle: Long): String?	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeGetCursorRow	(J)I	external fun nativeGetCursorRow(handle: Long): Int	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeGetCursorCol	(J)I	external fun nativeGetCursorCol(handle: Long): Int	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeGetCursorStyle	(J)I	external fun nativeGetCursorStyle(handle: Long): Int	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeIsAlternateBufferActive	(J)Z	external fun nativeIsAlternateBufferActive(handle: Long): Boolean	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeIsReverseVideo	(J)Z	external fun nativeIsReverseVideo(handle: Long): Boolean	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeIsCursorEnabled	(J)Z	external fun nativeIsCursorEnabled(handle: Long): Boolean	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeIsKeypadApplicationMode	(J)Z	external fun nativeIsKeypadApplicationMode(handle: Long): Boolean	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeIsCursorKeysApplicationMode	(J)Z	external fun nativeIsCursorKeysApplicationMode(handle: Long): Boolean	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeIsMouseTrackingActive	(J)Z	external fun nativeIsMouseTrackingActive(handle: Long): Boolean	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeGetScrollCounter	(J)I	external fun nativeGetScrollCounter(handle: Long): Int	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeClearScrollCounter	(J)V	external fun nativeClearScrollCounter(handle: Long)	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeIsAutoScrollDisabled	(J)Z	external fun nativeIsAutoScrollDisabled(handle: Long): Boolean	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeToggleAutoScrollDisabled	(J)V	external fun nativeToggleAutoScrollDisabled(handle: Long)	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeGetTopRow	(J)I	external fun nativeGetTopRow(handle: Long): Int	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeSetTopRow	(JI)V	external fun nativeSetTopRow(handle: Long, topRow: Int)	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeGetSelectedText	(JIIII)Ljava/lang/String;	external fun nativeGetSelectedText(handle: Long, x1: Int, y1: Int, x2: Int, y2: Int): String?	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeGetSelectedTextEx	(JIIIIZZ)Ljava/lang/String;	external fun nativeGetSelectedTextEx(handle: Long, x1: Int, y1: Int, x2: Int, y2: Int, joinBackLines: Boolean, joinFullLines: Boolean): String?	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeGetWordAtLocation	(JII)Ljava/lang/String;	external fun nativeGetWordAtLocation(handle: Long, x: Int, y: Int): String?	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeGetActiveTranscriptRows	(J)I	external fun nativeGetActiveTranscriptRows(handle: Long): Int	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeGetActiveRows	(J)I	external fun nativeGetActiveRows(handle: Long): Int	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeGetLinkAt	(JII)Ljava/lang/String;	external fun nativeGetLinkAt(handle: Long, screenRow: Int, column: Int): String?	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeGetRowText	(JI)Ljava/lang/String;	external fun nativeGetRowText(handle: Long, externalRow: Int): String?	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeGetRowStyles	(JI)[J	external fun nativeGetRowStyles(handle: Long, externalRow: Int): LongArray?	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeGetRowLinks	(JI)Ljava/lang/String;	external fun nativeGetRowLinks(handle: Long, externalRow: Int): String?	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeFillScreen	(JII[B)I	external fun nativeFillScreen(handle: Long, firstRow: Int, rowCount: Int, out: ByteArray): Int	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeCopyColors	(J[I)V	external fun nativeCopyColors(handle: Long, out: IntArray)	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeSetDefaultPalette	(J[I)V	external fun nativeSetDefaultPalette(handle: Long, palette: IntArray)	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeResetColorIndex	(JI)V	external fun nativeResetColorIndex(handle: Long, index: Int)	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativeSetColorIndex	(JII)V	external fun nativeSetColorIndex(handle: Long, index: Int, color: Int)	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+createSubprocess	(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;[IIIII)I	external fun createSubprocess(cmd: String, cwd: String, args: Array<String>?, envVars: Array<String>?, processId: IntArray, rows: Int, columns: Int, cellWidth: Int, cellHeight: Int): Int	rust/zdjni/src/pty_api.rs	pty
+setPtyWindowSize	(IIIII)V	external fun setPtyWindowSize(fd: Int, rows: Int, cols: Int, cellWidth: Int, cellHeight: Int)	rust/zdjni/src/pty_api.rs	pty
+setPtyUTF8Mode	(I)V	external fun setPtyUTF8Mode(fd: Int)	rust/zdjni/src/pty_api.rs	pty
+waitFor	(I)I	external fun waitFor(processId: Int): Int	rust/zdjni/src/pty_api.rs	pty
+close	(I)V	external fun close(fileDescriptor: Int)	rust/zdjni/src/pty_api.rs	pty
+sessionHostCreate	(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;IIII[I)J	external fun sessionHostCreate(cmd: String, cwd: String, args: Array<String>?, envVars: Array<String>?, rows: Int, columns: Int, cellWidth: Int, cellHeight: Int, info: IntArray): Long	rust/zdjni/src/session_api.rs	session host（自研会话宿主）
+sessionHostSplit	(J[I)I	external fun sessionHostSplit(handle: Long, info: IntArray): Int	rust/zdjni/src/session_api.rs	session host（自研会话宿主）
+sessionHostClosePane	(JI)I	external fun sessionHostClosePane(handle: Long, paneId: Int): Int	rust/zdjni/src/session_api.rs	session host（自研会话宿主）
+sessionHostFocus	(JI)Z	external fun sessionHostFocus(handle: Long, paneId: Int): Boolean	rust/zdjni/src/session_api.rs	session host（自研会话宿主）
+sessionHostResize	(JIIII)I	external fun sessionHostResize(handle: Long, columns: Int, rows: Int, cellWidth: Int, cellHeight: Int): Int	rust/zdjni/src/session_api.rs	session host（自研会话宿主）
+sessionHostWrite	(JI[BII)I	external fun sessionHostWrite(handle: Long, paneId: Int, data: ByteArray, offset: Int, length: Int): Int	rust/zdjni/src/session_api.rs	session host（自研会话宿主）
+sessionHostRead	(JI[BII)I	external fun sessionHostRead(handle: Long, paneId: Int, out: ByteArray, maxBytes: Int, timeoutMs: Int): Int	rust/zdjni/src/session_api.rs	session host（自研会话宿主）
+sessionHostWait	(JI)I	external fun sessionHostWait(handle: Long, paneId: Int): Int	rust/zdjni/src/session_api.rs	session host（自研会话宿主）
+sessionHostRestart	(JILjava/lang/String;[Ljava/lang/String;[I)I	external fun sessionHostRestart(handle: Long, paneId: Int, cmd: String, args: Array<String>?, info: IntArray): Int	rust/zdjni/src/session_api.rs	session host（自研会话宿主）
+sessionHostActivePane	(J)I	external fun sessionHostActivePane(handle: Long): Int	rust/zdjni/src/session_api.rs	session host（自研会话宿主）
+sessionHostPid	(JI)I	external fun sessionHostPid(handle: Long, paneId: Int): Int	rust/zdjni/src/session_api.rs	session host（自研会话宿主）
+sessionHostDestroy	(J)V	external fun sessionHostDestroy(handle: Long)	rust/zdjni/src/session_api.rs	session host（自研会话宿主）
+nativeProbe	()Ljava/lang/String;	external fun nativeProbe(): String	rust/zdjni/src/probe_api.rs	probe / wcwidth
+nativeWcWidth	(I)I	external fun nativeWcWidth(ucs: Int): Int	rust/zdjni/src/term_api.rs	probe / wcwidth

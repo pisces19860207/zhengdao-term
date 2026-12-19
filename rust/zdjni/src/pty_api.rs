@@ -4,9 +4,9 @@
 
 use crate::error::ZdError;
 use crate::jni_support::{guard, read_string_array, req_string, throw_runtime};
-use jni::objects::{JClass, JIntArray, JString};
-use jni::sys::{jint, jobjectArray};
-use jni::JNIEnv;
+use crate::jni_compat::objects::{JClass, JIntArray, JString};
+use crate::jni_compat::sys::{jint, jobjectArray};
+use crate::jni_compat::JNIEnv;
 
 #[no_mangle]
 pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_createSubprocess(

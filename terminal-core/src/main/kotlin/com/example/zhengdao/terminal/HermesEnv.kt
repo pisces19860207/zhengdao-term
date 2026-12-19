@@ -318,10 +318,10 @@ object HermesEnv {
         false
     }
 
-    /** 脚本正文（`res/raw/hermes_env_repair.sh`，纯 shell 便于直接审阅）。 */
-    fun readRepairScript(ctx: Context): String =
-        ctx.resources.openRawResource(com.example.zhengdao.termcore.R.raw.hermes_env_repair)
-            .bufferedReader().use { it.readText() }
+    /** 脚本正文（唯一真源：Rust `hermes.repair_script`，源码 `rust/core/assets/hermes_env_repair.sh`）。 */
+    fun readRepairScript(@Suppress("UNUSED_PARAMETER") ctx: Context): String =
+        CoreNative.op("hermes.repair_script")
+            ?: throw IllegalStateException("Rust hermes.repair_script 不可用（fail-closed）")
 
     // ── 内部：解析与扫描 ────────────────────────────────────────────────
 
@@ -404,26 +404,9 @@ object HermesEnv {
      * 5. 只删长得像代目录（含 `venv` 或 `workspace`）的目录，`environments` 下的别的东西不碰。
      */
     fun prunableGenerations(root: File, keepExtra: Int = 1): List<File> {
-        CoreNative.op("hermes.prunable", root.absolutePath, keepExtra.toString())?.let { out ->
-            return if (out.isEmpty()) emptyList() else out.split('\n').map { File(it) }
-        }
-        val out = ArrayList<File>()
-        installDirs(File(root, "installs")).forEach { dir ->
-            val env = readVenv(File(dir, "facts.json"))?.first ?: return@forEach
-            val gens = File(dir, "environments").listFiles { f: File -> f.isDirectory }?.toList()
-                ?: return@forEach
-            val keep = HashSet<String>()
-            toHostFile(env, root).parentFile?.let { keep += canonical(it) }
-            gens.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
-                .take(keepExtra.coerceAtLeast(0))
-                .forEach { keep += canonical(it) }
-            val survivors = gens.filter { canonical(it) in keep }
-            if (survivors.none { isCompleteGeneration(it) }) return@forEach
-            gens.filter { canonical(it) !in keep }
-                .filter { File(it, "venv").isDirectory || File(it, "workspace").isDirectory }
-                .forEach { out += it }
-        }
-        return out
+        val out = CoreNative.op("hermes.prunable", root.absolutePath, keepExtra.toString())
+            ?: throw IllegalStateException("Rust hermes.prunable 不可用（fail-closed）")
+        return if (out.isEmpty()) emptyList() else out.split('\n').map { File(it) }
     }
 
     /** 死代总体积（MB）：只读，给界面显示"可省多少"。 */
@@ -437,23 +420,12 @@ object HermesEnv {
      * 调用方删完应当再跑一次 [inspect]（`hermes -z ping` 才算真绿，见 ERRATA E-066 的教训）。
      */
     fun pruneGenerations(root: File, keepExtra: Int = 1): Pair<Int, Long> {
-        CoreNative.op("hermes.prune", root.absolutePath, keepExtra.toString())?.let { out ->
-            val p = out.split('\t')
-            val n = p.getOrNull(0)?.toIntOrNull() ?: 0
-            val freed = p.getOrNull(1)?.toLongOrNull() ?: 0L
-            if (n > 0) RunLog.log("hermes 旧依赖代清理: 删除 $n 代，释放 ${freed / 1048576}MB（Rust）")
-            return n to freed
-        }
-        var n = 0
-        var freed = 0L
-        prunableGenerations(root, keepExtra).forEach { gen ->
-            val before = CacheCleaner.fileLengths(gen)
-            if (CacheCleaner.deleteTree(gen)) {
-                n++
-                freed += before
-            }
-        }
-        if (n > 0) RunLog.log("hermes 旧依赖代清理: 删除 $n 代，释放 ${freed / 1048576}MB")
+        val out = CoreNative.op("hermes.prune", root.absolutePath, keepExtra.toString())
+            ?: throw IllegalStateException("Rust hermes.prune 不可用（fail-closed）")
+        val p = out.split('\t')
+        val n = p.getOrNull(0)?.toIntOrNull() ?: 0
+        val freed = p.getOrNull(1)?.toLongOrNull() ?: 0L
+        if (n > 0) RunLog.log("hermes 旧依赖代清理: 删除 $n 代，释放 ${freed / 1048576}MB（Rust）")
         return n to freed
     }
 }

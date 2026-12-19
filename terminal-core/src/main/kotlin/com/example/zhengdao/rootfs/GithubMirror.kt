@@ -50,11 +50,8 @@ object GithubMirror {
      * 既有用例见 `UrlTransformTest`）。
      */
     fun candidates(url: String, chain: List<String> = DOWNLOAD_CHAIN): List<String> {
-        CoreNative.op("rootfs.github_candidates", url, chain.joinToString("\n"))?.let { out ->
-            return out.split('\n')
-        }
-        if (!url.startsWith(GITHUB_PREFIX)) return listOf(url)
-        val mirrored = chain.filterNot { url.startsWith(it) }.map { "$it$url" }
-        return listOf(url) + mirrored
+        val out = CoreNative.op("rootfs.github_candidates", url, chain.joinToString("\n"))
+            ?: throw IllegalStateException("Rust rootfs.github_candidates 不可用")
+        return out.split('\n').filter { it.isNotEmpty() }
     }
 }

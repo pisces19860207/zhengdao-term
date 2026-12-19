@@ -332,6 +332,105 @@ object CoreNative {
         return out.toString()
     }
 
+    // ────────────────────────── 第一方 HTTP 客户端（P5 第 24 项） ──────────────────────────
+
+    data class HttpDownloadResult(
+        val ok: Boolean,
+        val sha256: String?,
+        val kind: String?,
+        val error: String?,
+    )
+
+    /** 安装 Android 平台证书验证器；必须在任何 HTTPS 请求前调用一次（重复调用幂等）。 */
+    fun httpInit(context: Any) {
+        if (!rustAvailable) return
+        runCatching { nativeHttpInit(context) }
+    }
+
+    /** 小文件 GET（≤4MiB 流式上限）；Rust 不可用 / 非 2xx / 超限 / 网络失败返回 null（fail-closed）。 */
+    fun httpFetch(url: String, maxBytes: Int, proxy: String?, timeoutMs: Int): ByteArray? {
+        if (!rustAvailable) return null
+        return runCatching { nativeHttpFetch(url, maxBytes, proxy, timeoutMs) }.getOrNull()
+    }
+
+    /** 大文件多源下载（重试/慢速换源/续传/分片/SHA 校验全在 Rust）；返回分类结果。 */
+    fun httpDownload(
+        urls: List<String>,
+        dest: String,
+        expectedSha: String?,
+        proxy: String? = systemProxy(),
+        token: String? = null,
+    ): HttpDownloadResult {
+        if (!rustAvailable) {
+            return HttpDownloadResult(false, null, "unavailable", "Rust HTTP 客户端不可用（libzd_jni.so 加载失败）")
+        }
+        if (urls.isEmpty()) {
+            return HttpDownloadResult(false, null, "failed", "没有可用的下载地址")
+        }
+        val options = buildString {
+            if (!proxy.isNullOrBlank()) append("proxy=").append(proxy).append('\n')
+            if (!token.isNullOrBlank()) append("token=").append(token).append('\n')
+        }
+        val json = runCatching {
+            nativeHttpDownload(urls.joinToString("\n"), dest, expectedSha, options)
+        }.getOrNull() ?: return HttpDownloadResult(false, null, "jni", "Rust HTTP 调用无返回")
+        val ok = Regex("\"ok\":(true|false)").find(json)?.groupValues?.get(1) == "true"
+        return HttpDownloadResult(
+            ok = ok,
+            sha256 = jsonStringOrNull(json, "sha256"),
+            kind = jsonStringOrNull(json, "kind"),
+            error = jsonStringOrNull(json, "error"),
+        )
+    }
+
+    fun httpReleaseIdle() {
+        if (!rustAvailable) return
+        runCatching { nativeHttpReleaseIdle() }
+    }
+
+    fun httpCancel(token: String) {
+        if (!rustAvailable || token.isBlank()) return
+        runCatching { nativeHttpCancel(token) }
+    }
+
+    /** 系统 HTTP 代理（Wi-Fi/移动网络代理）；VPN 由系统 TUN 透明接管，无需显式代理。 */
+    fun systemProxy(): String? = runCatching {
+        var result: String? = null
+        val proxies = java.net.ProxySelector.getDefault()
+            ?.select(java.net.URI("https://github.com/"))
+            ?: emptyList()
+        for (p in proxies) {
+            if (p.type() != java.net.Proxy.Type.HTTP) continue
+            val addr = p.address() as? java.net.InetSocketAddress ?: continue
+            val host = addr.hostString
+            if (host.isNullOrBlank()) continue
+            val bracketed = if (host.contains(':')) "[$host]" else host
+            result = "$bracketed:${if (addr.port > 0) addr.port else 80}"
+            break
+        }
+        result
+    }.getOrNull()
+
+    private fun nativeHttpInit(context: Any): Boolean = ZdJni.nativeHttpInit(context)
+
+    private fun nativeHttpFetch(
+        url: String,
+        maxBytes: Int,
+        proxy: String?,
+        timeoutMs: Int,
+    ): ByteArray? = ZdJni.nativeHttpFetch(url, maxBytes, proxy, timeoutMs)
+
+    private fun nativeHttpDownload(
+        urlsJoined: String,
+        dest: String,
+        expectedSha: String?,
+        options: String?,
+    ): String? = ZdJni.nativeHttpDownload(urlsJoined, dest, expectedSha, options)
+
+    private fun nativeHttpReleaseIdle() = ZdJni.nativeHttpReleaseIdle()
+
+    private fun nativeHttpCancel(token: String) = ZdJni.nativeHttpCancel(token)
+
     private fun nativeWriteMarker(
         tmpDir: String,
         distro: String?,

@@ -47,10 +47,9 @@ Copyright (C) 2026 xinxiaoduoduo (owner of the 证道 / zhengdao project). All r
 PROVENANCE.md 与 licenses/）：
 
   · 第一方自研 —— 终端仿真核心 `zd_vt`、PTY、proot 引擎、Compose 视图层及 `zd/terminal` 模型/会话代码均为本仓原创
-  · Apache-2.0 —— AndroidX / Compose / Kotlin / OkHttp 等 Maven 依赖
-  · MPL-2.0 —— OkHttp 内置的 Public Suffix List 数据（随包附 MPL-2.0 正文与 NOTICE）
+  · Apache-2.0 / MIT / ISC —— AndroidX / Compose / Kotlin 等 Maven 依赖，以及 rustls / rustls-platform-verifier / ring 等 Rust 依赖（详见 THIRD-PARTY-LICENSES.md 与 Cargo.lock）
   · Unicode License V3 —— Unicode Character Database 15.1.0 显示宽度区间表（随包附 UNICODE-LICENSE.txt）
-  · Apache-2.0 / MIT —— Rust 依赖 crate（ruzstd、tar、flate2、sha2、num-bigint、jni、libc 等，详见 Cargo.lock）
+  · Apache-2.0 / MIT —— Rust 依赖 crate（ruzstd、tar、flate2、sha2、jni、libc 等，详见 Cargo.lock）
   · SIL OFL 1.1 —— 终端默认字体 JetBrains Maple Mono（已子集化）
   · Debian GNU/Linux 13.8 rootfs —— 各包各自许可（作为 Release 资产分发；13.7 仅作增量补丁基线）
 
