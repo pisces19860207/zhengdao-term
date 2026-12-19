@@ -76,7 +76,15 @@ fn safe_npm(pkg: &str) -> bool {
         return false;
     }
     pkg.chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '/' || c == '-')
+        .enumerate()
+        .all(|(i, c)| {
+            c == '@' && i == 0
+                || c.is_ascii_alphanumeric()
+                || c == '.'
+                || c == '_'
+                || c == '/'
+                || c == '-'
+        })
 }
 
 fn safe_apt(pkg: &str) -> bool {

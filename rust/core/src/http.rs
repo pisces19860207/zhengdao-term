@@ -601,7 +601,8 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, max: usize) -> io::Result<Strin
 fn read_response_head(reader: &mut BufReader<Conn>) -> Result<(String, u16, HashMap<String, String>, usize), String> {
     loop {
         let mut total = 0usize;
-        let status_line = read_bounded_line(reader, MAX_HEAD_BYTES).map_err(|e| e.to_string())?;
+        let status_line = read_bounded_line(reader, MAX_HEAD_BYTES)
+            .map_err(|e| if is_timeout_io(&e) { "读取超时（timeout）".to_string() } else { e.to_string() })?;
         total += status_line.len() + 2;
         let mut parts = status_line.split_whitespace();
         let version = parts.next().unwrap_or("").to_string();
@@ -614,7 +615,8 @@ fn read_response_head(reader: &mut BufReader<Conn>) -> Result<(String, u16, Hash
         }
         let mut headers: HashMap<String, String> = HashMap::new();
         loop {
-            let line = read_bounded_line(reader, MAX_HEAD_BYTES).map_err(|e| e.to_string())?;
+            let line = read_bounded_line(reader, MAX_HEAD_BYTES)
+            .map_err(|e| if is_timeout_io(&e) { "读取超时（timeout）".to_string() } else { e.to_string() })?;
             total += line.len() + 2;
             if total > MAX_HEAD_BYTES {
                 return Err("HTTP 响应头过大".into());
