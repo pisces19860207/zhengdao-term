@@ -7,6 +7,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -24,6 +25,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -327,7 +329,9 @@ class ComposeTerminalActivity : ComponentActivity() {
 
         setContent {
             val scheme = appScheme.value
-            MaterialTheme(colorScheme = AppThemes.colorScheme(scheme)) {
+            val systemDark = isSystemInDarkTheme()
+            LaunchedEffect(scheme, systemDark) { applyTerminalAppearance() }
+            MaterialTheme(colorScheme = AppThemes.colorScheme(scheme, systemDark)) {
                 ComposeTerminalScreen(
                     state = state,
                     canvasBg = canvasBg.intValue,
@@ -363,20 +367,32 @@ class ComposeTerminalActivity : ComponentActivity() {
         }
     }
 
+    private fun isSystemDark(): Boolean =
+        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+
     private fun applyTerminalAppearance() {
         val scheme = TerminalPrefs.scheme(this)
+        val systemDark = isSystemDark()
         appScheme.value = scheme
-        TerminalPrefs.writePalette(scheme)
+        TerminalPrefs.writeAdaptivePalette(scheme, systemDark)
         SessionManager.session?.emulator?.mColors?.reset()
         SessionManager.secondarySession?.emulator?.mColors?.reset()
-        canvasBg.intValue = scheme.bg
+        canvasBg.intValue = TerminalPrefs.adaptiveBackground(scheme, systemDark)
         insetDp.intValue = TerminalPrefs.insetDp(this)
         verticalInsetDp.intValue = TerminalPrefs.spacing(this).paddingVerticalDp
-        val lightBars = AppThemes.isLight(scheme)
+        val lightBars = AppThemes.isLight(scheme, systemDark)
         WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = lightBars
             isAppearanceLightNavigationBars = lightBars
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyTerminalAppearance()
+        if (::state.isInitialized) state.onScreenUpdated()
+        splitState.value?.onScreenUpdated()
     }
 
     override fun onResume() {

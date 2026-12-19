@@ -11,6 +11,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -86,6 +87,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val context = LocalContext.current
+            val systemDark = isSystemInDarkTheme()
             var scheme by remember { mutableStateOf(TerminalPrefs.scheme(context)) }
             val lifeOwner = LocalLifecycleOwner.current
             // 从终端页/系统设置回来时重新读一次，保证主题与持久化选择一致。
@@ -101,11 +103,11 @@ class MainActivity : ComponentActivity() {
             val view = LocalView.current
             SideEffect {
                 val controller = WindowCompat.getInsetsController(window, view)
-                val light = AppThemes.isLight(scheme)
+                val light = AppThemes.isLight(scheme, systemDark)
                 controller.isAppearanceLightStatusBars = light
                 controller.isAppearanceLightNavigationBars = light
             }
-            TermTheme(scheme) {
+            TermTheme(scheme, systemDark) {
                 var showSettings by remember { mutableStateOf(false) }
                 var showWorkbench by remember { mutableStateOf(false) }
                 // 返回键先给设置页 / 工作台（同一 Activity 里的一屏），再谈退出。
@@ -307,9 +309,13 @@ private fun StepRow(index: Int, label: String, done: Boolean) {
  * 壳页、设置页、工作台、终端顶栏与管家面板全部读取 MaterialTheme.colorScheme，不再各自写死颜色。
  */
 @Composable
-private fun TermTheme(scheme: TerminalPrefs.Scheme, content: @Composable () -> Unit) {
+private fun TermTheme(
+    scheme: TerminalPrefs.Scheme,
+    systemDark: Boolean,
+    content: @Composable () -> Unit,
+) {
     MaterialTheme(
-        colorScheme = AppThemes.colorScheme(scheme),
+        colorScheme = AppThemes.colorScheme(scheme, systemDark),
         content = content,
     )
 }

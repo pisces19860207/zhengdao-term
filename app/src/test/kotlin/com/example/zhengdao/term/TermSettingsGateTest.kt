@@ -180,12 +180,13 @@ class TermSettingsGateTest {
     fun `全局主题跟随设置页配色`() {
         val main = read("src/main/kotlin/com/example/zhengdao/term/MainActivity.kt")
         val themes = read("src/main/kotlin/com/example/zhengdao/term/AppThemes.kt")
-        assertTrue("壳页必须走 AppThemes 统一配色", main.contains("AppThemes.colorScheme(scheme)"))
+        assertTrue("壳页必须走 AppThemes 统一配色", main.contains("AppThemes.colorScheme(scheme, systemDark)"))
         assertFalse("壳页不许再写死 lightColorScheme", main.contains("lightColorScheme("))
         assertFalse("壳页不许再写死 darkColorScheme", main.contains("darkColorScheme("))
         assertTrue("浅色主题方案必须定义 lightColorScheme", themes.contains("lightColorScheme("))
         assertTrue("暗色主题方案必须定义 darkColorScheme", themes.contains("darkColorScheme("))
         assertTrue("经典主题应使用主仓蓝白背景 #F8FAFC", themes.contains("background = Color(0xFFF8FAFC)"))
+        assertTrue("Catppuccin 跟随系统浅色时应切到 Latte", themes.contains("background = Color(0xFFEFF1F5)"))
         val colors = read("src/main/res/values/colors.xml")
         assertTrue(
             "windowBackground 保持纸白，避免启动闪黑",
