@@ -201,6 +201,30 @@ pub fn dispatch(
             let (n, freed) = prune_generations(Path::new(root), keep);
             Ok(format!("{n}\t{freed}"))
         }
+        // ── rootfs /tmp 管理（P0 第 7 项）────────────────────────────────
+        "tmp.ensure" => {
+            let rootfs = req(a, "rootfs")?;
+            let now = opt_u64(b).unwrap_or_else(crate::tmpmanager::current_time_secs);
+            let max_age = opt_u64(c);
+            let max_bytes = opt_u64(d);
+            let policy = crate::tmpmanager::policy_from_args(max_age, max_bytes);
+            let (_, _, stats) = crate::tmpmanager::ensure_and_clean_rootfs_tmp(
+                Path::new(rootfs),
+                now,
+                &policy,
+            )?;
+            Ok(crate::tmpmanager::encode_stats(&stats))
+        }
+        "tmp.clean" => {
+            let tmp = req(a, "tmp")?;
+            let now = opt_u64(b).unwrap_or_else(crate::tmpmanager::current_time_secs);
+            let max_age = opt_u64(c);
+            let max_bytes = opt_u64(d);
+            let policy = crate::tmpmanager::policy_from_args(max_age, max_bytes);
+            let stats = crate::tmpmanager::clean_tmp(Path::new(tmp), now, &policy)?;
+            Ok(crate::tmpmanager::encode_stats(&stats))
+        }
+        "tmp.env" => Ok(crate::tmpmanager::tmp_env_entries().join("\n")),
         // ── proot 启动规则 ───────────────────────────────────────────────
         "proot.env" => {
             let tz = req(a, "tz")?;
@@ -238,6 +262,10 @@ pub fn dispatch(
 
 fn req<'a>(v: Option<&'a str>, what: &str) -> Result<&'a str, String> {
     v.filter(|s| !s.is_empty()).ok_or_else(|| format!("参数 {what} 为空"))
+}
+
+fn opt_u64(v: Option<&str>) -> Option<u64> {
+    v.and_then(|s| s.trim().parse::<u64>().ok())
 }
 
 // ═══════════════════════════ 文件系统 ═══════════════════════════

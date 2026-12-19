@@ -1,0 +1,111 @@
+// 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
+package com.example.zhengdao.zd.terminal
+
+import com.example.zhengdao.zdjni.ZdJni
+
+/**
+ * 自研 Rust 会话宿主（`zd_session` + `rust/zdjni/src/session_api.rs`）的 Kotlin 薄包装。
+ *
+ * 设计：
+ * - 句柄由 Kotlin 持有，所有操作经 [ZdJni.sessionHost*] 进入 Rust；JVM 单测环境不可用时返回 null/false；
+ * - 主 pane 固定 ID=1，副 pane 由宿主分配（不复用）；最多两块 pane；
+ * - 读写与退出等待都是阻塞 JNI：读线程/写线程应各自在独立线程调用，不要在宿主锁内重入。
+ */
+object SessionHostNative {
+
+    data class Spawned(val paneId: Int, val pid: Int)
+
+    /** 创建宿主并启动主 pane；失败返回 null。 */
+    fun create(
+        cmd: String,
+        cwd: String,
+        args: Array<String>,
+        env: Array<String>,
+        rows: Int,
+        columns: Int,
+        cellWidth: Int,
+        cellHeight: Int,
+    ): Pair<Long, Spawned>? {
+        if (!ZdJni.available) return null
+        val info = IntArray(2)
+        return runCatching {
+            val handle = ZdJni.sessionHostCreate(
+                cmd, cwd, args, env, rows, columns, cellWidth, cellHeight, info,
+            )
+            if (handle <= 0L) null else handle to Spawned(info[1], info[0])
+        }.getOrNull()
+    }
+
+    fun split(handle: Long): Spawned? {
+        if (!ZdJni.available || handle <= 0L) return null
+        val info = IntArray(2)
+        return runCatching {
+            val id = ZdJni.sessionHostSplit(handle, info)
+            if (id <= 0) null else Spawned(info[1], info[0])
+        }.getOrNull()
+    }
+
+    fun closePane(handle: Long, paneId: Int): Boolean {
+        if (!ZdJni.available || handle <= 0L) return false
+        return runCatching { ZdJni.sessionHostClosePane(handle, paneId) == 0 }.getOrDefault(false)
+    }
+
+    fun focus(handle: Long, paneId: Int): Boolean {
+        if (!ZdJni.available || handle <= 0L) return false
+        return runCatching { ZdJni.sessionHostFocus(handle, paneId) }.getOrDefault(false)
+    }
+
+    fun resize(handle: Long, columns: Int, rows: Int, cellWidth: Int, cellHeight: Int): Int {
+        if (!ZdJni.available || handle <= 0L) return -1
+        return runCatching {
+            ZdJni.sessionHostResize(handle, columns, rows, cellWidth, cellHeight)
+        }.getOrDefault(-1)
+    }
+
+    fun write(handle: Long, paneId: Int, data: ByteArray, offset: Int, count: Int): Int {
+        if (!ZdJni.available || handle <= 0L || count <= 0) return -1
+        return runCatching {
+            ZdJni.sessionHostWrite(handle, paneId, data, offset, count)
+        }.getOrDefault(-1)
+    }
+
+    /** 返回 >0 字节数、0 超时、-1 EOF、-2 无效/错误。 */
+    fun read(handle: Long, paneId: Int, out: ByteArray, maxBytes: Int, timeoutMs: Int): Int {
+        if (!ZdJni.available || handle <= 0L) return -2
+        return runCatching {
+            ZdJni.sessionHostRead(handle, paneId, out, maxBytes, timeoutMs)
+        }.getOrDefault(-2)
+    }
+
+    fun waitExit(handle: Long, paneId: Int): Int {
+        if (!ZdJni.available || handle <= 0L) return Int.MIN_VALUE
+        return runCatching { ZdJni.sessionHostWait(handle, paneId) }.getOrDefault(Int.MIN_VALUE)
+    }
+
+    fun restart(handle: Long, paneId: Int, cmd: String, args: Array<String>): Spawned? {
+        if (!ZdJni.available || handle <= 0L) return null
+        val info = IntArray(2)
+        return runCatching {
+            if (ZdJni.sessionHostRestart(handle, paneId, cmd, args, info) == 0) {
+                Spawned(info[1], info[0])
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+
+    fun activePane(handle: Long): Int {
+        if (!ZdJni.available || handle <= 0L) return -1
+        return runCatching { ZdJni.sessionHostActivePane(handle) }.getOrDefault(-1)
+    }
+
+    fun pid(handle: Long, paneId: Int): Int {
+        if (!ZdJni.available || handle <= 0L) return -1
+        return runCatching { ZdJni.sessionHostPid(handle, paneId) }.getOrDefault(-1)
+    }
+
+    fun destroy(handle: Long) {
+        if (!ZdJni.available || handle <= 0L) return
+        runCatching { ZdJni.sessionHostDestroy(handle) }
+    }
+}

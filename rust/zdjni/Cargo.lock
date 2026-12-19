@@ -1440,6 +1440,7 @@ dependencies = [
  "sha2",
  "zd_probe",
  "zd_pty",
+ "zd_session",
  "zd_vt",
  "zhengdao_core",
  "zhengdao_scene3d",
@@ -1457,6 +1458,14 @@ name = "zd_pty"
 version = "0.1.0"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "zd_session"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "zd_pty",
 ]
 
 [[package]]

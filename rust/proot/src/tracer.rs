@@ -612,11 +612,22 @@ struct Translated {
 }
 
 fn fd_to_guest(tid: i32, fd: i64, rootfs: &Rootfs, cwd: &[u8]) -> Option<Vec<u8>> {
-    let host = std::fs::read_link(format!("/proc/{tid}/fd/{fd}")).ok()?;
-    let host = host.as_os_str().as_bytes();
-    if let Some(g) = rootfs.reverse_host_bytes(host) {
+    let link = format!("/proc/{tid}/fd/{fd}");
+    let host = match std::fs::read_link(&link) {
+        Ok(p) => p,
+        Err(e) => {
+            trace!("tid={tid} dirfd={fd} readlink {link} failed: {e}");
+            return None;
+        }
+    };
+    let host_bytes = host.as_os_str().as_bytes();
+    if let Some(g) = rootfs.reverse_host_bytes(host_bytes) {
         Some(g)
     } else {
+        trace!(
+            "tid={tid} dirfd={fd} host={} outside rootfs/binds",
+            String::from_utf8_lossy(host_bytes)
+        );
         let _ = cwd;
         None
     }

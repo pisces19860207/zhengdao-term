@@ -220,6 +220,66 @@ object ZdJni {
 
     external fun close(fileDescriptor: Int)
 
+    // ────────────────────────── session host（自研会话宿主）──────────────────────────
+
+    external fun sessionHostCreate(
+        cmd: String,
+        cwd: String,
+        args: Array<String>?,
+        envVars: Array<String>?,
+        rows: Int,
+        columns: Int,
+        cellWidth: Int,
+        cellHeight: Int,
+        info: IntArray,
+    ): Long
+
+    external fun sessionHostSplit(handle: Long, info: IntArray): Int
+
+    external fun sessionHostClosePane(handle: Long, paneId: Int): Int
+
+    external fun sessionHostFocus(handle: Long, paneId: Int): Boolean
+
+    external fun sessionHostResize(
+        handle: Long,
+        columns: Int,
+        rows: Int,
+        cellWidth: Int,
+        cellHeight: Int,
+    ): Int
+
+    external fun sessionHostWrite(
+        handle: Long,
+        paneId: Int,
+        data: ByteArray,
+        offset: Int,
+        length: Int,
+    ): Int
+
+    external fun sessionHostRead(
+        handle: Long,
+        paneId: Int,
+        out: ByteArray,
+        maxBytes: Int,
+        timeoutMs: Int,
+    ): Int
+
+    external fun sessionHostWait(handle: Long, paneId: Int): Int
+
+    external fun sessionHostRestart(
+        handle: Long,
+        paneId: Int,
+        cmd: String,
+        args: Array<String>?,
+        info: IntArray,
+    ): Int
+
+    external fun sessionHostActivePane(handle: Long): Int
+
+    external fun sessionHostPid(handle: Long, paneId: Int): Int
+
+    external fun sessionHostDestroy(handle: Long)
+
     // ────────────────────────── probe / wcwidth ──────────────────────────
 
     external fun nativeProbe(): String

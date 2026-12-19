@@ -51,6 +51,22 @@ fn path_to_bytes(p: &std::path::Path) -> Vec<u8> {
     }
 }
 
+/// 把宿主路径规范成内核 `/proc/<tid>/fd/<n>` 会回报的形态（解开路径中已有组件的软链）。
+///
+/// 典型场景：Android 上 App 私有目录可能经 `/data/data` ⇄ `/data/user/0` 之类软链访问；
+/// 启动参数里若带的是软链路径，`fd_to_guest` 用 readlink 反查时会拿到规范路径而匹配不上
+/// rootfs/bind 前缀，所有带 dirfd 的相对 syscall 都会被误判为「越界」返回 EXDEV。
+/// 目录不存在或无权访问时保持原样（不阻断启动，留给后续正常路径翻译）。
+pub fn canonicalize_host_bytes(raw: &[u8]) -> Vec<u8> {
+    if raw.is_empty() || raw[0] != b'/' {
+        return raw.to_vec();
+    }
+    match fs::canonicalize(bytes_to_path(raw)) {
+        Ok(p) => path_to_bytes(&p),
+        Err(_) => raw.to_vec(),
+    }
+}
+
 fn normalize_abs_bytes(p: &[u8]) -> Vec<u8> {
     let mut parts: Vec<&[u8]> = Vec::new();
     for c in p.split(|&b| b == b'/') {
@@ -524,6 +540,36 @@ mod tests {
         let (host3, guest3) = r.resolve_bytes(b"/bin/awk2", b"/", false).unwrap();
         assert_eq!(s(guest3), "/usr/bin/awk2");
         assert_eq!(s(host3), root.join("usr/bin/awk2").to_str().unwrap());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonicalize_host_bytes_resolves_symlinked_root_and_keeps_missing() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("zd_proot_canon_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("real/rootfs")).unwrap();
+        fs::create_dir_all(base.join("real/home")).unwrap();
+        symlink(base.join("real"), base.join("alias")).unwrap();
+        let via_alias = base.join("alias/rootfs");
+        let got = canonicalize_host_bytes(via_alias.as_os_str().as_bytes());
+        assert_eq!(got, base.join("real/rootfs").as_os_str().as_bytes());
+
+        // 规范后的 rootfs 与 bind 能反查经 alias 打开的目录 fd 路径（readlink 给的是规范路径）。
+        let root = canonicalize_host_bytes(via_alias.as_os_str().as_bytes());
+        let home = canonicalize_host_bytes(base.join("alias/home").as_os_str().as_bytes());
+        let r = Rootfs::new_bytes(&root, &[(home, b"/root".to_vec())]);
+        let fd_path = base.join("real/home/.cache/x");
+        assert_eq!(r.reverse_host_bytes(fd_path.as_os_str().as_bytes()), Some(b"/root/.cache/x".to_vec()));
+
+        // 不存在的路径原样返回，不 panic。
+        let missing = base.join("alias/nope");
+        assert_eq!(
+            canonicalize_host_bytes(missing.as_os_str().as_bytes()),
+            missing.as_os_str().as_bytes()
+        );
         let _ = fs::remove_dir_all(&base);
     }
 }

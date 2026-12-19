@@ -121,6 +121,13 @@ fn real_main() -> i32 {
         eprintln!("zd_proot: 缺少 -r <rootfs>");
         return 127;
     };
+    // 宿主路径先按真实文件系统规范化：/proc/<tid>/fd 的 readlink 会解开路径里的软链，
+    // 不规范化的话 dirfd 反查会因前缀不一致被误判越界（EXDEV）。
+    let rootfs = zd_proot::path::canonicalize_host_bytes(&rootfs);
+    let binds: Vec<(Vec<u8>, Vec<u8>)> = binds
+        .into_iter()
+        .map(|(host, guest)| (zd_proot::path::canonicalize_host_bytes(&host), guest))
+        .collect();
     let rootfs = zd_proot::path::Rootfs::new_bytes(&rootfs, &binds);
     let command: Vec<Vec<u8>> = raw_args[i..].to_vec();
     zd_proot::tracer::run(opts, rootfs, &cwd, command)

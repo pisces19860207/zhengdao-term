@@ -1,0 +1,15 @@
+# 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
+[package]
+name = "zd_session"
+version = "0.1.0"
+edition = "2021"
+description = "证道自研会话宿主：pane 模型、PTY 生命周期、输入输出转发与有界缓冲"
+publish = false
+
+[lib]
+name = "zd_session"
+crate-type = ["rlib"]
+
+[dependencies]
+libc = "0.2"
+zd_pty = { path = "../pty" }

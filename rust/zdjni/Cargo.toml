@@ -18,6 +18,7 @@ zhengdao_scene3d = { path = "../scene3d" }
 zd_vt = { path = "../vt" }
 zd_pty = { path = "../pty" }
 zd_probe = { path = "../probe" }
+zd_session = { path = "../session" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { version = "0.21", default-features = false }

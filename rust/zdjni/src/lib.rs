@@ -35,4 +35,6 @@ mod pty_api;
 #[cfg(target_os = "android")]
 mod scene_api;
 #[cfg(target_os = "android")]
+mod session_api;
+#[cfg(target_os = "android")]
 mod term_api;

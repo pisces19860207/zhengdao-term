@@ -550,7 +550,15 @@ object ProotLauncher {
                     )
                 }
             }
-            File(rootfsDir, "tmp").mkdirs()
+            val tmpStats = GuestTmp.ensure(rootfsDir)
+                ?: throw IllegalStateException("guest /tmp 校验/清理失败")
+            if (tmpStats.created || tmpStats.deleted > 0) {
+                RunLog.log(
+                    "guest /tmp 就绪：created=${tmpStats.created} chmodded=${tmpStats.chmodded} " +
+                        "deleted=${tmpStats.deleted} freed=${tmpStats.freedBytes}B " +
+                        "remaining=${tmpStats.remainingBytes}B/${tmpStats.remainingEntries}"
+                )
+            }
             // 横幅文案：只留**仍然成立**的提示。
             // 2026-12-08 删除原来那行「OpenCode 在『抱朴』Tab 里（App 内置版，开箱即用）」——
             // 抱朴/OpenCode 已随主仓切割整体迁走，本 App 里既没有那个 Tab 也没有内置版，
