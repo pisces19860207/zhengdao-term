@@ -20,11 +20,11 @@ import com.example.zhengdao.rootfs.RootfsInstaller
 object ProotLauncher {
 
     /**
-     * 默认 RootFS 下载地址（**本仓** `zhengdao-term` 的 Release `rootfs-13.8-2026.12.18`，
+     * 默认 RootFS 下载地址（**本仓** `zhengdao-term` 的 Release `rootfs-13.8-2026.12.19`，
      * 与 [com.example.zhengdao.rootfs.RootfsIndexFetcher.URL] 同口径）。
      */
     const val DEFAULT_ROOTFS_URL =
-        "https://github.com/pisces19860207/zhengdao-term/releases/download/rootfs-13.8-2026.12.18/debian-13.8-base-arm64.tar.zst"
+        "https://github.com/pisces19860207/zhengdao-term/releases/download/rootfs-13.8-2026.12.19/debian-13.8-base-arm64.tar.zst"
 
     /**
      * 一次启动的完整计划。

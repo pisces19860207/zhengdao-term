@@ -163,12 +163,12 @@ object RootfsIndexFetcher {
      * 直到有人把发布链重建起来。
      *
      * 发布链重建状态（2026-12-18）：本仓 `.github/workflows/rootfs.yml` 已用与 13.7 同一套
-     * 裁剪规则构建并发布 `rootfs-13.8-2026.12.18`，产出全量包、清单、13.7→13.8 增量补丁、
+     * 裁剪规则构建并发布 `rootfs-13.8-2026.12.19`，产出全量包、清单、13.7→13.8 增量补丁、
      * 索引与 Ed25519 签名；索引已用本机生产私钥签发并通过 `sign-rootfs-index.py --verify` 校验。
      * 这里指向该签名的 13.8 索引；`ProotLauncher.DEFAULT_ROOTFS_URL` 同步指向 13.8 全量包。
      */
     const val URL =
-        "https://github.com/pisces19860207/zhengdao-term/releases/download/rootfs-13.8-2026.12.18/rootfs-index.json"
+        "https://github.com/pisces19860207/zhengdao-term/releases/download/rootfs-13.8-2026.12.19/rootfs-index.json"
 
     /**
      * 索引签名公钥（32 字节 raw 的 base64），固化在 APK 里。

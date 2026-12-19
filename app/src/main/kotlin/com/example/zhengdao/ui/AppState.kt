@@ -62,6 +62,11 @@ object AppState {
         val npmPackage: String? = null,   // 非空时可探测已装版本 + 查 npm 最新版
         val installedVersion: String? = null, // node_modules package.json 探测；null = 版本未知
         val uninstallCmd: String? = null, // P3：卸载命令（guest 内执行）
+        // P2 签名清单扩展渠道字段
+        val channel: String = "script",
+        val version: String? = null,
+        val url: String? = null,
+        val acpCmd: String? = null,
         // 142：体积提示（实测占用），展示在描述末尾、次墨色、不新开一行（设计约束：
         // 别让用户装完才发现存储不够）。null = 没有实测值就不显示——不编数字。
         // manifest 条目不带这个字段（Entry 没有对应项）⇒ 未知 id 一律无提示。
@@ -199,6 +204,10 @@ object AppState {
                     launchCmd = m.launchCmd.ifBlank { known.launchCmd },
                     installCmd = m.installCmd.ifBlank { known.installCmd },
                     uninstallCmd = m.uninstallCmd ?: known.uninstallCmd,
+                    channel = if (m.channel.isNotBlank()) m.channel else known.channel,
+                    version = m.version ?: known.version,
+                    url = m.url ?: known.url,
+                    acpCmd = m.acpCmd ?: known.acpCmd,
                     npmPackage = pkg ?: known.npmPackage,
                     installedVersion = pkg?.let { AgentManifest.installedVersion(ctx, it) },
                 )
@@ -210,6 +219,10 @@ object AppState {
                     npmPackage = pkg,
                     installedVersion = pkg?.let { AgentManifest.installedVersion(ctx, it) },
                     uninstallCmd = m.uninstallCmd,
+                    channel = m.channel,
+                    version = m.version,
+                    url = m.url,
+                    acpCmd = m.acpCmd,
                 )
             }
         }

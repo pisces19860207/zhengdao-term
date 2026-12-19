@@ -62,6 +62,13 @@ object AgentManifest {
         val installCmd: String,
         val npmPackage: String? = null,
         val uninstallCmd: String? = null, // P3：卸载命令（缺省 = 无卸载能力）
+        // P2 扩展渠道字段（旧清单缺省仍按 script 渠道跑 installCmd）
+        val channel: String = "script",      // apt / direct / script
+        val version: String? = null,
+        val url: String? = null,
+        val sha256: String? = null,
+        val entry: String? = null,
+        val acpCmd: String? = null,
     )
 
     /**
@@ -120,6 +127,12 @@ object AgentManifest {
                 installCmd = install,
                 npmPackage = str("npmPackage").takeIf { it.isNotBlank() && SAFE_NPM_PACKAGE.matches(it) && !it.contains("..") },
                 uninstallCmd = str("uninstall").ifBlank { null },
+                channel = str("channel").lowercase().takeIf { it in setOf("apt", "direct", "script") } ?: "script",
+                version = str("version").ifBlank { null },
+                url = str("url").ifBlank { null },
+                sha256 = str("sha256").lowercase().takeIf { Regex("[0-9a-f]{64}").matches(it) },
+                entry = str("entry").ifBlank { null },
+                acpCmd = str("acpCmd").ifBlank { null },
             )
         }
     }

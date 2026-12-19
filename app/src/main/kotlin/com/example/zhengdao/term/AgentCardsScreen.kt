@@ -197,7 +197,14 @@ private fun AgentCardItem(
     val sizeLine = if (agent.sizeHint != null) {
         stringResource(R.string.agent_size_suffix, agent.sizeHint)
     } else null
-    val metaLine = listOfNotNull(versionLine, sizeLine).joinToString(" · ")
+    val manifestLine = buildString {
+        if (agent.channel != "script") append("渠道 ${agent.channel}")
+        if (!agent.version.isNullOrBlank()) {
+            if (isNotEmpty()) append(" · ")
+            append("清单版本 ${agent.version}")
+        }
+    }.ifEmpty { null }
+    val metaLine = listOfNotNull(versionLine, sizeLine, manifestLine).joinToString(" · ")
 
     Surface(
         color = MaterialTheme.colorScheme.surface,

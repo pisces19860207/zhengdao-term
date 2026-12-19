@@ -15,7 +15,7 @@ README 的「许可与第三方」一节指向这里；正文在 [`licenses/`](l
 > `TerminalColors` / `TerminalColorScheme` / `TextStyle` 已全部重写为第一方 Kotlin 实现，`KeyHandler` 已删除，
 > **仓内不再有 Termux 衍生源码或二进制**。
 > 本文件按**实物**登记，不再有「将来会迁入」的条目；Debian rootfs 运行时版本已是 **13.8**
-> （签名索引 `rootfs-13.8-2026.12.18` 发布于本仓 Releases，见 §8.4 改订三），
+> （签名索引 `rootfs-13.8-2026.12.19` 发布于本仓 Releases，无 tmux 重建版），
 > 13.7 只作为增量补丁的 `from` 版本存在；构建脚本 `rootfs/build-rootfs.sh` 同为 13.8。
 
 ## 1. 第一方代码（本项目原创，保留所有权利）
@@ -73,7 +73,7 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 | 文件 | 模块/来源 | 字节 | SHA256（小写） |
 |---|---|---|---|
 | `terminal-core/.../libzd_proot.so` | `rust/proot` | 701576 | `e17d8a57fd4de303822f4ed5319629f5cb26c11c18b6d530b26127c0c9dbcc18` |
-| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d` + `rust/session`） | 7181448 | `e62378cc3ec7392f276d8e80cab98aed367dcc71f44072eb7ffa6d1e8da12d3c` |
+| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d` + `rust/session`） | 7224208 | `6d0193dd8bde18a8890f1d46eb80d0f948901c946cacdf635735ba454911cb53` |
 
 > **P3/P4（2026-12-17）**：原 Termux proot 四件套（GPL-2.0/LGPL-3.0/BSD-3）与 `libzstd-jni` 已整体删除。
 > `rust/core` 的 zstd 解码改为纯 Rust `ruzstd`（不再有 zstd crate / 静态 C libzstd）；

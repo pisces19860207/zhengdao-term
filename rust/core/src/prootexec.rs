@@ -54,7 +54,93 @@ pub fn validate_guest_argv(argv: &[String]) -> Result<(), String> {
     if !ALLOWED_PROGRAMS.contains(&program) {
         return Err(format!("命令不在白名单：{program}"));
     }
+    validate_program_args(program, &argv[1..])?;
     Ok(())
+}
+
+fn valid_pkg_token(s: &str) -> bool {
+    if s.is_empty() || s.len() > 160 || s.starts_with('-') {
+        return false;
+    }
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else { return false };
+    if !first.is_ascii_alphanumeric() {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '_' | '-' | ':' | '=' | '~'))
+}
+
+/// 逐命令收紧参数：只允许管理面板真正需要的子命令与开关，拒绝 `-o`/`-c` 等可注入配置的参数。
+fn validate_program_args(program: &str, args: &[String]) -> Result<(), String> {
+    match program {
+        "/usr/bin/dpkg-query" => {
+            if args.first().map(String::as_str) != Some("-W")
+                && args.first().map(String::as_str) != Some("--show")
+            {
+                return Err("dpkg-query 仅允许 -W/--show".to_string());
+            }
+            for a in args.iter().skip(1) {
+                if a.starts_with("-f=") {
+                    continue;
+                }
+                if a.starts_with('-') || !valid_pkg_token(a) {
+                    return Err("dpkg-query 参数非法".to_string());
+                }
+            }
+            Ok(())
+        }
+        "/usr/bin/apt-cache" => {
+            if args.first().map(String::as_str) != Some("search") {
+                return Err("apt-cache 仅允许 search".to_string());
+            }
+            if args.len() != 2 || args[1].is_empty() || args[1].len() > 128 || args[1].starts_with('-') {
+                return Err("apt-cache search 关键词非法".to_string());
+            }
+            Ok(())
+        }
+        "/usr/bin/apt-get" => {
+            let Some(sub) = args.first() else { return Err("apt-get 缺少子命令".to_string()) };
+            let rest = &args[1..];
+            let mut pkgs = Vec::new();
+            match sub.as_str() {
+                "update" => {
+                    if !rest.is_empty() {
+                        return Err("apt-get update 不接受参数".to_string());
+                    }
+                }
+                "install" | "purge" | "remove" => {
+                    let mut flags_done = false;
+                    for a in rest {
+                        if !flags_done && matches!(a.as_str(), "-y" | "--yes" | "--only-upgrade" | "--no-install-recommends") {
+                            continue;
+                        }
+                        if a.starts_with('-') {
+                            return Err(format!("apt-get 不允许的参数：{a}"));
+                        }
+                        flags_done = true;
+                        if !valid_pkg_token(a) {
+                            return Err("软件包名非法".to_string());
+                        }
+                        pkgs.push(a);
+                    }
+                    if pkgs.is_empty() || pkgs.len() > 32 {
+                        return Err("apt-get 需要 1~32 个软件包".to_string());
+                    }
+                }
+                "autoremove" => {
+                    for a in rest {
+                        if !matches!(a.as_str(), "-y" | "--yes" | "--purge") {
+                            return Err("apt-get autoremove 仅允许 -y/--purge".to_string());
+                        }
+                    }
+                }
+                _ => return Err(format!("apt-get 不允许的子命令：{sub}")),
+            }
+            Ok(())
+        }
+        "/bin/echo" => Ok(()),
+        _ => Err("命令不在白名单".to_string()),
+    }
 }
 
 pub fn needs_apt_lock(program: &str) -> bool {
@@ -327,6 +413,14 @@ mod tests {
         assert!(validate_guest_argv(&[]).is_err());
         assert!(validate_guest_argv(&[s("/usr/bin/apt-get\0")]).is_err());
         assert!(validate_guest_argv(&vec![s("/usr/bin/apt-get"); MAX_ARGS + 1]).is_err());
+        // P2：apt-get 参数收紧，拒绝可注入配置/钩子的选项与未知子命令。
+        assert!(validate_guest_argv(&[s("/usr/bin/apt-get"), s("-o"), s("DPkg::Pre-Invoke=/bin/sh")]).is_err());
+        assert!(validate_guest_argv(&[s("/usr/bin/apt-get"), s("install"), s("-y"), s("--option=x")]).is_err());
+        assert!(validate_guest_argv(&[s("/usr/bin/apt-get"), s("install"), s("-y"), s("--no-install-recommends"), s("ripgrep")]).is_ok());
+        assert!(validate_guest_argv(&[s("/usr/bin/apt-get"), s("purge"), s("-y"), s("ripgrep")]).is_ok());
+        assert!(validate_guest_argv(&[s("/usr/bin/apt-get"), s("install"), s("-y"), s("--")]).is_err());
+        assert!(validate_guest_argv(&[s("/usr/bin/apt-cache"), s("search"), s("ripgrep")]).is_ok());
+        assert!(validate_guest_argv(&[s("/usr/bin/apt-cache"), s("dumpavail")]).is_err());
     }
 
     #[test]

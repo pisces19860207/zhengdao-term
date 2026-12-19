@@ -1,7 +1,6 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 package com.example.zhengdao.term
 
-import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -25,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,6 +48,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.zhengdao.terminal.ProotExec
 import com.example.zhengdao.terminal.SessionManager
+import com.example.zhengdao.terminal.SoftwareNative
 import com.example.zhengdao.terminal.WorkbenchNative
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -162,10 +163,36 @@ internal fun TerminalManagerPanel(onClose: () -> Unit) {
         when (tab) {
             0 -> ProcessTab()
             1 -> SoftwareTab()
-            2 -> PlaceholderTab("Agent 管理", "Agent 的安装、更新与卸载将在后续阶段接入；工作台保留「打开」入口。")
+            2 -> AgentManagerTab()
             else -> PlaceholderTab("模型管理", "模型下载、切换与删除将在后续阶段接入。")
         }
     }
+    }
+}
+
+@Composable
+private fun AgentManagerTab() {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp),
+    ) {
+        Text(
+            text = "Agent 管理",
+            color = PanelInk1,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "安装/重试走签名清单与分阶段安装器；已安装后可在工作台「打开」进入终端。清单扩展渠道字段见 P2 台账。",
+            color = PanelInk2,
+            fontSize = 11.sp,
+        )
+        Spacer(Modifier.height(10.dp))
+        AgentCardsContent()
+        Spacer(Modifier.height(24.dp))
     }
 }
 
@@ -401,91 +428,122 @@ private fun ProcessTab() {
     }
 }
 
-private data class InstalledPackage(
-    val name: String,
-    val version: String,
-    val essential: Boolean,
-    val priority: String,
-    val section: String,
+private data class PendingSoftwareOp(
+    val action: String,
+    val pkg: String,
+    val title: String,
+    val body: String,
+    val confirm: String,
 )
-
-private fun parseInstalledPackage(line: String): InstalledPackage? {
-    val parts = line.split('\t')
-    if (parts.size < 5 || parts[0].isBlank()) return null
-    return InstalledPackage(
-        name = parts[0].trim(),
-        version = parts[1].trim(),
-        essential = parts[2].trim().equals("yes", ignoreCase = true),
-        priority = parts[3].trim().lowercase(Locale.ROOT),
-        section = parts[4].trim().lowercase(Locale.ROOT),
-    )
-}
-
-/** 读取 rootfs 里的「用户自装软件」判定基线：base-packages 清单与 apt 自动安装标记。 */
-private fun loadPackageBaseline(context: Context): Pair<Set<String>, Set<String>?> {
-    val rootfs = File(context.filesDir, "rootfs")
-    val base = runCatching {
-        File(rootfs, "var/lib/zhengdao/base-packages").readLines()
-            .map { it.trim().substringBefore(':') }
-            .filter { it.isNotEmpty() }
-            .toSet()
-    }.getOrDefault(emptySet())
-    val states = File(rootfs, "var/lib/apt/extended_states")
-    val auto = if (!states.isFile) null else runCatching {
-        val out = HashSet<String>()
-        var pkg: String? = null
-        var autoInstalled = false
-        fun flush() {
-            val p = pkg
-            if (p != null && autoInstalled) out += p
-            pkg = null
-            autoInstalled = false
-        }
-        states.forEachLine { raw ->
-            val line = raw.trim()
-            if (line.isEmpty()) {
-                flush()
-            } else if (line.startsWith("Package:")) {
-                pkg = line.removePrefix("Package:").trim().substringBefore(':')
-            } else if (line.startsWith("Auto-Installed:")) {
-                autoInstalled = line.removePrefix("Auto-Installed:").trim() == "1"
-            }
-        }
-        flush()
-        out
-    }.getOrNull()
-    return base to auto
-}
-
-/** 默认像 Windows「已安装的应用」：基线与自动依赖、X11、lib*、*-dev 等系统组件都隐藏。 */
-private fun isUserInstalledVisible(p: InstalledPackage, base: Set<String>, auto: Set<String>?): Boolean {
-    val name = p.name.substringBefore(':')
-    if (name in base) return false
-    // extended_states 只记录自动安装的包：不在 auto 集合里的就是用户显式装的（apt-mark showmanual 口径）。
-    if (auto != null && name in auto) return false
-    if (p.essential) return false
-    if (p.priority in setOf("required", "important", "standard")) return false
-    if (p.section.startsWith("libs") || p.section.startsWith("x11") || p.section.startsWith("oldlibs")) return false
-    if (name.startsWith("lib") || name.startsWith("x11") || name.startsWith("xfonts")) return false
-    if (name.endsWith("-dev") || name.endsWith("-dbgsym") || name.endsWith("-dbg")) return false
-    return true
-}
 
 @Composable
 private fun SoftwareTab() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    var busy by remember { mutableStateOf(false) }
-    var resultText by remember { mutableStateOf<String?>(null) }
-    var allPackages by remember { mutableStateOf<List<InstalledPackage>>(emptyList()) }
-    var basePackages by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var autoPackages by remember { mutableStateOf<Set<String>?>(null) }
-    var showSystem by remember { mutableStateOf(false) }
-    var hasQueried by remember { mutableStateOf(false) }
+    val rootfs = remember { File(context.filesDir, "rootfs") }
 
-    val visiblePackages = remember(allPackages, basePackages, autoPackages, showSystem) {
-        if (showSystem) allPackages else allPackages.filter { isUserInstalledVisible(it, basePackages, autoPackages) }
+    var packages by remember { mutableStateOf<List<SoftwareNative.Pkg>>(emptyList()) }
+    var loaded by remember { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var showSystem by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var refreshKey by remember { mutableIntStateOf(0) }
+    var busy by remember { mutableStateOf(false) }
+    var logText by remember { mutableStateOf("") }
+    var statusMsg by remember { mutableStateOf<String?>(null) }
+    var statusOk by remember { mutableStateOf(false) }
+    var installInput by remember { mutableStateOf("") }
+    var sourceResults by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pending by remember { mutableStateOf<PendingSoftwareOp?>(null) }
+
+    suspend fun reload() {
+        val result = withContext(Dispatchers.IO) {
+            SoftwareNative.list(rootfs, showSystem, query)
+        }
+        if (result == null) {
+            loadError = "读取已安装软件失败（Rust 核心不可用或 rootfs 未就绪）"
+            loaded = false
+        } else {
+            loadError = null
+            packages = result
+            loaded = true
+        }
+    }
+
+    LaunchedEffect(showSystem, query, refreshKey) {
+        delay(180)
+        reload()
+    }
+
+    fun startAction(label: String, action: String, arg: String, timeoutMs: Long = 180_000L) {
+        if (busy) return
+        val argv = SoftwareNative.plan(rootfs, action, arg)
+        if (argv == null) {
+            statusOk = false
+            statusMsg = when {
+                action == "uninstall" -> "无法卸载：该项可能是系统基线（已锁定）或包名非法"
+                action == "update" -> "无法更新：未找到已安装的该软件包"
+                action == "install" -> "无法安装：软件包名非法"
+                action == "search" -> "无法搜索：关键词非法或 Rust 核心不可用"
+                else -> "操作请求被拒绝（Rust 核心不可用或参数非法）"
+            }
+            return
+        }
+        busy = true
+        statusOk = false
+        statusMsg = "$label…"
+        logText = ""
+        if (action != "search") sourceResults = emptyList()
+        scope.launch {
+            val sb = StringBuilder()
+            val posted = AtomicBoolean(false)
+            val res = ProotExec.run(
+                context,
+                argv,
+                timeoutMs = timeoutMs,
+                onOutput = { chunk ->
+                    synchronized(sb) { sb.append(chunk) }
+                    if (posted.compareAndSet(false, true)) {
+                        mainHandler.post {
+                            posted.set(false)
+                            logText = synchronized(sb) { sb.toString() }.takeLast(20_000)
+                        }
+                    }
+                },
+            )
+            val out = synchronized(sb) { sb.toString() }
+            logText = out.takeLast(20_000)
+            busy = false
+            statusOk = res.ok
+            statusMsg = when {
+                res.error != null -> "$label 失败：${res.error}"
+                res.timedOut -> "$label 超时"
+                res.cancelled -> "$label 已取消"
+                res.code != 0 -> "$label 失败（退出码 ${res.code}）"
+                else -> "$label 完成"
+            }
+            if (action == "search") {
+                if (res.ok) {
+                    sourceResults = out.lineSequence().map { it.trim() }
+                        .filter { it.isNotEmpty() }.take(80).toList()
+                }
+            } else if (res.ok) {
+                refreshKey++
+            }
+        }
+    }
+
+    fun requestInstall(pkg: String) {
+        val name = pkg.trim()
+        if (name.isEmpty()) return
+        pending = PendingSoftwareOp(
+            action = "install",
+            pkg = name,
+            title = "安装 $name？",
+            body = "将通过 apt-get install -y --no-install-recommends $name 安装。\n\n安装日志会实时显示在下方。",
+            confirm = "安装",
+        )
     }
 
     Column(
@@ -496,7 +554,7 @@ private fun SoftwareTab() {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = "软件（一次性命令通道：Rust ProotExec，不经过终端会话）",
+                text = "软件（Rust 筛选/规划 · ProotExec 执行 · 不经过终端会话）",
                 color = PanelInk2,
                 fontSize = 11.sp,
                 modifier = Modifier.weight(1f),
@@ -504,93 +562,247 @@ private fun SoftwareTab() {
             Spacer(Modifier.width(8.dp))
             OutlinedButton(
                 enabled = !busy,
-                onClick = {
-                    busy = true
-                    resultText = null
-                    allPackages = emptyList()
-                    val sb = StringBuilder()
-                    val posted = AtomicBoolean(false)
-                    scope.launch {
-                        val (base, auto) = withContext(Dispatchers.IO) { loadPackageBaseline(context) }
-                        basePackages = base
-                        autoPackages = auto
-                        val res = ProotExec.run(
-                            context,
-                            listOf(
-                                "/usr/bin/dpkg-query", "-W",
-                                "-f=\${binary:Package}\\t\${Version}\\t\${Essential}\\t\${Priority}\\t\${Section}\\n",
-                            ),
-                            timeoutMs = 30_000L,
-                            onOutput = { chunk ->
-                                synchronized(sb) { sb.append(chunk) }
-                                if (posted.compareAndSet(false, true)) {
-                                    mainHandler.post {
-                                        posted.set(false)
-                                        val text = synchronized(sb) { sb.toString() }
-                                        allPackages = text.lineSequence().mapNotNull(::parseInstalledPackage)
-                                            .sortedBy { it.name.lowercase(Locale.ROOT) }.toList()
-                                    }
-                                }
-                            },
-                        )
-                        val text = synchronized(sb) { sb.toString() }
-                        allPackages = text.lineSequence().mapNotNull(::parseInstalledPackage)
-                            .sortedBy { it.name.lowercase(Locale.ROOT) }.toList()
-                        busy = false
-                        hasQueried = true
-                        resultText = when {
-                            res.error != null -> res.error
-                            res.timedOut -> "查询超时（30 秒）"
-                            res.cancelled -> "已取消"
-                            res.code != 0 -> "dpkg-query 退出码 ${res.code}"
-                            else -> "查询完成（共 ${allPackages.size} 个包）"
-                        }
-                    }
-                },
-            ) { Text(if (busy) "查询中…" else "读取已安装软件", fontSize = 12.sp) }
+                onClick = { refreshKey++ },
+            ) { Text("刷新列表", fontSize = 12.sp) }
         }
-        resultText?.let {
+
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            enabled = !busy,
+            label = { Text("搜索已安装软件（名称/描述/版本）", fontSize = 11.sp) },
+            textStyle = MaterialTheme.typography.bodySmall.copy(color = PanelInk1),
+        )
+
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = if (showSystem) "全部已安装 ${packages.size} 个"
+                else "用户自装软件 ${packages.size} 个（基线/依赖/X11/lib 已隐藏）",
+                color = PanelInk2,
+                fontSize = 11.sp,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                enabled = !busy,
+                onClick = { showSystem = !showSystem },
+            ) { Text(if (showSystem) "隐藏系统组件" else "显示系统组件", fontSize = 11.sp) }
+        }
+
+        OutlinedTextField(
+            value = installInput,
+            onValueChange = { installInput = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            enabled = !busy,
+            label = { Text("安装软件包名 / 搜索软件源关键词", fontSize = 11.sp) },
+            textStyle = MaterialTheme.typography.bodySmall.copy(color = PanelInk1),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(
+                enabled = !busy && installInput.isNotBlank(),
+                onClick = { requestInstall(installInput) },
+            ) { Text("安装", fontSize = 12.sp) }
+            OutlinedButton(
+                enabled = !busy && installInput.isNotBlank(),
+                onClick = { startAction("搜索软件源", "search", installInput, 30_000L) },
+            ) { Text("搜索软件源", fontSize = 12.sp) }
+            OutlinedButton(
+                enabled = !busy,
+                onClick = { startAction("刷新软件源索引", "update_lists", "", 180_000L) },
+            ) { Text("刷新索引", fontSize = 12.sp) }
+        }
+
+        statusMsg?.let {
             Text(
                 text = it,
-                color = if (it.startsWith("查询完成")) PanelAccent else PanelError,
+                color = if (statusOk) PanelAccent else PanelError,
                 fontSize = 12.sp,
+                fontWeight = if (busy) FontWeight.Normal else FontWeight.Medium,
                 modifier = Modifier.padding(vertical = 6.dp),
             )
         }
-        if (hasQueried && allPackages.isNotEmpty()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = if (showSystem) "显示全部 ${visiblePackages.size} 个包"
-                    else "仅显示用户自己装的软件 ${visiblePackages.size} 个（X11、lib*、依赖等已隐藏）",
-                    color = PanelInk2,
-                    fontSize = 11.sp,
-                    modifier = Modifier.weight(1f),
-                )
-                OutlinedButton(onClick = { showSystem = !showSystem }, enabled = !busy) {
-                    Text(if (showSystem) "隐藏系统组件" else "显示系统组件", fontSize = 11.sp)
+        loadError?.let {
+            Text(it, color = PanelError, fontSize = 12.sp, modifier = Modifier.padding(vertical = 6.dp))
+        }
+
+        if (sourceResults.isNotEmpty()) {
+            Text(
+                text = "软件源搜索结果（点条目安装）",
+                color = PanelInk2,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
+            )
+            sourceResults.forEach { line ->
+                val pkgName = line.substringBefore(" - ").substringBefore(' ').trim()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 3.dp)
+                        .background(PanelCard, RoundedCornerShape(6.dp))
+                        .border(1.dp, PanelOutline, RoundedCornerShape(6.dp))
+                        .clickable(enabled = !busy && pkgName.isNotBlank()) { requestInstall(pkgName) }
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                ) {
+                    Text(line, color = PanelInk1, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
-        if (!busy && !hasQueried) {
+
+        if (logText.isNotBlank()) {
             Text(
-                text = "点「读取已安装软件」通过 Rust ProotExec 执行 dpkg-query；默认只列用户自装软件，系统组件与依赖默认隐藏。安装、卸载、更新将在后续阶段开放。",
+                text = logText,
+                color = PanelInk1,
+                fontSize = 10.sp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+                    .background(PanelSoftFill, RoundedCornerShape(6.dp))
+                    .border(1.dp, PanelOutline, RoundedCornerShape(6.dp))
+                    .padding(8.dp),
+            )
+        }
+
+        if (!loaded && !busy && loadError == null) {
+            Text(
+                text = "正在读取已安装软件…",
                 color = PanelInk2,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(vertical = 8.dp),
             )
         }
-        if (visiblePackages.isNotEmpty()) {
+        if (loaded && packages.isEmpty() && !busy) {
             Text(
-                text = visiblePackages.joinToString("\n") { "${it.name}\t${it.version}" },
-                color = PanelInk1,
-                fontSize = 10.sp,
+                text = if (query.isBlank()) "没有符合条件的软件" else "没有匹配「$query」的已安装软件",
+                color = PanelInk2,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(vertical = 8.dp),
+            )
+        }
+
+        packages.take(200).forEach { p ->
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(vertical = 4.dp)
                     .background(PanelCard, RoundedCornerShape(6.dp))
                     .border(1.dp, PanelOutline, RoundedCornerShape(6.dp))
-                    .padding(8.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = p.name,
+                        color = PanelInk1,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = p.version,
+                        color = PanelInk2,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 6.dp),
+                    )
+                }
+                Text(
+                    text = buildString {
+                        if (p.sizeKb > 0) append("${String.format(Locale.US, "%.1f", p.sizeKb / 1024.0)} MB")
+                        if (p.section.isNotBlank()) {
+                            if (isNotEmpty()) append(" · ")
+                            append(p.section)
+                        }
+                        if (p.base) {
+                            if (isNotEmpty()) append(" · ")
+                            append("系统基线·锁定")
+                        } else if (!p.userInstalled) {
+                            if (isNotEmpty()) append(" · ")
+                            append("系统组件")
+                        }
+                    },
+                    color = if (p.base) PanelWarn else PanelInk3,
+                    fontSize = 10.sp,
+                )
+                if (p.description.isNotBlank()) {
+                    Text(
+                        text = p.description,
+                        color = PanelInk2,
+                        fontSize = 10.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!p.base) {
+                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                        TextButton(
+                            enabled = !busy,
+                            onClick = {
+                                pending = PendingSoftwareOp(
+                                    action = "update",
+                                    pkg = p.name,
+                                    title = "更新 ${p.name}？",
+                                    body = "将执行 apt-get install -y --only-upgrade ${p.name}，仅升级该包。",
+                                    confirm = "更新",
+                                )
+                            },
+                        ) { Text("更新", fontSize = 11.sp) }
+                        TextButton(
+                            enabled = !busy,
+                            onClick = {
+                                pending = PendingSoftwareOp(
+                                    action = "uninstall",
+                                    pkg = p.name,
+                                    title = "卸载 ${p.name}？",
+                                    body = "将执行 apt-get purge -y ${p.name}，软件及其配置文件会被删除。\n\n依赖包不会自动批量删除；可在终端按需清理。",
+                                    confirm = "卸载",
+                                )
+                            },
+                        ) { Text("卸载", color = PanelError, fontSize = 11.sp) }
+                    }
+                }
+            }
+        }
+        if (packages.size > 200) {
+            Text(
+                text = "已显示前 200 个（共 ${packages.size} 个），请输入搜索词缩小范围。",
+                color = PanelInk2,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(vertical = 6.dp),
             )
         }
         Spacer(Modifier.height(24.dp))
+    }
+
+    val op = pending
+    if (op != null) {
+        AlertDialog(
+            onDismissRequest = { if (!busy) pending = null },
+            title = { Text(op.title) },
+            text = { Text(op.body) },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        pending = null
+                        val action = op.action
+                        val label = when (action) {
+                            "install" -> "安装 ${op.pkg}"
+                            "update" -> "更新 ${op.pkg}"
+                            else -> "卸载 ${op.pkg}"
+                        }
+                        startAction(label, action, op.pkg)
+                    },
+                ) { Text(op.confirm) }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { pending = null }) { Text("取消") }
+            },
+        )
     }
 }
