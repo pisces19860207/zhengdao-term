@@ -142,7 +142,7 @@
 
 ### P2 软件页 + Agent 页
 
-15. **软件页**：`dpkg-query` 已装列表（名称/版本/大小/描述/搜索）；`/var/lib/zhengdao/base-packages` 基线锁定 base 包禁止卸载；操作——卸载（`apt-get purge/remove` + 依赖清理提示）、安装（`apt-get install`）、更新（指定包 `--only-upgrade`）、搜索；流式日志 + 进度；apt 锁互斥；镜像源复用设置页。
+15. **软件页**：`dpkg-query` 已装列表（名称/版本/大小/描述/搜索）；**默认只显示用户自己装的软件（像 Windows「已安装的应用」）：减去 `/var/lib/zhengdao/base-packages` 基线，并只取 `apt-mark showmanual` / `/var/lib/apt/extended_states` 里 `Auto-Installed: 0` 的包；X11/`lib*`/`*-dev` 等 base 自带或依赖包默认隐藏，另设「显示系统组件」开关可查看，不提供批量删依赖**；`/var/lib/zhengdao/base-packages` 基线锁定 base 包禁止卸载；操作——卸载（`apt-get purge/remove` + 依赖清理提示）、安装（`apt-get install`）、更新（指定包 `--only-upgrade`）、搜索；流式日志 + 进度；apt 锁互斥；镜像源复用设置页。
 16. **Agent 页**：签名清单 `agents.json` 扩展字段：`channel`（apt/direct/script）/ `version` / `url` / `sha256` / `entry` / `acpCmd` / `uninstall`；渠道优先级 **apt 源（Claude Code）→ 直下包（Codex `tar.gz`、Hermes AppImage 可 `--appimage-extract` 免 FUSE）→ 脚本兜底**；`~/.zhengdao/installed.json` 记来源/版本/文件清单；**更新** = 同渠道重取 + 版本比对（不再 `xx update`）；**卸载** = 按清单删文件 + 清配置（用户配置保留需确认）；出厂 4 Agent 迁到新清单；发布侧 `tools/sign-agents-manifest.py` 补字段重签（`agents.json` 不在本地仓，需发布方配合）。
 17. **联动**：Agent 页与进程页/会话宿主打通——「打开」可选终端 TUI（`restartPane(launchCmd)`）或 ACP 会话（P4）。
 
