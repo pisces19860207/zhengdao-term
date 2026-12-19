@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "generatedAt": "2026-12-19",
+  "agents": [
+    {
+      "id": "claude-code",
+      "name": "Claude Code",
+      "desc": "Anthropic 官方编程助手，官方账号登录即用",
+      "channel": "script",
+      "version": "2026.12.19",
+      "launchCmd": "claude",
+      "acpCmd": "claude-code-acp",
+      "installCmd": "curl -fsSL https://claude.ai/install.sh | bash",
+      "entry": "/root/.local/bin/claude",
+      "files": ["/root/.local/bin/claude"],
+      "configs": ["/root/.claude"]
+    },
+    {
+      "id": "hermes",
+      "name": "Hermes Agent",
+      "desc": "本项目通道的多技能 AI 助手",
+      "channel": "script",
+      "version": "2026.12.19",
+      "launchCmd": "hermes",
+      "installCmd": "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
+      "entry": "/root/.local/bin/hermes",
+      "files": ["/root/.local/bin/hermes"],
+      "configs": ["/root/.hermes"]
+    },
+    {
+      "id": "antigravity",
+      "name": "AGY CLI（Antigravity）",
+      "desc": "Google 账号登录，Gemini/Claude 模型",
+      "channel": "script",
+      "version": "2026.12.19",
+      "launchCmd": "agy",
+      "acpCmd": "agy acp",
+      "installCmd": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+      "entry": "/root/.local/bin/agy",
+      "files": ["/root/.local/bin/agy"],
+      "configs": ["/root/.config/antigravity"]
+    },
+    {
+      "id": "codex",
+      "name": "Codex CLI",
+      "desc": "OpenAI 官方编程 Agent，官方登录或换自己的 Key 换基底（DeepSeek 可）",
+      "channel": "script",
+      "version": "2026.12.19",
+      "launchCmd": "codex --no-daemon",
+      "acpCmd": "codex-acp",
+      "installCmd": "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+      "entry": "/root/.local/bin/codex",
+      "files": ["/root/.local/bin/codex", "/root/.codex/packages/standalone"],
+      "configs": ["/root/.codex"]
+    }
+  ]
+}
