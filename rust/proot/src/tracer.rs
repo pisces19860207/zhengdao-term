@@ -2491,24 +2491,34 @@ mod tests {
     fn read_cstring_after_unmap_is_efault() {
         let _mmap_guard = mmap_test_guard();
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
-        let base = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                page,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-                -1,
-                0,
-            )
-        };
-        assert_ne!(base, libc::MAP_FAILED);
-        let addr = (base as usize + page - 8) as u64;
-        write_bytes(addr, b"gone-ok\0");
-        assert_eq!(read_cstring(self_pid(), addr).unwrap(), b"gone-ok");
-        unsafe {
-            libc::munmap(base, page);
+        // 同进程其它测试线程可能在这页 munmap 后立刻复用同一地址（malloc/线程栈等），
+        // 此时读到的是新映射的 0 页，会误判成 Ok([])。重试若干次拿一个未被复用的窗口。
+        let mut last = None;
+        for _ in 0..32 {
+            let base = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    page,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                    -1,
+                    0,
+                )
+            };
+            assert_ne!(base, libc::MAP_FAILED);
+            let addr = (base as usize + page - 8) as u64;
+            write_bytes(addr, b"gone-ok\0");
+            assert_eq!(read_cstring(self_pid(), addr).unwrap(), b"gone-ok");
+            unsafe {
+                libc::munmap(base, page);
+            }
+            let got = read_cstring(self_pid(), addr);
+            if got == Err(14) {
+                return;
+            }
+            last = Some(got);
         }
-        assert_eq!(read_cstring(self_pid(), addr), Err(14));
+        panic!("munmap 后的地址持续被其它线程复用，无法验证 EFAULT: {last:?}");
     }
 
     #[test]
