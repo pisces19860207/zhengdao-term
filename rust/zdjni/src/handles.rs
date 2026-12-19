@@ -128,7 +128,7 @@ impl<T> HandleTable<T> {
         f: impl FnOnce(&mut T) -> R,
     ) -> Option<R> {
         let mut guard = slot.value.lock().unwrap_or_else(|p| p.into_inner());
-        if !slot.valid.load(Ordering::Acquire) {
+        if !slot.valid.load(Ordering::SeqCst) {
             return None;
         }
         let value = guard.as_mut()?;
@@ -137,7 +137,7 @@ impl<T> HandleTable<T> {
             Err(payload) => {
                 // 关键顺序：仍持对象锁时原子置失效并 take 对象；之后释放锁，等待线程获锁
                 // 只会看到 valid=false / None。失效标志不依赖业务对象状态，置位不会失败。
-                slot.valid.store(false, Ordering::Release);
+                slot.valid.store(false, Ordering::SeqCst);
                 let doomed = guard.take();
                 drop(guard);
                 // 句柄已不可信（可能半更新）：从表里摘掉（仅当仍是同一槽位，避免误删新对象）。
@@ -170,19 +170,26 @@ impl<T> HandleTable<T> {
         self.len() == 0
     }
 
-    /// 返回是否真的移除了一个活跃句柄。先原子置失效（不等正在执行的操作释放对象锁），
-    /// 正在执行的操作自然结束；对象析构推迟到最后一个 `Arc` 释放。
+    /// 返回是否真的移除了一个活跃句柄。在持有槽位表锁时先原子置失效再从表中移除：
+    /// 已经拿到旧 `Arc` 并在等对象锁的线程获锁后只能看到失效；正在执行的操作自然结束，
+    /// 对象析构推迟到最后一个 `Arc` 释放。
     pub fn remove(&self, id: i64) -> bool {
         if id <= 0 {
             return false;
         }
         let removed = {
             let mut slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
-            slots.remove(&id)
+            match slots.remove(&id) {
+                Some(slot) => {
+                    // 关键顺序：仍持表锁时先置失效，再释放表锁；不存在「已从表移除但 valid 仍 true」窗口。
+                    slot.valid.store(false, Ordering::SeqCst);
+                    Some(slot)
+                }
+                None => None,
+            }
         };
         match removed {
             Some(slot) => {
-                slot.valid.store(false, Ordering::Release);
                 drop(slot);
                 true
             }
@@ -193,11 +200,12 @@ impl<T> HandleTable<T> {
     pub fn clear(&self) {
         let drained: Vec<Arc<HandleSlot<T>>> = {
             let mut slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
+            // 持表锁时先统一置失效，再摘除，等待对象锁的线程不会穿过失效检查。
+            for slot in slots.values() {
+                slot.valid.store(false, Ordering::SeqCst);
+            }
             slots.drain().map(|(_, slot)| slot).collect()
         };
-        for slot in &drained {
-            slot.valid.store(false, Ordering::Release);
-        }
         drop(drained);
     }
 }
@@ -341,6 +349,52 @@ mod tests {
         assert!(!called, "失效后闭包不得被调用");
         assert!(t.with(id, |_| ()).is_none());
         assert_eq!(t.len(), 0, "panic 后句柄已从表中摘除");
+    }
+
+    #[test]
+    fn remove_while_thread_waits_on_object_lock_makes_waiter_see_invalid() {
+        // 确定性三线程：C 持对象锁阻塞在闭包内；A 调 with(id) 阻塞在对象锁；
+        // B 调 remove(id)（持表锁先置 valid=false 再摘除）；放行 C 后 A 获锁必须返回 None，
+        // 闭包绝不能被调用。
+        let table: Arc<HandleTable<u32>> = Arc::new(HandleTable::new());
+        let id = table.insert(7);
+        let (c_entered_tx, c_entered_rx) = mpsc::channel();
+        let (c_release_tx, c_release_rx) = mpsc::channel();
+        let table_c = table.clone();
+        let holder = std::thread::spawn(move || {
+            table_c.with(id, |v| {
+                *v = 8;
+                c_entered_tx.send(()).unwrap();
+                c_release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            })
+        });
+        c_entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let called = Arc::new(AtomicBool::new(false));
+        let (a_started_tx, a_started_rx) = mpsc::channel();
+        let (a_result_tx, a_result_rx) = mpsc::channel();
+        let table_a = table.clone();
+        let called_in = called.clone();
+        let waiter = std::thread::spawn(move || {
+            a_started_tx.send(()).unwrap();
+            let r = table_a.with(id, |_| {
+                called_in.store(true, Ordering::SeqCst);
+            });
+            a_result_tx.send(r).unwrap();
+        });
+        a_started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        // 给 A 时间阻塞到槽位对象锁上（C 仍持锁）。
+        std::thread::sleep(Duration::from_millis(80));
+
+        assert!(table.remove(id), "remove 应成功移除句柄");
+        assert!(!table.contains(id));
+        // 放行 C：C 自然结束；A 随后拿到对象锁。
+        c_release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        let r = a_result_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        waiter.join().unwrap();
+        assert!(r.is_none(), "等待线程获锁后必须看到失效");
+        assert!(!called.load(Ordering::SeqCst), "失效后闭包不得被调用");
     }
 
     #[test]

@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::ffi::{CString, OsStr};
 use std::os::raw::{c_int, c_long, c_ulong, c_void};
 use std::os::unix::ffi::OsStrExt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 const E2BIG: i32 = 7;
@@ -303,31 +304,71 @@ fn errno() -> i32 {
 /// Android SELinux 会拒绝非 root 应用的 `linkat`（EPERM）。老实现直接建一条指向源路径的
 /// 软链并假装成功，但 `link(tmp, target)` 后立刻 `unlink(tmp)` 的原子锁/发布模式会把软链
 /// 对象删掉，留下悬空软链（Hermes update marker、git pack 都踩过）。这里改为：
-/// - 普通文件：以 O_EXCL 新建独立副本（保留权限位），源被删后目标仍可用，且目标已存在时
-///   仍按硬链语义返回 EEXIST；
-/// - 符号链接（linkat 未要求跟随源）：按源链接目标重建一条符号链接；
+/// - 普通文件：先在同目录写临时文件（复制内容、fchmod 权限、fsync），再用
+///   `renameat2(RENAME_NOREPLACE)` 原子发布到目标；目标已存在时返回 `EEXIST`，
+///   不会覆盖已有内容；任何失败路径都清理临时文件；
+/// - 符号链接（linkat 未要求跟随源）：先 `symlink` 到同目录临时名，再 `renameat2(NOREPLACE)`
+///   发布（目标已存在返回 `EEXIST`），失败清理临时软链；
+/// - 内核/文件系统不支持 `renameat2` 时退回“先 link 临时文件再删临时名”（文件）或直接
+///   `symlink` 目标（软链），保持不覆盖语义；文件 link 也失败（如 SELinux）才退回独占复制。
 /// - 其它类型：保持原行为，退化为指向 guest 路径的符号链接。
 fn link_fallback(dest_host: &[u8], source_host: &[u8], source_guest: &[u8]) -> Result<(), i32> {
     use std::fs::{self, File, OpenOptions};
     use std::io;
     use std::os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+
+    const RENAME_NOREPLACE: c_ulong = 1;
 
     fn io_err(e: io::Error) -> i32 {
         e.raw_os_error().unwrap_or(EIO).abs()
     }
 
-    let src = Path::new(OsStr::from_bytes(source_host));
-    let dst = Path::new(OsStr::from_bytes(dest_host));
-    let meta = fs::symlink_metadata(src).map_err(io_err)?;
-    if meta.file_type().is_symlink() {
-        let target = fs::read_link(src).map_err(io_err)?;
-        symlink(&target, dst).map_err(io_err)?;
-        return Ok(());
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_candidate(parent: &Path) -> PathBuf {
+        let n = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        parent.join(format!(".zzlink.{}.{}", std::process::id(), n))
     }
-    if meta.file_type().is_file() {
-        let mut input = File::open(src).map_err(io_err)?;
-        let mode = meta.permissions().mode() & 0o7777;
+
+    fn parent_of(dst: &Path) -> PathBuf {
+        match dst.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => PathBuf::from("."),
+        }
+    }
+
+    fn path_to_c(p: &Path) -> Result<CString, i32> {
+        CString::new(p.as_os_str().as_bytes()).map_err(|_| EINVAL)
+    }
+
+    /// `renameat2(tmp, dst, RENAME_NOREPLACE)`；成功 Ok(true)，不支持返回 Ok(false)，其它错误原样返回。
+    fn rename_noreplace(tmp: &Path, dst: &Path) -> Result<bool, i32> {
+        let c_tmp = path_to_c(tmp)?;
+        let c_dst = path_to_c(dst)?;
+        let r = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                libc::AT_FDCWD,
+                c_tmp.as_ptr(),
+                libc::AT_FDCWD,
+                c_dst.as_ptr(),
+                RENAME_NOREPLACE,
+            )
+        };
+        if r == 0 {
+            return Ok(true);
+        }
+        let e = errno().abs();
+        if e == libc::ENOSYS || e == libc::EINVAL {
+            return Ok(false);
+        }
+        Err(e)
+    }
+
+    /// 从临时文件独占复制到 dst（仅 renameat2 与 link 都不可用时的最后兜底）。
+    fn copy_exclusive_from_temp(tmp: &Path, dst: &Path, mode: u32) -> Result<(), i32> {
+        let mut input = File::open(tmp).map_err(io_err)?;
         let mut output = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -340,9 +381,122 @@ fn link_fallback(dest_host: &[u8], source_host: &[u8], source_guest: &[u8]) -> R
             let _ = fs::remove_file(dst);
             return Err(code);
         }
-        // O_CREAT 的 mode 受 umask 影响；补回源文件权限位。
-        fs::set_permissions(dst, fs::Permissions::from_mode(mode)).map_err(io_err)?;
-        return Ok(());
+        if let Err(e) = output.set_permissions(fs::Permissions::from_mode(mode)) {
+            let code = io_err(e);
+            drop(output);
+            let _ = fs::remove_file(dst);
+            return Err(code);
+        }
+        if let Err(e) = output.sync_all() {
+            let code = io_err(e);
+            drop(output);
+            let _ = fs::remove_file(dst);
+            return Err(code);
+        }
+        Ok(())
+    }
+
+    let src = Path::new(OsStr::from_bytes(source_host));
+    let dst = Path::new(OsStr::from_bytes(dest_host));
+    let meta = fs::symlink_metadata(src).map_err(io_err)?;
+    let parent = parent_of(dst);
+
+    if meta.file_type().is_symlink() {
+        let target = fs::read_link(src).map_err(io_err)?;
+        // 先生成临时软链，再原子发布，避免目标名短暂出现/覆盖已存在目标。
+        let mut tmp_path: Option<PathBuf> = None;
+        for _ in 0..64 {
+            let cand = temp_candidate(&parent);
+            match symlink(&target, &cand) {
+                Ok(()) => {
+                    tmp_path = Some(cand);
+                    break;
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(io_err(e)),
+            }
+        }
+        let tmp_path = tmp_path.ok_or(EIO)?;
+        match rename_noreplace(&tmp_path, dst) {
+            Ok(true) => return Ok(()),
+            Err(e) => {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(e);
+            }
+            Ok(false) => {
+                // 不支持 renameat2：直接 symlink 目标（本身就是原子且不覆盖）。
+                let _ = fs::remove_file(&tmp_path);
+                return symlink(&target, dst).map_err(io_err);
+            }
+        }
+    }
+    if meta.file_type().is_file() {
+        let mut input = File::open(src).map_err(io_err)?;
+        let mode = meta.permissions().mode() & 0o7777;
+        // 1) 同目录创建唯一临时文件并完整写入。
+        let mut tmp_path: Option<PathBuf> = None;
+        let mut output: Option<File> = None;
+        for _ in 0..64 {
+            let cand = temp_candidate(&parent);
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(mode)
+                .open(&cand)
+            {
+                Ok(f) => {
+                    tmp_path = Some(cand);
+                    output = Some(f);
+                    break;
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(io_err(e)),
+            }
+        }
+        let tmp_path = match tmp_path {
+            Some(p) => p,
+            None => return Err(EIO),
+        };
+        let mut output = output.ok_or(EIO)?;
+        let write_result = (|| -> Result<(), i32> {
+            io::copy(&mut input, &mut output).map_err(io_err)?;
+            // O_CREAT 的 mode 受 umask 影响；用 fchmod 补回源文件权限位（相对已打开 fd，避免路径竞态）。
+            output
+                .set_permissions(fs::Permissions::from_mode(mode))
+                .map_err(io_err)?;
+            output.sync_all().map_err(io_err)?;
+            Ok(())
+        })();
+        drop(output);
+        if let Err(code) = write_result {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(code);
+        }
+        // 2) 不覆盖发布：优先 renameat2(RENAME_NOREPLACE)。
+        match rename_noreplace(&tmp_path, dst) {
+            Ok(true) => return Ok(()),
+            Err(e) => {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(e);
+            }
+            Ok(false) => {}
+        }
+        // 3) 老内核/文件系统不支持 renameat2：先 link 临时名到目标（同为不覆盖），再删临时名。
+        match fs::hard_link(&tmp_path, dst) {
+            Ok(()) => {
+                let _ = fs::remove_file(&tmp_path);
+                return Ok(());
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(libc::EEXIST);
+            }
+            Err(_) => {}
+        }
+        // 4) SELinux 连 link 也拒绝时的最后兜底：从完整临时文件独占复制，再删临时文件。
+        let res = copy_exclusive_from_temp(&tmp_path, dst, mode);
+        let _ = fs::remove_file(&tmp_path);
+        return res;
     }
     let target = CString::new(source_guest).map_err(|_| EINVAL)?;
     let link = CString::new(dest_host).map_err(|_| EINVAL)?;
@@ -2590,6 +2744,43 @@ mod tests {
             std::fs::read_link(&dst).unwrap(),
             std::path::PathBuf::from("/root/.hermes/target")
         );
+        // 目标已存在：必须返回 EEXIST，既不覆盖已有软链，也不留下临时软链。
+        let other = dir.join("other-link");
+        std::os::unix::fs::symlink("/root/.hermes/other-target", &other).unwrap();
+        let other_b = other.as_os_str().as_bytes().to_vec();
+        assert_eq!(
+            link_fallback(&dst_b, &other_b, b"/root/.hermes/other-link"),
+            Err(libc::EEXIST)
+        );
+        assert_eq!(
+            std::fs::read_link(&dst).unwrap(),
+            std::path::PathBuf::from("/root/.hermes/target")
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".zzlink."))
+            .collect();
+        assert!(leftovers.is_empty(), "失败/成功路径不得遗留临时文件: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn link_fallback_leaves_no_temp_files_after_publish() {
+        let dir = link_fallback_tmp("publish");
+        let src = dir.join("src.bin");
+        let dst = dir.join("dst.bin");
+        std::fs::write(&src, b"payload").unwrap();
+        let src_b = src.as_os_str().as_bytes().to_vec();
+        let dst_b = dst.as_os_str().as_bytes().to_vec();
+        link_fallback(&dst_b, &src_b, b"/tmp/src.bin").unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"payload");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".zzlink."))
+            .collect();
+        assert!(leftovers.is_empty(), "发布成功后不得遗留临时文件: {leftovers:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

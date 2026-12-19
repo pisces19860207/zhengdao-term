@@ -103,9 +103,29 @@ impl ExitCell {
     }
 }
 
+/// 子进程 PID/PGID 状态：由回收线程与 `shutdown` 共享，`waitpid` 成功后立即失效，
+/// 保证任何路径都不会再对已回收（可能被复用）的 PID/PGID 发信号。
+struct PidState {
+    pid: i32,
+    pgid: i32,
+    reaped: bool,
+}
+
+impl PidState {
+    fn new(pid: i32) -> Self {
+        Self { pid, pgid: pid, reaped: false }
+    }
+
+    fn mark_reaped(&mut self) {
+        self.pid = -1;
+        self.pgid = 0;
+        self.reaped = true;
+    }
+}
+
 struct PaneRuntime {
     id: PaneId,
-    pid: i32,
+    proc: Arc<Mutex<PidState>>,
     write_fd: RawFd,
     out: Arc<OutputQueue>,
     exit: Arc<ExitCell>,
@@ -114,18 +134,48 @@ struct PaneRuntime {
     reaper: Option<JoinHandle<()>>,
     cols: u16,
     rows: u16,
+    /// 只允许第一条路径执行“杀进程组 + 等待线程/回收”；重复调用直接返回。
+    shutdown_done: AtomicBool,
 }
 
 impl PaneRuntime {
+    fn pid(&self) -> i32 {
+        let st = self.proc.lock().unwrap_or_else(|p| p.into_inner());
+        if st.reaped { -1 } else { st.pid }
+    }
+
     fn shutdown(&mut self) {
+        // 幂等闸门：第二个调用者（Drop 或重复显式调用）不得再发任何信号。
+        if self.shutdown_done.swap(true, Ordering::AcqRel) {
+            return;
+        }
         self.stop.store(true, Ordering::Release);
-        kill_process_group(self.pid);
+        {
+            let st = self.proc.lock().unwrap_or_else(|p| p.into_inner());
+            if !st.reaped && st.pgid > 0 {
+                kill_process_group(st.pgid);
+            }
+        }
         // 读线程 poll 最多 200ms 醒一次，子进程被杀后 slave 关闭也会立刻收到 EIO。
         if let Some(handle) = self.reader.take() {
             let _ = handle.join();
         }
         if let Some(handle) = self.reaper.take() {
             let _ = handle.join();
+        } else {
+            // 理论上构造成功的 runtime 都带 reaper；兜底自己收尸，避免僵尸。
+            let pid = {
+                let st = self.proc.lock().unwrap_or_else(|p| p.into_inner());
+                if st.reaped { 0 } else { st.pid }
+            };
+            if pid > 0 {
+                let _ = zd_pty::pty::wait_for(pid);
+            }
+        }
+        {
+            // reaper 正常已在 waitpid 返回后失效；这里再兜底一次（join 失败等异常路径）。
+            let mut st = self.proc.lock().unwrap_or_else(|p| p.into_inner());
+            st.mark_reaped();
         }
         if self.write_fd >= 0 {
             zd_pty::pty::close_fd(self.write_fd);
@@ -144,6 +194,78 @@ impl Drop for PaneRuntime {
     }
 }
 
+/// `spawn_runtime` 的 RAII 回收守卫：任何一步失败（dup/读线程/回收线程）都会在 Drop 中
+/// 杀进程组、join 已起的线程、waitpid 收尸并关闭仍持有的 fd；全部成功后才 `disarm`。
+struct SpawnGuard {
+    proc: Arc<Mutex<PidState>>,
+    master_fd: RawFd,
+    write_fd: RawFd,
+    stop: Arc<AtomicBool>,
+    reader: Option<JoinHandle<()>>,
+    reaper: Option<JoinHandle<()>>,
+    disarmed: bool,
+}
+
+impl SpawnGuard {
+    fn new(proc: Arc<Mutex<PidState>>, master_fd: RawFd, stop: Arc<AtomicBool>) -> Self {
+        Self {
+            proc,
+            master_fd,
+            write_fd: -1,
+            stop,
+            reader: None,
+            reaper: None,
+            disarmed: false,
+        }
+    }
+
+    fn disarm(&mut self) -> (Option<JoinHandle<()>>, Option<JoinHandle<()>>) {
+        self.disarmed = true;
+        (self.reader.take(), self.reaper.take())
+    }
+}
+
+impl Drop for SpawnGuard {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        self.stop.store(true, Ordering::Release);
+        {
+            let st = self.proc.lock().unwrap_or_else(|p| p.into_inner());
+            if !st.reaped && st.pgid > 0 {
+                kill_process_group(st.pgid);
+            }
+        }
+        if let Some(handle) = self.reader.take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.reaper.take() {
+            let _ = handle.join();
+        } else {
+            let pid = {
+                let st = self.proc.lock().unwrap_or_else(|p| p.into_inner());
+                if st.reaped { 0 } else { st.pid }
+            };
+            if pid > 0 {
+                let _ = zd_pty::pty::wait_for(pid);
+            }
+        }
+        if self.master_fd >= 0 {
+            zd_pty::pty::close_fd(self.master_fd);
+            self.master_fd = -1;
+        }
+        {
+            let mut st = self.proc.lock().unwrap_or_else(|p| p.into_inner());
+            st.mark_reaped();
+        }
+        if self.write_fd >= 0 {
+            zd_pty::pty::close_fd(self.write_fd);
+            self.write_fd = -1;
+        }
+    }
+}
+
 fn kill_process_group(pid: i32) {
     if pid <= 0 {
         return;
@@ -154,6 +276,43 @@ fn kill_process_group(pid: i32) {
             libc::kill(pid, libc::SIGKILL);
         }
     }
+}
+
+/// 写字节到给定 PTY fd（内部辅助；供 `SessionHost::write` 和 JNI 锁外写共用）。
+/// 返回写入字节数；窗口缩到零时内核可能返回 0。
+pub fn write_to_fd(fd: RawFd, data: &[u8]) -> Result<usize, HostError> {
+    if data.is_empty() {
+        return Ok(0);
+    }
+    if fd < 0 {
+        return Err(HostError::Io("PTY write fd 无效".to_string()));
+    }
+    let mut written = 0usize;
+    while written < data.len() {
+        let n = unsafe {
+            libc::write(
+                fd,
+                data[written..].as_ptr() as *const libc::c_void,
+                data.len() - written,
+            )
+        };
+        if n > 0 {
+            written += n as usize;
+            continue;
+        }
+        if n == 0 {
+            break;
+        }
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        if written > 0 {
+            break;
+        }
+        return Err(HostError::Io(format!("write(pty) 失败: {err}")));
+    }
+    Ok(written)
 }
 
 /// 从 PTY master 持续读取到 [OutputQueue]，直到 EOF/EIO 或 stop 置位。
@@ -206,8 +365,15 @@ fn reader_loop(fd: RawFd, out: Arc<OutputQueue>, stop: Arc<AtomicBool>) {
     }
 }
 
-fn wait_reader_loop(pid: i32, exit: Arc<ExitCell>) {
+fn wait_reader_loop(pid: i32, exit: Arc<ExitCell>, proc: Arc<Mutex<PidState>>) {
     let code = zd_pty::pty::wait_for(pid);
+    // waitpid 成功回收后立即失效 PID/PGID，之后任何 shutdown/Drop 都不得再 kill。
+    {
+        let mut st = proc.lock().unwrap_or_else(|p| p.into_inner());
+        if st.pid == pid || st.pid > 0 {
+            st.mark_reaped();
+        }
+    }
     exit.set(code);
 }
 
@@ -240,58 +406,70 @@ fn spawn_runtime(
         }
         return Err(HostError::Spawn(format!("PTY 返回非法 fd={fd} pid={pid}")));
     }
-    let write_fd = unsafe { libc::dup(fd) };
-    if write_fd < 0 {
-        let err = io::Error::last_os_error();
-        kill_process_group(pid);
-        let _ = zd_pty::pty::wait_for(pid);
-        zd_pty::pty::close_fd(fd);
-        return Err(HostError::Io(format!("dup(master fd) 失败: {err}")));
-    }
 
     let out = Arc::new(OutputQueue::new(output_cap));
     let exit = Arc::new(ExitCell::new());
     let stop = Arc::new(AtomicBool::new(false));
+    let proc = Arc::new(Mutex::new(PidState::new(pid)));
+    let mut guard = SpawnGuard::new(proc.clone(), fd, stop.clone());
+
+    let write_fd = unsafe { libc::dup(fd) };
+    if write_fd < 0 {
+        let err = io::Error::last_os_error();
+        // guard Drop：杀进程组 + waitpid + 关闭原 master fd。
+        return Err(HostError::Io(format!("dup(master fd) 失败: {err}")));
+    }
+    guard.write_fd = write_fd;
 
     let reader = {
         let out2 = out.clone();
         let stop2 = stop.clone();
-        thread::Builder::new()
+        match thread::Builder::new()
             .name(format!("zd-session-read[{id}]"))
             .spawn(move || reader_loop(fd, out2, stop2))
-            .map_err(|e| HostError::Io(format!("创建读线程失败: {e}")))?
+        {
+            Ok(handle) => {
+                // fd 所有权已交给读线程（线程退出时自己 close）。
+                guard.master_fd = -1;
+                handle
+            }
+            Err(e) => {
+                // guard Drop：杀进程组 + waitpid + 关闭 master/write fd。
+                return Err(HostError::Io(format!("创建读线程失败: {e}")));
+            }
+        }
     };
+    guard.reader = Some(reader);
+
     let reaper = {
         let exit2 = exit.clone();
+        let proc2 = proc.clone();
         match thread::Builder::new()
             .name(format!("zd-session-wait[{id}]"))
-            .spawn(move || wait_reader_loop(pid, exit2))
+            .spawn(move || wait_reader_loop(pid, exit2, proc2))
         {
             Ok(handle) => handle,
             Err(e) => {
-                stop.store(true, Ordering::Release);
-                kill_process_group(pid);
-                // reader 会因 stop 在 200ms 内退出；这里直接返回错误，避免泄漏。
-                let _ = reader.join();
-                // 回收线程没能起来：自己 waitpid 收尸，避免留下僵尸。
-                let _ = zd_pty::pty::wait_for(pid);
-                zd_pty::pty::close_fd(write_fd);
+                // guard Drop：停读线程、杀进程组、waitpid 收尸、关 write fd。
                 return Err(HostError::Io(format!("创建回收线程失败: {e}")));
             }
         }
     };
+    guard.reaper = Some(reaper);
 
+    let (reader_h, reaper_h) = guard.disarm();
     Ok(PaneRuntime {
         id,
-        pid,
+        proc,
         write_fd,
         out,
         exit,
         stop,
-        reader: Some(reader),
-        reaper: Some(reaper),
+        reader: reader_h,
+        reaper: reaper_h,
         cols,
         rows,
+        shutdown_done: AtomicBool::new(false),
     })
 }
 
@@ -323,7 +501,7 @@ impl SessionHost {
         let runtime = spawn_runtime(MAIN_PANE_ID, &spec, main_slot.cols, main_slot.rows, output_cap)?;
         let info = PaneSpawnInfo {
             pane_id: runtime.id,
-            pid: runtime.pid,
+            pid: runtime.pid(),
         };
         Ok((
             Self {
@@ -345,7 +523,11 @@ impl SessionHost {
     }
 
     pub fn pane_pid(&self, id: PaneId) -> Option<i32> {
-        self.panes.iter().find(|p| p.id == id).map(|p| p.pid)
+        self.panes
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.pid())
+            .filter(|pid| *pid > 0)
     }
 
     pub fn pane_alive(&self, id: PaneId) -> bool {
@@ -381,32 +563,28 @@ impl SessionHost {
         if pane.write_fd < 0 {
             return Err(HostError::PaneNotFound(id));
         }
-        let mut written = 0usize;
-        while written < data.len() {
-            let n = unsafe {
-                libc::write(
-                    pane.write_fd,
-                    data[written..].as_ptr() as *const libc::c_void,
-                    data.len() - written,
-                )
-            };
-            if n > 0 {
-                written += n as usize;
-                continue;
-            }
-            if n == 0 {
-                break;
-            }
-            let err = io::Error::last_os_error();
-            if err.raw_os_error() == Some(libc::EINTR) {
-                continue;
-            }
-            if written > 0 {
-                break;
-            }
-            return Err(HostError::Io(format!("write(pty) 失败: {err}")));
+        write_to_fd(pane.write_fd, data)
+    }
+
+    /// 复制一份 pane 的 PTY 写 fd；调用方必须在宿主锁外写入并自行关闭。
+    /// 供 JNI 层避免在持有句柄锁期间执行可能阻塞的 PTY 写。
+    pub fn dup_write_fd(&self, id: PaneId) -> Result<RawFd, HostError> {
+        let pane = self
+            .panes
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or(HostError::PaneNotFound(id))?;
+        if pane.write_fd < 0 {
+            return Err(HostError::PaneNotFound(id));
         }
-        Ok(written)
+        let fd = unsafe { libc::dup(pane.write_fd) };
+        if fd < 0 {
+            return Err(HostError::Io(format!(
+                "dup(pane write fd) 失败: {}",
+                io::Error::last_os_error()
+            )));
+        }
+        Ok(fd)
     }
 
     /// 新建副 pane（最多两块），并启动一条与主 pane 同规格的 shell。
@@ -421,7 +599,7 @@ impl SessionHost {
             Ok(runtime) => {
                 let info = PaneSpawnInfo {
                     pane_id: runtime.id,
-                    pid: runtime.pid,
+                    pid: runtime.pid(),
                 };
                 self.panes.push(runtime);
                 Ok(info)
@@ -458,6 +636,23 @@ impl SessionHost {
 
     /// 更新总尺寸并同步到每个 pane 的 PTY（触发 SIGWINCH）。
     pub fn resize(&mut self, cols: u16, rows: u16) -> Vec<PaneGeometry> {
+        self.apply_resize(cols, rows)
+    }
+
+    /// 更新总尺寸并同时更新后续 PTY 窗口尺寸换算用的单元格像素（JNI resize 路径）。
+    pub fn resize_with_cells(
+        &mut self,
+        cols: u16,
+        rows: u16,
+        cell_width: i32,
+        cell_height: i32,
+    ) -> Vec<PaneGeometry> {
+        self.spec.cell_width = cell_width;
+        self.spec.cell_height = cell_height;
+        self.apply_resize(cols, rows)
+    }
+
+    fn apply_resize(&mut self, cols: u16, rows: u16) -> Vec<PaneGeometry> {
         let geometry = self.model.resize(cols, rows);
         for g in &geometry {
             if let Some(pane) = self.panes.iter_mut().find(|p| p.id == g.pane_id) {
@@ -503,7 +698,7 @@ impl SessionHost {
                 self.model.mark_alive(id);
                 let info = PaneSpawnInfo {
                     pane_id: id,
-                    pid: runtime.pid,
+                    pid: runtime.pid(),
                 };
                 self.panes.push(runtime);
                 Ok(info)
@@ -646,5 +841,48 @@ mod tests {
         let out = read_until_eof(&host, MAIN_PANE_ID, 3000);
         assert_eq!(String::from_utf8_lossy(&out), "new");
         assert_eq!(host.wait_exit(MAIN_PANE_ID), Some(0));
+    }
+
+    #[test]
+    fn shutdown_is_idempotent_and_invalidates_pid_after_reap() {
+        let (mut host, info) = SessionHost::new(test_spec("sleep 5"), 80, 24).unwrap();
+        let pane = &mut host.panes[0];
+        assert!(pane.pid() > 0);
+        pane.shutdown();
+        assert_eq!(pane.write_fd, -1);
+        {
+            let st = pane.proc.lock().unwrap_or_else(|p| p.into_inner());
+            assert!(st.reaped, "waitpid 回收后必须进入已回收状态");
+            assert_eq!(st.pid, -1, "回收后 PID 必须失效");
+            assert_eq!(st.pgid, 0, "回收后 PGID 必须失效");
+        }
+        // 第二次 shutdown 与随后的 Drop 都不得再发信号，也不得 panic。
+        pane.shutdown();
+        drop(host.panes.remove(0));
+        let _ = info;
+    }
+
+    #[test]
+    fn natural_exit_invalidates_pid_before_shutdown() {
+        let (mut host, info) = SessionHost::new(test_spec("printf done; exit 3"), 80, 24).unwrap();
+        let _ = read_until_eof(&host, info.pane_id, 3000);
+        assert_eq!(host.wait_exit(info.pane_id), Some(3));
+        // 回收线程 waitpid 返回后应立刻把 PID/PGID 置失效；随后 Drop/shutdown 不再 kill。
+        {
+            let pane = &mut host.panes[0];
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let st = pane.proc.lock().unwrap_or_else(|p| p.into_inner());
+                if st.reaped {
+                    assert_eq!(st.pid, -1);
+                    assert_eq!(st.pgid, 0);
+                    break;
+                }
+                assert!(Instant::now() < deadline, "reaper 未在限期内标记已回收");
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        host.panes[0].shutdown();
+        host.panes[0].shutdown();
     }
 }

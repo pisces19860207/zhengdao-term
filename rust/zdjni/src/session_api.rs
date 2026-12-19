@@ -4,6 +4,7 @@
 //! 所有句柄经 [`HandleTable<SessionHost>`] 管理，ID 单调不复用；阻塞读/等待退出
 //! 都先在锁内克隆队列/退出信标，释放句柄锁后再阻塞，绝不持锁阻塞其它 pane 操作。
 
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::OnceLock;
 
 use jni::objects::{JByteArray, JClass, JIntArray, JString};
@@ -17,6 +18,9 @@ use zd_session::buffer::TakeResult;
 use zd_session::host::{LaunchSpec, SessionHost};
 
 static HOSTS: OnceLock<HandleTable<SessionHost>> = OnceLock::new();
+
+/// 单次 JNI 写入上限：避免 ByteArray → Vec 复制与持锁外阻塞写无限膨胀。
+const MAX_SESSION_WRITE_BYTES: usize = 64 * 1024;
 
 fn hosts() -> &'static HandleTable<SessionHost> {
     HOSTS.get_or_init(HandleTable::new)
@@ -156,8 +160,8 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostResize(
     handle: jlong,
     columns: jint,
     rows: jint,
-    _cell_width: jint,
-    _cell_height: jint,
+    cell_width: jint,
+    cell_height: jint,
 ) -> jint {
     let result = guard(|| -> Result<jint, ZdError> {
         if columns <= 0 || rows <= 0 || columns > u16::MAX as i32 || rows > u16::MAX as i32 {
@@ -165,8 +169,13 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostResize(
                 "尺寸非法 columns={columns} rows={rows}"
             )));
         }
+        if cell_width < 0 || cell_height < 0 {
+            return Err(ZdError::invalid_arg("单元格像素不能为负"));
+        }
         let geom = hosts()
-            .with(handle, |host| host.resize(columns as u16, rows as u16))
+            .with(handle, |host| {
+                host.resize_with_cells(columns as u16, rows as u16, cell_width, cell_height)
+            })
             .ok_or_else(|| ZdError::invalid_handle(handle))?;
         Ok(geom.len() as jint)
     });
@@ -203,13 +212,22 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostWrite(
         if length == 0 {
             return Ok(0);
         }
+        if length as usize > MAX_SESSION_WRITE_BYTES {
+            return Err(ZdError::invalid_arg(format!(
+                "单次写入过大 length={length}，上限 {MAX_SESSION_WRITE_BYTES}"
+            )));
+        }
         let mut raw = vec![0i8; length as usize];
         env.get_byte_array_region(&data, offset, &mut raw)
             .map_err(|e| ZdError::internal(format!("读 ByteArray 失败: {e}")))?;
         let bytes: Vec<u8> = raw.into_iter().map(|b| b as u8).collect();
-        let written = hosts()
-            .with(handle, |host| host.write(pane_id.max(0) as u32, &bytes))
+        // 只在句柄锁内 dup 一份写 fd，阻塞写放到锁外；OwnedFd 保证任何路径都会关闭副本。
+        let dup_fd = hosts()
+            .with(handle, |host| host.dup_write_fd(pane_id.max(0) as u32))
             .ok_or_else(|| ZdError::invalid_handle(handle))?
+            .map_err(|e| ZdError::io(e.to_string()))?;
+        let owned = unsafe { OwnedFd::from_raw_fd(dup_fd) };
+        let written = zd_session::host::write_to_fd(owned.as_raw_fd(), &bytes)
             .map_err(|e| ZdError::io(e.to_string()))?;
         Ok(written as jint)
     });

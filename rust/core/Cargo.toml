@@ -32,3 +32,7 @@ num-traits = "0.2"
 # asm feature：启用 ARMv8 SHA2 硬件指令（aarch64 上与平台 MessageDigest 同吃硬件加速，
 # 计时对比才公平——2026-10-07 首轮计时 27ms vs 5ms 即因漏开此 feature，结论已修正）
 sha2 = { version = "0.10", features = ["asm"] }
+
+[target.'cfg(unix)'.dependencies]
+# /tmp 目录句柄化（openat/fstatat/unlinkat/fchmod/fdopendir）需要 libc。
+libc = "0.2"

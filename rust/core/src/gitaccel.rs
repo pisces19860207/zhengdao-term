@@ -114,8 +114,10 @@ const WRAPPER_TEMPLATE: &str = r#"#!/bin/sh
 # 开关：ZZ_NO_GIT_WRAPPER=1 完全绕过；ZZ_GIT_DIRECT=1 只直连；ZZ_GIT_MIRROR_RETRIES=N 改重试次数。
 # 超时：fetch/pull 每源默认 90s（直连首轮 60s）、总预算 240s（Hermes update 的 git 硬超时是 300s，
 #       慢在直连 33KB/s 而镜像 150KB/s 时必须在 300s 前换源）；ls-remote/archive/submodule 更短；
-#       clone 默认不限。用 ZZ_GIT_ATTEMPT_TIMEOUT / ZZ_GIT_DIRECT_TIMEOUT / ZZ_GIT_TOTAL_TIMEOUT
-#       覆盖（秒，0=不限）。
+#       clone 总预算默认 1800s（可用 ZZ_GIT_CLONE_TIMEOUT 覆盖；也用 ZZ_GIT_TOTAL_TIMEOUT 统一覆盖）。
+#       各源超时可用 ZZ_GIT_ATTEMPT_TIMEOUT / ZZ_GIT_DIRECT_TIMEOUT / ZZ_GIT_TOTAL_TIMEOUT 覆盖（秒，0=不限）。
+# clone 失败保护：先在目标父目录下的临时目录 clone（避免跨文件系统 rename EXDEV），成功后原子移动到目标；
+#       失败只清理自己的临时目录再换源，不再把 git 自己留下的半成品误判成用户已有目录。
 
 REAL=""
 for cand in /usr/bin/git /bin/git /usr/lib/git-core/git /usr/local/libexec/git-core/git; do
@@ -144,8 +146,11 @@ if [ -n "${ZZ_NO_GIT_WRAPPER:-}" ]; then exec "$REAL" "$@"; fi
 CMD=""
 REPO=""
 DEST=""
+DEST_IDX=0
 SKIP=0
+POS=0
 for arg in "$@"; do
+  POS=$((POS+1))
   if [ "$SKIP" = 1 ]; then SKIP=0; continue; fi
   case "$arg" in
     -C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config) SKIP=1; continue ;;
@@ -157,7 +162,7 @@ for arg in "$@"; do
   esac
   if [ -z "$CMD" ]; then CMD="$arg"
   elif [ -z "$REPO" ]; then REPO="$arg"
-  elif [ -z "$DEST" ]; then DEST="$arg"
+  elif [ -z "$DEST" ]; then DEST="$arg"; DEST_IDX="$POS"
   fi
 done
 
@@ -202,6 +207,11 @@ case "$CMD" in
     DIRECT_TIMEOUT="${ZZ_GIT_DIRECT_TIMEOUT:-30}"
     TOTAL_TIMEOUT="${ZZ_GIT_TOTAL_TIMEOUT:-120}"
     ;;
+  clone)
+    ATTEMPT_TIMEOUT="${ZZ_GIT_ATTEMPT_TIMEOUT:-0}"
+    DIRECT_TIMEOUT="${ZZ_GIT_DIRECT_TIMEOUT:-0}"
+    TOTAL_TIMEOUT="${ZZ_GIT_TOTAL_TIMEOUT:-${ZZ_GIT_CLONE_TIMEOUT:-1800}}"
+    ;;
   *)
     ATTEMPT_TIMEOUT="${ZZ_GIT_ATTEMPT_TIMEOUT:-0}"
     DIRECT_TIMEOUT="${ZZ_GIT_DIRECT_TIMEOUT:-0}"
@@ -218,12 +228,115 @@ if [ "$TOTAL_TIMEOUT" != 0 ]; then
   case "$_now" in ''|*[!0-9]*) : ;; *) START="$_now" ;; esac
 fi
 
-# clone 的目标目录（`git clone <repo> [<dir>]`）：只用于"失败后还要不要继续换源"的判断。
-# 显式给了 <dir> 就用它；没给就取仓库地址的末段并去掉 .git。
+# clone 的目标目录（`git clone <repo> [<dir>]`）：显式给了 <dir> 就用它；没给就取仓库地址的末段并去掉 .git。
 if [ "$CMD" = clone ] && [ -z "$DEST" ]; then
   DEST="${REPO##*/}"
   DEST="${DEST%.git}"
+  DEST_IDX=0
 fi
+# 去掉尾部斜杠，便于判断父目录和原子移动（原参数位置仍用 DEST_IDX 重写）。
+DEST_CLEAN="$DEST"
+if [ "$CMD" = clone ]; then
+  while [ "$DEST_CLEAN" != "/" ] && [ "${DEST_CLEAN%/}" != "$DEST_CLEAN" ]; do
+    DEST_CLEAN="${DEST_CLEAN%/}"
+  done
+  # 目标已存在且不是空目录（或不是真实目录）：这与换不换源无关，直接交给真实 git 报错，
+  # 绝不覆盖/改动用户已有内容。
+  if [ -e "$DEST_CLEAN" ] || [ -L "$DEST_CLEAN" ]; then
+    if [ -d "$DEST_CLEAN" ] && [ ! -L "$DEST_CLEAN" ] && [ -z "$(ls -A "$DEST_CLEAN" 2>/dev/null)" ]; then
+      DEST_EMPTY_DIR=1
+    else
+      zz_log "dest-exists(non-empty) clone: $DEST_CLEAN"
+      exec "$REAL" "$@"
+    fi
+  else
+    DEST_EMPTY_DIR=0
+  fi
+fi
+
+# clone 临时目录放在目标父目录下（同一文件系统，避免跨分区 rename 的 EXDEV）；
+# 只有 clone 成功后才 rename 到目标，失败只删我们自己的临时目录。
+DEST_PARENT="."
+if [ "$CMD" = clone ]; then
+  case "$DEST_CLEAN" in
+    */*) DEST_PARENT="${DEST_CLEAN%/*}"; [ -n "$DEST_PARENT" ] || DEST_PARENT="/" ;;
+  esac
+fi
+
+make_clone_tmp() {
+  CLONE_TMP=""
+  if [ ! -d "$DEST_PARENT" ] || [ ! -w "$DEST_PARENT" ]; then
+    return 1
+  fi
+  if command -v mktemp >/dev/null 2>&1; then
+    CLONE_TMP="$(mktemp -d "$DEST_PARENT/.zhengdao-clone.XXXXXX" 2>/dev/null)" || CLONE_TMP=""
+  fi
+  if [ -z "$CLONE_TMP" ]; then
+    _n=0
+    while [ "$_n" -lt 64 ]; do
+      _cand="$DEST_PARENT/.zhengdao-clone.$$.$_n"
+      if mkdir "$_cand" 2>/dev/null; then CLONE_TMP="$_cand"; break; fi
+      _n=$((_n+1))
+    done
+  fi
+  [ -n "$CLONE_TMP" ]
+}
+
+cleanup_clone_tmp() {
+  [ -n "$1" ] || return 0
+  case "$1" in
+    "$DEST_PARENT"/.zhengdao-clone.*)
+      if [ -d "$1" ] && [ ! -L "$1" ]; then rm -rf -- "$1" 2>/dev/null || true; fi
+      ;;
+  esac
+}
+
+run_git_attempt() {
+  if [ "$CMD" = clone ]; then
+    if ! make_clone_tmp; then
+      echo "zz-git: 无法在目标父目录 $DEST_PARENT 创建 clone 临时目录" >&2
+      return 97
+    fi
+    # 把本函数位置参数里的 clone 目标位置换成临时目录；没显式给目标就追加到末尾。
+    REWRITTEN=""
+    _i=0
+    for _a in "$@"; do
+      _i=$((_i+1))
+      if [ "$DEST_IDX" != 0 ] && [ "$_i" = "$DEST_IDX" ]; then
+        _a="$CLONE_TMP"
+      fi
+      _esc=$(printf '%s' "$_a" | sed "s/'/'\\\\''/g")
+      REWRITTEN="$REWRITTEN '$_esc'"
+    done
+    if [ "$DEST_IDX" = 0 ]; then
+      _esc=$(printf '%s' "$CLONE_TMP" | sed "s/'/'\\\\''/g")
+      REWRITTEN="$REWRITTEN '$_esc'"
+    fi
+    eval "set -- $REWRITTEN"
+  fi
+  if [ -n "$TIMEOUT_BIN" ] && [ "$CAP" != 0 ]; then
+    "$TIMEOUT_BIN" -k 5 "$CAP" "$REAL" "$@"
+  else
+    "$REAL" "$@"
+  fi
+}
+
+# 成功后的发布：目标原本是空目录时先 rmdir（不覆盖并发写入），再把临时目录 rename 到目标；
+# 临时目录就在父目录下，同一文件系统内 rename 是原子的。
+publish_clone() {
+  _tmp="$1"; _dst="$2"
+  if [ "$DEST_EMPTY_DIR" = 1 ]; then
+    if ! rmdir "$_dst" 2>/dev/null; then
+      echo "zz-git: clone 成功但目标目录 $_dst 已不再为空，未覆盖；结果保留在 $_tmp" >&2
+      return 1
+    fi
+  fi
+  if mv "$_tmp" "$_dst" 2>/dev/null; then
+    return 0
+  fi
+  echo "zz-git: clone 成功但原子移动到 $_dst 失败；结果保留在 $_tmp" >&2
+  return 1
+}
 
 RETRIES="${ZZ_GIT_MIRROR_RETRIES:-2}"
 LIST="-"
@@ -265,23 +378,26 @@ for src in $LIST; do
         ;;
     esac
   fi
-  if [ -n "$TIMEOUT_BIN" ] && [ "$CAP" != 0 ]; then
-    "$TIMEOUT_BIN" -k 5 "$CAP" "$REAL" "$@"
-  else
-    "$REAL" "$@"
-  fi
+  run_git_attempt "$@"
   CODE=$?
-  if [ "$CODE" = 0 ]; then exit 0; fi
+  if [ "$CODE" = 0 ]; then
+    if [ "$CMD" = clone ]; then
+      if publish_clone "$CLONE_TMP" "$DEST_CLEAN"; then exit 0; fi
+      exit 1
+    fi
+    exit 0
+  fi
   if [ "$CODE" = 124 ] || [ "$CODE" = 137 ]; then
     zz_log "timeout(${CAP}s) ${src}"
   else
     zz_log "fail($CODE) ${src}"
   fi
-  if [ "$CMD" = clone ] && [ -n "$DEST" ]; then
-    if [ -d "$DEST" ] && [ -n "$(ls -A "$DEST" 2>/dev/null)" ]; then
-      echo "zz-git: clone 失败，且 $DEST 已存在且非空 —— 不再换源（避免动到已有内容）。" >&2
-      echo "        清掉它或换目标目录后重试；ZZ_GIT_DIRECT=1 可只走直连。" >&2
-      exit "$CODE"
+  if [ "$CMD" = clone ]; then
+    # 只清理本轮自己创建的临时目录，随后继续换下一个源（不再被失败残留阻断）。
+    cleanup_clone_tmp "$CLONE_TMP"
+    if [ "$CODE" = 97 ]; then
+      echo "zz-git: 目标父目录 $DEST_PARENT 不可写或不支持创建临时目录，无法安全 clone。" >&2
+      exit 1
     fi
   fi
 done
@@ -391,5 +507,14 @@ mod tests {
         assert!(sh.contains("GIT_CONFIG_KEY_0=\"url.${_first_m}https://github.com/.insteadOf\""));
         assert!(sh.contains("status|checkout|switch|restore|reset|merge"));
         assert!(!sh.contains('§'));
+        // P2-01：clone 在同父目录临时目录完成，失败清理后继续换源，成功原子移动；有可配置总预算。
+        assert!(sh.contains("ZZ_GIT_CLONE_TIMEOUT:-1800"));
+        assert!(sh.contains(".zhengdao-clone.XXXXXX"));
+        assert!(sh.contains("mktemp -d \"$DEST_PARENT/.zhengdao-clone.XXXXXX\""));
+        assert!(sh.contains("cleanup_clone_tmp \"$CLONE_TMP\""));
+        assert!(sh.contains("publish_clone \"$CLONE_TMP\" \"$DEST_CLEAN\""));
+        assert!(sh.contains("mv \"$_tmp\" \"$_dst\""));
+        assert!(sh.contains("dest-exists(non-empty) clone"));
+        assert!(!sh.contains("不再换源（避免动到已有内容）"));
     }
 }
