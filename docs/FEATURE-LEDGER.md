@@ -200,4 +200,4 @@
   - 异常分类：`DownloadFailed` / `ShaMismatch` / `SlowTransfer` / HTTP 错误 / 超时 / 断连；`sha256Of` 走 Rust 核心优先。
 - **测试与验收**：Rust 侧本地 TCP 测试服（可加自签 TLS）覆盖 302、chunked、206/416、提前中断、超时、慢速换源、分片降级、4MiB 上限；Kotlin 现有 `InstallShaGateTest` 等注入点不动；`assembleRelease` 无误；APK 内无 okhttp/okio；`THIRD-PARTY-LICENSES.md` 删除 OkHttp 与 MPL-2.0 正文/NOTICE（若 MPL 仅此一处）；重编 `libzd_jni.so` 并同步 `PROVENANCE.md` 与指纹门禁；真机走一遍 rootfs 增量下载 + 断网续传 + 镜像换源。
 - **排期**：P5 第 23 项（hex/pollster/num-bigint）已完成；随后做第 24 项；动工前先确认 rustls 依赖树许可证（MIT/Apache/ISC，无 MPL）并登记。
-- **命名备忘（2026-12-20，用户定）**：第一方 HTTP/1.1 客户端对外统一拟名 **`ZHttp`**（Rust 模块可保留 `rust/core/src/http.rs` / 模块名 `zd_http`）；后续代码注释与文档不再自称为「自研版 OkHttp」，改为「证道 HTTP/1.1 客户端（ZHttp）」；历史台账、PROVENANCE 与许可证中提及 OkHttp/Okio 的字样仅作为依赖已移除的审计记录保留。实际重命名待当前 `rust/core/src/http.rs` 等 WIP 收尾后进行，避免覆盖并行改动。
+- **命名备忘（2026-12-20，用户定）**：第一方 HTTP/1.1 客户端统一命名为 **`zdhttp`**（Rust crate/模块名用 `zdhttp`，当前实现暂在 `rust/core/src/http.rs`，实际重命名/导出待当前 WIP 收尾后进行）；后续代码注释与文档不再自称为「自研版 OkHttp」，改为「证道 HTTP/1.1 客户端（zdhttp）」；历史台账、PROVENANCE 与许可证中提及 OkHttp/Okio 的字样仅作为依赖已移除的审计记录保留。
