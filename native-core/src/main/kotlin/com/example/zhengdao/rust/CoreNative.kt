@@ -345,6 +345,21 @@ object CoreNative {
     fun httpInit(context: Any) {
         if (!rustAvailable) return
         runCatching { nativeHttpInit(context) }
+            .onFailure { t ->
+                runCatching {
+                    NativeLog.log(
+                        "CoreNative: Android 平台证书验证器初始化异常 — " +
+                            "${t.javaClass.simpleName}: ${t.message}",
+                    )
+                }
+            }
+            .onSuccess { ok ->
+                if (!ok) {
+                    runCatching {
+                        NativeLog.log("CoreNative: Android 平台证书验证器初始化失败（HTTPS 将不可用）")
+                    }
+                }
+            }
     }
 
     /** 小文件 GET（≤4MiB 流式上限）；Rust 不可用 / 非 2xx / 超限 / 网络失败返回 null（fail-closed）。 */

@@ -31,7 +31,7 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 | Compose（`ui` / `ui-graphics` / `material3` / BOM） | Apache-2.0 | 编译进 APK | 保留声明 | 同上 |
 | Kotlin 标准库 / Compose 编译器插件 | Apache-2.0 | 编译进 APK | 保留声明 | 同上 |
 | `rustls`（TLS 1.2/1.3 协议栈，crate 直接依赖） | Apache-2.0 OR ISC OR MIT | 静态编入 `libzd_jni.so`（P5 第 24 项自研 HTTP 客户端，替代 OkHttp 的 TLS） | 保留版权与许可声明 | `Apache-2.0.txt`；crate 内 LICENSE-APACHE/ISC/MIT |
-| `rustls-platform-verifier`（Android 系统证书库校验，crate 直接依赖） | MIT OR Apache-2.0 | 静态编入 `libzd_jni.so`；经 `init_hosted` 复用 Android 系统 TrustManager，运行时另带 Maven AAR `org.rustls:rustls-platform-verifier-android:0.1.1`（同许可） | 保留版权与许可声明 | `Apache-2.0.txt`；crate 内 LICENSE-MIT/APACHE |
+| `rustls-platform-verifier`（Android 系统证书库校验，crate 直接依赖） | MIT OR Apache-2.0 | 静态编入 `libzd_jni.so`；经 `init_with_env` 复用 Android 系统 TrustManager。Android 侧桥接类 `org.rustls.platformverifier.{CertificateVerifier,VerificationResult}` 因上游 AAR 0.1.1 在 Android 17 重复 PKIX 校链误报 Revoked，改为本仓第一方薄实现（只调系统 `X509TrustManagerExtensions`，不随包引入上游 AAR） | 保留版权与许可声明 | `Apache-2.0.txt`；crate 内 LICENSE-MIT/APACHE |
 | `ring`（rustls 的密码学原语，传递依赖） | ISC 风格（另含 OpenSSL/BSD 风格声明） | 静态编入 `libzd_jni.so`（仅由 rustls 使用） | 保留版权与许可声明 | crate 内 `LICENSE`；`Apache-2.0.txt` 覆盖其中 Apache 部分 |
 | Rust crates（`ruzstd` / `tar` / `flate2` / `sha2`(+`sha2-asm`) / `jni` / `libc` / `wgpu` 等，版本锁定见各 `rust/*/Cargo.lock`） | MIT / Apache-2.0 | 静态编入自研 `libzd_jni.so` / `libzd_proot.so` | 保留版权与许可声明；不链接旧 `zstd` C 库 | 仓内 `LICENSE` / `THIRD-PARTY-LICENSES.md` 登记；分发文本见 `Apache-2.0.txt` |
 

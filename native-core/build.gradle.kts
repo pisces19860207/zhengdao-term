@@ -42,9 +42,9 @@ android {
 }
 
 dependencies {
-    // P5 第 24 项：rustls-platform-verifier 的 Android 桥（系统 TrustManager 反射调用），
-    // AAR 由 cargo registry 的 rustls-platform-verifier-android crate 随包提供。
-    implementation("rustls:rustls-platform-verifier:0.1.1")
+    // P5 第 24 项：rustls-platform-verifier 的 Android 桥按类名反射本仓第一方实现
+    // （app 模块 org.rustls.platformverifier.*，见 CertificateVerifier.kt）。
+    // 不再引入上游 AAR 0.1.1：其在 Android 17 上会重复做 PKIX 校链并误报 Revoked。
     // 第二百四十九批：不再依赖 :core —— 依赖方向改为 :core → :native-core（Rust 桥在底层，
     // 资料库等 :core 模块也能直接调 CoreNative.op）。日志改走 NativeLog sink，由 RunLog 注册。
     // 只有 JNI 声明，没有别的依赖；单测断言导出符号与降级行为时才用 junit
