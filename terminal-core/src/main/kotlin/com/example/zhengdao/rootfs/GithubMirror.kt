@@ -35,8 +35,10 @@ object GithubMirror {
     /**
      * 下载通道（release 资产 / rootfs / opencode 包 / 更新包 ……）：实测首选比现用的
      * gh-proxy.com 快约 4.5×。
+     * 2026-12-20 真机复测（PGT-AN10，VPN 网络）：ghfast.top DNS 解析失败；gh-proxy.com 单连接约 20KB/s、并发 4 路仅 1 路通；
+     * gh-proxy.org 单连接约 1.2MB/s、并发可用。故补入 gh-proxy.org 排在 gh-proxy.com 前（下载仍由 Rust 做 SHA256 校验）。
      */
-    val DOWNLOAD_CHAIN = listOf("https://ghfast.top/", "https://gh-proxy.com/")
+    val DOWNLOAD_CHAIN = listOf("https://ghfast.top/", "https://gh-proxy.org/", "https://gh-proxy.com/")
 
     /** git 智能 HTTP 通道（clone / fetch）：只放**实测支持 git 协议**的源。 */
     val GIT_CHAIN = listOf("https://gh-proxy.com/", "https://ghproxy.net/")

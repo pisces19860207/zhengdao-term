@@ -77,6 +77,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import com.example.zhengdao.core.RunLog
+import com.example.zhengdao.rootfs.EnvUpdatePolicy
 import com.example.zhengdao.rootfs.RootfsDownloader
 import com.example.zhengdao.rootfs.RootfsIndexFetcher
 import com.example.zhengdao.rootfs.RootfsInstaller
@@ -450,7 +451,12 @@ class ComposeTerminalActivity : ComponentActivity() {
         setIntent(intent)
         readRequestFromIntent(intent)
         routed = false
-        ensureStartedAndAttach()
+        if (envUpdatePending) {
+            envUpdatePending = false
+            checkEnvUpdate()
+        } else {
+            ensureStartedAndAttach()
+        }
     }
 
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
@@ -633,6 +639,7 @@ class ComposeTerminalActivity : ComponentActivity() {
     // ───────────────────────── 宿主流程（从旧 TerminalActivity 迁入） ─────────────────────────
 
     private fun readRequestFromIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_CHECK_ENV_UPDATE, false) == true) envUpdatePending = true
         val request = deriveTerminalRequest(
             autocmdRaw = intent?.getStringExtra("autocmd"),
             agentIdRaw = intent?.getStringExtra("agent_id"),
@@ -1123,29 +1130,82 @@ class ComposeTerminalActivity : ComponentActivity() {
                 relaunchDebian()
             } catch (t: Throwable) {
                 installFailed(t)
+                if (RootfsMarker.read(File(filesDir, "rootfs")) != null) {
+                    mainHandler.post { if (!isFinishing && !isDestroyed) ensureStartedAndAttach() }
+                }
             } finally {
                 installing.set(false)
             }
         }, "zd-install-download").apply { isDaemon = true }.start()
     }
 
-    /** 设置页「检查环境更新」：先对比已装 env 与签名索引，已是最新就直接回到终端，不重装。 */
+    /** 设置页「检查环境更新」：先对比已装 env 与签名索引；无更新/检查失败都保持当前终端，有更新先确认。 */
     private fun checkEnvUpdate() {
+        if (RootfsInstaller.isInstalling()) {
+            Toast.makeText(this, "已有安装/更新任务在跑，等它结束后再试", Toast.LENGTH_LONG).show()
+            ensureStartedAndAttach()
+            return
+        }
+        // 索引抓取/验签在后台线程，先把现有终端亮出来，避免用户盯着「会话准备中…」以为卡死。
+        ensureStartedAndAttach()
+        Toast.makeText(this, "正在检查环境更新…", Toast.LENGTH_SHORT).show()
         Thread({
-            val idx = (RootfsIndexFetcher.fetch() as? RootfsIndexFetcher.FetchResult.Ok)?.index
-            val installed = RootfsMarker.installedEnv(this)
-            val latest = idx?.env?.trim()?.lowercase().orEmpty()
+            val result = RootfsIndexFetcher.fetch()
+            val rootfsDir = File(filesDir, "rootfs")
+            val marker = RootfsMarker.read(rootfsDir)
+            val installed = RootfsMarker.installedEnv(rootfsDir)
+            val decision = EnvUpdatePolicy.decide(result, installed, marker)
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                if (latest.isNotEmpty() && installed.equals(latest, ignoreCase = true)) {
-                    Toast.makeText(this, "当前环境已是最新（${idx?.distro ?: "debian"}）", Toast.LENGTH_LONG).show()
-                    ensureStartedAndAttach()
-                } else {
-                    SessionManager.kill(this)
-                    startInstall(com.example.zhengdao.terminal.ProotLauncher.DEFAULT_ROOTFS_URL)
+                when (decision) {
+                    is EnvUpdatePolicy.Decision.UpToDate -> {
+                        if (decision.backfillEnv != null && marker != null) {
+                            runCatching {
+                                RootfsMarker.write(
+                                    rootfsDir,
+                                    marker.distro ?: decision.distro,
+                                    decision.backfillEnv,
+                                    marker.installedAt ?: RootfsMarker.nowIso(),
+                                    marker.archiveSha256,
+                                )
+                            }.onFailure {
+                                RunLog.log("检查环境更新：补写 env 指纹失败：${it.message}")
+                            }
+                        }
+                        Toast.makeText(this, "当前环境已是最新（${decision.distro}）", Toast.LENGTH_LONG).show()
+                        ensureStartedAndAttach()
+                    }
+                    is EnvUpdatePolicy.Decision.Unavailable -> {
+                        RunLog.log(decision.log)
+                        Toast.makeText(this, decision.message, Toast.LENGTH_LONG).show()
+                        ensureStartedAndAttach()
+                    }
+                    is EnvUpdatePolicy.Decision.UpdateAvailable -> showEnvUpdateDialog(decision)
                 }
             }
         }, "zd-check-update").apply { isDaemon = true }.start()
+    }
+
+    private fun showEnvUpdateDialog(update: EnvUpdatePolicy.Decision.UpdateAvailable) {
+        RunLog.log(
+            "检查环境更新：发现 ${update.distro}（installed=${update.installedEnv ?: "未记录"} " +
+                "latest=${update.latestEnv} delta=${update.canUseDelta} legacy=${update.legacyMarker}）",
+        )
+        AlertDialog.Builder(this)
+            .setTitle("发现环境更新")
+            .setMessage(EnvUpdatePolicy.dialogMessage(update))
+            .setPositiveButton("立即更新") { _, _ ->
+                if (RootfsInstaller.isInstalling()) {
+                    Toast.makeText(this, "已有安装/更新任务在跑，等它结束后再试", Toast.LENGTH_LONG).show()
+                    ensureStartedAndAttach()
+                } else {
+                    SessionManager.kill(this)
+                    startInstall(ProotLauncher.DEFAULT_ROOTFS_URL)
+                }
+            }
+            .setNegativeButton("暂不更新") { _, _ -> ensureStartedAndAttach() }
+            .setOnCancelListener { ensureStartedAndAttach() }
+            .show()
     }
 
     private fun relaunchDebian() {

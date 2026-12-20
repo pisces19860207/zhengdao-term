@@ -198,15 +198,23 @@ object RootfsDownloader {
             ?: CoreNative.HttpDownloadResult(false, null, "failed", "下载线程无结果")
     }
 
+    /**
+     * 读分片总长标记（`.part.total`）；**允许文件在检查与读取之间被 Rust 删掉**。
+     *
+     * Rust 下载成功后先删标记、再把 `.part` 改名成正式归档；进度轮询线程如果刚好在
+     * 两步之间 `isFile == true` 后 `readText()`，旧实现会抛 FileNotFoundException
+     * 把已经成功的下载误报成安装失败（真机 2026-12-20 镜像下载 100% 后复现）。
+     * 标记只是进度展示，任何读取失败都退化成“未知总长”(-1)，不影响下载结果。
+     */
+    internal fun readMarkerTotal(file: File, readText: (File) -> String = { it.readText() }): Long {
+        if (!file.isFile) return -1L
+        return runCatching { readText(file).trim().toLongOrNull() ?: -1L }.getOrDefault(-1L)
+    }
+
     private fun readProgress(dest: File): Pair<Long, Long> {
         val dir = dest.parentFile ?: return 0L to -1L
         val part = File(dir, dest.name + ".part")
-        val markerTotal = File(dir, part.name + ".total")
-            .takeIf { it.isFile }
-            ?.readText()
-            ?.trim()
-            ?.toLongOrNull()
-            ?: -1L
+        val markerTotal = readMarkerTotal(File(dir, part.name + ".total"))
         val segBytes = (0 until SEGMENT_PARTS).sumOf { i ->
             val f = File(dir, part.name + ".s$i")
             if (f.isFile) f.length() else 0L

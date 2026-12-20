@@ -45,6 +45,40 @@ class TerminalAutoInstallGateTest {
         )
     }
 
+    /** 截出 `private fun checkEnvUpdate()` / `showEnvUpdateDialog(...)` 的函数体。 */
+    private fun memberBody(src: String, declaration: String): String {
+        val start = src.indexOf(declaration)
+        check(start >= 0) { "ComposeTerminalActivity 里找不到 $declaration" }
+        val rest = src.substring(start)
+        val end = Regex("\n {4}(private|override|internal|public) ")
+            .find(rest.substring(declaration.length))?.range?.first?.let { declaration.length + it }
+            ?: rest.length
+        return rest.substring(0, end)
+    }
+
+    @Test
+    fun `检查更新失败不得直接杀会话或触发安装`() {
+        val src = activitySource()
+        val body = memberBody(src, "private fun checkEnvUpdate()")
+        assertTrue("checkEnvUpdate 必须交给 EnvUpdatePolicy.decide 判定", body.contains("EnvUpdatePolicy.decide("))
+        assertTrue("检查更新发现新版本必须先走确认弹窗", body.contains("showEnvUpdateDialog("))
+        assertTrue(
+            "checkEnvUpdate 自身不得直接 kill 会话（非 Ok 索引会误触发重装）",
+            !body.contains("SessionManager.kill"),
+        )
+        assertTrue(
+            "checkEnvUpdate 自身不得直接 startInstall（必须先经用户确认）",
+            !body.contains("startInstall("),
+        )
+        val dialog = memberBody(src, "private fun showEnvUpdateDialog(")
+        assertTrue("确认弹窗的「立即更新」分支才允许 kill 会话并开始安装", dialog.contains("startInstall("))
+        assertTrue("确认弹窗的取消/暂不更新必须回到现有终端", dialog.contains("setNegativeButton") && dialog.contains("ensureStartedAndAttach()"))
+        val reader = memberBody(src, "private fun readRequestFromIntent(")
+        assertTrue("onNewIntent 复用的 readRequestFromIntent 必须读取检查更新 extra", reader.contains("EXTRA_CHECK_ENV_UPDATE"))
+        val newIntent = memberBody(src, "override fun onNewIntent(")
+        assertTrue("已在栈中的终端 Activity 收到检查更新 intent 时也必须走 checkEnvUpdate", newIntent.contains("checkEnvUpdate()"))
+    }
+
     @Test
     fun `自动安装必须被一次性 CAS 挡住`() {
         val body = promptInstallOnceBody(activitySource())

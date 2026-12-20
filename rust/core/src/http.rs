@@ -17,7 +17,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -974,6 +974,57 @@ fn should_abort_speed(
     bps < min_bps
 }
 
+/// 单个源的短标签，用于失败摘要（不带查询串，避免把签名 URL 写进运行日志）。
+fn source_label(url: &str) -> String {
+    match Url::parse(url) {
+        Ok(u) => {
+            let lower = u.host.to_ascii_lowercase();
+            if lower == "github.com" || lower == "objects.githubusercontent.com" {
+                "直链".to_string()
+            } else if lower.contains("ghfast") {
+                "ghfast.top".to_string()
+            } else if lower.contains("gh-proxy.org") {
+                "gh-proxy.org".to_string()
+            } else if lower.contains("gh-proxy") {
+                "gh-proxy.com".to_string()
+            } else {
+                u.host
+            }
+        }
+        Err(_) => "非法地址".to_string(),
+    }
+}
+
+/// 当前已落盘的可续传字节数：有分片按分片之和，否则按 `.part` 长度。
+fn progress_bytes(dest: &Path, parts: usize) -> u64 {
+    let part = part_path(dest);
+    let mut seg_sum = 0u64;
+    let mut has_seg = false;
+    for i in 0..parts.max(SEGMENT_PARTS) {
+        if let Ok(m) = fs::metadata(segment_file(&part, i)) {
+            if m.is_file() {
+                seg_sum = seg_sum.saturating_add(m.len());
+                has_seg = true;
+            }
+        }
+    }
+    if has_seg {
+        return seg_sum;
+    }
+    fs::metadata(&part).map(|m| m.len()).unwrap_or(0)
+}
+
+fn marker_total(part: &Path) -> Option<u64> {
+    fs::read_to_string(total_marker(part))
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|n| *n > 0)
+}
+
+fn any_segment_exists(part: &Path, parts: usize) -> bool {
+    (0..parts.max(SEGMENT_PARTS)).any(|i| segment_file(part, i).is_file())
+}
+
 fn part_path(dest: &Path) -> PathBuf {
     let name = format!(
         "{}{}",
@@ -1086,133 +1137,229 @@ fn segment_ranges(total: u64, parts: usize) -> Vec<(u64, u64)> {
         .collect()
 }
 
+fn download_segment_once(
+    url: &str,
+    part: &Path,
+    idx: usize,
+    start: u64,
+    end: u64,
+    cfg: &DownloadCfg,
+    proxy: Option<&Proxy>,
+    has_fallback: bool,
+    seg_min_bps: u64,
+) -> Result<(), DlErr> {
+    let seg_path = segment_file(part, idx);
+    let expected_len = end - start;
+    let already = match fs::metadata(&seg_path) {
+        Ok(m) if m.is_file() => m.len(),
+        _ => 0,
+    };
+    let mut already = already;
+    if already > expected_len {
+        let _ = fs::remove_file(&seg_path);
+        already = 0;
+    }
+    if already >= expected_len {
+        return Ok(());
+    }
+    let from = start + already;
+    let to = end - 1;
+    let opts = RequestOpts {
+        proxy,
+        connect_timeout: Duration::from_millis(cfg.connect_timeout_ms),
+        read_timeout: Duration::from_millis(cfg.read_timeout_ms),
+        range: Some((from, to)),
+        cancel_token: cfg.cancel_token.as_deref(),
+    };
+    let mut resp = request_open(url, &opts).map_err(classify_transport_err)?;
+    if resp.status == 416 {
+        let _ = fs::remove_file(&seg_path);
+        return Err(DlErr::new(
+            DlErrKind::Http,
+            format!("分片 {} HTTP 416，残片已清理", idx + 1),
+        ));
+    }
+    if resp.status != 206 {
+        return Err(DlErr::new(
+            DlErrKind::Http,
+            format!("分片 {} 未获 206（HTTP {}）", idx + 1, resp.status),
+        ));
+    }
+    let mut out = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&seg_path)
+        .map_err(|e| DlErr::new(DlErrKind::Io, format!("打开分片文件失败: {e}")))?;
+    let mut written = already;
+    let mut win_start = Instant::now();
+    let mut win_bytes = 0u64;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        check_cancel(cfg.cancel_token.as_deref())
+            .map_err(|m| DlErr::new(DlErrKind::Cancelled, m))?;
+        let n = match resp.read_body(&mut buf) {
+            Ok(n) => n,
+            Err(e) if is_timeout_io(&e) => {
+                let _ = out.flush();
+                return Err(DlErr::new(
+                    DlErrKind::Timeout,
+                    format!(
+                        "分片 {} 读取超时（已存 {}KB，保留续传）",
+                        idx + 1,
+                        written / 1024
+                    ),
+                ));
+            }
+            Err(e) => {
+                let _ = out.flush();
+                return Err(DlErr::new(
+                    DlErrKind::Io,
+                    format!(
+                        "分片 {} 读取失败（已存 {}KB，保留续传）: {e}",
+                        idx + 1,
+                        written / 1024
+                    ),
+                ));
+            }
+        };
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n])
+            .map_err(|e| DlErr::new(DlErrKind::Io, format!("写分片失败: {e}")))?;
+        written += n as u64;
+        win_bytes = win_bytes.saturating_add(n as u64);
+        // 按时间窗而不是"连接开始以来的累计均值"判断慢速：快后停住也能在一个窗口内发现。
+        let win_elapsed_ms = win_start.elapsed().as_millis() as u64;
+        let grace_ms = cfg.speed_grace_ms.max(1);
+        if win_elapsed_ms >= grace_ms {
+            if should_abort_speed(
+                win_elapsed_ms,
+                win_bytes,
+                has_fallback,
+                seg_min_bps,
+                grace_ms,
+            ) {
+                let _ = out.flush();
+                return Err(DlErr::new(
+                    DlErrKind::SlowTransfer,
+                    format!(
+                        "分片 {} 近 {}s 只收到 {}KB（低于分片阈值 {}KB/s），保留已下 {}KB 换源续传",
+                        idx + 1,
+                        win_elapsed_ms / 1000,
+                        win_bytes / 1024,
+                        seg_min_bps / 1024,
+                        written / 1024
+                    ),
+                ));
+            }
+            win_start = Instant::now();
+            win_bytes = 0;
+        }
+    }
+    let _ = out.flush();
+    if written != expected_len {
+        return Err(DlErr::new(
+            DlErrKind::Io,
+            format!(
+                "分片 {} 长度不符（{written}/{expected_len}），保留续传",
+                idx + 1
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn download_segmented(
     url: &str,
     dest: &Path,
     total: u64,
     cfg: &DownloadCfg,
     proxy: Option<&Proxy>,
+    has_fallback: bool,
+    workers: usize,
 ) -> Result<(), DlErr> {
+    if let Some(parent) = dest.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
     let part = part_path(dest);
     if part.is_file() {
+        // 旧版单连接 `.part` 与分片布局不兼容；进入分片前清掉，避免进度统计混淆。
         let _ = fs::remove_file(&part);
     }
-    write_total_marker(&part, total);
     let ranges = segment_ranges(total, cfg.segment_parts);
     if ranges.len() <= 1 {
-        // 太小无法分片，交回单连接
         return Err(DlErr::new(DlErrKind::Failed, "分片数不足"));
     }
-    let (tx, rx) = mpsc::channel::<(usize, Result<(), DlErr>)>();
-    for (idx, (start, end)) in ranges.iter().copied().enumerate() {
-        let tx = tx.clone();
+    // 换源/重启后若总长度已变化，旧分片作废；否则沿用分片做断点续传。
+    if let Some(old_total) = marker_total(&part) {
+        if old_total != total {
+            delete_segments(&part, cfg.segment_parts);
+        }
+    }
+    write_total_marker(&part, total);
+    let parts = ranges.len();
+    // 总阈值按分片数均摊；多个连接合计仍受约束。镜像源用 1 个 worker 串行续传，避免被镜像并发限流 403/挂起。
+    let seg_min_bps = (cfg.speed_min_bps / parts as u64).max(1);
+    let worker_count = workers.clamp(1, parts);
+    let next_idx = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let first_err: Arc<Mutex<Option<DlErr>>> = Arc::new(Mutex::new(None));
+    let mut handles = Vec::new();
+    for worker in 0..worker_count {
         let url = url.to_string();
         let cfg = cfg.clone();
         let proxy = proxy.cloned();
-        let seg_path = segment_file(&part, idx);
-        let expected_len = end - start;
-        thread::Builder::new()
-            .name(format!("zd-http-seg-{idx}"))
-            .spawn(move || {
-                let res = (|| -> Result<(), DlErr> {
-                    let already = match fs::metadata(&seg_path) {
-                        Ok(m) if m.is_file() => m.len(),
-                        _ => 0,
+        let part = part.clone();
+        let next_idx = Arc::clone(&next_idx);
+        let stop = Arc::clone(&stop);
+        let first_err = Arc::clone(&first_err);
+        let ranges = ranges.clone();
+        let handle = thread::Builder::new()
+            .name(format!("zd-http-seg-w{worker}"))
+            .spawn(move || loop {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let idx = next_idx.fetch_add(1, Ordering::SeqCst);
+                if idx >= ranges.len() {
+                    break;
+                }
+                let (start, end) = ranges[idx];
+                if let Err(e) = download_segment_once(
+                    &url,
+                    &part,
+                    idx,
+                    start,
+                    end,
+                    &cfg,
+                    proxy.as_ref(),
+                    has_fallback,
+                    seg_min_bps,
+                ) {
+                    let mut guard = match first_err.lock() {
+                        Ok(g) => g,
+                        Err(p) => p.into_inner(),
                     };
-                    let mut already = already;
-                    if already > expected_len {
-                        let _ = fs::remove_file(&seg_path);
-                        already = 0;
+                    if guard.is_none() {
+                        *guard = Some(e);
                     }
-                    if already >= expected_len {
-                        return Ok(());
-                    }
-                    let from = start + already;
-                    let to = end - 1;
-                    let opts = RequestOpts {
-                        proxy: proxy.as_ref(),
-                        connect_timeout: Duration::from_millis(cfg.connect_timeout_ms),
-                        read_timeout: Duration::from_millis(cfg.read_timeout_ms),
-                        range: Some((from, to)),
-                        cancel_token: cfg.cancel_token.as_deref(),
-                    };
-                    let mut resp = request_open(&url, &opts).map_err(classify_transport_err)?;
-                    if resp.status != 206 {
-                        return Err(DlErr::new(
-                            DlErrKind::Http,
-                            format!("分片 {} 未获 206（HTTP {}）", idx + 1, resp.status),
-                        ));
-                    }
-                    let mut out = OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(&seg_path)
-                        .map_err(|e| DlErr::new(DlErrKind::Io, format!("打开分片文件失败: {e}")))?;
-                    let mut written = already;
-                    let mut buf = [0u8; 64 * 1024];
-                    loop {
-                        check_cancel(cfg.cancel_token.as_deref()).map_err(|m| DlErr::new(DlErrKind::Cancelled, m))?;
-                        let n = match resp.read_body(&mut buf) {
-                            Ok(n) => n,
-                            Err(e) if is_timeout_io(&e) => {
-                                return Err(DlErr::new(
-                                    DlErrKind::Timeout,
-                                    format!("分片 {} 读取超时", idx + 1),
-                                ))
-                            }
-                            Err(e) => {
-                                return Err(DlErr::new(
-                                    DlErrKind::Io,
-                                    format!("分片 {} 读取失败: {e}", idx + 1),
-                                ))
-                            }
-                        };
-                        if n == 0 {
-                            break;
-                        }
-                        out.write_all(&buf[..n])
-                            .map_err(|e| DlErr::new(DlErrKind::Io, format!("写分片失败: {e}")))?;
-                        written += n as u64;
-                    }
-                    let _ = out.flush();
-                    if written != expected_len {
-                        return Err(DlErr::new(
-                            DlErrKind::Io,
-                            format!("分片 {} 长度不符（{written}/{expected_len}）", idx + 1),
-                        ));
-                    }
-                    Ok(())
-                })();
-                let _ = tx.send((idx, res));
+                    stop.store(true, Ordering::SeqCst);
+                    break;
+                }
             })
             .map_err(|e| DlErr::new(DlErrKind::Io, format!("启动分片线程失败: {e}")))?;
+        handles.push(handle);
     }
-    drop(tx);
-    let mut first_err: Option<DlErr> = None;
-    let deadline = Instant::now() + Duration::from_secs(30 * 60);
-    let mut received = 0usize;
-    while received < ranges.len() {
-        let remain = deadline.saturating_duration_since(Instant::now());
-        if remain.is_zero() {
-            first_err = Some(DlErr::new(DlErrKind::Timeout, "分片下载超时（30 分钟）"));
-            break;
-        }
-        match rx.recv_timeout(remain) {
-            Ok((_idx, Ok(()))) => received += 1,
-            Ok((_idx, Err(e))) => {
-                if first_err.is_none() {
-                    first_err = Some(e);
-                }
-                received += 1;
-            }
-            Err(_) => {
-                first_err = Some(DlErr::new(DlErrKind::Timeout, "分片下载超时（30 分钟）"));
-                break;
-            }
-        }
+    for handle in handles {
+        let _ = handle.join();
     }
-    if let Some(e) = first_err {
-        delete_segments(&part, cfg.segment_parts);
+    let err = match first_err.lock() {
+        Ok(mut g) => g.take(),
+        Err(p) => p.into_inner().take(),
+    };
+    if let Some(e) = err {
+        // 关键：失败时保留分片和 `.part.total`，下一次尝试或下一个源从已有字节续传。
         return Err(e);
     }
     // 合并分片到 .part
@@ -1222,7 +1369,7 @@ fn download_segmented(
         .truncate(true)
         .open(&part)
         .map_err(|e| DlErr::new(DlErrKind::Io, format!("创建 .part 失败: {e}")))?;
-    for idx in 0..ranges.len() {
+    for idx in 0..parts {
         let seg = segment_file(&part, idx);
         let mut f = File::open(&seg)
             .map_err(|e| DlErr::new(DlErrKind::Io, format!("打开分片 {} 失败: {e}", idx + 1)))?;
@@ -1231,7 +1378,6 @@ fn download_segmented(
     }
     let _ = merged.flush();
     drop(merged);
-    delete_segments(&part, cfg.segment_parts);
     let len = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
     if len != total {
         let _ = fs::remove_file(&part);
@@ -1240,10 +1386,11 @@ fn download_segmented(
             format!("分片合并后长度不符（{len}/{total}）"),
         ));
     }
+    delete_segments(&part, cfg.segment_parts);
+    let _ = fs::remove_file(total_marker(&part));
     rename_part_to_dest(&part, dest)?;
     Ok(())
 }
-
 fn download_single(
     url: &str,
     dest: &Path,
@@ -1366,30 +1513,59 @@ fn download_single(
     Ok(())
 }
 
-fn download_one(url: &str, dest: &Path, has_fallback: bool, cfg: &DownloadCfg) -> Result<(), DlErr> {
+fn download_one(
+    url: &str,
+    dest: &Path,
+    has_fallback: bool,
+    workers: usize,
+    cfg: &DownloadCfg,
+) -> Result<(), DlErr> {
     let proxy = parse_proxy(cfg.proxy.as_deref()).map_err(|m| DlErr::new(DlErrKind::Io, m))?;
+    if let Some(parent) = dest.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
     let part = part_path(dest);
+    let has_segments = any_segment_exists(&part, cfg.segment_parts);
+    // 已启动过的分片任务：直接沿用 `.part.total` 与各分片续传，不再重复 probe。
+    if has_segments {
+        if let Some(total) = marker_total(&part) {
+            if total >= cfg.segment_min_bytes {
+                return download_segmented(
+                    url,
+                    dest,
+                    total,
+                    cfg,
+                    proxy.as_ref(),
+                    has_fallback,
+                    workers,
+                );
+            }
+        }
+        // 没有有效长度标记的残留分片无法校验，清掉重新开始。
+        delete_segments(&part, cfg.segment_parts);
+        let _ = fs::remove_file(total_marker(&part));
+    }
     let already = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
     if already == 0 {
         if let Some(total) = probe_range(url, cfg) {
             if total >= cfg.segment_min_bytes {
-                match download_segmented(url, dest, total, cfg, proxy.as_ref()) {
-                    Ok(()) => return Ok(()),
-                    Err(e) => {
-                        // 分片失败静默退回单连接；清掉分片残件，避免污染单连接状态
-                        let _ = fs::remove_file(&part);
-                        delete_segments(&part, cfg.segment_parts);
-                        let _ = fs::remove_file(total_marker(&part));
-                        if e.kind == DlErrKind::Cancelled {
-                            return Err(e);
-                        }
-                    }
-                }
+                return download_segmented(
+                    url,
+                    dest,
+                    total,
+                    cfg,
+                    proxy.as_ref(),
+                    has_fallback,
+                    workers,
+                );
             }
         }
     }
     download_single(url, dest, has_fallback, cfg, proxy.as_ref())
 }
+
+/// 单源连续无进展重试上限；只要某次尝试有字节落盘就重置连续计数（大文件弱网续传）。
+const MAX_ATTEMPTS_PER_SOURCE_HARD: usize = 300;
 
 pub fn download(
     urls: &[String],
@@ -1404,11 +1580,21 @@ pub fn download(
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
     let mut last: Option<DlErr> = None;
+    let mut summaries: Vec<String> = Vec::new();
     for (index, url) in urls.iter().enumerate() {
         let has_fallback = index + 1 < urls.len();
-        for attempt in 0..cfg.attempts_per_url {
-            if attempt > 0 {
-                let wait = backoff_delay_ms(cfg, attempt - 1);
+        // 主源（通常为 GitHub 直链）可分片并发；镜像源只开 1 路串行续传，避免被镜像并发限流/挂起。
+        let workers = if index == 0 { cfg.segment_parts } else { 1 };
+        let label = source_label(url);
+        let mut consecutive_no_progress = 0usize;
+        let mut total_attempts = 0usize;
+        let mut source_last: Option<DlErr> = None;
+        while total_attempts < MAX_ATTEMPTS_PER_SOURCE_HARD {
+            if consecutive_no_progress >= cfg.attempts_per_url.max(1) {
+                break;
+            }
+            if total_attempts > 0 && consecutive_no_progress > 0 {
+                let wait = backoff_delay_ms(cfg, consecutive_no_progress - 1);
                 if wait > 0 {
                     thread::sleep(Duration::from_millis(wait));
                 }
@@ -1417,7 +1603,9 @@ pub fn download(
                 cleanup_all(dest, cfg.segment_parts, true);
                 return Err(DlErr::new(DlErrKind::Cancelled, e));
             }
-            match download_one(url, dest, has_fallback, cfg) {
+            total_attempts += 1;
+            let before = progress_bytes(dest, cfg.segment_parts);
+            match download_one(url, dest, has_fallback, workers, cfg) {
                 Ok(()) => {
                     let actual = crate::sha256::sha256_file_hex(dest)
                         .map_err(|e| DlErr::new(DlErrKind::Io, format!("计算 SHA256 失败: {e}")))?;
@@ -1436,31 +1624,43 @@ pub fn download(
                     return Ok(actual);
                 }
                 Err(e) => {
+                    let after = progress_bytes(dest, cfg.segment_parts);
+                    let progressed = after > before;
+                    source_last = Some(e.clone());
+                    last = Some(e.clone());
+                    if matches!(e.kind, DlErrKind::Cancelled) {
+                        cleanup_all(dest, cfg.segment_parts, true);
+                        return Err(e);
+                    }
+                    if progressed {
+                        // 有落盘进度就重置连续失败计数：弱网下 25s 超时/中断后继续续传，而不是放弃整包。
+                        consecutive_no_progress = 0;
+                        thread::sleep(Duration::from_millis(150));
+                    } else {
+                        consecutive_no_progress += 1;
+                    }
                     match e.kind {
-                        DlErrKind::SlowTransfer => {
-                            last = Some(e);
-                            break;
-                        }
-                        DlErrKind::Timeout => {
-                            last = Some(e);
-                            if has_fallback {
-                                break;
-                            }
-                        }
-                        DlErrKind::Cancelled => {
-                            cleanup_all(dest, cfg.segment_parts, true);
-                            return Err(e);
-                        }
-                        _ => {
-                            last = Some(e);
-                        }
+                        DlErrKind::SlowTransfer => break,
+                        // 超时但已有落盘进度时先同源续传；完全没进展才换源，避免主源偶发卡顿被过早放弃。
+                        DlErrKind::Timeout if has_fallback && !progressed => break,
+                        _ => {}
                     }
                 }
             }
         }
+        let tail = source_last
+            .map(|e| e.message)
+            .unwrap_or_else(|| "未尝试".to_string());
+        summaries.push(format!("{label} 尝试{total_attempts}次：{tail}"));
     }
     cleanup_all(dest, cfg.segment_parts, true);
-    Err(last.unwrap_or_else(|| DlErr::new(DlErrKind::Failed, "全部下载通道失败")))
+    let base = last.unwrap_or_else(|| DlErr::new(DlErrKind::Failed, "全部下载通道失败"));
+    let detail = if summaries.is_empty() {
+        base.message
+    } else {
+        format!("{}（{}）", base.message, summaries.join("；"))
+    };
+    Err(DlErr::new(base.kind, detail))
 }
 
 // ───────────────────────────── op / JSON 入口 ─────────────────────────────
@@ -1897,6 +2097,195 @@ mod tests {
         assert_eq!(sha, crate::sha256::sha256_hex(&data));
         assert_eq!(fs::read(&dest).unwrap(), data);
         assert!(hits.load(Ordering::SeqCst) >= 5); // probe + 4 segments
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn segmented_slow_source_falls_back_to_mirror() {
+        let dir = temp_dir("segslow");
+        let dest = dir.join("big.bin");
+        let data: Vec<u8> = (0..200_000u32).map(|i| (i % 239) as u8).collect();
+        let slow_data = data.clone();
+        let (slow_base, slow_hits) = spawn_server(move |req, stream, _| {
+            let (start, end) = req
+                .lines()
+                .find_map(|l| {
+                    l.strip_prefix("Range: bytes=").map(|r| {
+                        let (a, b) = r.split_once('-').unwrap();
+                        (
+                            a.parse::<usize>().unwrap(),
+                            b.parse::<usize>().unwrap_or(usize::MAX),
+                        )
+                    })
+                })
+                .unwrap_or((0, slow_data.len() - 1));
+            let end = end.min(slow_data.len() - 1);
+            let slice = &slow_data[start..=end];
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                start,
+                end,
+                slow_data.len(),
+                slice.len()
+            );
+            if stream.write_all(head.as_bytes()).is_err() {
+                return;
+            }
+            if slice.len() <= 1 {
+                let _ = stream.write_all(slice);
+                return;
+            }
+            for chunk in slice.chunks(1024) {
+                if stream.write_all(chunk).is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(40));
+            }
+        });
+
+        let fast_data = data.clone();
+        let (fast_base, fast_hits) = spawn_server(move |req, stream, _| {
+            let (start, end) = req
+                .lines()
+                .find_map(|l| {
+                    l.strip_prefix("Range: bytes=").map(|r| {
+                        let (a, b) = r.split_once('-').unwrap();
+                        (
+                            a.parse::<usize>().unwrap(),
+                            b.parse::<usize>().unwrap_or(usize::MAX),
+                        )
+                    })
+                })
+                .unwrap_or((0, fast_data.len() - 1));
+            let end = end.min(fast_data.len() - 1);
+            let slice = &fast_data[start..=end];
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                start,
+                end,
+                fast_data.len(),
+                slice.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(slice);
+        });
+
+        let mut cfg = DownloadCfg::default();
+        cfg.segment_min_bytes = 100_000;
+        cfg.segment_parts = 4;
+        cfg.attempts_per_url = 1;
+        cfg.speed_min_bps = 400 * 1024; // 每片阈值 100KB/s；慢源每片约 25KB/s
+        cfg.speed_grace_ms = 100;
+        let sha = download(
+            &[format!("{slow_base}/big.bin"), format!("{fast_base}/big.bin")],
+            &dest,
+            None,
+            &cfg,
+        )
+        .unwrap();
+        assert_eq!(sha, crate::sha256::sha256_hex(&data));
+        assert_eq!(fs::read(&dest).unwrap(), data);
+        assert!(slow_hits.load(Ordering::SeqCst) >= 5, "慢源应先走 probe + 4 分片"); // probe + 4 segments
+        assert!(fast_hits.load(Ordering::SeqCst) >= 1, "慢速分片必须切到镜像源");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn segmented_progress_survives_source_switch_and_resumes() {
+        let dir = temp_dir("segresume");
+        let dest = dir.join("big.bin");
+        let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+
+        fn parse_range(req: &str) -> (usize, usize) {
+            req.lines()
+                .find_map(|l| {
+                    l.strip_prefix("Range: bytes=").map(|r| {
+                        let (a, b) = r.split_once('-').unwrap();
+                        (
+                            a.parse::<usize>().unwrap(),
+                            b.parse::<usize>().unwrap_or(usize::MAX),
+                        )
+                    })
+                })
+                .unwrap_or((0, 199_999))
+        }
+
+        let a_data = data.clone();
+        let (a_base, _a_hits) = spawn_server(move |req, stream, _| {
+            let (start, end) = parse_range(req);
+            let end = end.min(a_data.len() - 1);
+            if start == 0 && end > 0 {
+                // 模拟第一个分片下到一半连接被掐断：声明整段长度但只写 5000 字节。
+                let head = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    start,
+                    end,
+                    a_data.len(),
+                    end - start + 1
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&a_data[start..start + 5000]);
+                let _ = stream.flush();
+                return;
+            }
+            if start > 0 && start < 50_000 {
+                // 续传请求被源拒绝：验证部分分片不会因同源失败被清空，而是留到下一个源续传。
+                let _ = stream.write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                return;
+            }
+            let slice = &a_data[start..=end];
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                start,
+                end,
+                a_data.len(),
+                slice.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(slice);
+        });
+
+        let b_data = data.clone();
+        let b_ranges = Arc::new(Mutex::new(Vec::<usize>::new()));
+        let b_ranges_ref = Arc::clone(&b_ranges);
+        let (b_base, b_hits) = spawn_server(move |req, stream, _| {
+            let (start, end) = parse_range(req);
+            b_ranges_ref.lock().unwrap().push(start);
+            let end = end.min(b_data.len() - 1);
+            let slice = &b_data[start..=end];
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                start,
+                end,
+                b_data.len(),
+                slice.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(slice);
+        });
+
+        let mut cfg = DownloadCfg::default();
+        cfg.segment_min_bytes = 100_000;
+        cfg.segment_parts = 4;
+        cfg.attempts_per_url = 2;
+        let sha = download(
+            &[format!("{a_base}/big.bin"), format!("{b_base}/big.bin")],
+            &dest,
+            None,
+            &cfg,
+        )
+        .unwrap();
+        assert_eq!(sha, crate::sha256::sha256_hex(&data));
+        assert_eq!(fs::read(&dest).unwrap(), data);
+        assert!(b_hits.load(Ordering::SeqCst) >= 1, "应切换到备用源");
+        let starts = b_ranges.lock().unwrap().clone();
+        assert!(starts.iter().any(|s| *s == 5000), "备用源应续传分片 0 的 5000 字节起点，实际 {starts:?}");
+        assert!(!starts.iter().any(|s| *s == 0), "不应从 0 重下已完成部分，实际 {starts:?}");
+        let part = part_path(&dest);
+        assert!(!part.exists(), "成功后 .part 应已改名为目标文件");
+        assert!(!any_segment_exists(&part, cfg.segment_parts), "成功后分片应清理");
         let _ = fs::remove_dir_all(&dir);
     }
 

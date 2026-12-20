@@ -73,7 +73,7 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 | 文件 | 模块/来源 | 字节 | SHA256（小写） |
 |---|---|---|---|
 | `terminal-core/.../libzd_proot.so` | `rust/proot` | 700200 | `a6f69581aa896a13a8db495d2f2e3d7789e834f1d3b54ec2d536319c21047c8a` |
-| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d` + `rust/session`） | 13074408 | `db088cff22c316bbc602b84e82830f0dbee06770535c9425dc9c02b40fd78506` |
+| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d` + `rust/session`） | 13037480 | `dde3d954aed67d4560827d9e72913cfd33a364f67aef68e7775e62d647850f7d` |
 
 > **P3/P4（2026-12-17）**：原 Termux proot 四件套（GPL-2.0/LGPL-3.0/BSD-3）与 `libzstd-jni` 已整体删除。
 > `rust/core` 的 zstd 解码改为纯 Rust `ruzstd`（不再有 zstd crate / 静态 C libzstd）；
@@ -204,5 +204,7 @@ git 历史留在主仓；原 `zd/terminal` 下的上游改写已于 2026-12-18 �
 14. **P5 第 24–29/31 项收尾（2026-12-20，未发版）**：去 OkHttp——第一方阻塞 HTTP/1.1 + `rustls`/`rustls-platform-verifier`（系统证书库）编入 core，Kotlin `RootfsDownloader`/`GithubMirror`/`AgentManifest` 均为 Rust 薄壳，OkHttp/Okio 与 MPL-2.0 退出；清 Kotlin 双实现（Ed25519/Docx/EnvSelfHeal/GitAccel/CacheCleaner/HermesEnv/ProotLauncher 脚本等单一 Rust 产出）；第 26 项 `zdjni` 改第一方 `src/jni_compat.rs` 最小 JNI 绑定（不再直接依赖 `jni` crate，平台证书验证器初始化经 `rust/core/src/android_jni.rs` 桥接），新增 `tools/jni_bridge_manifest.py` + `tools/jni-bridge.tsv` 单一来源清单（84 项）；第 27 项整屏打包快照 `nativeFillScreen`（一次 JNI + 复用 ByteArray + dirty 位图）与进度回调 1Hz 节流；第 29 项 `clone3` 显式 `ENOSYS`、trace 仅 debug 构建；`docs/PROOT-SYSCALL-MATRIX.md`、`docs/HERMES-PATCHES.md`。`libzd_jni.so` 更新为 13,074,408 B / `db088cff…8506`（首轮 CI 暴露的 3 项 Rust 单测修复后重编），`libzd_proot.so` 更新为 700,200 B / `4990f29e…137b`（`versionCode`/`versionName` 未改，未发版）。
 
 15. **P0 第 8/9 项 + P5 第 29/31① 项收尾（2026-12-20，未发版）**：`rust/proot` 抽出跨宿主编译的 `src/policy.rs`（clone3 fail-closed、link 回退 errno 集合、SIGSYS 模拟、debug 开关单测）；补齐 aarch64 CI 行为夹具 `tools/proot-fixtures/{syscall_matrix,seccomp_reset,thread_clone}.c` 与 `tools/proot-integration-test.sh` 的 58 条 syscall 标记、真实跨文件系统 EXDEV link2symlink 回退、SIGSYS 复位、pthread clone 压测、软链 rootfs/bind 递归 find/grep 压测；新增 `tools/check-proot-matrix.py` 门禁并重写 `docs/PROOT-SYSCALL-MATRIX.md`（58 条 syscall 对照）；`libzd_proot.so` 更新为 700,200 B / `a6f69581…7c8a`（`versionCode`/`versionName` 未改，未发版）。
+16. **环境更新检查与分片慢速换源/断点续传修复（2026-12-20，未发版）**：`rust/core/src/http.rs` 的 `download_segmented` 接入按时间窗计算的慢速看护（阈值按分片数均摊，四片合计仍受 192KB/s + 15s 宽限约束），慢速/超时/取消不再静默退回同一慢源单连接，而是上报外层按候选源顺序切换镜像；分片失败与换源时保留分片与 `.part.total` 续传，镜像源改为单路串行续传避免并发限流，单源有落盘进度时重置连续失败计数（弱网大包可跨多次超时/换源累计下完），最终失败摘要按源记录尝试次数与错误（不写签名查询串）；新增 aarch64 单测 `segmented_slow_source_falls_back_to_mirror` 与 `segmented_progress_survives_source_switch_and_resumes`（14/14 HTTP 单测真机通过）；`libzd_jni.so` 更新为 13,037,480 B / `dde3d954…0f7d`（`versionCode`/`versionName` 未改，未发版）。Kotlin 侧新增 `EnvUpdatePolicy` 纯决策（索引失败/无签名/验签失败/损坏/非法 env 不触发安装；旧标记缺 env 时同 `archive-sha256` 可无重装补写，否则更新前确认并说明全量约 192MB），`checkEnvUpdate` 改为先生效当前终端、再弹确认，修复栈内 Activity 的 `onNewIntent` 未消费检查更新 extra 的遗漏；另修复镜像下载 100% 后进度轮询在读 `.part.total` 时的 TOCTOU（`RootfsDownloader.readMarkerTotal` 读取失败退化为未知总长，`RootfsDownloaderProgressRaceTest` 4 例），避免已完成的下载被误报为「文件找不到」；`app` / `terminal-core` 单测通过；真机 UI 验收结果见 `docs/FEATURE-LEDGER.md`。
+
 
 
