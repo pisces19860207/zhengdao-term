@@ -1,59 +1,95 @@
 # 证道终端（Zhengdao Terminal）
 
-装在手机上的 Linux 终端与 Agent 运行环境：真 PTY、Debian rootfs、自研 Rust 内核。**免 root、免第三方终端套件、免 Shizuku，不用连电脑。**
+装在手机上的 Linux 终端与 Agent 工作环境：真 PTY、Debian rootfs、自研 Rust 内核，以及原生 Compose 的终端、管家、ACP 会话与工作台。**免 root、免第三方终端套件、免 Shizuku，不用连电脑。**
 
 它从 [证道](https://github.com/pisces19860207/zhengdao) 拆出，是一个独立 App：不依赖抱朴，也不由抱朴接管。
 
-> **当前状态（2026-12-19）**
+> **当前状态（2026-12-20）**
 >
-> - **定型 / 维护模式**：Rust 核心与 Kotlin/Compose 界面已收口，3D 工作台完成真机验收并冻结；后续除非使用中发现问题，不再规划新功能。
-> - **维护期 proot 修复（0.1.18）**：fork/SIGSTOP 交接补登记、seccomp-SIGSYS 模拟后 syscall 状态复位、`SO_PEERCRED` 在伪 root 下改写 uid/gid，修复 hermes 停在 tracing stop、首次开终端 `ENOENT` 与 `unsafe_control_peer`。
-> - **安全 / 稳定性加固（0.1.19，T8–T11 四轮审查 60 项）**：proot/probe 23 项（scratch 槽位独占、ELF 映射防覆盖与溢出、clone 子状态竞态、ptrace sysinfo 探测等）；core/pty/vt 16 项（tar 硬链路径穿越、wait/exec 错误路径、copy_tree 保留硬链与 mtime、越界软链拒绝等）；core/zdjni/vt 14 项（JSON 深度、JNI 数组与 docx/b64 上限、句柄重入与 panic 失效、知识库扫描上限等）；ChatGPT 审查 7 项（syscall 替换失败 fail-closed、glTF 外部 buffer TOCTOU/预算、JNI 总预算、Bitmap 所有权、scratch 握手解耦、rootfs 复制/解包语义报告）。`libzd_jni.so` 6,952,984 B，`libzd_proot.so` 685,664 B。
-> - 终端核心已全部自研 Rust：PTY、终端仿真（`zd_vt`）、proot 引擎（ptrace + 用户态 ELF loader）、能力探测、rootfs 解包/落盘、哈希/签名、环境逻辑等。**不再依赖任何第三方终端模拟器、PTY 库或旧 proot 四件套。**
-> - JNI 统一收口为 `rust/zdjni` → `libzd_jni.so`；proot 引擎另编为独立可执行 `libzd_proot.so`。
-> - UI 层已收敛：旧 `TerminalActivity`、`zd/view/**`、`zd/textselection/**` 与旧布局已删除；唯一终端页是第一方 **Compose 终端视图层**（`ComposeTerminalActivity` + `zd/compose/`）。首页、设置页、终端页均已适配状态栏；终端顶栏保持三灯与 17sp 标题。
-> - `zd/terminal/` 下的 `WcWidth`、`ByteQueue`、`TerminalSession`、`TerminalColors`、`TerminalColorScheme`、`TextStyle` 已全部重写为第一方 Kotlin 实现，原 `KeyHandler` 已删除；App 内终端代码均为第一方实现。
-> - 非核心逻辑已完成部分 Rust 化：rootfs 索引/标记/补丁元数据解析与解包落盘、Ed25519 验签、环境包缓存遍历/清理、环境自愈配置生成、Hermes 安装脚本生成与补丁、HTTP 客户端（自研 HTTP/1.1 + rustls，替代 OkHttp）与断点续传/镜像回退等均调用 `rust/core`；仍留在 Kotlin 的主要是 Android 侧编排与接入（`SessionManager`/`SessionService` 的会话生命周期、设置页 SharedPreferences/SAF、Agent 安装流程调度等）。目标形态是 **Rust 做核心，Kotlin 只留外壳、UI 与系统接入**。
+> - **大改版主线已在 `main`，待下一轮统一发版**：最新公开 Release 仍为 `v0.1.19`。当前 `main` 已落地自研 Rust 会话宿主与原生分屏、管家面板、ACP 原生会话、自研 `zdhttp` 网络层以及一轮依赖/双实现清理。
+> - **自研为主的技术栈**：Kotlin / Compose 负责界面与 Android 平台接入，Rust 负责终端仿真、PTY、会话宿主、proot、能力探测、rootfs、3D、网络与业务核心；经 `rust/zdjni` 的单一 JNI 桥进入 App。生产路径不再保留 Kotlin 备用实现，原生核心不可用时明确失败（fail-closed）。
+> - **无第三方终端栈**：终端仿真 `zd_vt`、PTY `zd_pty`、会话宿主 `zd_session`、proot 引擎 `zd_proot` 均为第一方 Rust 实现；旧第三方终端、proot 套件、zstd-jni 及其兼容层均已清零。
+> - **无第三方 HTTP 客户端**：`zdhttp` 是 Rust 自研的 HTTP/1.1 客户端，TLS 使用 `rustls` + `rustls-platform-verifier`（复用 Android 系统证书库）；原 HTTP 依赖与对应的 MPL-2.0 文本已移除。
+> - **当前 UI**：首页、设置、终端、工作台、Agent 安装卡、ACP 原生会话均为 Compose；终端顶栏提供「管家」全屏管理面板，首页提供 5 页签工作台。
 
-## 它是什么
+## 核心能力
 
-- **真 PTY**：PTY 与终端仿真核心由自研 Rust 实现，vim / htop 这类全屏 TUI 程序可正常运行。
-- **真 Debian**：首次在 App 内下载 Debian rootfs（约 200 MB，需联网），之后 `apt` 可用。当前运行时环境包为 **Debian 13.8**（`rootfs-13.8-2026.12.18`，签名索引已发布）；环境更新支持增量补丁（13.7→13.8 补丁已发布；命中基线时走 `RootfsDelta`，失败自动回退全量）。
-- **免 root**：自研 Rust proot 引擎 `zd_proot` 把 rootfs 映射进来——不需要 root、不需要第三方终端套件、不需要 Shizuku。
-- **单主会话 + 原生分屏**：自研 `zd_session` 宿主托管主会话与至多一个分屏 pane；离开终端页不结束会话（前台服务保活）。App 进程若被系统杀掉，会话也随之结束，重进是全新会话。
-- **Agent 安装卡**：Hermes / Claude Code / Codex / AGY CLI 都**不是预装**，点了安装才有；安装进度与报错在终端可见，失败可重试。
-- **工作台**：首页入口的通用工具箱，5 个页签：任务、环境、文件/服务、3D、Agent。3D 页由自研 Rust 核心离屏渲染，内置程序化 3D 人体（4 套服装、6 种衣色、4 种肤色、身高/体型调节），支持写实高模 / 写实 LOD / 经典低模切换：Loop 细分曲面（高模 2 次 / LOD 1 次）、XPBD 垂坠布料、Cook-Torrance PBR + 程序化 split-sum IBL + 阴影 + 预积分皮肤 SSS + 皮肤双叶高光与毛孔/血色噪声法线、眼睛角膜 Fresnel 反光与虹膜/瞳孔层次、hair cards 发片、ACES 色调映射与 FXAA 近似抗锯齿，并显示顶点/面数/构建与渲染耗时；可一键导出「定妆四视图」（前/右/后/左，统一俯仰与缩放）并附角色参数存档 JSON 以便复现，生成期间预览自动让路，产物先写临时文件再统一改名、失败可整体回滚；预览区支持拖动旋转、双指缩放与双击复位视角；也支持从 `/root/3d/` 或系统文件选择器加载 GLB/glTF 模型（导入按 64 MB 上限边拷边计数、先写临时文件再原子改名，导入前还会在解析层校验 JSON 值预算、buffer 数量与预估累计字节、GLB 声明长度自洽、图元/节点/顶点/索引上限）。真机压测与验收数据见 `docs/验收-3D工作台-2026-12-18.md`。
+### 终端会话
+
+- **真 PTY**：PTY 与终端仿真核心由自研 Rust 实现，vim / htop 这类全屏 TUI 程序正常运行。
+- **原生分屏与保活**：`rust/session` 的 `zd_session` 直接持有 PTY master、双向 I/O、resize 与子进程组回收；支持一个主 pane + 一个分屏 pane，离开终端页不结束会话（前台服务保活）。App 进程被系统杀掉后会话结束，重进是全新会话。
+- **Compose 终端页**：`ComposeTerminalActivity` + `terminal-core/.../zd/compose/`；渲染、IME、选区、缩放、复制/粘贴、回滚搜索和状态栏适配都是第一方 Compose/Kotlin，仿真与缓冲由 `zd_vt` 提供。
+- **整屏快照**：每帧一次 JNI 调用取回整屏文本、样式和链接，不再逐行跨桥；终端顶栏保留三灯与完整标题。
+
+### 内置 Debian 与自研 proot
+
+- **Debian 13.8**：运行时环境来自本仓 Release [`rootfs-13.8-2026.12.19`](https://github.com/pisces19860207/zhengdao-term/releases/tag/rootfs-13.8-2026.12.19)（签名索引已发布）；首次下载约 200 MB，之后可离线使用、`apt` 可安装软件。
+- **签名索引与增量更新**：`schema 2` 的 rootfs 索引由 Ed25519 签名；App 按 `env` 比对版本，命中基线走 `RootfsDelta` 增量补丁（13.7→13.8 已发布），失败自动回退全量；下载支持断点续传、镜像与分片。
+- **免 root**：干净的 `zd_proot`（ptrace 系统调用翻译、用户态 ELF loader、路径/bind 映射、伪 root、`--link2symlink`）把 rootfs 映射进本进程视图；仅依赖系统 libc，无第三方 proot 二进制。
+
+### 管家面板（终端顶栏）
+
+终端顶栏「管家」展开 Compose 全屏面板，4 个页签，不新建 Activity、不开本地端口：
+
+- **进程**：列出 PID / PPID / UID / STAT / CPU% / RSS / 命令行；保护会话宿主与关键进程，确认后结束进程或进程组（SIGTERM → SIGKILL）；前台每秒刷新，离屏即停。
+- **软件**：`dpkg` 已装列表、搜索、`apt` 源搜索与安装/更新/卸载；默认隐藏 base/依赖/X11/lib 等系统包，可切换「显示系统组件」；基线包锁定，不批量清理依赖。
+- **Agent**：安装/更新/卸载与入口管理。清单为 Ed25519 签名的 `rootfs/agents.json`，支持 `apt` / `direct` / `script` 渠道、版本比较与安装记录；出厂 4 个 Agent（Claude Code、Hermes、AGY CLI、Codex）按 id 合并，未知 id 追加；卸载按文件清单执行并可选择保留或清理配置。
+- **模型 / 供应商**：为 Claude、Codex、Gemini、Kimi、Qwen、DSH 读写各自配置；列出/新增/切换/删除供应商（`base_url` / `api_key` / `model`），切换前备份、格式校验、原子替换并带事务回滚；列表仅显示脱敏后的 Key。
+
+### ACP 原生会话
+
+- Rust 侧 `acpsession` / `acpfs` / `acpterm` 通过 **stdio JSON-RPC** 驱动 Agent；`AcpSessionActivity` 提供原生 Compose 消息流、思考折叠、计划待办、工具调用（text / diff 着色 / terminal 输出 / image / resource 卡片）、权限确认、取消与停止，不使用 WebView。
+- 客户端能力包括 `fs/read_text_file`、`fs/write_text_file` 和 `terminal/create|output|wait_for_exit|kill|release`，统一走 proot guest 视图；支持模式/配置切换、`/` 命令补全、图片/音频/资源附件与 `resource_link`。
+- ACP 入口注册表共 8 项：CodeBuddy、Kimi、Qwen、Gemini、DSH、`claude-code-acp`、`codex-acp`、Antigravity；无 ACP 的 Agent 可回退终端 TUI。
+- 登录引导覆盖 API Key、设备码/二维码（第一方 `AcpQr`）和 OAuth（打开系统浏览器、PKCE/loopback 回调后自动确认）；登录状态原子写到 `~/.zhengdao`，权限 0600。
+
+### 工作台（首页）
+
+首页「工作台」是通用工具箱，5 个页签：**任务 / 环境 / 文件·服务 / 3D / Agent**。
+
+- **3D**：自研 `rust/scene3d` + `wgpu` 离屏渲染；程序化 3D 人体支持写实高模 / 写实 LOD / 经典低模，Loop 细分、XPBD 布料、Cook-Torrance PBR + 程序化 IBL + 阴影 + 皮肤 SSS、角膜反光、hair cards、ACES/FXAA；支持拖动旋转、双指缩放、双击复位、四视图导出和 GLB/glTF 导入加固。验收读数见 [`docs/验收-3D工作台-2026-12-18.md`](docs/验收-3D工作台-2026-12-18.md)。
+- **Agent**：签名清单安装/更新/卸载，以及进入终端 TUI 或 ACP 原生会话的入口。
+
+### 自研网络层 `zdhttp`
+
+`rust/core/src/zdhttp/` 是第一方 Rust HTTP/1.1 客户端，不再使用 OkHttp：支持 GET/POST/PUT/DELETE、chunked、gzip/deflate、Range/206/416 续传、multipart、SSE、OAuth PKCE + loopback、HTTP/SOCKS5 代理、系统/DNS-over-HTTPS/DNS-over-TLS 解析、Happy Eyeballs、幂等重试、429 `Retry-After` 与熔断；Hugging Face 下载带镜像回退、ETag 条件请求与 LFS SHA-256 校验。
 
 ## 架构
 
+```
+Compose UI / Android 平台接入（Kotlin）
+                 │
+           rust/zdjni（统一 JNI 桥）
+                 │
+  Rust：core / vt / pty / session / proot / probe / scene3d
+```
+
 ### Rust 核心（`rust/`）
 
-| crate / 目录 | 产物 | 负责 |
+| crate | 产物 | 负责 |
 |---|---|---|
-| `rust/zdjni` | `libzd_jni.so` | 统一 JNI 桥 `ZdJni`：参数转换、模块调度、统一错误、资源句柄、回调；静态编入 core / vt / pty / probe / scene3d |
-| `rust/core` | 静态库（`rlib`） | 纯 Rust 核心：SHA-256、Ed25519 验签、tar/zstd 解包（`ruzstd`）、rootfs 落盘安装、目录统计、ops、Git 加速、知识库与 `.docx` 正文解析、缓存判定、终端视图层纯算法（`pure.rs`）与终端纯规则（`rules.rs`）、存储审计等 |
-| `rust/vt` | 静态库（`rlib`） | 终端仿真核心 `zd_vt`：按 ECMA-48 / DEC VT100 / VT220 / xterm ctlseqs / terminfo / UCD 公开规格独立实现；parser、emulator、buffer、row、termcap、wcwidth、真彩色、256 色、组合字符 |
-| `rust/pty` | 静态库（`rlib`） | 自研 PTY 核心 `zd_pty`，替换旧第三方 PTY 库 |
-| `rust/proot` | `libzd_proot.so`（独立可执行） | clean-room 自研 Rust proot 引擎 `zd_proot`：ptrace 系统调用翻译、路径/bind 映射、用户态 ELF loader、伪 root、`--link2symlink` |
-| `rust/probe` | 静态库（`rlib`） | 内核能力探测 `zd_probe`（`no_new_privs` / seccomp / ptrace） |
-| `rust/scene3d` | 静态库（`rlib`） | 自研 3D 渲染核心 `zhengdao_scene3d`：第一方 Vec3/Mat4 数学、程序化人体基模/换装/体型调节、Loop 细分曲面与高模/LOD、XPBD 布料、写实向程序化人体、程序化环境/BRDF LUT/皮肤预积分 LUT、Cook-Torrance PBR + split-sum IBL + 阴影 + SSS + 皮肤双叶高光/毛孔噪声、眼睛角膜反光与虹膜层次、hair cards、ACES + FXAA、极简 GLB/glTF 2.0 解析；GPU 抽象使用 `wgpu` |
+| `rust/zdjni` | `libzd_jni.so` | 统一 JNI 桥 `ZdJni`：参数/数组预算、错误映射、句柄、回调、模块调度；静态编入 core / vt / pty / probe / session / scene3d。桥声明、Rust 出口与文档由单一清单门禁对齐。 |
+| `rust/core` | 静态库（`rlib`） | 第一方业务与系统核心：SHA-256 / Ed25519、rootfs 解包与增量安装、`zdhttp`、`acpsession`/`acpfs`/`acpterm`、`agentstore`、`providerstore`、`software`、`prootexec`、文档/知识库、缓存与环境自愈、`scene3d` 之外的工作台逻辑、日志与存储审计等。 |
+| `rust/vt` | 静态库（`rlib`） | 终端仿真核心 `zd_vt`：按 ECMA-48、DEC VT100/VT220、xterm ctlseqs、terminfo 与 Unicode 公开数据独立实现；解析、缓冲、真彩色、wcwidth、组合字符等。 |
+| `rust/pty` | 静态库（`rlib`） | 第一方 PTY 核心 `zd_pty`。 |
+| `rust/session` | 静态库（`rlib`） | 第一方会话宿主 `zd_session`：主 pane + 一个分屏 pane 的模型、有上限输出缓冲、PTY spawn/读写/resize/回收/重启。 |
+| `rust/proot` | `libzd_proot.so`（独立可执行） | 干净实现的 `zd_proot`：ptrace 系统调用翻译、用户态 ELF loader、路径/bind 映射、伪 root、`--link2symlink`、`SO_PEERCRED` 处理、动态页大小与 `scratch` 槽位；系统调用矩阵见 [`docs/PROOT-SYSCALL-MATRIX.md`](docs/PROOT-SYSCALL-MATRIX.md)。 |
+| `rust/probe` | 静态库（`rlib`） | 内核能力探测 `zd_probe`（`no_new_privs`、seccomp、ptrace）。 |
+| `rust/scene3d` | 静态库（`rlib`） | 3D 核心 `zhengdao_scene3d`：第一方数学、程序化人体、Loop 细分、XPBD 布料、PBR/IBL/SSS、ACES/FXAA、极简 GLB/glTF 2.0 解析；GPU 抽象使用 `wgpu`。 |
 
-- `rust/vt`、`rust/pty`、`rust/proot` 均为**第一方自研**，不再携带第三方终端源码；旧的 `rust/term`（`zd_term`）已删除。
-- 原第三方 proot 四件套（`libproot.so` / loader / talloc / shmem）与 `zstd-jni` 已删除。仓库内 `jniLibs` 只有第一方预编产物：`libzd_jni.so`、`libzd_proot.so`。
-- CI 校验 `libzd_jni.so` 的源码指纹与导出符号、入库 `.so` 的 16 KB 页对齐，并在 aarch64 Linux 上跑 proot 真实行为集成测试（`tools/proot-integration-test.sh`）。
+- Rust 预编产物只有两个：`native-core/.../libzd_jni.so` 与 `terminal-core/.../libzd_proot.so`；均在仓库内预编、同提交更新源码指纹/大小/SHA-256 并受 CI 校验。
+- 第三方 Rust 依赖已大幅收紧：`hex`、`pollster`、`num-bigint` 改为第一方，JNI 绑定第一方实现；保留 `libc`、`sha2`、`tar`、`flate2`、`ruzstd`、`rustls` 系、`wgpu` 等必要底层库。`unsafe` 仅允许在登记的 FFI/syscall 薄边界内并带 `SAFETY` 说明（见 [`docs/UNSAFE-AUDIT.md`](docs/UNSAFE-AUDIT.md)）。
 
-### Kotlin 外壳与界面
+### Kotlin / Compose 外壳
 
-- 四个 Gradle 模块：`:app`（外壳、入口/设置/Agent 卡、终端页）、`:terminal-core`（视图与剩余逻辑）、`:core`、`:native-core`（JNI 桥 Kotlin 入口 + 预编 `libzd_jni.so`）。
-- **终端页** `ComposeTerminalActivity` + `terminal-core/.../zd/compose/`：第一方 Compose 视图层，是唯一终端页；渲染、IME、选区、缩放与状态栏适配都在 Kotlin/Compose，仿真与缓冲由 `zd_vt` 提供。
-- `zd/terminal/` 已全部为第一方实现：宽度表随 `rust/vt` 的 Unicode 15.1.0 数据同步生成，样式编码、调色板、字节队列与会话生命周期均由本仓独立编写。
-- 剩余 Kotlin 逻辑以平台编排与接入为主（会话编排、rootfs 下载/索引、设置逻辑、Agent 安装等）；可明显下沉的纯逻辑已基本迁完，不再规划大规模迁移。
+- 四个 Gradle 模块：`:app`（首页、设置、终端、工作台、Agent 卡、ACP 会话）、`:terminal-core`（Compose 终端视图与 Android 适配）、`:core`、`:native-core`（JNI Kotlin 入口 + 预编 `libzd_jni.so`）。
+- Kotlin 只保留 Compose UI、Activity/Service/通知/权限/SAF/剪贴板/SharedPreferences 等 Android 平台接口及薄 JNI 转发；核心算法、网络、解析、事务与状态逻辑均以 Rust 为唯一真源。Rust 不可用或校验失败时直接显式失败，不静默回退到 Kotlin 备用实现。
 
 ## 与证道的关系
 
 | | 证道（主仓） | 证道终端（本仓） |
 |---|---|---|
-| 定位 | 认知型 harness：抱朴 ＋ 玄览 | 终端环境：PTY ＋ rootfs ＋ proot 引擎 |
+| 定位 | 认知型 harness：抱朴 ＋ 玄览 | 终端环境：PTY ＋ rootfs ＋ proot 引擎 ＋ Agent 工作台 |
 | 跑命令 | 不跑 shell、不起子进程 | 就是用来跑命令的 |
 | 安装包 | 独立 APK，Agent 不依赖终端 | 独立 APK，可与证道并存 |
 
@@ -68,18 +104,19 @@
 ## 使用
 
 1. 从 [Releases](https://github.com/pisces19860207/zhengdao-term/releases) 下载 APK 安装（同签名可覆盖升级，数据保留）。
-2. 首次打开，在系统设置里授予「所有文件访问」；在 App 内下载 Debian 环境（支持断点续传）。
-3. 下载完成后打开终端；`apt install` 按需装包。
-4. 需要 Agent 时，进「Agent 安装卡」点安装，装好后启动。
+2. 首次打开，在系统设置里授予「所有文件访问」；在 App 内下载 Debian 环境（支持断点续传与增量更新）。
+3. 打开终端后用 `apt install` 按需装包；终端顶栏点「管家」管理进程、软件、Agent 与模型供应商。
+4. 需要 Agent 时进「Agent 安装卡」安装；已安装的 Agent 可从卡片进入终端 TUI，或在 ACP 入口打开原生 ACP 会话。
+5. 首页「工作台」还提供环境、文件/服务、3D 模型与 Agent 工具。
 
-环境包从本仓 [Releases](https://github.com/pisces19860207/zhengdao-term/releases) 发布；主仓 2026-10-28 之前的 rootfs 资产只留给旧版 App 取用，不再更新。
+环境包与签名 Agent 清单都从本仓 Release / `main` 发布：`rootfs/agents.json` 与 `.sig` 在仓库内成对维护，Ed25519 公钥固化在 APK；rootfs 索引同样验签后才生效。主仓 2026-10-28 之前的 rootfs 资产只留给旧版 App 取用，不再更新。
 
 ## 权限（为什么需要）
 
 | 权限 | 用途 |
 |---|---|
-| `INTERNET` / `ACCESS_NETWORK_STATE` | 下载 rootfs、`apt` 与终端内命令联网、判断网络状态 |
-| `MANAGE_EXTERNAL_STORAGE`（所有文件访问） | 终端进程要读写共享目录（如 `Download/证道`）；需在系统设置里单独授予，不授予只能在 App 私有目录工作 |
+| `INTERNET` / `ACCESS_NETWORK_STATE` | 下载 rootfs 与 Agent、`apt` 与终端内命令联网、判断网络状态 |
+| `MANAGE_EXTERNAL_STORAGE`（所有文件访问） | 终端进程读写共享目录（如 `Download/证道`）；不授予只能在 App 私有目录工作 |
 | `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_SPECIAL_USE` | 长会话保活：离开终端页后会话继续运行 |
 | `POST_NOTIFICATIONS` | 保活通知；不给则通知不可见 |
 | `WAKE_LOCK` | 前台服务持 `PARTIAL_WAKE_LOCK`，屏幕熄灭时避免 CPU 休眠掐断会话（空闲时自动释放） |
@@ -89,17 +126,17 @@
 
 ⚠️ **终端不是安全沙箱**：里面的进程与 App 是同一个 Android UID、同一个内核与网络栈，能读写 App 能读写的文件。只运行你信任的命令，不要拿它跑来源不明的脚本。
 
+已经落地的边界包括：rootfs 索引与 Agent 清单的 Ed25519 验签、下载/安装 SHA-256 校验、Agent 文件与路径的目录 fd / `O_NOFOLLOW` 防逃逸、卸载与供应商切换的事务回滚、JNI 数组/字符串预算、proot 系统调用 fail-closed、TLS 证书链与装订 OCSP 校验。安全边界与未覆盖范围见 [`docs/FEATURE-LEDGER.md`](docs/FEATURE-LEDGER.md) 与 [`docs/UNSAFE-AUDIT.md`](docs/UNSAFE-AUDIT.md)。
+
 ## 许可与第三方
 
 - 本仓第一方代码为项目原创；自 2026-10-11 起「保留所有权利」，只允许浏览/克隆源码与安装官方包，不允许自行构建、修改、反向工程或再分发（法律强制允许的除外）；商业使用需事先取得书面许可。条款见 [`LICENSE`](LICENSE)。
 - 第三方组件与数据（完整清单见 [`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md)，来源与改动见 [`PROVENANCE.md`](PROVENANCE.md)）：
-  - 当前仓内无第三方终端项目衍生源码：原 Kotlin 模型/辅助文件已全部重写为第一方实现，视图层、选区层与旧布局已删除，终端仿真核心 `rust/vt` 为独立规格实现。本项目未聚合任何第三方终端主应用本体（GPL-3.0）。
-  - AndroidX / Compose / Kotlin 与 Rust 依赖 crate（Apache-2.0 / MIT / ISC 等；含 Compose 传递依赖带入的 `libandroidx.graphics.path.so`；TLS 用 `rustls` + `rustls-platform-verifier`，曾用的 OkHttp/MPL-2.0 已随 P5 第 24 项移除）。
-  - `Unicode License V3`：`rust/vt/src/wcwidth_tables.rs` 的显示宽度区间表由 Unicode Character Database 15.1.0 生成；随包附带 `UNICODE-LICENSE.txt`。
+  - AndroidX / Compose / Kotlin、Rust 依赖 crate（Apache-2.0 / MIT / ISC 等；含 Compose 传递依赖带入的 `libandroidx.graphics.path.so`；TLS 使用 `rustls` + `rustls-platform-verifier`）。
+  - `Unicode License V3`：`rust/vt/src/wcwidth_tables.rs` 显示宽度区间表由 Unicode Character Database 15.1.0 生成；随包附带 `UNICODE-LICENSE.txt`。
   - Debian rootfs 及其中的软件包（各自许可证；当前运行时 13.8）。
   - JetBrains Maple Mono 字体（OFL-1.1，已子集化）。
-- 原第三方 proot 四件套（GPL/LGPL/BSD）与 `zstd-jni` 已删除；proot 引擎、PTY、终端仿真、rootfs 解包/落盘均为本仓自研 Rust（zstd 解码用纯 Rust `ruzstd`）。仓库 `jniLibs` 无第三方预编译库。
-- 许可证正文在 [`licenses/`](licenses/)；APK 已随包装配第三方清单、Apache-2.0、Unicode 许可、NOTICE 与字体 OFL 全文，并可在「设置 → 查看随包许可证」内阅读。
+- 仓库内无第三方终端衍生源码或第三方预编译原生库；`jniLibs` 只有 `libzd_jni.so`、`libzd_proot.so`（均为第一方）。许可证正文在 [`licenses/`](licenses/)，APK 随包装配第三方清单、许可证与 NOTICE，可在「设置 → 查看随包许可证」内阅读。
 
 ## 构建与测试
 
@@ -107,7 +144,7 @@
 
 - JDK 21、Gradle 9.6（wrapper 自带）、AGP 9.4.0、Kotlin 2.2.10
 - `compileSdk` = 37，`minSdk` / `targetSdk` = 36，ABI 仅 `arm64-v8a`
-- `applicationId` = `com.example.zhengdao.term`（与主仓 `com.example.zhengdao` 不同，可并存安装）
+- `applicationId` = `com.example.zhengdao.term`（与主仓不同，可并存安装）
 - Rust 工具链 + Android NDK r27（`27.2.12479018`）重建原生库
 - 克隆后可直接 Gradle 构建：Rust 预编产物已入库，不需要 `mavenLocal()`，也不依赖主仓先发布
 
@@ -116,12 +153,12 @@
 ./gradlew :app:assembleDebug      # 产物：app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:testDebugUnitTest :terminal-core:testDebugUnitTest
 
-# Rust 核心单测
-for crate in rust/core rust/pty rust/probe rust/vt rust/zdjni rust/proot rust/scene3d; do
+# Rust 核心单测（8 个 crate）
+for crate in rust/core rust/pty rust/probe rust/vt rust/zdjni rust/proot rust/session rust/scene3d; do
   (cd "$crate" && cargo test --quiet --locked)
 done
 
-# 重建 aarch64-linux-android 原生库（在 Linux/macOS 或 WSL/Git Bash）
+# 重建 aarch64-linux-android 原生库（Linux/macOS 或 WSL/Git Bash）
 ANDROID_NDK_HOME=/path/to/ndk/27.2.12479018 bash rust/build-android.sh
 
 # proot 真实行为集成测试（需 aarch64 Linux；CI 有独立 job）
@@ -130,27 +167,24 @@ bash tools/proot-integration-test.sh
 # 重新生成显示宽度表（Unicode 15.1.0）
 python3 rust/vt/tools/gen_wcwidth.py
 
-# 语言纯度 / 去 tmux(termux) / 第三方依赖登记门禁（CI 同款）
-python3 tools/check-purity-and-deps.py
-# unsafe 边界门禁（新增只许在允许模块 + 紧邻 SAFETY 说明；存量见 docs/UNSAFE-AUDIT.md）
-python3 tools/check-unsafe.py
-# JNI 桥单一来源清单门禁（Kotlin external 声明 / Rust 描述符 / docs/JNI-BRIDGE.md 一致）
-python3 tools/jni_bridge_manifest.py --check
-# PRoot syscall 对照矩阵 / 夹具标记 / 单测引用一致性门禁（P5 第 29 项）
-python3 tools/check-proot-matrix.py
+# 仓库门禁（与 CI 同口径）
+python3 tools/check-purity-and-deps.py          # 语言纯度 / 旧名 / 依赖登记
+python3 tools/check-unsafe.py                    # unsafe 边界与 SAFETY 登记
+python3 tools/jni_bridge_manifest.py --check     # JNI 桥单一来源清单
+python3 tools/check_jni_signatures.py            # JNI 描述符
+python3 tools/check-proot-matrix.py              # proot syscall 矩阵一致性
 ```
 
 改动 Rust 源码后必须重建入库 `.so`，CI 会校验源码指纹、导出符号、16 KB 页对齐与许可证装配。参与开发或代理作业前必读 [`AGENTS.md`](AGENTS.md)（原生产物同提交、测试门禁、CI 结论核实与发布边界）。
 
 ## 致谢
 
-- 早期终端形态的灵感来源是第三方 Android 终端项目；当前仓内已无其衍生源码或二进制
 - [Debian](https://www.debian.org/) —— 终端环境底座
 - [astral-sh/uv](https://github.com/astral-sh/uv) —— Hermes 等 Agent 安装依赖用的 Python 包管理器
 - [JetBrains Maple Mono](https://github.com/subframe7536/maple-font) —— 终端字体（OFL-1.1）
 - Rust 依赖 crate 与 [Unicode Character Database](https://www.unicode.org/) 显示宽度数据（Unicode License V3）
-- 终端仿真 `zd_vt`、PTY `zd_pty`、proot 引擎 `zd_proot` 均为本仓自研实现，不含上游源码拷贝
+- 终端仿真 `zd_vt`、PTY `zd_pty`、会话宿主 `zd_session`、proot 引擎 `zd_proot` 均为本仓自研实现
 
 ---
 
-**English (short)**: Zhengdao Terminal is a standalone Android app for a Linux terminal and Agent environment: a real PTY, Debian rootfs, and a self-developed Rust kernel (terminal emulation `zd_vt`, PTY, clean-room proot engine, rootfs extraction/installation, hashing/signing and more) behind a unified JNI layer (`libzd_jni.so`) plus standalone `libzd_proot.so`. The old Kotlin terminal view, selection layer and layouts are removed; the only terminal page is a first-party Kotlin/Compose view, and all former `zd/terminal` helpers are now first-party implementations. No third-party terminal-derived source or binaries remain. Kotlin keeps the shell/UI and some logic still being migrated. Requires Android 16+ on arm64. The terminal is **not a security sandbox** — run only commands you trust. Full details, licenses and build commands are above.
+**English (short)**: Zhengdao Terminal is a standalone Android app for a Linux terminal and Agent environment. A Debian 13.8 rootfs runs through a first-party Rust proot engine and PTY stack; terminal emulation (`zd_vt`) and the native pane-session host (`zd_session`) are also first-party. The Kotlin/Compose app adds a native management panel (processes, apt software, signed agents, model providers), native ACP sessions over stdio JSON-RPC, a five-tab workbench, and an in-app 3D human workbench rendered by the first-party Rust `scene3d` crate. Network access uses the first-party Rust `zdhttp` HTTP/1.1 client with system-backed TLS. No third-party terminal emulator, terminal multiplexer, or HTTP client remains. Requires Android 16+ on arm64. The terminal is **not a security sandbox** — run only commands you trust. Full details, licensing and build commands are above.
