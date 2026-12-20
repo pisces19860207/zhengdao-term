@@ -447,7 +447,36 @@ mod tests {
                 let Ok(mut s) = stream else { break };
                 h2.fetch_add(1, Ordering::SeqCst);
                 let mut buf = [0u8; 4096];
-                let _ = s.read(&mut buf);
+                let mut req = String::new();
+                loop {
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    req.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    if let Some(pos) = req.find("\r\n\r\n") {
+                        let cl = req[..pos]
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    v.trim().parse::<usize>().ok()
+                                } else {
+                                    None
+                                }
+                            })
+                            .unwrap_or(0);
+                        let need = pos + 4 + cl;
+                        while req.len() < need {
+                            let m = s.read(&mut buf).unwrap_or(0);
+                            if m == 0 {
+                                break;
+                            }
+                            req.push_str(&String::from_utf8_lossy(&buf[..m]));
+                        }
+                        break;
+                    }
+                }
                 sse_response(&mut s, "data: only-once\n\n");
                 let _ = s.flush();
             }
