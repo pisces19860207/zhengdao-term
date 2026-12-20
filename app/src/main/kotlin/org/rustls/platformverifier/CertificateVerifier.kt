@@ -54,6 +54,44 @@ object CertificateVerifier {
         return null
     }
 
+    private fun ekuOid(name: String): String = when (name) {
+        "serverAuth" -> "1.3.6.1.5.5.7.3.1"
+        "clientAuth" -> "1.3.6.1.5.5.7.3.2"
+        "codeSigning" -> "1.3.6.1.5.5.7.3.3"
+        "emailProtection" -> "1.3.6.1.5.5.7.3.4"
+        "timeStamping" -> "1.3.6.1.5.5.7.3.8"
+        "ocspSigning" -> "1.3.6.1.5.5.7.3.9"
+        else -> name
+    }
+
+    /** allowedEkus 为空或叶证书没有 EKU 扩展（RFC 5280 视为不限制）时通过；否则必须命中其一。 */
+    internal fun ekuAllowed(leaf: X509Certificate, allowedEkus: Array<String>): Boolean {
+        if (allowedEkus.isEmpty()) return true
+        val present = try {
+            leaf.extendedKeyUsage
+        } catch (e: CertificateParsingException) {
+            return false
+        } ?: return true
+        val wanted = allowedEkus.map { ekuOid(it) }.toSet()
+        return present.any { it in wanted }
+    }
+
+    /** 将系统 TrustManager 抛出的各类异常归档为 rustls-platform-verifier 的 code。 */
+    internal fun classifyTrustFailure(e: Throwable): VerificationResult = when (e) {
+        is CertificateExpiredException -> VerificationResult(2, e.message ?: "证书过期")
+        is CertificateNotYetValidException -> VerificationResult(2, e.message ?: "证书尚未生效")
+        is CertificateRevokedException -> VerificationResult(4, e.message ?: "证书已吊销")
+        is CertPathValidatorException ->
+            if (e.reason == CertPathValidatorException.BasicReason.REVOKED) {
+                VerificationResult(4, e.message ?: "证书已吊销")
+            } else {
+                VerificationResult(3, e.message ?: e.javaClass.simpleName)
+            }
+        is CertificateParsingException -> VerificationResult(5, e.message ?: "证书编码错误")
+        is CertificateException -> VerificationResult(3, e.message ?: e.javaClass.simpleName)
+        else -> VerificationResult(3, "${e.javaClass.simpleName}: ${e.message}")
+    }
+
     @JvmStatic
     @Suppress("UNUSED_PARAMETER")
     fun verifyCertificateChain(
@@ -77,6 +115,10 @@ object CertificateVerifier {
             } ?: return VerificationResult(5, "证书不是 X.509")
             chain.add(cert)
         }
+        if (!ekuAllowed(chain[0], allowedEkus)) {
+            Log.w(TAG, "叶证书 EKU 不在允许集合: $serverName")
+            return VerificationResult(3, "证书扩展密钥用法不允许服务器认证")
+        }
         val tm = systemTrustManager ?: return VerificationResult(1, "系统 TrustManager 不可用")
         return try {
             val valid = tm.checkServerTrusted(chain.toTypedArray(), authType, serverName)
@@ -86,31 +128,10 @@ object CertificateVerifier {
             } else {
                 VerificationResult(0, null)
             }
-        } catch (e: CertificateExpiredException) {
-            Log.w(TAG, "证书过期: $serverName: ${e.message}")
-            VerificationResult(2, e.message ?: "证书过期")
-        } catch (e: CertificateNotYetValidException) {
-            Log.w(TAG, "证书尚未生效: $serverName: ${e.message}")
-            VerificationResult(2, e.message ?: "证书尚未生效")
-        } catch (e: CertificateRevokedException) {
-            Log.w(TAG, "证书已吊销: $serverName: ${e.message}")
-            VerificationResult(4, e.message ?: "证书已吊销")
-        } catch (e: CertificateParsingException) {
-            Log.w(TAG, "证书编码错误: $serverName: ${e.message}")
-            VerificationResult(5, e.message ?: "证书编码错误")
-        } catch (e: CertPathValidatorException) {
-            Log.w(TAG, "证书链校验失败: $serverName reason=${e.reason}: ${e.message}")
-            if (e.reason == CertPathValidatorException.BasicReason.REVOKED) {
-                VerificationResult(4, e.message ?: "证书已吊销")
-            } else {
-                VerificationResult(3, e.message ?: e.javaClass.simpleName)
-            }
-        } catch (e: CertificateException) {
-            Log.w(TAG, "证书校验失败: $serverName: ${e.javaClass.simpleName}: ${e.message}")
-            VerificationResult(3, e.message ?: e.javaClass.simpleName)
-        } catch (e: Throwable) {
-            Log.w(TAG, "系统证书校验异常: $serverName: ${e.javaClass.simpleName}: ${e.message}")
-            VerificationResult(3, "${e.javaClass.simpleName}: ${e.message}")
+        } catch (t: Throwable) {
+            val result = classifyTrustFailure(t)
+            Log.w(TAG, "证书校验失败: $serverName code=${result.code}: ${t.javaClass.simpleName}: ${t.message}")
+            result
         }
     }
 }

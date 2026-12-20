@@ -52,11 +52,49 @@ pub struct Url {
     pub path: String,
 }
 
+fn is_http_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.'
+                        | b'^' | b'_' | b'`' | b'|' | b'~'
+                )
+        })
+}
+
+fn valid_method(method: &str) -> bool {
+    is_http_token(method) && method.len() <= 32
+}
+
+fn valid_header_name(name: &str) -> bool {
+    is_http_token(name)
+}
+
+fn valid_header_value(value: &str) -> bool {
+    !value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0 || (b < 0x20 && b != b'\t') || b == 0x7f)
+}
+
+fn forbidden_user_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "host" | "content-length" | "transfer-encoding" | "connection" | "trailer" | "upgrade" | "proxy-connection"
+    )
+}
+
+fn url_has_forbidden_chars(s: &str) -> bool {
+    s.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n' || b < 0x20 || b == 0x7f || b == b' ')
+}
+
 impl Url {
     pub fn parse(input: &str) -> Result<Self, String> {
         let s = input.trim();
         if s.is_empty() {
             return Err("URL 为空".into());
+        }
+        if url_has_forbidden_chars(s) {
+            return Err("URL 包含控制字符、空格或非法字符".into());
         }
         let (scheme, rest) = s
             .split_once("://")
@@ -102,6 +140,9 @@ impl Url {
             return Err("URL 缺少主机名".into());
         }
         let path = if path.is_empty() { "/" } else { path };
+        if host.bytes().any(|b| b <= 0x20 || b == 0x7f || b == b'/' || b == b'\\') {
+            return Err("URL 主机名非法".into());
+        }
         Ok(Self {
             scheme,
             host,
@@ -370,7 +411,9 @@ fn interleave_addrs(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
 }
 
 fn connect_tcp_addrs(addrs: Vec<SocketAddr>, timeout: Duration) -> Result<TcpStream, String> {
-    let addrs = interleave_addrs(addrs);
+    // 限制解析结果数量，避免恶意/异常 DNS 返回大量地址放大线程与连接消耗。
+    let mut addrs = interleave_addrs(addrs);
+    addrs.truncate(8);
     if addrs.is_empty() {
         return Err("无可用地址".into());
     }
@@ -380,19 +423,32 @@ fn connect_tcp_addrs(addrs: Vec<SocketAddr>, timeout: Duration) -> Result<TcpStr
             .map_err(|e| format!("{}: {e}", addrs[0]));
     }
     // Happy Eyeballs：首个地址先发 250ms，未成功再并发其余地址，谁先连上就用谁。
+    // 第一个成功连接会把 done 置位；未完成的尝试在 connect 返回后自行关闭套接字，
+    // 且最多只启动 8 个尝试（地址已截断），避免慢网/网络切换时线程与连接无限堆积。
     let (tx, rx) = mpsc::channel::<(SocketAddr, io::Result<TcpStream>)>();
+    let done = Arc::new(AtomicBool::new(false));
     let mut idx = 0usize;
     let mut pending = 0usize;
     let mut last_err = String::from("无可用地址");
     let overall_deadline = Instant::now() + timeout + Duration::from_millis(250 * addrs.len() as u64);
     let mut next_launch = Instant::now();
     loop {
-        if idx < addrs.len() && Instant::now() >= next_launch {
+        if idx < addrs.len() && Instant::now() >= next_launch && !done.load(Ordering::SeqCst) {
             let addr = addrs[idx];
             let tx = tx.clone();
-            let per = timeout;
+            let done_flag = Arc::clone(&done);
+            let per = timeout.min(Duration::from_secs(10));
             let _ = thread::Builder::new().name("zd-http-he".into()).spawn(move || {
+                if done_flag.load(Ordering::SeqCst) {
+                    return;
+                }
                 let r = TcpStream::connect_timeout(&addr, per);
+                if let Ok(s) = &r {
+                    if done_flag.swap(true, Ordering::SeqCst) {
+                        drop(s);
+                        return;
+                    }
+                }
                 let _ = tx.send((addr, r));
             });
             idx += 1;
@@ -404,12 +460,14 @@ fn connect_tcp_addrs(addrs: Vec<SocketAddr>, timeout: Duration) -> Result<TcpStr
         }
         let now = Instant::now();
         if now >= overall_deadline {
+            done.store(true, Ordering::SeqCst);
             break;
         }
         let wait_until = if idx < addrs.len() { next_launch.min(overall_deadline) } else { overall_deadline };
         let wait = wait_until.saturating_duration_since(now).max(Duration::from_millis(1));
         match rx.recv_timeout(wait) {
             Ok((_addr, Ok(stream))) => {
+                done.store(true, Ordering::SeqCst);
                 let _ = stream.set_nodelay(true);
                 return Ok(stream);
             }
@@ -421,6 +479,7 @@ fn connect_tcp_addrs(addrs: Vec<SocketAddr>, timeout: Duration) -> Result<TcpStr
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
+    done.store(true, Ordering::SeqCst);
     Err(format!("连接失败: {last_err}"))
 }
 
@@ -702,6 +761,33 @@ impl HttpRequest {
         self.headers.push((name.to_string(), value.to_string()));
         self
     }
+    /// 建连前的统一请求合法性校验：method/URL/header 注入与关键帧头覆盖一律拒绝。
+    pub fn validate(&self) -> Result<(), String> {
+        if !valid_method(&self.method) {
+            return Err(format!("HTTP method 非法：{}", self.method));
+        }
+        Url::parse(&self.url)?;
+        let mut content_length_seen = false;
+        for (k, v) in &self.headers {
+            if !valid_header_name(k) {
+                return Err(format!("HTTP 请求头名非法：{k:?}"));
+            }
+            if !valid_header_value(v) {
+                return Err(format!("HTTP 请求头值含 CR/LF/NUL/控制字符：{k}"));
+            }
+            if forbidden_user_header(k) {
+                return Err(format!("不允许调用方覆盖关键协议头：{k}"));
+            }
+            if k.eq_ignore_ascii_case("content-length") {
+                content_length_seen = true;
+            }
+        }
+        let _ = content_length_seen;
+        if let Some(len) = self.body.len() {
+            let _ = len;
+        }
+        Ok(())
+    }
     pub fn body(mut self, bytes: Vec<u8>) -> Self {
         self.body = Body::Bytes(bytes);
         self
@@ -898,6 +984,8 @@ pub struct HttpResponse {
     finished: bool,
     raw_done: bool,
     decoder: Option<BodyDecoder>,
+    /// 整次请求总 deadline（含读取响应体）；None 表示仅受单次读超时/取消约束（SSE/大下载）。
+    deadline: Option<Instant>,
 }
 
 impl HttpResponse {
@@ -931,6 +1019,11 @@ impl HttpResponse {
     fn raw_read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() || self.raw_done {
             return Ok(0);
+        }
+        if let Some(d) = self.deadline {
+            if Instant::now() >= d {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "请求总超时（deadline）"));
+            }
         }
         match self.mode {
             BodyMode::Done => {
@@ -1063,7 +1156,9 @@ impl HttpResponse {
         let size = u64::from_str_radix(size_part, 16)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "chunk 长度非法"))?;
         if size == 0 {
-            // 读 trailers 直到空行
+            // 读 trailers 直到空行；限制条目数与累计字节，防止对端用海量 trailer 拖死连接。
+            let mut trailer_count = 0usize;
+            let mut trailer_bytes = 0usize;
             loop {
                 let trailer = {
                     let reader = self.reader.as_mut().ok_or_else(|| io::Error::other("连接已关闭"))?;
@@ -1071,6 +1166,11 @@ impl HttpResponse {
                 };
                 if trailer.trim().is_empty() {
                     break;
+                }
+                trailer_count += 1;
+                trailer_bytes += trailer.len() + 2;
+                if trailer_count > 32 || trailer_bytes > 8192 {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "chunk trailer 超过上限"));
                 }
             }
             self.finish();
@@ -1131,9 +1231,24 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, max: usize) -> io::Result<Strin
 
 fn read_response_head(
     reader: &mut BufReader<Conn>,
+    deadline: Option<Instant>,
 ) -> Result<(String, u16, HashMap<String, String>, Vec<(String, String)>, usize), String> {
+    fn timed_out(deadline: Option<Instant>) -> bool {
+        deadline.map(|d| Instant::now() >= d).unwrap_or(false)
+    }
+    fn apply_deadline_timeout(reader: &BufReader<Conn>, deadline: Option<Instant>) -> Result<(), String> {
+        let Some(d) = deadline else { return Ok(()) };
+        let now = Instant::now();
+        if now >= d {
+            return Err("读取响应头超时（deadline）".into());
+        }
+        let rem = (d - now).max(Duration::from_millis(1));
+        let _ = reader.get_ref().set_timeouts(rem, rem);
+        Ok(())
+    }
     loop {
         let mut total = 0usize;
+        apply_deadline_timeout(reader, deadline)?;
         let status_line = read_bounded_line(reader, MAX_HEAD_BYTES)
             .map_err(|e| if is_timeout_io(&e) { "读取超时（timeout）".to_string() } else { e.to_string() })?;
         total += status_line.len() + 2;
@@ -1149,6 +1264,7 @@ fn read_response_head(
         let mut headers: HashMap<String, String> = HashMap::new();
         let mut raw_headers: Vec<(String, String)> = Vec::new();
         loop {
+            apply_deadline_timeout(reader, deadline)?;
             let line = read_bounded_line(reader, MAX_HEAD_BYTES)
             .map_err(|e| if is_timeout_io(&e) { "读取超时（timeout）".to_string() } else { e.to_string() })?;
             total += line.len() + 2;
@@ -1161,14 +1277,49 @@ fn read_response_head(
             if let Some((k, v)) = line.split_once(':') {
                 let key = k.trim().to_ascii_lowercase();
                 let val = v.trim().to_string();
+                if !valid_header_name(&key) || !valid_header_value(&val) {
+                    return Err("HTTP 响应头包含非法字符".into());
+                }
                 raw_headers.push((key.clone(), val.clone()));
                 headers
                     .entry(key)
                     .and_modify(|old| {
-                        old.push_str(", ");
+                        if !old.is_empty() {
+                            old.push_str(", ");
+                        }
                         old.push_str(&val);
                     })
                     .or_insert(val);
+            } else {
+                return Err("HTTP 响应头格式非法（缺少冒号）".into());
+            }
+        }
+        // 响应 framing 歧义一律拒绝，避免连接池复用边界被走私/错分。
+        let cl_vals: Vec<&str> = raw_headers
+            .iter()
+            .filter(|(k, _)| k == "content-length")
+            .map(|(_, v)| v.as_str())
+            .collect();
+        if cl_vals.len() > 1 && cl_vals.iter().any(|v| *v != cl_vals[0]) {
+            return Err("HTTP 响应存在冲突的多个 Content-Length".into());
+        }
+        if cl_vals.len() == 1 {
+            let v = cl_vals[0].trim();
+            if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("HTTP 响应 Content-Length 非法".into());
+            }
+        }
+        let te_vals: Vec<&str> = raw_headers
+            .iter()
+            .filter(|(k, _)| k == "transfer-encoding")
+            .map(|(_, v)| v.as_str())
+            .collect();
+        if !te_vals.is_empty() {
+            if !cl_vals.is_empty() {
+                return Err("HTTP 响应同时含 Transfer-Encoding 与 Content-Length".into());
+            }
+            if te_vals.len() != 1 || !te_vals[0].eq_ignore_ascii_case("chunked") {
+                return Err("HTTP 响应 Transfer-Encoding 非法或不支持".into());
             }
         }
         if (100..200).contains(&code) {
@@ -1191,6 +1342,9 @@ struct RequestOpts<'a> {
     follow_redirects: bool,
     bypass_dns: bool,
     identity_encoding: bool,
+    header_timeout: Duration,
+    /// 整次请求总 deadline；None 表示不设总时限（SSE/大文件下载）。
+    total_timeout: Option<Duration>,
 }
 
 impl<'a> RequestOpts<'a> {
@@ -1209,6 +1363,8 @@ impl<'a> RequestOpts<'a> {
             follow_redirects: true,
             bypass_dns: false,
             identity_encoding: true,
+            header_timeout: Duration::from_secs(60),
+            total_timeout: None,
         }
     }
 }
@@ -1218,15 +1374,27 @@ fn same_origin(a: &Url, b: &Url) -> bool {
 }
 
 fn request_send(req: &HttpRequest, opts: &RequestOpts<'_>) -> Result<HttpResponse, String> {
+    req.validate()?;
     let mut current = Url::parse(&req.url)?;
     let mut method = req.method.clone();
     let mut body = req.body.clone();
     let mut user_headers = req.headers.clone();
     let mut redirects = 0usize;
     let mut trace: Vec<HopTrace> = Vec::new();
+    let request_started = Instant::now();
+    let total_deadline = opts.total_timeout.map(|d| request_started + d);
     loop {
         check_cancel(opts.cancel_token)?;
         let hop_started = Instant::now();
+        let header_deadline = {
+            let d = hop_started + opts.header_timeout;
+            Some(total_deadline.map(|t| t.min(d)).unwrap_or(d))
+        };
+        if let Some(d) = header_deadline {
+            if Instant::now() >= d {
+                return Err("读取响应头超时（deadline）".into());
+            }
+        }
         let pool_key = current.pool_key(opts.proxy);
         let mut reused = true;
         let mut conn = match pool_take(&pool_key) {
@@ -1274,9 +1442,7 @@ fn request_send(req: &HttpRequest, opts: &RequestOpts<'_>) -> Result<HttpRespons
         }
         let body_len = if body.is_empty() { None } else { body.len() };
         if let Some(len) = body_len {
-            if !header_has(&user_headers, "Content-Length") {
-                headers.push(("Content-Length".into(), len.to_string()));
-            }
+            headers.push(("Content-Length".into(), len.to_string()));
         }
         for (k, v) in &user_headers {
             headers.push((k.clone(), v.clone()));
@@ -1294,14 +1460,18 @@ fn request_send(req: &HttpRequest, opts: &RequestOpts<'_>) -> Result<HttpRespons
                 .and_then(|_| if !body.is_empty() { body.write_to(conn.get_mut()) } else { Ok(()) })
                 .and_then(|_| conn.get_mut().flush())
                 .map_err(|e| format!("发送请求失败: {e}"))?;
-            let (version, status, headers, raw_headers, _head_len) = read_response_head(&mut conn)?;
+            let (version, status, headers, raw_headers, _head_len) = read_response_head(&mut conn, header_deadline)?;
+            let _ = conn.get_ref().set_timeouts(opts.read_timeout, opts.connect_timeout);
             Ok((version, status, headers, raw_headers))
         })();
         let (version, status, headers, raw_headers) = match send_res {
             Ok(v) => v,
             Err(e) => {
-                if reused {
-                    // 池中旧连接可能已被对端关闭：丢弃池连接，换新连接重试一次。
+                // 池中旧连接可能已被对端关闭。只有当请求可证明幂等（GET/HEAD/PUT/DELETE/
+                // OPTIONS/TRACE）时才允许丢弃旧连接后恢复重发；POST/PATCH 等非幂等请求
+                // 可能已被服务器执行（例如 OAuth code exchange / refresh / 远程写入），
+                // 即使只是读响应失败也绝不自动重放。
+                if reused && is_idempotent_method(&method) {
                     drop(conn);
                     let c = open_conn_ex(
                         &current,
@@ -1317,7 +1487,8 @@ fn request_send(req: &HttpRequest, opts: &RequestOpts<'_>) -> Result<HttpRespons
                         .and_then(|_| if !body.is_empty() { body.write_to(conn.get_mut()) } else { Ok(()) })
                         .and_then(|_| conn.get_mut().flush())
                         .map_err(|e| format!("发送请求失败: {e}"))?;
-                    let (v, s, h, r, _) = read_response_head(&mut conn)?;
+                    let (v, s, h, r, _) = read_response_head(&mut conn, header_deadline)?;
+                    let _ = conn.get_ref().set_timeouts(opts.read_timeout, opts.connect_timeout);
                     (v, s, h, r)
                 } else {
                     return Err(e);
@@ -1352,6 +1523,7 @@ fn request_send(req: &HttpRequest, opts: &RequestOpts<'_>) -> Result<HttpRespons
                     finished: false,
                     raw_done: false,
                     decoder: None,
+                    deadline: total_deadline,
                 };
                 resp.finish();
                 return Ok(resp);
@@ -1450,6 +1622,7 @@ fn request_send(req: &HttpRequest, opts: &RequestOpts<'_>) -> Result<HttpRespons
             finished: false,
             raw_done: false,
             decoder,
+            deadline: total_deadline,
         };
         if matches!(mode, BodyMode::Length(0)) {
             resp.finish();
@@ -1576,6 +1749,10 @@ pub struct SendOptions {
     pub proxy: Option<String>,
     pub connect_timeout_ms: u64,
     pub read_timeout_ms: u64,
+    /// 响应头 deadline（毫秒）；0 表示使用默认 60s。
+    pub header_timeout_ms: u64,
+    /// 整次请求（含响应体）总 deadline（毫秒）；0 表示不设总时限（SSE/大下载）。
+    pub total_timeout_ms: u64,
     pub cancel_token: Option<String>,
     pub follow_redirects: bool,
     pub use_dns_config: bool,
@@ -1587,6 +1764,8 @@ impl SendOptions {
             proxy: None,
             connect_timeout_ms: CONNECT_TIMEOUT_MS,
             read_timeout_ms: READ_TIMEOUT_MS,
+            header_timeout_ms: 60_000,
+            total_timeout_ms: 0,
             cancel_token: None,
             follow_redirects: true,
             use_dns_config: true,
@@ -1608,6 +1787,8 @@ pub fn send(req: &HttpRequest, opts: &SendOptions) -> Result<HttpResponse, Strin
         follow_redirects: opts.follow_redirects,
         bypass_dns: !opts.use_dns_config,
         identity_encoding: false,
+        header_timeout: Duration::from_millis(if opts.header_timeout_ms == 0 { 60_000 } else { opts.header_timeout_ms }),
+        total_timeout: if opts.total_timeout_ms == 0 { None } else { Some(Duration::from_millis(opts.total_timeout_ms)) },
     };
     request_send(req, &ro)
 }
@@ -1641,6 +1822,8 @@ pub fn send_with_retry(req: &HttpRequest, opts: &SendOptions, policy: &RetryPoli
             follow_redirects: opts.follow_redirects,
             bypass_dns: !opts.use_dns_config,
             identity_encoding: false,
+            header_timeout: Duration::from_millis(if opts.header_timeout_ms == 0 { 60_000 } else { opts.header_timeout_ms }),
+            total_timeout: if opts.total_timeout_ms == 0 { None } else { Some(Duration::from_millis(opts.total_timeout_ms)) },
         };
         match request_send(req, &ro) {
             Ok(mut resp) => {
@@ -1754,11 +1937,6 @@ fn cancel_set() -> &'static Mutex<HashSet<String>> {
     SET.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-fn cancel_clear() -> &'static Mutex<HashSet<String>> {
-    static CLEARED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    CLEARED.get_or_init(|| Mutex::new(HashSet::new()))
-}
-
 pub fn cancel(token: &str) {
     if token.trim().is_empty() {
         return;
@@ -1768,7 +1946,11 @@ pub fn cancel(token: &str) {
 }
 
 pub fn reset_cancel(token: &str) {
-    let mut guard = cancel_clear().lock().unwrap_or_else(|p| p.into_inner());
+    if token.trim().is_empty() {
+        return;
+    }
+    // 取消状态与检查共用同一个集合，重置必须真正移除，避免 token 永久滞留/无法复用。
+    let mut guard = cancel_set().lock().unwrap_or_else(|p| p.into_inner());
     guard.remove(token);
 }
 
@@ -1806,6 +1988,8 @@ pub fn fetch_bytes(
         follow_redirects: true,
         bypass_dns: false,
         identity_encoding: true,
+        header_timeout: read_timeout,
+        total_timeout: Some(read_timeout),
     };
     let mut resp = request_open(url, &opts)?;
     if !(200..300).contains(&resp.status) {
@@ -1997,6 +2181,8 @@ fn dl_request_opts_with<'a>(
         follow_redirects: true,
         bypass_dns: false,
         identity_encoding: true,
+        header_timeout: Duration::from_secs(60),
+        total_timeout: None,
     }
 }
 
@@ -3949,6 +4135,220 @@ mod tests {
         let head = capture.lock().unwrap().clone();
         assert!(head.contains("If-None-Match: \"v1\""));
         assert!(head.contains("If-Modified-Since: Wed, 21 Oct 2015 07:28:00 GMT"));
+    }
+
+    #[test]
+    fn rejects_injected_headers_url_method_and_protocol_overrides_before_network() {
+        // CRLF 注入 header 值 / header 名 / URL path，以及非法 method。
+        assert!(HttpRequest::post("http://127.0.0.1:1/x")
+            .header("X-Test", "ok\r\nInjected: 1")
+            .validate()
+            .is_err());
+        assert!(HttpRequest::post("http://127.0.0.1:1/x")
+            .header("Bad Name", "v")
+            .validate()
+            .is_err());
+        assert!(HttpRequest::get("http://127.0.0.1:1/a\r\nInjected: 1").validate().is_err());
+        assert!(HttpRequest::new("GE T", "http://127.0.0.1:1/").validate().is_err());
+        assert!(HttpRequest::new("POST\n", "http://127.0.0.1:1/").validate().is_err());
+        // 关键协议头不允许调用方覆盖，避免 Content-Length/TE 歧义与 Host 伪造。
+        for k in ["Host", "Content-Length", "Transfer-Encoding", "Connection"] {
+            let req = HttpRequest::post("http://127.0.0.1:1/x").header(k, "1");
+            assert!(req.validate().is_err(), "应拒绝覆盖 {k}");
+        }
+        // 普通自定义头与重复头（如 Set-Cookie / 业务头）仍允许。
+        let ok = HttpRequest::post("http://127.0.0.1:1/x")
+            .header("X-Dup", "a")
+            .header("X-Dup", "b")
+            .body(b"payload".to_vec());
+        ok.validate().unwrap();
+        // 建连前就拒绝（端口 1 没有监听，错误应是校验错误而不是连接失败）。
+        let err = send(
+            &HttpRequest::post("http://127.0.0.1:1/x").header("X-Test", "a\nb"),
+            &SendOptions::new(),
+        )
+        .unwrap_err();
+        assert!(err.contains("请求头") || err.contains("非法"), "err={err}");
+    }
+
+    #[test]
+    fn reused_connection_never_replays_non_idempotent_post() {
+        release_idle_resources();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let posts = Arc::new(AtomicUsize::new(0));
+        let posts_srv = posts.clone();
+        let srv = thread::spawn(move || {
+            let (mut s1, _) = listener.accept().unwrap();
+            s1.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let h1 = read_request(&mut s1).unwrap_or_default();
+            assert!(h1.starts_with("GET "), "h1={h1}");
+            s1.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok")
+                .unwrap();
+            // 同一条复用连接上收到完整 POST 后故意不回响应并断开。
+            if let Some(h2) = read_request(&mut s1) {
+                let cl = h2
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            v.trim().parse::<usize>().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                let mut body = vec![0u8; cl];
+                let _ = s1.read_exact(&mut body);
+                if h2.starts_with("POST ") {
+                    posts_srv.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            drop(s1);
+            // 观察窗口：若客户端错误重连重放 POST，这里会收到第二个连接。
+            listener.set_nonblocking(true).unwrap();
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut s2, _)) => {
+                        s2.set_nonblocking(false).ok();
+                        s2.set_read_timeout(Some(Duration::from_millis(200))).ok();
+                        if let Some(h) = read_request(&mut s2) {
+                            if h.starts_with("POST ") {
+                                posts_srv.fetch_add(1, Ordering::SeqCst);
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        let base = format!("http://127.0.0.1:{port}");
+        let mut first = send(&HttpRequest::get(&format!("{base}/one")), &SendOptions::new()).unwrap();
+        let mut b = [0u8; 8];
+        let _ = first.read_body(&mut b).unwrap();
+        drop(first);
+        let opts = SendOptions { read_timeout_ms: 2_000, ..SendOptions::new() };
+        let err = send(
+            &HttpRequest::post(&format!("{base}/pay")).body(b"charge-once".to_vec()),
+            &opts,
+        )
+        .unwrap_err();
+        assert!(!err.is_empty());
+        srv.join().unwrap();
+        assert_eq!(posts.load(Ordering::SeqCst), 1, "非幂等 POST 被复用连接恢复路径重放了");
+    }
+
+    #[test]
+    fn response_framing_ambiguity_and_trailer_limit_are_rejected() {
+        let (base, _) = spawn_server(|req, stream, _| {
+            if req.contains("/dup-cl") {
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc")
+                    .unwrap();
+            } else if req.contains("/te-cl") {
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 4\r\nConnection: close\r\n\r\n0\r\n\r\n")
+                    .unwrap();
+            } else {
+                let mut out =
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n0\r\n"
+                        .to_vec();
+                for i in 0..40 {
+                    out.extend_from_slice(format!("X-T{i}: v\r\n").as_bytes());
+                }
+                out.extend_from_slice(b"\r\n");
+                stream.write_all(&out).unwrap();
+            }
+        });
+        let e1 = fetch_bytes(&format!("{base}/dup-cl"), 1024, None, 3000).unwrap_err();
+        assert!(e1.contains("Content-Length"), "e1={e1}");
+        let e2 = fetch_bytes(&format!("{base}/te-cl"), 1024, None, 3000).unwrap_err();
+        assert!(e2.contains("Transfer-Encoding"), "e2={e2}");
+        let e3 = fetch_bytes(&format!("{base}/trailers"), 1024, None, 3000).unwrap_err();
+        assert!(e3.contains("trailer"), "e3={e3}");
+    }
+
+    #[test]
+    fn header_timeout_and_total_deadline_bound_trickle_servers() {
+        let (base, _) = spawn_server(|_req, stream, _| {
+            // 响应头永久停在一半，单次读超时设很大，验证 header deadline 生效。
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nX-Slow: a");
+            thread::sleep(Duration::from_millis(600));
+        });
+        let opts = SendOptions {
+            read_timeout_ms: 3_000,
+            header_timeout_ms: 120,
+            ..SendOptions::new()
+        };
+        let started = Instant::now();
+        let err = send(&HttpRequest::get(&format!("{base}/slow-head")), &opts).unwrap_err();
+        assert!(started.elapsed() < Duration::from_millis(550), "elapsed={:?}", started.elapsed());
+        assert!(err.contains("超时") || err.contains("timeout") || err.contains("deadline"), "err={err}");
+
+        let (base2, _) = spawn_server(|_req, stream, _| {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\n");
+            for _ in 0..10 {
+                if stream.write_all(b"x").is_err() {
+                    break;
+                }
+                let _ = stream.flush();
+                thread::sleep(Duration::from_millis(40));
+            }
+        });
+        let opts2 = SendOptions {
+            read_timeout_ms: 2_000,
+            header_timeout_ms: 2_000,
+            total_timeout_ms: 150,
+            ..SendOptions::new()
+        };
+        let started2 = Instant::now();
+        let mut resp = send(&HttpRequest::get(&format!("{base2}/trickle")), &opts2).unwrap();
+        let mut out = Vec::new();
+        let mut buf = [0u8; 64];
+        let mut got_err = false;
+        loop {
+            match resp.read_body(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+                Err(e) => {
+                    got_err = true;
+                    assert!(is_timeout_io(&e) || e.to_string().contains("超时"), "e={e}");
+                    break;
+                }
+            }
+        }
+        assert!(got_err, "trickle body 应在总 deadline 被截断，out={}", out.len());
+        assert!(started2.elapsed() < Duration::from_millis(700), "elapsed={:?}", started2.elapsed());
+    }
+
+    #[test]
+    fn cancel_reset_removes_token_and_is_concurrency_safe() {
+        let tok = format!("zdtest-cancel-{}", std::process::id());
+        reset_cancel(&tok);
+        cancel(&tok);
+        assert!(check_cancel(Some(&tok)).is_err());
+        reset_cancel(&tok);
+        assert!(check_cancel(Some(&tok)).is_ok(), "reset_cancel 必须真正移除取消状态");
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let t = format!("{tok}-{i}");
+                thread::spawn(move || {
+                    for _ in 0..200 {
+                        cancel(&t);
+                        assert!(check_cancel(Some(&t)).is_err());
+                        reset_cancel(&t);
+                        assert!(check_cancel(Some(&t)).is_ok());
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
     }
 }
 

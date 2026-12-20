@@ -290,6 +290,11 @@ pub fn next_run_id() -> u64 {
     RUN_SEQ.fetch_add(1, Ordering::Relaxed) + 1
 }
 
+#[cfg(all(unix, test))]
+pub(crate) static TEST_FAIL_SETPGID: AtomicBool = AtomicBool::new(false);
+#[cfg(all(unix, test))]
+pub(crate) static TEST_FAIL_READER_THREAD: AtomicBool = AtomicBool::new(false);
+
 #[cfg(unix)]
 pub fn spawn_exec(
     plan: ExecPlan,
@@ -311,10 +316,18 @@ pub fn spawn_exec(
     if !plan.cwd.is_empty() {
         cmd.current_dir(&plan.cwd);
     }
+// SAFETY: pid/pgid 仅来自本模块 spawn 的子进程；kill 只发同进程组信号，pre_exec 仅调用 async-signal-safe 的 setpgid。
     unsafe {
         cmd.pre_exec(|| {
+            #[cfg(test)]
+            if TEST_FAIL_SETPGID.load(Ordering::SeqCst) {
+                return Err(std::io::Error::from_raw_os_error(libc::EPERM));
+            }
             // 自建进程组，超时/取消时整组回收（含 proot 拉起的子进程）。
-            let _ = libc::setpgid(0, 0);
+            // 进程组建立失败必须显式启动失败，否则后续 kill(-pid) 会漏清理。
+            if libc::setpgid(0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
             Ok(())
         });
     }
@@ -327,8 +340,8 @@ pub fn spawn_exec(
     fn reader<R: Read + Send + 'static>(
         mut pipe: R,
         cb: Arc<dyn Fn(&str) + Send + Sync>,
-    ) -> std::thread::JoinHandle<()> {
-        std::thread::spawn(move || {
+    ) -> std::io::Result<std::thread::JoinHandle<()>> {
+        std::thread::Builder::new().name("zd-proot-reader".into()).spawn(move || {
             let mut buf = [0u8; 4096];
             loop {
                 match pipe.read(&mut buf) {
@@ -343,8 +356,53 @@ pub fn spawn_exec(
             }
         })
     }
-    let h_out = out_pipe.map(|p| reader(p, output.clone()));
-    let h_err = err_pipe.map(|p| reader(p, output.clone()));
+    #[cfg(test)]
+    let reader_fail = TEST_FAIL_READER_THREAD.load(Ordering::SeqCst);
+    #[cfg(not(test))]
+    let reader_fail = false;
+    if reader_fail {
+        // 模拟 reader 线程创建失败：回收已启动子进程与另一条 reader，绝不返回半启动状态。
+// SAFETY: pid/pgid 仅来自本模块 spawn 的子进程；kill 只发同进程组信号，pre_exec 仅调用 async-signal-safe 的 setpgid。
+        unsafe {
+            let _ = libc::kill(-pid, libc::SIGKILL);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("创建输出读取线程失败：资源不足".to_string());
+    }
+    let h_out = match out_pipe {
+        Some(p) => match reader(p, output.clone()) {
+            Ok(h) => Some(h),
+            Err(e) => {
+// SAFETY: pid/pgid 仅来自本模块 spawn 的子进程；kill 只发同进程组信号，pre_exec 仅调用 async-signal-safe 的 setpgid。
+                unsafe {
+                    let _ = libc::kill(-pid, libc::SIGKILL);
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("创建 stdout 读取线程失败: {e}"));
+            }
+        },
+        None => None,
+    };
+    let h_err = match err_pipe {
+        Some(p) => match reader(p, output.clone()) {
+            Ok(h) => Some(h),
+            Err(e) => {
+// SAFETY: pid/pgid 仅来自本模块 spawn 的子进程；kill 只发同进程组信号，pre_exec 仅调用 async-signal-safe 的 setpgid。
+                unsafe {
+                    let _ = libc::kill(-pid, libc::SIGKILL);
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(h) = h_out {
+                    let _ = h.join();
+                }
+                return Err(format!("创建 stderr 读取线程失败: {e}"));
+            }
+        },
+        None => None,
+    };
 
     let timeout_ms = plan.timeout_ms;
     std::thread::spawn(move || {
@@ -365,6 +423,7 @@ pub fn spawn_exec(
             if want_stop && term_at.is_none() {
                 cancelled = control.cancel.load(Ordering::SeqCst);
                 timed_out = !cancelled;
+// SAFETY: pid/pgid 仅来自本模块 spawn 的子进程；kill 只发同进程组信号，pre_exec 仅调用 async-signal-safe 的 setpgid。
                 unsafe {
                     let _ = libc::kill(-pid, libc::SIGTERM);
                 }
@@ -372,6 +431,7 @@ pub fn spawn_exec(
             }
             if let Some(t) = term_at {
                 if kill_at.is_none() && t.elapsed() >= Duration::from_millis(600) {
+// SAFETY: pid/pgid 仅来自本模块 spawn 的子进程；kill 只发同进程组信号，pre_exec 仅调用 async-signal-safe 的 setpgid。
                     unsafe {
                         let _ = libc::kill(-pid, libc::SIGKILL);
                     }
@@ -386,6 +446,7 @@ pub fn spawn_exec(
             std::thread::sleep(Duration::from_millis(20));
         };
         // 主进程退出后回收同组残留，避免子进程继续持有管道或后台驻留。
+// SAFETY: pid/pgid 仅来自本模块 spawn 的子进程；kill 只发同进程组信号，pre_exec 仅调用 async-signal-safe 的 setpgid。
         unsafe {
             let _ = libc::kill(-pid, libc::SIGKILL);
         }
@@ -486,4 +547,96 @@ mod tests {
         assert!(needs_apt_lock("/usr/bin/apt-get"));
         assert!(!needs_apt_lock("/usr/bin/dpkg-query"));
     }
+    #[cfg(unix)]
+    mod spawn_faults {
+        use super::*;
+        use std::sync::Mutex;
+
+        static SERIAL: Mutex<()> = Mutex::new(());
+
+        fn raw_plan(program: &str, args: &[&str], timeout_ms: u64) -> ExecPlan {
+            ExecPlan {
+                program: program.to_string(),
+                args: args.iter().map(|s| s.to_string()).collect(),
+                cwd: "/".into(),
+                env: vec![("PATH".into(), "/usr/bin:/bin".into())],
+                timeout_ms,
+            }
+        }
+
+        fn run(plan: ExecPlan, control: ExecControl) -> (Result<(), String>, std::sync::mpsc::Receiver<ExecOutcome>, Arc<Mutex<String>>) {
+            let out = Arc::new(Mutex::new(String::new()));
+            let out2 = out.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let res = spawn_exec(
+                plan,
+                control,
+                Arc::new(move |s: &str| out2.lock().unwrap().push_str(s)),
+                move |o| { let _ = tx.send(o); },
+            );
+            (res, rx, out)
+        }
+
+        #[test]
+        fn setpgid_failure_is_start_error_not_silent() {
+            let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+            TEST_FAIL_SETPGID.store(true, Ordering::SeqCst);
+            let (res, rx, out) = run(raw_plan("/bin/echo", &["should-not-run"], 2000), ExecControl::new());
+            TEST_FAIL_SETPGID.store(false, Ordering::SeqCst);
+            assert!(res.is_err(), "setpgid 失败必须返回启动错误");
+            assert!(rx.try_recv().is_err(), "失败时不得调用 exit 回调");
+            assert!(out.lock().unwrap().is_empty());
+        }
+
+        #[test]
+        fn reader_thread_failure_cleans_child_and_reports_error() {
+            let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+            TEST_FAIL_READER_THREAD.store(true, Ordering::SeqCst);
+            let (res, rx, _) = run(raw_plan("/bin/sleep", &["30"], 1000), ExecControl::new());
+            TEST_FAIL_READER_THREAD.store(false, Ordering::SeqCst);
+            assert!(res.is_err());
+            assert!(rx.try_recv().is_err());
+        }
+
+        #[test]
+        fn timeout_and_cancel_race_kills_group_and_reclaims_readers() {
+            let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+            let t0 = Instant::now();
+            let (res, rx, out) = run(raw_plan("/bin/sh", &["-c", "echo start; sleep 30 & wait"], 250), ExecControl::new());
+            res.unwrap();
+            let o = rx.recv_timeout(Duration::from_secs(4)).expect("超时后应回收并回调");
+            assert!(o.timed_out && !o.cancelled);
+            assert!(t0.elapsed() < Duration::from_secs(3), "耗时 {:?}", t0.elapsed());
+            assert!(out.lock().unwrap().contains("start"));
+
+            // 超时与取消同时发生：cancel 优先标记，但都必须杀组退出。
+            let ctl = ExecControl::new();
+            let c2 = ctl.clone();
+            let h = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(220));
+                c2.cancel();
+            });
+            let t1 = Instant::now();
+            let (res, rx, _) = run(raw_plan("/bin/sleep", &["30"], 220), ctl);
+            res.unwrap();
+            let o = rx.recv_timeout(Duration::from_secs(4)).expect("竞态下也应回调");
+            h.join().unwrap();
+            assert!(o.cancelled || o.timed_out);
+            assert!(t1.elapsed() < Duration::from_secs(3));
+        }
+
+        #[test]
+        fn parent_exit_kills_background_grandchild_holding_pipe() {
+            let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+            let t0 = Instant::now();
+            let (res, rx, out) = run(raw_plan("/bin/sh", &["-c", "echo parent; (sleep 30 &); exit 0"], 5000), ExecControl::new());
+            res.unwrap();
+            let o = rx.recv_timeout(Duration::from_secs(3)).expect("应快速回调，不被后台孙进程持管道卡住");
+            assert_eq!(o.code, 0);
+            assert!(!o.timed_out && !o.cancelled);
+            assert!(out.lock().unwrap().contains("parent"));
+            assert!(t0.elapsed() < Duration::from_secs(2), "后台孙进程持管道导致卡死：{:?}", t0.elapsed());
+        }
+    }
+
 }

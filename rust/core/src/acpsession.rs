@@ -1307,14 +1307,41 @@ fn handle_terminal_wait(
             } else {
                 let stdin = conn.stdin.clone();
                 let raw = raw_id.to_string();
-                std::thread::spawn(move || loop {
-                    if let Some(code) = term.exit_code() {
-                        let line = jsonrpc_result(&raw, &format!("{{\"exitCode\":{code}}}"));
-                        let _ = write_stdin_line(&stdin, &line);
-                        break;
+                match term.register_waiter(raw, stdin) {
+                    Ok(true) => {
+                        // 每个 terminal 只启动一个共享等待分发线程；其余 wait_for_exit
+                        // 请求进入队列复用同一退出通知，不再各自 spawn 20ms 轮询线程。
+                        std::thread::Builder::new()
+                            .name("acp-term-wait".into())
+                            .spawn(move || loop {
+                                let code = match term.wait_exit(std::time::Duration::from_secs(30)) {
+                                    Some(c) => Some(c),
+                                    None => {
+                                        if term.is_released() {
+                                            None
+                                        } else {
+                                            continue;
+                                        }
+                                    }
+                                };
+                                for (raw, stdin) in term.drain_waiters() {
+                                    let line = jsonrpc_result(
+                                        &raw,
+                                        &format!("{{\"exitCode\":{}}}", code.unwrap_or(-1)),
+                                    );
+                                    let _ = write_stdin_line(&stdin, &line);
+                                }
+                                break;
+                            })
+                            .map_err(|e| format!("启动 terminal 等待线程失败：{e}"))
+                            .map(|_| ())
+                            .unwrap_or_else(|e| {
+                                events.push(format!("error\tterminal/wait_for_exit\t{}", tsv_escape(&e)));
+                            });
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                });
+                    Ok(false) => {}
+                    Err(e) => reply_error(conn, raw_id, -32602, &e, events),
+                }
             }
         }
         Err(e) => reply_error(conn, raw_id, -32602, &e, events),
@@ -1346,10 +1373,7 @@ fn handle_terminal_kill(
             let stdin = conn.stdin.clone();
             let raw = raw_id.to_string();
             std::thread::spawn(move || {
-                let start = std::time::Instant::now();
-                while term.exit_code().is_none() && start.elapsed() < std::time::Duration::from_secs(5) {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
+                let _ = term.wait_exit(std::time::Duration::from_secs(5));
                 let line = jsonrpc_result(&raw, "{}");
                 let _ = write_stdin_line(&stdin, &line);
             });
@@ -1656,12 +1680,28 @@ fn append_pipe(pipe: &Arc<Mutex<PipeBuf>>, is_err: bool, text: &str) {
     let mut p = pipe.lock().unwrap_or_else(|e| e.into_inner());
     let overflow = {
         let dst = if is_err { &mut p.err } else { &mut p.out };
-        if dst.len() + text.len() > MAX_PIPE_BUFFER {
-            dst.clear();
-            true
-        } else {
+        if dst.len() + text.len() <= MAX_PIPE_BUFFER {
             dst.push_str(text);
             false
+        } else {
+            // 溢出时保留最新输出（尾部完整 UTF-8 字符边界），而不是 clear 后连当前块也丢掉。
+            if text.len() >= MAX_PIPE_BUFFER {
+                let mut start = text.len() - MAX_PIPE_BUFFER;
+                while start < text.len() && !text.is_char_boundary(start) {
+                    start += 1;
+                }
+                dst.clear();
+                dst.push_str(&text[start..]);
+            } else {
+                let need = dst.len() + text.len() - MAX_PIPE_BUFFER;
+                let mut cut = need;
+                while cut < dst.len() && !dst.is_char_boundary(cut) {
+                    cut += 1;
+                }
+                dst.drain(..cut);
+                dst.push_str(text);
+            }
+            true
         }
     };
     if overflow {
@@ -1692,7 +1732,9 @@ fn spawn_acp_process(
     }
     unsafe {
         cmd.pre_exec(|| {
-            let _ = libc::setpgid(0, 0);
+            if libc::setpgid(0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
             Ok(())
         });
     }
@@ -2772,5 +2814,51 @@ mod tests {
         let mut events = Vec::new();
         handle_line(&mut conn, "{bad json", &mut events);
         assert!(events[0].starts_with("error\tjson\t"));
+    }
+
+    #[test]
+    fn pipe_overflow_keeps_latest_complete_utf8_tail() {
+        let pipe = Arc::new(Mutex::new(PipeBuf {
+            out: String::new(), err: String::new(), exit: None, overflow: false,
+        }));
+        let big = "a".repeat(MAX_PIPE_BUFFER + 123);
+        append_pipe(&pipe, false, &big);
+        {
+            let p = pipe.lock().unwrap();
+            assert!(p.overflow);
+            assert!(p.out.len() <= MAX_PIPE_BUFFER);
+            assert!(p.out.len() > MAX_PIPE_BUFFER - 8);
+            assert!(p.out.ends_with("aaaa"), "应保留最新尾部而非清空");
+        }
+        // 追加包含多字节 UTF-8 的尾部：截断必须落在字符边界，末尾数据完整保留。
+        let tail = "尾部错误信息".repeat(20);
+        append_pipe(&pipe, false, &tail);
+        let p = pipe.lock().unwrap();
+        assert!(p.out.len() <= MAX_PIPE_BUFFER);
+        assert!(p.out.ends_with(&tail), "最新输出被丢弃");
+        assert!(std::str::from_utf8(p.out.as_bytes()).is_ok());
+        assert!(p.out.chars().count() > 0);
+        // stderr 独立预算不互相挤占。
+        drop(p);
+        append_pipe(&pipe, true, "stderr-tail");
+        assert!(pipe.lock().unwrap().err.ends_with("stderr-tail"));
+    }
+
+    #[test]
+    fn terminal_waiters_are_deduped_and_capped() {
+        let term = Terminal::new();
+        let stdin = Arc::new(Mutex::new(None));
+        assert_eq!(term.register_waiter("1".into(), stdin.clone()).unwrap(), true);
+        // 同一 terminal 的第二个 wait 复用同一个退出通知，不再新起后台线程。
+        assert_eq!(term.register_waiter("2".into(), stdin.clone()).unwrap(), false);
+        for i in 2..crate::acpterm::MAX_WAITERS_PER_TERMINAL {
+            term.register_waiter(format!("r{i}"), stdin.clone()).unwrap();
+        }
+        assert!(term.register_waiter("overflow".into(), stdin.clone()).is_err());
+        assert_eq!(term.drain_waiters().len(), crate::acpterm::MAX_WAITERS_PER_TERMINAL);
+        // 无退出事件时等待必须可超时返回，不能永久阻塞。
+        let t0 = std::time::Instant::now();
+        assert_eq!(term.wait_exit(std::time::Duration::from_millis(30)), None);
+        assert!(t0.elapsed() < std::time::Duration::from_secs(1));
     }
 }

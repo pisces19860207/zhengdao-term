@@ -24,6 +24,8 @@ GPU/JNI 资源；**低**＝固定 ABI 探测与只读 syscall。
 |---|---:|---|---|---|
 | `rust/proot/src/tracer.rs` | 38 | 高 | ptrace PTRACE_*、`process_vm_readv`/`process_vm_writev`、堆上 syscall 参数缓冲区；所有远端地址必须来自被 tracee 且经 `read_mem` 有界拷贝，失败走 `EIO/EFAULT` fail-closed | 已复核：部分读/写按实际返回字节处理，路径翻译失败不回落宿主路径；回归见 Rust 单测与 aarch64 CI（第 29 项继续扩矩阵） |
 | `rust/proot/src/loader.rs` | 17 | 高 | 静态 ELF 映射 `mmap/mprotect`、跳转入口、`_exit`；尺寸/段边界来自已解析 ELF，映射前校验 `p_offset+p_filesz<=file_len`、页对齐 | 已复核：以 Rust 端检查后进入 syscall；loader 在独立进程运行，失败直接退出不继续执行坏映射 |
+| `rust/core/src/acpfs.rs` | 19 | 高 | ACPFS guest 路径 `openat(O_NOFOLLOW)`/`fstatat`/`readlinkat`/`mkdirat`/`renameat`；fd 由 OwnedFd 持有，CString 拒 NUL；读/写均落在已解析目录 fd 内 | 2026-12-20 审查整改新增，已逐处加 `// SAFETY:`，2 项软链/预算/父目录替换单测 |
+| `rust/core/src/agentstore.rs` | 15 | 高 | Agent 卸载/解包目录 fd `openat`/`fstatat`/`unlinkat`/`mkdirat`；只操作 home/rootfs fd 下经 O_NOFOLLOW 校验的路径，拒绝软链与共享系统目录 | 2026-12-20 审查整改新增，已逐处加 `// SAFETY:`，并发与软链逃逸回归 |
 | `rust/core/src/tmpmanager.rs` | 26 | 高 | `openat/fstatat/fstat/unlinkat/unlinkat(AT_REMOVEDIR)/fchmod/fdopendir/readdir/close/utimensat`；只对已 `O_NOFOLLOW|O_DIRECTORY` 打开的 dirfd 操作，路径用 CString（拒 NUL），权限固定 0700/1777，拒绝软链 | 已复核：目录句柄 RAII 关闭，`readdir` 仅在 dirp 有效期间解引用，errno 经线程局部读取；11 项 Rust 单测覆盖软链拒绝/权限/陈旧清理/配额 |
 | `rust/core/src/android_jni.rs` | 2 | 低 | 仅做 `jni::JNIEnv::from_raw`/`JObject::from_raw` 指针桥接，把 zdjni 第一方 JNI 句柄转给 `rustls-platform-verifier::android::init_with_env`；不取得对象所有权、不保存引用 | 已复核：调用方为 `nativeHttpInit`，保证 env 属于当前附着线程、context 为调用帧内有效引用；失败返回错误，不跨 FFI 保留 |
 | `rust/proot/src/scratch.rs` | 1 | 低 | `sysconf(_SC_PAGESIZE)` 只读查询 | 通过；失败返回固定 4096 |

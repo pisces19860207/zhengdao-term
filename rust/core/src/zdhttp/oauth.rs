@@ -245,8 +245,12 @@ impl LoopbackReceiver {
     }
 
     /// 等待一次授权回调并校验 state；只接受 127.0.0.1 回环连接。
+    /// 本机伪造的无效请求（错 state / 缺 code / 非 /callback 路径 / 带 error 但 state 不匹配）
+    /// 只回 400 后继续监听，不能提前终止正常授权；连续无效请求过多才失败。
     pub fn accept_once(&self, expected_state: &str, timeout: Duration) -> Result<String, OAuthError> {
         let deadline = Instant::now() + timeout;
+        let mut bad_attempts = 0usize;
+        const MAX_BAD_ATTEMPTS: usize = 8;
         loop {
             if Instant::now() >= deadline {
                 return Err(OAuthError::Timeout);
@@ -257,6 +261,7 @@ impl LoopbackReceiver {
                 Ok((mut stream, _peer)) => {
                     let _ = stream.set_nonblocking(false);
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
                     let mut buf = [0u8; 8192];
                     let n = stream.read(&mut buf).unwrap_or(0);
                     let req = String::from_utf8_lossy(&buf[..n]);
@@ -264,28 +269,41 @@ impl LoopbackReceiver {
                     let mut parts = first.split_whitespace();
                     let method = parts.next().unwrap_or("");
                     let target = parts.next().unwrap_or("");
-                    if method != "GET" || !target.starts_with("/callback") {
+                    let path_ok = target == "/callback" || target.starts_with("/callback?");
+                    if method != "GET" || !path_ok {
                         Self::respond(&mut stream, "404 Not Found", "<h3>证道 OAuth 回调：路径无效</h3>");
+                        bad_attempts += 1;
+                        if bad_attempts >= MAX_BAD_ATTEMPTS {
+                            return Err(OAuthError::Protocol("无效 OAuth 回调次数过多".into()));
+                        }
                         continue;
                     }
                     let params = parse_query(target);
                     let get = |name: &str| -> Option<String> {
                         params.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
                     };
+                    let state = get("state").unwrap_or_default();
+                    if !constant_time_eq(&state, expected_state) {
+                        Self::respond(&mut stream, "400 Bad Request", "<h3>state 校验失败，已拒绝</h3>");
+                        bad_attempts += 1;
+                        if bad_attempts >= MAX_BAD_ATTEMPTS {
+                            return Err(OAuthError::StateMismatch);
+                        }
+                        continue;
+                    }
                     if let Some(err) = get("error") {
                         let desc = get("error_description").unwrap_or_else(|| err.clone());
                         Self::respond(&mut stream, "400 Bad Request", "<h3>授权失败，可关闭此页面</h3>");
                         return Err(OAuthError::AccessDenied(desc));
                     }
-                    let state = get("state").unwrap_or_default();
-                    if !constant_time_eq(&state, expected_state) {
-                        Self::respond(&mut stream, "400 Bad Request", "<h3>state 校验失败，已拒绝</h3>");
-                        return Err(OAuthError::StateMismatch);
-                    }
                     let code = get("code").unwrap_or_default();
                     if code.is_empty() {
                         Self::respond(&mut stream, "400 Bad Request", "<h3>缺少授权码</h3>");
-                        return Err(OAuthError::Protocol("回调缺少 code".into()));
+                        bad_attempts += 1;
+                        if bad_attempts >= MAX_BAD_ATTEMPTS {
+                            return Err(OAuthError::Protocol("回调缺少 code".into()));
+                        }
+                        continue;
                     }
                     Self::respond(&mut stream, "200 OK", "<h3>授权完成，可返回证道</h3>");
                     return Ok(code);
@@ -539,35 +557,52 @@ mod tests {
     }
 
     #[test]
-    fn loopback_rejects_wrong_state_and_accepts_correct_code() {
+    fn loopback_ignores_wrong_state_and_accepts_valid_code() {
         let rx = LoopbackReceiver::bind().unwrap();
         assert!(rx.redirect_uri().starts_with("http://127.0.0.1:"));
         assert_ne!(rx.port(), 0);
         let uri = rx.redirect_uri();
         let addr = uri.strip_prefix("http://").unwrap().split('/').next().unwrap().to_string();
         let t = thread::spawn(move || {
-            let mut s = TcpStream::connect(addr).unwrap();
+            // 先发一个本机伪造的错误 state / 相似路径，不能提前终止正常授权流程。
+            let mut s = TcpStream::connect(&addr).unwrap();
             let _ = s.write_all(b"GET /callback?code=evil&state=WRONG HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
             let mut resp = String::new();
             let _ = s.read_to_string(&mut resp);
-            resp
-        });
-        let err = rx.accept_once("EXPECTED", Duration::from_secs(3)).unwrap_err();
-        assert_eq!(err, OAuthError::StateMismatch);
-        let resp = t.join().unwrap();
-        assert!(resp.contains("400 Bad Request"));
-
-        let rx2 = LoopbackReceiver::bind().unwrap();
-        let addr2 = rx2.redirect_uri().strip_prefix("http://").unwrap().split('/').next().unwrap().to_string();
-        let t2 = thread::spawn(move || {
-            let mut s = TcpStream::connect(addr2).unwrap();
+            assert!(resp.contains("400 Bad Request"), "resp={resp}");
+            drop(s);
+            let mut s = TcpStream::connect(&addr).unwrap();
+            let _ = s.write_all(b"GET /callback-evil?code=evil&state=good-state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+            let mut resp2 = String::new();
+            let _ = s.read_to_string(&mut resp2);
+            assert!(resp2.contains("404 Not Found"), "resp2={resp2}");
+            drop(s);
+            let mut s = TcpStream::connect(&addr).unwrap();
             let _ = s.write_all(b"GET /callback?code=auth-code-123&state=good-state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
-            let mut resp = String::new();
-            let _ = s.read_to_string(&mut resp);
+            let mut resp3 = String::new();
+            let _ = s.read_to_string(&mut resp3);
+            assert!(resp3.contains("200 OK"), "resp3={resp3}");
         });
-        let code = rx2.accept_once("good-state", Duration::from_secs(3)).unwrap();
+        let code = rx.accept_once("good-state", Duration::from_secs(4)).unwrap();
         assert_eq!(code, "auth-code-123");
-        t2.join().unwrap();
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn loopback_caps_invalid_state_attempts() {
+        let rx = LoopbackReceiver::bind().unwrap();
+        let addr = rx.redirect_uri().strip_prefix("http://").unwrap().split('/').next().unwrap().to_string();
+        let t = thread::spawn(move || {
+            for _ in 0..8 {
+                let mut s = TcpStream::connect(&addr).unwrap();
+                let _ = s.write_all(b"GET /callback?code=evil&state=wrong HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+                let mut resp = String::new();
+                let _ = s.read_to_string(&mut resp);
+            }
+        });
+        let err = rx.accept_once("EXPECTED", Duration::from_secs(4)).unwrap_err();
+        assert_eq!(err, OAuthError::StateMismatch);
+        t.join().unwrap();
     }
 
     #[test]

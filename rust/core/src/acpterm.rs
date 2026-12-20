@@ -10,9 +10,9 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-#[cfg(unix)]
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::process::ChildStdin;
 use std::time::{Duration, Instant};
 
 use crate::acpfs::{guest_file_exists, guest_is_dir, resolve_guest_host, GuestEnv};
@@ -50,9 +50,14 @@ struct TermState {
     released: bool,
 }
 
+pub const MAX_WAITERS_PER_TERMINAL: usize = 64;
+
 #[derive(Clone)]
 pub struct Terminal {
     state: Arc<Mutex<TermState>>,
+    exit_epoch: Arc<(Mutex<u64>, Condvar)>,
+    waiters: Arc<Mutex<Vec<(String, Arc<Mutex<Option<ChildStdin>>>)>>>,
+    waiter_started: Arc<AtomicBool>,
     pub control: ExecControl,
 }
 
@@ -66,8 +71,54 @@ impl Terminal {
                 exit: None,
                 released: false,
             })),
+            exit_epoch: Arc::new((Mutex::new(0u64), Condvar::new())),
+            waiters: Arc::new(Mutex::new(Vec::new())),
+            waiter_started: Arc::new(AtomicBool::new(false)),
             control: ExecControl::new(),
         }
+    }
+
+    fn notify_exit(&self) {
+        let (lock, cv) = &*self.exit_epoch;
+        let mut epoch = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *epoch = epoch.wrapping_add(1);
+        cv.notify_all();
+    }
+
+    /// 等待终端退出（Condvar 通知，无 20ms 轮询）；超时返回 None。
+    pub fn wait_exit(&self, timeout: Duration) -> Option<i32> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(code) = self.exit_code() {
+                return Some(code);
+            }
+            let (lock, cv) = &*self.exit_epoch;
+            let epoch = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let now = Instant::now();
+            if now >= deadline {
+                return self.exit_code();
+            }
+            let (guard, _) = cv
+                .wait_timeout(epoch, deadline.saturating_duration_since(now))
+                .unwrap_or_else(|e| e.into_inner());
+            drop(guard);
+        }
+    }
+
+    /// 为 `terminal/wait_for_exit` 注册等待者。首个等待者返回 true（调用方启动一个共享分发线程），
+    /// 后续等待复用同一终端通知队列，避免重复请求造成后台线程爆炸。
+    pub fn register_waiter(&self, raw_id: String, stdin: Arc<Mutex<Option<ChildStdin>>>) -> Result<bool, String> {
+        let mut q = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
+        if q.len() >= MAX_WAITERS_PER_TERMINAL {
+            return Err(format!("同一 terminal 等待请求超过上限 {MAX_WAITERS_PER_TERMINAL}"));
+        }
+        q.push((raw_id, stdin));
+        Ok(!self.waiter_started.swap(true, Ordering::SeqCst))
+    }
+
+    pub fn drain_waiters(&self) -> Vec<(String, Arc<Mutex<Option<ChildStdin>>>)> {
+        let mut q = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
+        q.drain(..).collect()
     }
 
     pub fn snapshot(&self) -> TerminalSnapshot {
@@ -361,7 +412,9 @@ pub fn spawn_terminal(plan: TerminalPlan) -> Result<Terminal, String> {
         }
         unsafe {
             cmd.pre_exec(|| {
-                let _ = libc::setpgid(0, 0);
+                if libc::setpgid(0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
                 Ok(())
             });
         }
@@ -410,6 +463,7 @@ pub fn spawn_terminal(plan: TerminalPlan) -> Result<Terminal, String> {
         }
 
         let control = term.control.clone();
+        let exit_epoch = term.exit_epoch.clone();
         std::thread::spawn(move || {
             let mut term_at: Option<Instant> = None;
             let mut kill_at: Option<Instant> = None;
@@ -451,6 +505,11 @@ pub fn spawn_terminal(plan: TerminalPlan) -> Result<Terminal, String> {
             }
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
             st.exit = Some(code);
+            drop(st);
+            let (lock, cv) = &*exit_epoch;
+            let mut epoch = lock.lock().unwrap_or_else(|e| e.into_inner());
+            *epoch = epoch.wrapping_add(1);
+            cv.notify_all();
         });
         Ok(term)
     }

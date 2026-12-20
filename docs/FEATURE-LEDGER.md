@@ -237,3 +237,23 @@
 - **T5 3D 工作台后续**（正交相机、角色参数读档、Mali/PowerVR 兼容矩阵、长时发热曲线）处于冻结状态；用户 2026-12-18 定「3D 的事以后再说」，解冻前不做。
 - Kotlin 薄门面（`CoreNative` / `ZdTermNative`）与 `HermesEnv` 的 `facts.json` 检查/宿主侧恢复编排为有意保留，不阻断。
 
+
+### 6.6 ChatGPT 审查整改（2026-12-20，`4146bbd → fd6ac43` 批次）
+
+依据外部审查报告，本轮只做稳定性与安全边界加固，不新增大功能、3D 保持冻结：
+
+- **ZDHTTP-001 非幂等重放**：`zdhttp::request_send()` 复用连接失效恢复仅允许幂等方法；POST/PATCH 等已可能送达服务器后断连时直接返回错误，不再自动重放。回归：`reused_connection_never_replays_non_idempotent_post`。
+- **ZDHTTP-002 请求输入校验**：新增 HTTP token/method/header/URL 控制字符校验，建连前拒绝 CRLF/非法方法/路径注入；禁止调用方覆盖 `Host`/`Content-Length`/`Transfer-Encoding`/`Connection`/`Trailer`/`Upgrade`/`Proxy-Connection`，`Content-Length` 始终按实际 body 计算。回归：`rejects_injected_headers_url_method_and_protocol_overrides_before_network`。
+- **ZDHTTP-004 响应 framing/时间预算/资源回收**：拒绝多/冲突 `Content-Length`、TE+CL 并存、非单一 chunked、坏响应头；chunk trailer ≤32 条/8192B；`header_timeout_ms`（默认 60s）与 `total_timeout_ms` 双层 deadline；Happy Eyeballs 最多 8 地址、成功即取消其余尝试、单地址 connect 最长 10s。回归：`response_framing_ambiguity_and_trailer_limit_are_rejected`、`header_timeout_and_total_deadline_bound_trickle_servers`。
+- **ZDHTTP-003 取消令牌**：删除错误的双集合逻辑，`reset_cancel()` 直接移除 `cancel_set` 条目；并发安全回归 `cancel_reset_removes_token_and_is_concurrency_safe`。
+- **ACPFS-001 文件访问句柄化**：Unix 下以 rootfs/home/workspace/store/shared 目录 fd 为根 `openat(O_NOFOLLOW)` 逐段解析 guest 路径（保留 guest 软链语义），读取用同一最终 fd `fstat` + `take(MAX+1)` 硬上限，写入在已解析父 fd 内 `openat(O_CREAT|O_EXCL|O_NOFOLLOW)` + `renameat` 原子替换。回归：`fd_walker_keeps_guest_symlink_semantics_and_blocks_escape`、`read_budget_is_enforced_on_single_fd_and_parent_symlink_swap_rejected`。
+- **AGENT-001 卸载路径安全**： `/usr`、`/usr/bin`、`/etc`、`/var`、`/bin`、`/lib`、`/opt` 等共享系统目录禁止进入卸载目标；目录只允许空目录 `rmdir`（不再 `remove_dir_all`）；父目录经 home/rootfs fd 逐段 `O_NOFOLLOW` 打开，`unlinkat`/`AT_REMOVEDIR` 删除；解包目标拒绝软链。回归：`uninstall_never_recursively_deletes_dirs_or_follows_parent_symlink`。
+- **AGENT-002 安装记录并发**：`record_put`/`record_delete` 全局互斥；临时文件改用 `create_new` 唯一名、`sync_all` 后 rename。回归：`concurrent_record_put_and_delete_do_not_lose_updates`。
+- **PROVIDER-001 多文件事务与凭据脱敏**：`provider_switch()` 两阶段（备份 → 全部写同目录临时文件 → 写 journal → 逐个提交），任一失败/最终 `save_profiles()` 失败按备份回滚；启动操作前 `recover_switch_journal()` 处理崩溃残留；`provider_list()` 的 `api_key` 改掩码（`****`+末 4 位）。回归：`provider_list_redacts_api_keys`、`switch_transaction_rollback_and_journal_recovery_restore_old_config`、`staged_commit_failure_leaves_no_temp_and_rollback_restores`。**未做**：API Key 独立存储/Android Keystore 主密钥评估，仅完成列表脱敏与事务化。
+- **P2-07 OAuth loopback**：严格 `/callback` 或 `/callback?` 路径；错误 state/缺 code/相似路径只回 400/404 并继续监听，累计 8 次无效请求才失败；单连接 3s 读写超时。回归：`loopback_ignores_wrong_state_and_accepts_valid_code`、`loopback_caps_invalid_state_attempts`。**未做**：token 响应手写字段提取改统一 JSON AST（当前仍自带解析器）。
+- **P2-02/03 ACP 生命周期与输出**：`Terminal` 用 Condvar 退出通知替代 20ms 轮询；同一 terminal 的 `wait_for_exit` 复用等待队列并上限 64，首个等待者才启动共享分发线程；`append_pipe` 溢出保留最新完整 UTF-8 尾部不再清空丢当前块；`spawn_acp_process`/`spawn_terminal` 的 `setpgid` 失败改为启动失败。回归：`pipe_overflow_keeps_latest_complete_utf8_tail`、`terminal_waiters_are_deduped_and_capped`。
+- **ProotExec 故障注入**：`setpgid` 失败改为启动错误；reader 线程创建失败回收子进程与另一 reader 并返回错误；超时/取消竞态与父退出后后台孙进程持管道由进程组 SIGKILL 回收。回归（Linux）：`prootexec::tests::spawn_faults::*` 4 项。
+- **TLS 桥**：`CertificateVerifier` 抽出 `classifyTrustFailure()` 并将系统 TrustManager 异常统一归档；新增 EKU 允许集合校验（`serverAuth` 等，叶证书无 EKU 扩展视为不限制）；JVM 单测覆盖错误归档与 EKU 限制。系统 TrustManager 端到端真机正反例矩阵仍待补（见 §6.5）。
+- **测试迁移映射**：新增 `docs/TEST-MIGRATION.md`，逐项列出 10 个被删 Kotlin 测试对应的新 Rust 测试/边界/CI 任务/真机状态；补 `ops.rs` 的 DNS 自愈与 uv wrapper 幂等回归。
+
+验证读数（Linux 云主机，2026-12-20）：`cargo test --lib -p zhengdao_core` 共 220 项通过 / 0 失败 / 3 ignored（外网 live），原 43 项 zdhttp 测试全部保留通过；其余 6 个 Rust crate CI 循环通过；Windows 本机 `:app:testDebugUnitTest :terminal-core:testDebugUnitTest` 通过、`:app:assembleDebug` 成功；`check-purity-and-deps.py` / `check-unsafe.py`（199 处，acpfs/agentstore 目录句柄薄封装登记并按处 SAFETY）/ JNI 84 项 / proot 58 条矩阵门禁通过；`.so` 重编哈希见 `PROVENANCE.md` §4。真机验收与 §6.5 待验收项未在本轮假装完成（设备已连但现有安装为不同签名，未做破坏性卸载重装）。

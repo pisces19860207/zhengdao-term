@@ -211,6 +211,7 @@ fn save_profiles(home: &Path, profiles: &[Profile]) -> Result<(), String> {
 }
 
 fn provider_put(home: &Path, app: &str, id: &str, payload: &str) -> Result<(), String> {
+    let _ = recover_switch_journal(home);
     if target(app).is_none() {
         return Err(format!("不支持的配置目标：{app}"));
     }
@@ -244,7 +245,18 @@ fn provider_put(home: &Path, app: &str, id: &str, payload: &str) -> Result<(), S
     save_profiles(home, &profiles)
 }
 
+fn mask_api_key(k: &str) -> String {
+    let chars: Vec<char> = k.chars().collect();
+    if chars.len() <= 4 {
+        "****".to_string()
+    } else {
+        let tail: String = chars[chars.len() - 4..].iter().collect();
+        format!("****{tail}")
+    }
+}
+
 fn provider_list(home: &Path) -> Result<String, String> {
+    let _ = recover_switch_journal(home);
     let profiles = load_profiles(home)?;
     let mut rows = Vec::new();
     for p in profiles {
@@ -260,7 +272,7 @@ fn provider_list(home: &Path) -> Result<String, String> {
             p.id,
             p.name,
             p.base_url,
-            p.api_key,
+            mask_api_key(&p.api_key),
             p.model,
             if p.active { "1" } else { "0" },
             rel,
@@ -271,6 +283,7 @@ fn provider_list(home: &Path) -> Result<String, String> {
 }
 
 fn provider_delete(home: &Path, app: &str, id: &str) -> Result<(), String> {
+    let _ = recover_switch_journal(home);
     let mut profiles = load_profiles(home)?;
     let Some(pos) = profiles.iter().position(|p| p.app == app && p.id == id) else {
         return Err("供应商不存在".into());
@@ -288,7 +301,103 @@ struct PendingWrite {
     backup: Option<PathBuf>,
 }
 
+fn switch_journal_path(home: &Path) -> PathBuf {
+    home.join(".zhengdao").join("provider-switch.journal")
+}
+
+fn rollback_pending(pending: &[PendingWrite]) {
+    for w in pending {
+        if let Some(b) = &w.backup {
+            if let Ok(bytes) = fs::read(b) {
+                let _ = atomic_write(&w.path, &bytes);
+                continue;
+            }
+        }
+        let _ = fs::remove_file(&w.path);
+    }
+}
+
+fn recover_switch_journal(home: &Path) -> Result<(), String> {
+    let jp = switch_journal_path(home);
+    if !jp.is_file() {
+        return Ok(());
+    }
+    let text = fs::read_to_string(&jp).unwrap_or_default();
+    for line in text.lines() {
+        let Some((path, backup)) = line.split_once('\t') else { continue };
+        let path = PathBuf::from(path);
+        if backup == "-" {
+            let _ = fs::remove_file(&path);
+        } else {
+            let backup = PathBuf::from(backup);
+            if backup.is_file() {
+                if let Ok(bytes) = fs::read(&backup) {
+                    let _ = atomic_write(&path, &bytes);
+                }
+            }
+        }
+    }
+    let _ = fs::remove_file(&jp);
+    Ok(())
+}
+
+fn write_switch_journal(home: &Path, pending: &[PendingWrite]) -> Result<(), String> {
+    let mut text = String::new();
+    for w in pending {
+        text.push_str(&w.path.to_string_lossy());
+        text.push('\t');
+        match &w.backup {
+            Some(b) => text.push_str(&b.to_string_lossy()),
+            None => text.push('-'),
+        }
+        text.push('\n');
+    }
+    atomic_write(&switch_journal_path(home), text.as_bytes())
+}
+
+fn stage_write(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    let parent = path.parent().ok_or_else(|| "目标路径没有父目录".to_string())?;
+    fs::create_dir_all(parent).map_err(|e| format!("创建目录 {} 失败：{e}", parent.display()))?;
+    let fname = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "目标文件名非法".to_string())?;
+    let tmp = parent.join(format!(
+        ".{}.stage.{}.{}",
+        fname,
+        std::process::id(),
+        timestamp_nanos()
+    ));
+    let write_res = (|| -> Result<(), String> {
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| format!("创建临时文件失败：{e}"))?;
+        f.write_all(bytes).map_err(|e| format!("写临时文件失败：{e}"))?;
+        f.sync_all().map_err(|e| format!("同步临时文件失败：{e}"))?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(tmp)
+}
+
+fn commit_staged(tmp: &Path, path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        if path.exists() {
+            fs::remove_file(path).map_err(|e| format!("替换旧文件失败：{e}"))?;
+        }
+    }
+    fs::rename(tmp, path).map_err(|e| format!("原子替换失败：{e}"))
+}
+
 fn provider_switch(home: &Path, app: &str, id: &str) -> Result<String, String> {
+    let _ = recover_switch_journal(home);
     let tgt = target(app).ok_or_else(|| format!("不支持的配置目标：{app}"))?;
     let mut profiles = load_profiles(home)?;
     let profile = profiles
@@ -345,11 +454,17 @@ fn provider_switch(home: &Path, app: &str, id: &str) -> Result<String, String> {
         }
     }
 
-    // 所有生成内容都通过校验后，才备份现有文件并原子写入。
+    // 所有生成内容都通过校验后，才备份现有文件、预写全部临时文件，再统一提交。
     let mut pending = Vec::new();
     let mut backup_notes = Vec::new();
     for (path, content) in writes {
-        let backup = backup_file(&path)?;
+        let backup = match backup_file(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                rollback_pending(&pending);
+                return Err(e);
+            }
+        };
         if let Some(b) = &backup {
             backup_notes.push(b.to_string_lossy().to_string());
         }
@@ -359,19 +474,47 @@ fn provider_switch(home: &Path, app: &str, id: &str) -> Result<String, String> {
             backup,
         });
     }
+    // 先将全部新配置写入各自同目录临时文件；任何一步失败都不碰旧文件。
+    let mut staged: Vec<PathBuf> = Vec::new();
     for w in &pending {
-        if let Err(e) = atomic_write(&w.path, &w.content) {
-            let _ = w.backup;
-            return Err(format!("写入 {} 失败：{e}", w.path.display()));
+        match stage_write(&w.path, &w.content) {
+            Ok(tmp) => staged.push(tmp),
+            Err(e) => {
+                for t in &staged {
+                    let _ = fs::remove_file(t);
+                }
+                return Err(format!("预写 {} 失败：{e}", w.path.display()));
+            }
         }
     }
-
+    if let Err(e) = write_switch_journal(home, &pending) {
+        for t in &staged {
+            let _ = fs::remove_file(t);
+        }
+        return Err(format!("写切换事务日志失败：{e}"));
+    }
+    // 提交：全部 rename 成功才算成功；任一步失败按备份全量回滚，避免半切换。
+    for (i, w) in pending.iter().enumerate() {
+        if let Err(e) = commit_staged(&staged[i], &w.path) {
+            for rest in staged.iter().skip(i + 1) {
+                let _ = fs::remove_file(rest);
+            }
+            rollback_pending(&pending);
+            let _ = fs::remove_file(switch_journal_path(home));
+            return Err(format!("写入 {} 失败（已回滚全部配置）：{e}", w.path.display()));
+        }
+    }
     for p in &mut profiles {
         if p.app == app {
             p.active = p.id == id;
         }
     }
-    save_profiles(home, &profiles)?;
+    if let Err(e) = save_profiles(home, &profiles) {
+        rollback_pending(&pending);
+        let _ = fs::remove_file(switch_journal_path(home));
+        return Err(format!("保存供应商 active 状态失败（已回滚全部配置）：{e}"));
+    }
+    let _ = fs::remove_file(switch_journal_path(home));
 
     let mut out = String::new();
     out.push_str(&format!("written\t{}\n", config_path.display()));
@@ -1126,7 +1269,8 @@ mod tests {
         assert_eq!(fs::read_to_string(backups[0].path()).unwrap(), original);
 
         let list = provider_list(&home).unwrap();
-        assert!(list.contains("claude\tmoonshot\tMoonshot\thttps://api.moonshot.cn/anthropic\tsk-test\tkimi-k2\t1\t.claude/settings.json\t1"));
+        assert!(list.contains("claude\tmoonshot\tMoonshot\thttps://api.moonshot.cn/anthropic\t****test\tkimi-k2\t1\t.claude/settings.json\t1"));
+        assert!(!list.contains("sk-test"));
     }
 
     #[test]
@@ -1199,5 +1343,69 @@ mod tests {
         assert!(list.contains("qwen\tq1"));
         assert!(!list.contains("qwen\tq2"));
         assert!(home.join(".qwen/settings.json").is_file());
+    }
+
+    #[test]
+    fn provider_list_redacts_api_keys() {
+        let home = tmp("mask");
+        provider_put(
+            &home,
+            "codex",
+            "secret",
+            "Secret\nhttps://relay.example.com/v1\nsk-super-secret-1234\ncodex-mini",
+        )
+        .unwrap();
+        let list = provider_list(&home).unwrap();
+        assert!(list.contains("****1234"), "list={list}");
+        assert!(!list.contains("sk-super-secret"), "列表不得泄露完整 API Key：{list}");
+    }
+
+    #[test]
+    fn switch_transaction_rollback_and_journal_recovery_restore_old_config() {
+        let home = tmp("rollback");
+        let cfg = home.join(".codex/config.toml");
+        let auth = home.join(".codex/auth.json");
+        fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+        fs::write(&cfg, "old-config").unwrap();
+        fs::write(&auth, "old-auth").unwrap();
+        let b1 = backup_file(&cfg).unwrap().unwrap();
+        let b2 = backup_file(&auth).unwrap().unwrap();
+        let pending = vec![
+            PendingWrite { path: cfg.clone(), content: b"new-config".to_vec(), backup: Some(b1) },
+            PendingWrite { path: auth.clone(), content: b"new-auth".to_vec(), backup: Some(b2) },
+        ];
+        // 模拟第一个文件已原子提交、第二个失败后回滚。
+        atomic_write(&cfg, b"new-config").unwrap();
+        rollback_pending(&pending);
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), "old-config");
+        assert_eq!(fs::read_to_string(&auth).unwrap(), "old-auth");
+
+        // 模拟进程在提交中途被杀：重启后按事务日志恢复旧内容。
+        atomic_write(&cfg, b"half-new").unwrap();
+        write_switch_journal(&home, &pending).unwrap();
+        recover_switch_journal(&home).unwrap();
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), "old-config");
+        assert_eq!(fs::read_to_string(&auth).unwrap(), "old-auth");
+        assert!(!switch_journal_path(&home).exists());
+    }
+
+    #[test]
+    fn staged_commit_failure_leaves_no_temp_and_rollback_restores() {
+        let home = tmp("stagefail");
+        let ok_path = home.join("config.toml");
+        let bad_path = home.join("auth-dir");
+        fs::write(&ok_path, "old").unwrap();
+        fs::create_dir_all(&bad_path).unwrap();
+        let backup = backup_file(&ok_path).unwrap();
+        let tmp_ok = stage_write(&ok_path, b"new").unwrap();
+        let tmp_bad = stage_write(&bad_path, b"new").unwrap();
+        commit_staged(&tmp_ok, &ok_path).unwrap();
+        assert_eq!(fs::read_to_string(&ok_path).unwrap(), "new");
+        // 第二个目标实际是目录，rename 必失败。
+        assert!(commit_staged(&tmp_bad, &bad_path).is_err());
+        let _ = fs::remove_file(&tmp_bad);
+        let pending = vec![PendingWrite { path: ok_path.clone(), content: b"new".to_vec(), backup }];
+        rollback_pending(&pending);
+        assert_eq!(fs::read_to_string(&ok_path).unwrap(), "old");
     }
 }

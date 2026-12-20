@@ -2114,4 +2114,41 @@ mod tests {
         let toks = tokens_of("/usr/bin/uv.real\0--flag\0");
         assert_eq!(toks, vec!["uv", "--flag"]);
     }
+    #[test]
+    fn dns_files_are_self_healed_and_idempotent() {
+        let base = std::env::temp_dir().join(format!("zd-ops-dns-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let resolv = base.join("etc/resolv.conf");
+        let hosts = base.join("etc/hosts");
+        let first = ensure_dns_files(&resolv, &hosts).unwrap();
+        assert!(first, "首次应写入");
+        let text = fs::read_to_string(&resolv).unwrap();
+        assert!(text.contains("223.5.5.5") && text.contains("options timeout"));
+        let second = ensure_dns_files(&resolv, &hosts).unwrap();
+        assert!(!second, "第二次不应重复改写");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&resolv).unwrap().permissions().mode() & 0o222, 0);
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hermes_uv_elf_wrapper_is_replaced_once_without_losing_real_binary() {
+        let home = std::env::temp_dir().join(format!("zd-ops-uv-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let dir = home.join(".hermes/tools/uv-0.1.0");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("uv"), b"\x7fELFfake").unwrap();
+        let changed = ensure_hermes_uv_wrappers(&home, "#!/bin/sh\nexec uv.real \"$@\"\n").unwrap();
+        assert!(changed);
+        assert!(dir.join("uv.real").is_file(), "原始 ELF 应保留为 uv.real");
+        let wrapper = fs::read_to_string(dir.join("uv")).unwrap();
+        assert!(wrapper.starts_with("#!/bin/sh"));
+        assert!(!ensure_hermes_uv_wrappers(&home, wrapper.as_str()).unwrap(), "已包装后应幂等");
+        let _ = fs::remove_dir_all(&home);
+    }
+
 }

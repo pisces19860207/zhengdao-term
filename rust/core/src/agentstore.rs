@@ -8,7 +8,15 @@
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(unix)]
+use std::ffi::CString;
+#[cfg(unix)]
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
 
 use crate::extract::extract_pipeline;
 
@@ -38,6 +46,15 @@ fn valid_field(s: &str) -> bool {
     !s.chars().any(|c| c.is_control() || c == '"' || c == '\\')
 }
 
+fn forbidden_shared_dir(p: &str) -> bool {
+    matches!(
+        p,
+        "/usr" | "/usr/bin" | "/usr/sbin" | "/usr/lib" | "/usr/lib64" | "/usr/share"
+            | "/usr/local" | "/usr/local/bin" | "/usr/local/lib" | "/etc" | "/etc/alternatives"
+            | "/var" | "/var/lib" | "/var/cache" | "/bin" | "/lib" | "/lib64" | "/opt" | "/opt/zhengdao"
+    )
+}
+
 fn valid_guest_path(p: &str) -> bool {
     if p.is_empty() || p.len() > 1024 || !p.starts_with('/') || p == "/" {
         return false;
@@ -48,11 +65,55 @@ fn valid_guest_path(p: &str) -> bool {
     if p.split('/').any(|seg| seg == ".." || seg == ".") {
         return false;
     }
+    if forbidden_shared_dir(p) {
+        return false;
+    }
     p == "/root"
         || p.starts_with("/root/")
         || ["/usr/", "/opt/", "/etc/", "/var/", "/bin/", "/lib/"]
             .iter()
             .any(|pref| p.starts_with(pref))
+}
+
+fn record_lock() -> &'static Mutex<()> {
+    static L: OnceLock<Mutex<()>> = OnceLock::new();
+    L.get_or_init(|| Mutex::new(()))
+}
+
+fn write_installed_atomic(path: &Path, raw: &[u8]) -> Result<(), String> {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let dir = path.parent().ok_or_else(|| "installed.json 没有父目录".to_string())?;
+    fs::create_dir_all(dir).map_err(|e| format!("创建目录失败：{e}"))?;
+    let mut last = String::new();
+    for _ in 0..32 {
+        let n = SEQ.fetch_add(1, Ordering::SeqCst);
+        let tmp = dir.join(format!(
+            ".installed.json.tmp.{}.{}.{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0),
+            n
+        ));
+        let mut f = match fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                last = e.to_string();
+                continue;
+            }
+            Err(e) => return Err(format!("写入 installed.json 失败：{e}")),
+        };
+        let res = std::io::Write::write_all(&mut f, raw).and_then(|_| f.sync_all());
+        drop(f);
+        if let Err(e) = res {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("写入 installed.json 失败：{e}"));
+        }
+        if let Err(e) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("落盘 installed.json 失败：{e}"));
+        }
+        return Ok(());
+    }
+    Err(format!("无法创建 installed.json 临时文件：{last}"))
 }
 
 fn installed_path(home: &Path) -> PathBuf {
@@ -348,6 +409,8 @@ pub fn record_put(home: &Path, id: &str, payload: &str) -> Result<(), String> {
         return Err("Agent id 非法".to_string());
     }
     let rec = parse_payload(payload)?;
+    // 读改写全程串行化，避免两个并发安装互相覆盖 installed.json。
+    let _guard = record_lock().lock().unwrap_or_else(|p| p.into_inner());
     let mut raw = load_raw(home);
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -368,15 +431,7 @@ pub fn record_put(home: &Path, id: &str, payload: &str) -> Result<(), String> {
         raw.insert_str(end - (inner.len() - trimmed.len()), &insert);
     }
     let path = installed_path(home);
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("创建目录失败：{e}"))?;
-    }
-    let tmp = path.with_extension("json.part");
-    fs::write(&tmp, raw.as_bytes()).map_err(|e| format!("写入 installed.json 失败：{e}"))?;
-    fs::rename(&tmp, &path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("落盘 installed.json 失败：{e}")
-    })
+    write_installed_atomic(&path, raw.as_bytes())
 }
 
 pub fn record_get(home: &Path, id: &str) -> Result<String, String> {
@@ -399,6 +454,7 @@ pub fn record_delete(home: &Path, id: &str) -> Result<(), String> {
     if !valid_id(id) {
         return Err("Agent id 非法".to_string());
     }
+    let _guard = record_lock().lock().unwrap_or_else(|p| p.into_inner());
     let mut raw = load_raw(home);
     let Some((rs, re)) = record_span(&raw, id) else {
         return Ok(());
@@ -441,12 +497,7 @@ pub fn record_delete(home: &Path, id: &str) -> Result<(), String> {
     }
     raw.replace_range(del_start..del_end, "");
     let path = installed_path(home);
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("创建目录失败：{e}"))?;
-    }
-    let tmp = path.with_extension("json.part");
-    fs::write(&tmp, raw.as_bytes()).map_err(|e| format!("写入 installed.json 失败：{e}"))?;
-    fs::rename(&tmp, &path).map_err(|e| format!("落盘 installed.json 失败：{e}"))
+    write_installed_atomic(&path, raw.as_bytes())
 }
 
 fn resolve_guest_path(home: &Path, rootfs: &Path, guest: &str) -> Result<PathBuf, String> {
@@ -474,12 +525,174 @@ fn resolve_guest_path(home: &Path, rootfs: &Path, guest: &str) -> Result<PathBuf
     Ok(out)
 }
 
+#[cfg(unix)]
+fn open_dir_raw(path: &Path) -> Result<OwnedFd, String> {
+    let c = CString::new(path.as_os_str().as_bytes()).map_err(|_| "路径包含 NUL".to_string())?;
+// SAFETY: 仅对经 valid_guest_path 校验的路径与已打开的目录 fd 调用 libc syscall；CString 无 NUL、fd 由 OwnedFd 持有，错误码立即处理。
+    let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(format!("打开目录失败：{}", std::io::Error::last_os_error()));
+    }
+// SAFETY: 仅对经 valid_guest_path 校验的路径与已打开的目录 fd 调用 libc syscall；CString 无 NUL、fd 由 OwnedFd 持有，错误码立即处理。
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// 以 home/rootfs 目录 fd 为根逐段 O_NOFOLLOW 打开父目录。
+#[cfg(unix)]
+fn guest_parent_fd(
+    home: &Path,
+    rootfs: &Path,
+    guest: &str,
+    create: bool,
+) -> Result<(OwnedFd, String), String> {
+    if !valid_guest_path(guest) {
+        return Err(format!("清单路径非法：{guest}"));
+    }
+    let parts: Vec<&str> = guest.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() < 2 {
+        return Err(format!("拒绝操作根/共享目录：{guest}"));
+    }
+    let base = if parts[0] == "root" {
+        open_dir_raw(home)?
+    } else {
+        open_dir_raw(rootfs)?
+    };
+    // /root/... 已由 home fd 承接；系统路径必须保留完整相对段（如 /usr/bin/tools -> rootfs/usr/bin/tools）。
+    let dirs: Vec<&str> = if parts[0] == "root" { parts[1..parts.len() - 1].to_vec() } else { parts[..parts.len() - 1].to_vec() };
+    let name = parts[parts.len() - 1].to_string();
+    let mut cur = base;
+    for seg in &dirs {
+        let c = CString::new(*seg).map_err(|_| "路径段包含 NUL".to_string())?;
+// SAFETY: 仅对经 valid_guest_path 校验的路径与已打开的目录 fd 调用 libc syscall；CString 无 NUL、fd 由 OwnedFd 持有，错误码立即处理。
+        let mut fd = unsafe {
+            libc::openat(
+                cur.as_raw_fd(),
+                c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 && create {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() == Some(libc::ENOENT) {
+// SAFETY: 仅对经 valid_guest_path 校验的路径与已打开的目录 fd 调用 libc syscall；CString 无 NUL、fd 由 OwnedFd 持有，错误码立即处理。
+                let r = unsafe { libc::mkdirat(cur.as_raw_fd(), c.as_ptr(), 0o755) };
+                if r < 0 {
+                    let me = std::io::Error::last_os_error();
+                    if me.raw_os_error() != Some(libc::EEXIST) {
+                        return Err(format!("创建目录失败：{me}"));
+                    }
+                }
+// SAFETY: 仅对经 valid_guest_path 校验的路径与已打开的目录 fd 调用 libc syscall；CString 无 NUL、fd 由 OwnedFd 持有，错误码立即处理。
+                fd = unsafe {
+                    libc::openat(
+                        cur.as_raw_fd(),
+                        c.as_ptr(),
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    )
+                };
+            }
+        }
+        if fd < 0 {
+            return Err(format!("打开父目录失败（拒绝软链/穿越）：{}", std::io::Error::last_os_error()));
+        }
+// SAFETY: 仅对经 valid_guest_path 校验的路径与已打开的目录 fd 调用 libc syscall；CString 无 NUL、fd 由 OwnedFd 持有，错误码立即处理。
+        cur = unsafe { OwnedFd::from_raw_fd(fd) };
+    }
+    Ok((cur, name))
+}
+
+/// 只删除文件 / 软链本身，目录最多 rmdir（必须为空）；绝不递归删除共享系统目录。
+#[cfg(unix)]
+fn delete_guest_path(home: &Path, rootfs: &Path, guest: &str) -> Result<bool, String> {
+    let (parent, name) = guest_parent_fd(home, rootfs, guest, false)?;
+    let c = CString::new(name).map_err(|_| "文件名包含 NUL".to_string())?;
+// SAFETY: 仅对经 valid_guest_path 校验的路径与已打开的目录 fd 调用 libc syscall；CString 无 NUL、fd 由 OwnedFd 持有，错误码立即处理。
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    let r = unsafe { libc::fstatat(parent.as_raw_fd(), c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
+    if r < 0 {
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() == Some(libc::ENOENT) {
+            return Ok(false);
+        }
+        return Err(format!("读取待卸载路径失败：{e}"));
+    }
+    let ft = st.st_mode & libc::S_IFMT;
+    let flags = if ft == libc::S_IFDIR { libc::AT_REMOVEDIR } else { 0 };
+// SAFETY: 仅对经 valid_guest_path 校验的路径与已打开的目录 fd 调用 libc syscall；CString 无 NUL、fd 由 OwnedFd 持有，错误码立即处理。
+    let rr = unsafe { libc::unlinkat(parent.as_raw_fd(), c.as_ptr(), flags) };
+    if rr == 0 {
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+#[cfg(unix)]
+fn ensure_guest_dir_fd(home: &Path, rootfs: &Path, guest: &str) -> Result<OwnedFd, String> {
+    if !valid_guest_path(guest) || guest == "/root" {
+        return Err(format!("解包目标路径非法：{guest}"));
+    }
+    let parts: Vec<&str> = guest.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return Err("空路径".into());
+    }
+    let mut cur = if parts[0] == "root" {
+        open_dir_raw(home)?
+    } else {
+        open_dir_raw(rootfs)?
+    };
+    let dir_parts: Vec<&str> = if parts[0] == "root" { parts[1..].to_vec() } else { parts.clone() };
+    for seg in dir_parts {
+        let c = CString::new(seg).map_err(|_| "路径段包含 NUL".to_string())?;
+// SAFETY: 仅对经 valid_guest_path 校验的路径与已打开的目录 fd 调用 libc syscall；CString 无 NUL、fd 由 OwnedFd 持有，错误码立即处理。
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        let r = unsafe { libc::fstatat(cur.as_raw_fd(), c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
+        if r == 0 {
+            let ft = st.st_mode & libc::S_IFMT;
+            if ft == libc::S_IFLNK {
+                return Err(format!("解包目标路径含软链，已拒绝：{guest}"));
+            }
+            if ft != libc::S_IFDIR {
+                return Err(format!("解包目标路径不是目录：{guest}"));
+            }
+        } else {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() != Some(libc::ENOENT) {
+                return Err(format!("检查解包目标失败：{e}"));
+            }
+// SAFETY: 仅对经 valid_guest_path 校验的路径与已打开的目录 fd 调用 libc syscall；CString 无 NUL、fd 由 OwnedFd 持有，错误码立即处理。
+            let r = unsafe { libc::mkdirat(cur.as_raw_fd(), c.as_ptr(), 0o755) };
+            if r < 0 {
+                let me = std::io::Error::last_os_error();
+                if me.raw_os_error() != Some(libc::EEXIST) {
+                    return Err(format!("创建解包目标失败：{me}"));
+                }
+            }
+        }
+// SAFETY: 仅对经 valid_guest_path 校验的路径与已打开的目录 fd 调用 libc syscall；CString 无 NUL、fd 由 OwnedFd 持有，错误码立即处理。
+        let fd = unsafe {
+            libc::openat(
+                cur.as_raw_fd(),
+                c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(format!("打开解包目标失败（拒绝软链）：{}", std::io::Error::last_os_error()));
+        }
+// SAFETY: 仅对经 valid_guest_path 校验的路径与已打开的目录 fd 调用 libc syscall；CString 无 NUL、fd 由 OwnedFd 持有，错误码立即处理。
+        cur = unsafe { OwnedFd::from_raw_fd(fd) };
+    }
+    Ok(cur)
+}
+
 fn delete_path(path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else { return false };
     if meta.file_type().is_symlink() || meta.is_file() {
         fs::remove_file(path).is_ok()
     } else if meta.is_dir() {
-        fs::remove_dir_all(path).is_ok()
+        // 目录仅允许删除空目录，避免一条记录触发递归清空共享系统目录。
+        fs::remove_dir(path).is_ok()
     } else {
         false
     }
@@ -497,15 +710,27 @@ pub fn uninstall(home: &Path, rootfs: &Path, id: &str, clear_config: bool) -> Re
     let rec = parse_record(&raw[s..e]);
     let mut removed = Vec::new();
     for guest in &rec.files {
-        let p = resolve_guest_path(home, rootfs, guest)?;
-        if delete_path(&p) {
+        #[cfg(unix)]
+        let deleted = delete_guest_path(home, rootfs, guest)?;
+        #[cfg(not(unix))]
+        let deleted = {
+            let p = resolve_guest_path(home, rootfs, guest)?;
+            delete_path(&p)
+        };
+        if deleted {
             removed.push(format!("file\t{guest}"));
         }
     }
     if clear_config {
         for guest in &rec.configs {
-            let p = resolve_guest_path(home, rootfs, guest)?;
-            if delete_path(&p) {
+            #[cfg(unix)]
+            let deleted = delete_guest_path(home, rootfs, guest)?;
+            #[cfg(not(unix))]
+            let deleted = {
+                let p = resolve_guest_path(home, rootfs, guest)?;
+                delete_path(&p)
+            };
+            if deleted {
                 removed.push(format!("config\t{guest}"));
             }
         }
@@ -519,8 +744,18 @@ pub fn extract_direct(home: &Path, rootfs: &Path, archive: &Path, dest_guest: &s
     if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("sha256 格式非法".to_string());
     }
-    let dest = resolve_guest_path(home, rootfs, dest_guest)?;
-    fs::create_dir_all(&dest).map_err(|e| format!("创建目标目录失败：{e}"))?;
+    #[cfg(unix)]
+    let (dest, _keep_fd) = {
+        let fd = ensure_guest_dir_fd(home, rootfs, dest_guest)?;
+        let p = PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()));
+        (p, fd)
+    };
+    #[cfg(not(unix))]
+    let dest = {
+        let dest = resolve_guest_path(home, rootfs, dest_guest)?;
+        fs::create_dir_all(&dest).map_err(|e| format!("创建目标目录失败：{e}"))?;
+        dest
+    };
     let report = extract_pipeline(archive, &dest, Some(sha), &mut |_| {})
         .map_err(|e| format!("直下包校验/解包失败：{e}"))?;
     Ok(format!("{} {} {}", report.entries, report.bytes_written, dest.display()))
@@ -628,5 +863,92 @@ mod tests {
         assert!(record_put(&home, "../x", "script\n1\nx\n--files\n--configs").is_err());
         assert!(record_put(&home, "x", "script\n1\nx\n--files\n/root/../etc\n--configs").is_err());
         assert!(extract_direct(&home, &rootfs, Path::new("no"), "/root/a", "abc").is_err());
+        // 共享系统目录本身不能进入安装记录，更不能作为卸载目标。
+        for p in ["/usr", "/usr/bin", "/etc", "/var", "/bin", "/lib"] {
+            let payload = format!("script\n1\nx\n--files\n{p}\n--configs\n");
+            assert!(record_put(&home, "sysdir", &payload).is_err(), "应拒绝 {p}");
+        }
+    }
+
+    #[test]
+    fn uninstall_never_recursively_deletes_dirs_or_follows_parent_symlink() {
+        let base = tmp("safe_uninstall");
+        let home = base.join("home");
+        let rootfs = base.join("rootfs");
+        let outside = base.join("outside");
+        fs::create_dir_all(home.join("tools")).unwrap();
+        fs::create_dir_all(rootfs.join("usr/bin/tools")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(rootfs.join("usr/bin/tools/keep"), b"keep").unwrap();
+        fs::write(outside.join("secret"), b"secret").unwrap();
+        // 非空目录只允许 rmdir，拒绝递归清空。
+        record_put(&home, "dirtool", "script\n1\nx\n--files\n/usr/bin/tools\n--configs\n").unwrap();
+        let removed = uninstall(&home, &rootfs, "dirtool", false).unwrap();
+        assert!(removed.is_empty());
+        assert!(rootfs.join("usr/bin/tools/keep").is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            // /root/link -> 宿主 outside：卸载必须拒绝跟随中间软链。
+            symlink(&outside, home.join("link")).unwrap();
+            record_put(&home, "linktool", "script\n1\nx\n--files\n/root/link/secret\n--configs\n").unwrap();
+            let err = uninstall(&home, &rootfs, "linktool", false);
+            assert!(err.is_err(), "应拒绝经软链卸载：{err:?}");
+            assert!(outside.join("secret").is_file(), "软链外目标被误删");
+            // 解包目标含软链也必须拒绝。
+            symlink(&outside, rootfs.join("usr/evil")).unwrap();
+            let sha = "0".repeat(64);
+            let err = extract_direct(&home, &rootfs, Path::new("missing.tar"), "/usr/evil", &sha);
+            assert!(err.is_err());
+            assert!(!outside.join("evil.txt").exists());
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn concurrent_record_put_and_delete_do_not_lose_updates() {
+        let home = tmp("concurrent");
+        let n = 16usize;
+        let mut handles = Vec::new();
+        for i in 0..n {
+            let home = home.clone();
+            handles.push(std::thread::spawn(move || {
+                let id = format!("agent-{i}");
+                let payload = format!("direct\n1.{i}\n{id}\n--files\n/root/.local/bin/{id}\n--configs\n");
+                for _ in 0..10 {
+                    record_put(&home, &id, &payload).unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let raw = fs::read_to_string(installed_path(&home)).unwrap();
+        for i in 0..n {
+            let id = format!("agent-{i}");
+            assert!(record_get(&home, &id).unwrap().starts_with("direct\n"), "{id} 记录丢失");
+        }
+        // 并发删除一半，其余记录必须完整保留。
+        let mut dels = Vec::new();
+        for i in (0..n).step_by(2) {
+            let home = home.clone();
+            dels.push(std::thread::spawn(move || {
+                record_delete(&home, &format!("agent-{i}")).unwrap();
+            }));
+        }
+        for h in dels {
+            h.join().unwrap();
+        }
+        for i in 0..n {
+            let id = format!("agent-{i}");
+            let got = record_get(&home, &id).unwrap();
+            if i % 2 == 0 {
+                assert!(got.is_empty(), "{id} 应已删除");
+            } else {
+                assert!(!got.is_empty(), "{id} 被并发删除误伤");
+            }
+        }
+        assert!(raw.contains("agents"));
+        let _ = fs::remove_dir_all(&home);
     }
 }
