@@ -2,13 +2,6 @@
 package com.example.zhengdao.rootfs
 
 import java.io.File
-import java.io.IOException
-import java.nio.file.FileVisitResult
-import java.nio.file.Files
-import java.nio.file.LinkOption
-import java.nio.file.Path
-import java.nio.file.SimpleFileVisitor
-import java.nio.file.attribute.BasicFileAttributes
 import java.util.concurrent.Executors
 import com.example.zhengdao.core.RunLog
 
@@ -101,47 +94,12 @@ object OldTreeCleaner {
      * 不存在**判成功，而不是信某个中间返回值。
      */
     fun deleteTree(root: File): Boolean {
-        val path = root.toPath()
-        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return true
-        if (com.example.zhengdao.rust.CoreNative.isRustAvailable()) {
-            // Rust 递归删除：不跟随符号链接、删前补目录写位、一边删一边统计。
-            com.example.zhengdao.terminal.CacheCleaner.deleteTreeCounted(root)
-            return !Files.exists(path, LinkOption.NOFOLLOW_LINKS)
-        }
-        return runCatching {
-            Files.walkFileTree(
-                path,
-                object : SimpleFileVisitor<Path>() {
-                    override fun preVisitDirectory(
-                        dir: Path,
-                        attrs: BasicFileAttributes,
-                    ): FileVisitResult {
-                        runCatching { dir.toFile().setWritable(true, true) }
-                        return FileVisitResult.CONTINUE
-                    }
-
-                    override fun visitFile(
-                        file: Path,
-                        attrs: BasicFileAttributes,
-                    ): FileVisitResult {
-                        runCatching { Files.deleteIfExists(file) }
-                        return FileVisitResult.CONTINUE
-                    }
-
-                    override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult {
-                        // 单条删不掉（被占用/权限）不中断整棵树；总账最后按 exists 判
-                        runCatching { Files.deleteIfExists(file) }
-                        return FileVisitResult.CONTINUE
-                    }
-
-                    override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
-                        runCatching { Files.deleteIfExists(dir) }
-                        return FileVisitResult.CONTINUE
-                    }
-                },
-            )
-            !Files.exists(path, LinkOption.NOFOLLOW_LINKS)
-        }.getOrDefault(false)
+        if (!root.exists()) return true
+        // T13 阶段 4：递归删除唯一实现在 Rust `fs.delete_tree_counted`
+        // （不跟随符号链接、删前补目录写位、逐条容错）。Rust 不可用时该 op 返回空统计，
+        // 这里按路径仍存在判失败，绝不回退到 Kotlin walkFileTree。
+        com.example.zhengdao.terminal.CacheCleaner.deleteTreeCounted(root)
+        return !root.exists()
     }
 
     /** `rootfs.old.<纯数字>` 判定（纯函数，单测直接调）。 */

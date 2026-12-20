@@ -238,4 +238,24 @@ class InstallFallbackRefusedTest {
             downloader.contains("SEGMENT_PARTS") || downloader.contains("part.name + \".s\$i\""),
         )
     }
+
+    @Test
+    fun `门禁：T13 阶段 4 清理边界——tmp 只由 Rust 清理，旧树删除不回退 Kotlin`() {
+        val installer = SrcRoots.find("src/main/kotlin/com/example/zhengdao/rootfs/RootfsInstaller.kt").readText()
+        assertFalse(
+            "安装失败路径不得由 Kotlin 直接 deleteRecursively tmp（busy 时会误删另一安装/补丁的临时树）",
+            installer.contains("tmpDir.deleteRecursively()"),
+        )
+        val oldTree = SrcRoots.find("src/main/kotlin/com/example/zhengdao/rootfs/OldTreeCleaner.kt").readText()
+        assertFalse(
+            "旧树递归删除必须只走 Rust CacheCleaner.deleteTreeCounted，不得保留 Kotlin walkFileTree 回退",
+            oldTree.contains("Files.walkFileTree(") ||
+                oldTree.contains("Files.deleteIfExists(") ||
+                oldTree.contains("java.nio.file.Files"),
+        )
+        assertTrue(
+            "OldTreeCleaner 删除底层仍调用 Rust 实现",
+            oldTree.contains("CacheCleaner.deleteTreeCounted(root)"),
+        )
+    }
 }

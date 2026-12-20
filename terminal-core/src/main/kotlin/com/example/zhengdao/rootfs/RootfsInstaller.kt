@@ -215,7 +215,6 @@ object RootfsInstaller {
                 hint = "重装 App 后再试",
             )
             trace.log(false, InstallTrace.Stage.EXTRACT, msg)
-            runCatching { tmpDir.deleteRecursively() }
             throw InstallFailed(msg)
         }
         try {
@@ -224,7 +223,6 @@ object RootfsInstaller {
             val failedAt = InstallTrace.Stage.PREPARE
             trace.record(failedAt, 0L)
             trace.log(false, failedAt, t.message ?: t.javaClass.simpleName)
-            runCatching { tmpDir.deleteRecursively() }
             throw t
         }
 
@@ -249,7 +247,8 @@ object RootfsInstaller {
         if (!res.ok) {
             val msg = res.error ?: "Rust 安装状态机无返回（fail-closed）"
             trace.log(false, null, msg)
-            runCatching { tmpDir.deleteRecursively() }
+            // tmp 归 Rust 状态机所有：busy 时不能删正在被另一安装/补丁使用的树，
+            // 其余失败由 Rust 在返回前清理；异常退出残留留给下次启动 cleanupPartial。
             throw InstallFailed(msg)
         }
         val fields = parseInstallFields(res.value)
@@ -290,7 +289,6 @@ object RootfsInstaller {
                 else -> fields.hexOf("message")
             }
             if (kind != "busy") trace.log(false, failedAt, msg)
-            runCatching { tmpDir.deleteRecursively() }
             throw InstallFailed(msg)
         }
 
