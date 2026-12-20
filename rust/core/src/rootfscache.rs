@@ -422,11 +422,11 @@ pub fn dispatch(
             let _ = (c, d);
             Ok(out)
         })(),
-        "rootfscache.current_version" => {
+        "rootfscache.current_version" => (|| {
             let path = a.ok_or("info 路径为空")?;
             let text = std::fs::read_to_string(path).unwrap_or_default();
             Ok(current_version(&text).unwrap_or_default())
-        }
+        })(),
         "rootfscache.list_archives" => {
             let dir = a.unwrap_or("");
             Ok(paths_nl(&list_archives(Path::new(dir))))
@@ -453,24 +453,24 @@ pub fn dispatch(
             let cur = b.filter(|s| !s.is_empty());
             Ok(paths_nl(&rollback_candidates(Path::new(dir), cur)))
         }
-        "rootfscache.prune_keep" => {
+        "rootfscache.prune_keep" => (|| {
             let dir = a.unwrap_or("");
             let keep: i64 = b
                 .unwrap_or("2")
                 .parse()
                 .map_err(|_| "keep 非整数".to_string())?;
             Ok(prune_keep(Path::new(dir), keep).to_string())
-        }
-        "rootfscache.cleanup_delta" => {
+        })(),
+        "rootfscache.cleanup_delta" => (|| {
             let cache = a.ok_or("cacheDir 为空")?;
             let target = b.ok_or("target 为空")?;
             cleanup_delta(cache, target).map(|deleted| if deleted { "1" } else { "0" }.to_string())
-        }
-        "rootfscache.migrate_legacy" => {
+        })(),
+        "rootfscache.migrate_legacy" => (|| {
             let legacy = a.ok_or("legacyDir 为空")?;
             let dst = b.ok_or("dstDir 为空")?;
             migrate_legacy(legacy, dst).map(|n| n.to_string())
-        }
+        })(),
         _ => return None,
     })
 }

@@ -315,12 +315,13 @@ pub fn decide_env_update(
                 && !p.url.trim().is_empty()
                 && patch_sha.as_deref().map(is_sha64).unwrap_or(false)
         }).unwrap_or(false);
+    let legacy_marker = installed.is_none();
     EnvDecision::UpdateAvailable {
         distro,
         latest_env: latest,
         installed_env: installed,
         can_use_delta,
-        legacy_marker: installed.is_none(),
+        legacy_marker,
         full_size: idx.size.max(0),
         patch_size: idx.patch.as_ref().map(|p| p.size.max(0)).unwrap_or(0),
     }
@@ -552,11 +553,12 @@ pub fn gate_for_local(
         .map(|(s, src)| (s.trim().to_ascii_lowercase(), src.clone()))
         .filter(|(s, _)| is_sha64(s))
         .collect();
+    let from_signed_index = matches!(fetch, FetchInput::Ok(_)) && choice.source == "索引";
     Gate::Allow {
         sha256: sha,
         source: choice.source,
         note,
-        from_signed_index: matches!(fetch, FetchInput::Ok(_)) && choice.source == "索引",
+        from_signed_index,
         alternates,
     }
 }
@@ -722,6 +724,7 @@ pub fn dispatch(
     c: Option<&str>,
     d: Option<&str>,
 ) -> Option<Result<String, String>> {
+    let _ = (c, d);
     Some(match op {
         "runtime.env_update_decide" => (|| {
             let payload = a.ok_or("payload 为空")?;
@@ -770,7 +773,7 @@ pub fn dispatch(
         "runtime.index_gate_local" => (|| {
             let payload = a.ok_or("payload 为空")?;
             let lines: Vec<&str> = payload.split('\n').collect();
-            let (fetch, mut pos) = parse_fetch_lines(&lines, 0).ok_or("fetch 载荷非法")?;
+            let (fetch, pos) = parse_fetch_lines(&lines, 0).ok_or("fetch 载荷非法")?;
             if lines.len() <= pos + 3 {
                 return Err("local gate 字段数不足".to_string());
             }
@@ -796,10 +799,6 @@ pub fn dispatch(
         _ => return None,
     })
 }
-
-// `c` / `d` 保留给 dispatch 统一签名。
-#[allow(dead_code)]
-fn _keep(_c: Option<&str>, _d: Option<&str>) {}
 
 #[cfg(test)]
 mod tests {

@@ -621,12 +621,12 @@ fn rootfs_policy_golden_matches_rust_ops() {
     // 本地准入
     for raw in root.req("localGateCases").as_arr() {
         let id = raw.get_str("id");
-        let mut lines = fetch_lines(raw, fx);
-        lines.push(hex_encode(raw.get_str("localName")));
-        lines.push(raw.get_i64("localSize").to_string());
-        lines.push(opt_hex(raw.get_str_opt("sidecar")));
-        lines.push(opt_hex(raw.get_str_opt("remembered")));
-        let payload = lines.join("\n");
+        let mut payload_lines = fetch_lines(raw, fx);
+        payload_lines.push(hex_encode(raw.get_str("localName")));
+        payload_lines.push(raw.get_i64("localSize").to_string());
+        payload_lines.push(opt_hex(raw.get_str_opt("sidecar")));
+        payload_lines.push(opt_hex(raw.get_str_opt("remembered")));
+        let payload = payload_lines.join("\n");
         let got = op("runtime.index_gate_local", Some(&payload), None, None, None);
         let p = lines(&got);
         let exp = raw.req("expected");
