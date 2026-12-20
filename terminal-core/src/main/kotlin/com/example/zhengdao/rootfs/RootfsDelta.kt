@@ -16,15 +16,20 @@ import java.io.File
  * 生产入口是 [tryUpdateFromIndex]：`ComposeTerminalActivity.startInstall` 拿到验签索引后，
  * 若已装 env 命中 `patch.from` 就优先下载补丁并调用 [apply]；任一步失败记录原因后
  * 返回 false，由调用方无缝回退全量下载安装。补丁文件走 [RootfsCache.deltaFor] /
- * [RootfsCache.cleanupDelta] 管理；安装锁由 [RootfsInstaller.withInstallLock] 统一持有。
+ * [RootfsCache.cleanupDelta] 管理。
+ *
+ * T13 阶段 3c 起真正的增量状态机唯一真源在 Rust `runtime.rootfs_apply_delta`
+ * （`rust/core/src/runtime_delta.rs`）：安装锁、基线校验、读取/核对补丁元数据、整树克隆、
+ * 解包（跳过元数据 + 流式 SHA 对账）、删除清单、写新标记、原子换树、失败清理 tmp 全部在
+ * Rust；Kotlin 只做缓存/下载调度、异常类型映射、日志与旧树后台清理派发。
  *
  * 端侧算法（顺序即安全性）：
  * 1. **前置校验**：本地标记 `env` 必须等于补丁基线，否则 [BaseMismatch]（**动任何文件之前**）；
  * 2. `rootfs` 整树克隆到 `rootfs.tmp`（同内容文件优先硬链接，省时省空间）；
- * 3. 解补丁到 tmp，跳过元数据成员 [PATCH_INFO_NAME]（走 RootfsInstaller.extractArchive 的 Rust 路径）；
+ * 3. 解补丁到 tmp，跳过元数据成员 [PATCH_INFO_NAME]；
  * 4. 按 `deletes` 递归删；
  * 5. 写新标记（`env = info.new`）；
- * 6. 原子替换：删旧 `rootfs` → `tmp.renameTo(rootfs)`，失败退整树复制。
+ * 6. 原子替换：旧 `rootfs` 让位，`tmp` 就位，失败退整树复制并回滚。
  *
  * **刻意不做**全树逐文件校验（协议 §6）：保留用户 `apt upgrade` 造成的漂移。
  * 但删除清单与前置 env 校验必做——否则新旧混装会产出"看似成功实则半旧"的环境。
@@ -155,7 +160,15 @@ object RootfsDelta {
                 throw IllegalStateException("补丁目标版本 ${info.new} 与索引 env=$indexEnv 不一致")
             }
             onStatus("开始应用增量补丁（${info.base} → ${info.new}）…", -1)
-            apply(context, patchFile, info, onEntry, expectedSha256 = patch.sha256, newDistro = index.distro)
+            apply(
+                context,
+                patchFile,
+                info,
+                onEntry,
+                expectedSha256 = patch.sha256,
+                newDistro = index.distro,
+                expectedNewEnv = index.env,
+            )
             RootfsCache.cleanupDelta(context, patchFile)
             Log.i(TAG, "增量更新成功：${info.base} → ${info.new}")
             true
@@ -171,7 +184,11 @@ object RootfsDelta {
      * 公开入口：按真实目录（`<filesDir>/rootfs`、`<filesDir>/rootfs.tmp`）应用补丁。
      * 失败抛异常 ⇒ 调用方回退全量。
      *
+     * 安装锁由 Rust `runtime.rootfs_apply_delta` 内部获取；这里只用
+     * [RootfsInstaller.withUiInstallMirror] 镜像 UI 状态，避免重复占用同一把 Gate。
+     *
      * @param expectedSha256 索引给出的补丁包 sha256（非 null 时由 Rust 对账；对不上硬失败）
+     * @param expectedNewEnv 索引给出的目标 env（非 null 时 Rust 同时核对补丁元数据 `new=`）
      */
     fun apply(
         context: Context,
@@ -180,20 +197,33 @@ object RootfsDelta {
         onEntry: (String) -> Unit = {},
         expectedSha256: String? = null,
         newDistro: String? = null,
-    ) = RootfsInstaller.withInstallLock("增量更新") {
+        expectedNewEnv: String? = null,
+    ) = RootfsInstaller.withUiInstallMirror("增量更新") {
         val rootfsDir = File(context.filesDir, "rootfs")
         val tmpDir = File(context.filesDir, RootfsInstaller.TMP_NAME)
-        applyTo(rootfsDir, tmpDir, patchFile, info, onEntry, expectedSha256, newDistro)
+        applyTo(
+            rootfsDir,
+            tmpDir,
+            patchFile,
+            info,
+            onEntry,
+            expectedSha256,
+            newDistro,
+            expectedNewEnv,
+        )
     }
 
     /**
      * 可单测/可仪器测试的内核：全部参数都是 [File]，不碰 Android Context。
      *
-     * **调用方必须已持有安装锁**（[RootfsInstaller.withInstallLock]；公开入口 [apply] 已经包好了）：
-     * 本函数内部走的是无锁的 [RootfsInstaller.swapLocked]，直接调用它（仪器测试）就等于跳过互斥。
+     * T13 阶段 3c 起本函数只组装行载荷并调用 Rust `runtime.rootfs_apply_delta`：
+     * 基线预检、补丁元数据核对、清 tmp/克隆、解包（跳过元数据 + 流式 SHA 对账）、
+     * 删除清单、写标记、原子换树与失败清理全部在 Rust 状态机内完成，且 Rust 自己
+     * 获取进程级安装锁（与全量安装 / prepare_launch 共用 Gate）。
      *
-     * @param tmpDir 待替换的临时树目录（存在即先清理——它按约定是"可以随时丢弃"的中间产物）
+     * @param tmpDir 待替换的临时树目录（基线/元数据校验失败时保持原样；进入执行阶段后由 Rust 清理）
      * @param expectedSha256 补丁包应有的 sha256（交给 Rust 对账；null = 只算不校验）
+     * @param expectedNewEnv 索引目标 env（交给 Rust 再次核对；null 时按 [PatchInfo.new] 核对）
      */
     internal fun applyTo(
         rootfsDir: File,
@@ -203,59 +233,92 @@ object RootfsDelta {
         onEntry: (String) -> Unit = {},
         expectedSha256: String? = null,
         newDistro: String? = null,
+        expectedNewEnv: String? = null,
     ) {
-        // ── 1. 前置校验（协议 §6）：必须在动任何文件之前 ──
-        val installed = RootfsMarker.installedEnv(rootfsDir)
-        if (installed == null || !installed.equals(info.base, ignoreCase = true)) {
-            throw BaseMismatch(
-                "本地环境（${installed ?: "未记录版本"}）与补丁基线（${info.base}）不一致，改走全量"
+        if (!CoreNative.isRustAvailable()) {
+            throw RootfsInstaller.InstallFailed(
+                "Rust 运行时不可用（libzd_jni.so 加载失败），本次增量更新未执行（fail-closed）"
             )
         }
-
-        // ── 2. 清 tmp 并整树克隆 ──
-        tmpDir.deleteRecursively()
-        if (!tmpDir.mkdirs()) throw RootfsInstaller.InstallFailed("无法创建临时目录：${tmpDir.path}")
-        val oldDistro = RootfsMarker.read(rootfsDir)?.distro
-
-        try {
-            cloneTree(rootfsDir, tmpDir)
-
-            // ── 3. 解补丁（跳过元数据成员；与全量装同一条路径 ⇒ T1 之后同样只走 Rust，
-            //        Rust 不可用/失败即明确失败，不回退 Java 慢路径） ──
-            RootfsInstaller.extractArchive(
-                archive = patchFile,
-                destDir = tmpDir,
-                skipNames = setOf(PATCH_INFO_NAME),
-                expectedSha256 = expectedSha256,
-                onEntry = onEntry,
+        val payload = listOf(
+            RootfsRuntimeCodec.hex(rootfsDir.absolutePath),
+            RootfsRuntimeCodec.hex(tmpDir.absolutePath),
+            RootfsRuntimeCodec.hex(patchFile.absolutePath),
+            RootfsRuntimeCodec.optHex(expectedSha256),
+            RootfsRuntimeCodec.optHex(newDistro?.trim()?.takeIf { it.isNotEmpty() }),
+            RootfsRuntimeCodec.optHex(info.base),
+            RootfsRuntimeCodec.optHex(
+                expectedNewEnv?.trim()?.takeIf { it.isNotEmpty() } ?: info.new
+            ),
+            RootfsRuntimeCodec.optHex(RootfsMarker.nowIso()),
+        ).joinToString("\n")
+        InstallPulse.start()
+        val res = try {
+            CoreNative.opResult("runtime.rootfs_apply_delta", payload)
+        } finally {
+            InstallPulse.stop()
+        }
+        if (!res.ok) {
+            throw RootfsInstaller.InstallFailed(
+                res.error ?: "Rust 增量状态机无返回（fail-closed）"
             )
-
-            // ── 4. 删除清单 ──
-            for (rel in info.deletes) deletePath(tmpDir, rel)
-
-            // ── 5. 新标记（优先写索引给出的新发行版；缺失时沿用旧值；旧标记也读不到就不写） ──
-            RootfsMarker.write(
-                tmpDir,
-                newDistro?.trim()?.takeIf { it.isNotEmpty() } ?: oldDistro,
-                info.new,
-                RootfsMarker.nowIso(),
-            )
-
-            // ── 6. 原子替换（锁已在手，见 apply；#11 / E-078） ──
-            // 第六十五批（必做 #3）：旧树先改名交后台再返回，别让「更新完成」等 1–2GB 删完；
-            // 增量与全量走同一套清理语义（失败留给下次启动的 cleanupPartial）。
-            val oldTree = RootfsInstaller.swapLocked(tmpDir, rootfsDir, deferOldTreeCleanup = true)
-            if (oldTree != null) {
-                // 新树已就位：清理派发失败不该把本次更新判失败（残留由下次启动清扫）
-                runCatching { OldTreeCleaner.submitDelete(OldTreeCleaner.park(oldTree)) }
-                    .onFailure { Log.w(TAG, "旧树后台清理派发失败（不影响更新）：${it.message}") }
+        }
+        val fields = parseFields(res.value)
+        if (fields["status"] != "ok") {
+            val kind = fields["failureKind"] ?: ""
+            val msg = fields.hexOf("message")
+            when (kind) {
+                "base_mismatch" -> throw BaseMismatch(msg)
+                "delete" -> throw IllegalArgumentException(msg)
+                "extract_refused" -> throw RootfsInstaller.InstallFailed(
+                    RootfsInstaller.refuseFallback(fields.hexOf("why"))
+                )
+                "busy", "prepare", "extract_empty", "extract_sha", "swap" ->
+                    throw RootfsInstaller.InstallFailed(msg)
+                "patchinfo", "patch_target", "clone", "marker" ->
+                    throw IllegalStateException(msg)
+                else -> throw RootfsInstaller.InstallFailed(
+                    msg.ifEmpty { "增量更新失败（failureKind=$kind）" }
+                )
             }
-            Log.i(TAG, "增量更新完成：${info.base} → ${info.new}")
-        } catch (t: Throwable) {
-            // 失败即丢弃半成品：绝不把 tmp 留在可能被误认成环境的状态
-            runCatching { tmpDir.deleteRecursively() }
-            throw t
         }
+        // 旧树后台清理（第六十五批 #3）：更新先返回，1–2GB 删除交后台；失败留给下次启动清扫。
+        fields.optHexOf("oldTree")?.let { path ->
+            runCatching {
+                OldTreeCleaner.submitDelete(OldTreeCleaner.park(File(path)))
+            }.onFailure { Log.w(TAG, "旧树后台清理派发失败（不影响更新）：${it.message}") }
+        }
+        if (fields["restoredPrevious"] == "1") {
+            Log.w(TAG, "发现上次替换留下的旧环境，已复原：${rootfsDir.path}")
+        }
+        if (fields["oldDeleteFailed"] == "1") {
+            Log.w(
+                TAG,
+                "旧环境目录删不掉（不影响使用，下次启动会再试）：" +
+                    "${rootfsDir.parentFile?.resolve(RootfsInstaller.OLD_NAME)?.path}"
+            )
+        }
+        val from = fields.hexOf("base").ifEmpty { info.base }
+        val to = fields.hexOf("newEnv").ifEmpty { info.new }
+        Log.i(TAG, "增量更新完成：$from → $to")
+    }
+
+    // ── 阶段 3c：Rust `runtime.rootfs_apply_delta` 行载荷解析（薄编解码，不含策略） ──
+
+    private fun parseFields(raw: String): Map<String, String> =
+        raw.lineSequence()
+            .mapNotNull { line ->
+                val i = line.indexOf('=')
+                if (i <= 0) null else line.substring(0, i) to line.substring(i + 1)
+            }
+            .toMap()
+
+    private fun Map<String, String>.hexOf(key: String): String =
+        RootfsRuntimeCodec.unhex(this[key] ?: "")
+
+    private fun Map<String, String>.optHexOf(key: String): String? {
+        val raw = this[key] ?: return null
+        return if (raw == "-") null else RootfsRuntimeCodec.unhex(raw)
     }
 
     /**

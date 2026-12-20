@@ -41,6 +41,12 @@ pub fn dispatch(
     if let Some(r) = crate::runtime_install::dispatch(op, a, b, c, d) {
         return r;
     }
+    if let Some(r) = crate::runtime_delta::dispatch(op, a, b, c, d) {
+        return r;
+    }
+    if let Some(r) = crate::runtime_archive::dispatch(op, a, b, c, d) {
+        return r;
+    }
     if let Some(r) = crate::runtime_rootfs::dispatch(op, a, b, c, d) {
         return r;
     }
@@ -516,7 +522,7 @@ fn copy_mode(src: &Path, dst: &Path) {
     }
 }
 
-fn clone_tree(src: &Path, dst: &Path) -> Result<(), String> {
+pub(crate) fn clone_tree(src: &Path, dst: &Path) -> Result<(), String> {
     let meta = fs::symlink_metadata(src)
         .map_err(|e| format!("读取 {} 失败: {e}", src.display()))?;
     if meta.file_type().is_symlink() {
@@ -573,7 +579,7 @@ fn clone_tree(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn delete_relative(root: &Path, rel: &str) -> Result<(), String> {
+pub(crate) fn delete_relative(root: &Path, rel: &str) -> Result<(), String> {
     let raw = rel.trim();
     if raw.is_empty() {
         return Err("删除路径为空".into());
@@ -1355,10 +1361,10 @@ fn decode_opt_hex(raw: &str) -> Result<Option<String>, String> {
     }
 }
 
-struct PatchInfo {
-    base: String,
-    new_id: String,
-    deletes: Vec<String>,
+pub(crate) struct PatchInfo {
+    pub(crate) base: String,
+    pub(crate) new_id: String,
+    pub(crate) deletes: Vec<String>,
 }
 
 fn parse_deletes(lines: &[&str]) -> Vec<String> {
@@ -1383,7 +1389,7 @@ fn parse_deletes(lines: &[&str]) -> Vec<String> {
     out
 }
 
-fn parse_patch_info(text: &str) -> Option<PatchInfo> {
+pub(crate) fn parse_patch_info(text: &str) -> Option<PatchInfo> {
     let lines: Vec<&str> = text
         .split('\n')
         .map(|l| l.trim())

@@ -72,36 +72,6 @@ class InstallFallbackRefusedTest {
     // ── 2. 行为：JVM 里 Rust 天然不可用，正好是 P2 的负例现场 ─────────────────
 
     @Test
-    fun `P2 行为：Rust 不可用时 extractArchive 明确失败，且一个条目都不落盘`() {
-        TestAssume.assume(
-            !CoreNative.isRustAvailable(),
-            "本机 JVM 里 Rust 核心居然可用（libzd_jni.so 被加载了）⇒「拒绝回退」的负例前提不成立",
-        )
-        val root = Files.createTempDirectory("zd-t1-refuse").toFile()
-        try {
-            // 内容无关紧要：拒绝发生在读归档之前（.so 没加载 ⇒ 连魔数都不看）
-            val archive = File(root, "debian-13.7-base-arm64.tar.zst").apply {
-                writeText("不是真归档：T1 的拒绝发生在读它之前")
-            }
-            val dest = File(root, RootfsInstaller.TMP_NAME)
-
-            val e = assertThrows(RootfsInstaller.InstallFailed::class.java) {
-                RootfsInstaller.extractArchive(archive, dest)
-            }
-            val msg = e.message ?: ""
-            assertTrue("文案要说清是解包组件没加载：$msg", msg.contains("解包组件未加载"))
-            assertTrue("文案要说清没有回退慢路径：$msg", msg.contains("已拒绝回退慢速 Java 解包路径"))
-            assertTrue("文案要说清本次没装成：$msg", msg.contains("本次安装未生效"))
-            assertTrue(
-                "拒绝回退就必须一个条目都不落盘——半截树会被下次启动误认成环境：${dest.listFiles()?.map { it.name }}",
-                !dest.exists() || (dest.listFiles() ?: emptyArray()).isEmpty(),
-            )
-        } finally {
-            root.deleteRecursively()
-        }
-    }
-
-    @Test
     fun `P2 行为：installInto 拒绝回退时不留半截 tmp 树，也不碰现有环境`() {
         TestAssume.assume(
             !CoreNative.isRustAvailable(),
@@ -159,23 +129,31 @@ class InstallFallbackRefusedTest {
     }
 
     @Test
-    fun `门禁：extractArchive 里再没有 Java 慢路径的调用点，Rust 不可用即抛`() {
-        val body = sliceBetween(installerSrc, "internal fun extractArchive(", "private fun refuseFallback(")
-        assertFalse(
-            "生产解包只许有 Rust 一条路：回退等于把校验降级成「没校验」，而且慢一个数量级",
-            body.contains("extractArchiveJava("),
-        )
+    fun `门禁：安装路径只剩 Rust runtime 状态机，旧 Kotlin 解包入口已删除`() {
         assertTrue(
-            "Rust 不可用要当场拒（这一档以前是直接走 Java 慢路径）",
-            body.contains("if (!com.example.zhengdao.rust.CoreNative.isRustAvailable())"),
-        )
-        assertTrue(
-            "流水线失败那档也要拒，并带上原文",
-            body.contains("Rust 解包流水线失败："),
+            "全量安装必须走 Rust runtime.rootfs_install_local",
+            installerSrc.contains("runtime.rootfs_install_local") &&
+                installerSrc.contains("CoreNative.opResult("),
         )
         assertFalse(
-            "签名不再回报「走了哪条路」——没有第二条路可回报了",
-            body.contains("): Boolean"),
+            "旧的 Kotlin extractArchive 包装必须在阶段 4 删除（解包/校验只有 Rust 一条路）",
+            installerSrc.contains("internal fun extractArchive(") ||
+                installerSrc.contains("fun extractArchive(") ||
+                installerSrc.contains("extractArchiveJava("),
+        )
+        assertFalse(
+            "旧 Kotlin 锁/换树包装已删除，互斥只在 Rust Gate",
+            installerSrc.contains("withInstallLock(") ||
+                installerSrc.contains("swapIntoPlace(") ||
+                installerSrc.contains("swapLocked("),
+        )
+        assertTrue(
+            "拒绝回退证据仍在：流水线失败经 refuseFallback 落 logcat + RunLog",
+            installerSrc.contains("refuseFallback(") && installerSrc.contains("FALLBACK_REFUSED"),
+        )
+        assertFalse(
+            "不再保留第二个伪路径入口（Runtime 统一只在 Rust）",
+            installerSrc.contains("Rust 解包流水线失败："),
         )
     }
 
@@ -203,8 +181,14 @@ class InstallFallbackRefusedTest {
     fun `门禁：增量补丁也走同一条 Rust 路（拒绝回退对补丁同样生效）`() {
         val delta = SrcRoots.find("src/main/kotlin/com/example/zhengdao/rootfs/RootfsDelta.kt").readText()
         assertTrue(
-            "补丁包必须继续走 RootfsInstaller.extractArchive，否则 T1 的拒绝回退只护住全量安装",
-            delta.contains("RootfsInstaller.extractArchive("),
+            "T13 阶段 3c：补丁全流程必须由 Rust runtime.rootfs_apply_delta 接管（基线/克隆/解包/删除/标记/换树）",
+            delta.contains("runtime.rootfs_apply_delta") && delta.contains("CoreNative.opResult("),
+        )
+        assertFalse(
+            "Kotlin 侧不得再保留自己的补丁落盘编排（解包/换树/写标记）",
+            delta.contains("RootfsInstaller.extractArchive(") ||
+                delta.contains("RootfsInstaller.swapLocked(") ||
+                delta.contains("RootfsMarker.write("),
         )
         assertFalse(
             "增量路径不许自己绕一条 Java 解包出来",
@@ -232,12 +216,26 @@ class InstallFallbackRefusedTest {
         assertTrue("增量成功分支应直接结束安装线程", appSrc.contains("if (updated) {"))
     }
 
-    /** 取 [from] 到 [to] 之间那一段（两端都必须在，找不到就直接失败，别静默断言空气）。 */
-    private fun sliceBetween(text: String, from: String, to: String): String {
-        val i = text.indexOf(from)
-        assertTrue("源码里找不到起点：$from（函数改名了？门禁要跟着改）", i >= 0)
-        val j = text.indexOf(to, i)
-        assertTrue("源码里找不到终点：$to（函数改名了？门禁要跟着改）", j > i)
-        return text.substring(i, j)
+    @Test
+    fun `门禁：T13 阶段 3c、3d 下载与增量补丁入口均接线 Rust 状态机`() {
+        val delta = SrcRoots.find("src/main/kotlin/com/example/zhengdao/rootfs/RootfsDelta.kt").readText()
+        val downloader = SrcRoots.find("src/main/kotlin/com/example/zhengdao/rootfs/RootfsDownloader.kt").readText()
+        assertTrue(
+            "增量补丁必须调用 runtime.rootfs_apply_delta，且通过 UI 镜像避免与 Rust 安装 Gate 重入",
+            delta.contains("runtime.rootfs_apply_delta") && delta.contains("withUiInstallMirror("),
+        )
+        assertTrue(
+            "下载编排必须调用 runtime.rootfs_ensure_archive，进度读取由 Rust runtime.rootfs_archive_progress 计算",
+            downloader.contains("runtime.rootfs_ensure_archive") &&
+                downloader.contains("runtime.rootfs_archive_progress"),
+        )
+        assertFalse(
+            "Kotlin 不得再直接调用旧的单次 httpDownload 编排多轮/重试/SHA 逻辑",
+            downloader.contains("CoreNative.httpDownload("),
+        )
+        assertFalse(
+            "Kotlin 下载进度不得再自己扫 .part/分片文件",
+            downloader.contains("SEGMENT_PARTS") || downloader.contains("part.name + \".s\$i\""),
+        )
     }
 }

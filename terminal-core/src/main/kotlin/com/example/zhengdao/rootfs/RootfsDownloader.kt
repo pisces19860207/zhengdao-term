@@ -28,7 +28,6 @@ object RootfsDownloader {
     private const val TAG = "RootfsDownloader"
     private const val MAX_SMALL_FILE_BYTES = 4 * 1024 * 1024
     private const val SMALL_FILE_TIMEOUT_MS = 60_000
-    private const val SEGMENT_PARTS = 4
 
     /** 第 [retryIndex] 次重试前的退避毫秒数（Rust `http.backoff_delay_ms`）。 */
     fun backoffDelayMs(retryIndex: Int): Long =
@@ -98,54 +97,54 @@ object RootfsDownloader {
         onProgress: (doneBytes: Long, totalBytes: Long) -> Unit,
     ): String? {
         if (urls.isEmpty()) throw DownloadFailed("没有可用的下载地址")
-
-        var expectedSha = fetchFirstSha(shaUrls)
-        if (shaUrls.isNotEmpty() && expectedSha.isNullOrBlank()) {
-            throw DownloadFailed(
-                "无法获取 SHA256 校验值（已尝试 ${shaUrls.size} 个源），拒绝安装未校验的包"
-            )
-        }
-        val proxy = CoreNative.systemProxy()
         val token = "zd-dl-${System.nanoTime()}"
-        val maxRounds = if (shaUrls.isEmpty()) 1 else 3
-        var last: CoreNative.HttpDownloadResult? = null
-        for (round in 0 until maxRounds) {
-            val result = runWithProgress(dest, onProgress) {
-                CoreNative.httpDownload(urls, dest.absolutePath, expectedSha, proxy, token)
-            }
-            if (result.ok) {
-                if (expectedSha.isNullOrBlank()) {
-                    Log.w(TAG, "未提供 SHA256，跳过完整性校验")
-                    return null
-                }
-                return expectedSha.trim()
-            }
-            last = result
-            when (result.kind) {
-                "sha_mismatch" -> {
-                    Log.w(TAG, "SHA256 不匹配，残件已清理并重取校验值重试：${result.error}")
-                    expectedSha = fetchFirstSha(shaUrls) ?: expectedSha
-                    if (round == maxRounds - 1) {
-                        throw ShaMismatch(result.error ?: "SHA256 校验失败")
-                    }
-                }
+        val payload = listOf(
+            RootfsRuntimeCodec.hex(dest.absolutePath),
+            RootfsRuntimeCodec.hex(urls.joinToString("\n")),
+            RootfsRuntimeCodec.optHex(shaUrls.takeIf { it.isNotEmpty() }?.joinToString("\n")),
+            RootfsRuntimeCodec.optHex(CoreNative.systemProxy()),
+            RootfsRuntimeCodec.hex(token),
+        ).joinToString("\n")
+        // T13 阶段 3d：多源/镜像/续传/分片/退避/慢速换源/取消/SHA 校验全部在 Rust
+        // `runtime.rootfs_ensure_archive`；Kotlin 仅按 200ms 间隔轮询 Rust 进度快照做 UI 回调。
+        val res = runWithRustProgress(dest, onProgress) {
+            CoreNative.opResult("runtime.rootfs_ensure_archive", payload)
+        }
+        if (!res.ok) {
+            throw DownloadFailed(res.error ?: "Rust 下载状态机无返回（fail-closed）")
+        }
+        val fields = parseFields(res.value)
+        fields.optHexOf("logs")?.lineSequence()?.forEach { line ->
+            if (line.isNotBlank()) Log.w(TAG, line)
+        }
+        if (fields["status"] != "ok") {
+            val kind = fields["failureKind"] ?: ""
+            val msg = fields.hexOf("message")
+            when (kind) {
+                "sha_mismatch" -> throw ShaMismatch(msg.ifEmpty { "SHA256 校验失败" })
                 "cancelled" -> throw DownloadFailed("下载已取消")
-                "slow_transfer" -> throw SlowTransfer(result.error ?: "传输过慢，全部候选源已尝试")
-                else -> throw DownloadFailed(
-                    "全部下载通道失败[${result.kind ?: "failed"}]：${result.error ?: "未知错误"}"
-                )
+                "slow_transfer" -> throw SlowTransfer(msg.ifEmpty { "传输过慢，全部候选源已尝试" })
+                else -> throw DownloadFailed(msg.ifEmpty { "全部下载通道失败[$kind]" })
             }
         }
-        throw DownloadFailed("全部下载通道失败：${last?.error ?: "未知错误"}")
+        if (fields["verified"] != "1") return null
+        return fields.optHexOf("sha256")
     }
 
-    /** 按序尝试各校验值源，返回第一个非空结果；全失败返回 null。 */
-    private fun fetchFirstSha(shaUrls: List<String>): String? {
-        for (u in shaUrls) {
-            val t = fetchText(u)
-            if (!t.isNullOrBlank()) return t
-        }
-        return null
+    private fun parseFields(raw: String): Map<String, String> =
+        raw.lineSequence()
+            .mapNotNull { line ->
+                val i = line.indexOf('=')
+                if (i <= 0) null else line.substring(0, i) to line.substring(i + 1)
+            }
+            .toMap()
+
+    private fun Map<String, String>.hexOf(key: String): String =
+        RootfsRuntimeCodec.unhex(this[key] ?: "")
+
+    private fun Map<String, String>.optHexOf(key: String): String? {
+        val raw = this[key] ?: return null
+        return if (raw == "-") null else RootfsRuntimeCodec.unhex(raw)
     }
 
     /** 小文件原始字节（验签必须走这条；Rust 不可用/失败返 null）。 */
@@ -166,19 +165,19 @@ object RootfsDownloader {
             if (trimEnds) text.trim() else text
         }?.takeIf { it.isNotEmpty() }
 
-    /** 在 Rust 阻塞下载期间轮询 `.part`/分片长度回调进度，结束后做一次收尾回调。 */
-    private fun runWithProgress(
+    /** 在 Rust 阻塞下载期间轮询 Rust 进度快照回调 UI，结束后做一次收尾回调。 */
+    private fun runWithRustProgress(
         dest: File,
         onProgress: (doneBytes: Long, totalBytes: Long) -> Unit,
-        block: () -> CoreNative.HttpDownloadResult,
-    ): CoreNative.HttpDownloadResult {
-        val resultRef = AtomicReference<CoreNative.HttpDownloadResult?>()
+        block: () -> CoreNative.OpResult,
+    ): CoreNative.OpResult {
+        val resultRef = AtomicReference<CoreNative.OpResult?>()
         val worker = Thread({
             val r = runCatching { block() }.getOrElse { e ->
-                CoreNative.HttpDownloadResult(false, null, "jni", e.message ?: e.javaClass.simpleName)
+                CoreNative.OpResult(false, "", e.message ?: e.javaClass.simpleName)
             }
             resultRef.set(r)
-        }, "zd-http-download").apply { isDaemon = true; start() }
+        }, "zd-rootfs-ensure-archive").apply { isDaemon = true; start() }
 
         var lastDone = -1L
         var lastTotal = -1L
@@ -195,7 +194,7 @@ object RootfsDownloader {
         val (done, total) = readProgress(dest)
         onProgress(done, total)
         return resultRef.get()
-            ?: CoreNative.HttpDownloadResult(false, null, "failed", "下载线程无结果")
+            ?: CoreNative.OpResult(false, "", "下载线程无结果")
     }
 
     /**
@@ -205,29 +204,23 @@ object RootfsDownloader {
      * 两步之间 `isFile == true` 后 `readText()`，旧实现会抛 FileNotFoundException
      * 把已经成功的下载误报成安装失败（真机 2026-12-20 镜像下载 100% 后复现）。
      * 标记只是进度展示，任何读取失败都退化成“未知总长”(-1)，不影响下载结果。
+     *
+     * T13 阶段 3d 起生产进度读取改由 Rust `runtime.rootfs_archive_progress` 统一计算；
+     * 此函数保留为兼容旧单测的纯读辅助（不参与生产下载编排）。
      */
     internal fun readMarkerTotal(file: File, readText: (File) -> String = { it.readText() }): Long {
         if (!file.isFile) return -1L
         return runCatching { readText(file).trim().toLongOrNull() ?: -1L }.getOrDefault(-1L)
     }
 
+    /** Rust 侧计算下载进度，Kotlin 只解析 `done\ntotal` 展示，不在本地扫分片。 */
     private fun readProgress(dest: File): Pair<Long, Long> {
-        val dir = dest.parentFile ?: return 0L to -1L
-        val part = File(dir, dest.name + ".part")
-        val markerTotal = readMarkerTotal(File(dir, part.name + ".total"))
-        val segBytes = (0 until SEGMENT_PARTS).sumOf { i ->
-            val f = File(dir, part.name + ".s$i")
-            if (f.isFile) f.length() else 0L
-        }
-        val done = when {
-            segBytes > 0L -> segBytes
-            part.isFile -> part.length()
-            dest.isFile -> dest.length()
-            else -> 0L
-        }
-        if (markerTotal > 0L) return done to markerTotal
-        if (dest.isFile && !part.isFile && segBytes == 0L) return dest.length() to dest.length()
-        return done to -1L
+        val raw = CoreNative.op("runtime.rootfs_archive_progress", dest.absolutePath)
+            ?: return 0L to -1L
+        val lines = raw.split('\n')
+        val done = lines.getOrNull(0)?.trim()?.toLongOrNull() ?: 0L
+        val total = lines.getOrNull(1)?.trim()?.toLongOrNull() ?: -1L
+        return done to total
     }
 
     /** 流式计算文件 SHA-256（Rust；不可用/失败直接抛异常，无平台回退）。 */

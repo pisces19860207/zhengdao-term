@@ -14,17 +14,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * RootFS 解包安装器（设计文档 §6/§8）。
  *
- * 2026-12 起**全部落盘内核已 Rust 化**（`rust/core` 的 extract + install 模块）：
- * - 解包（tar/gzip/zstd + sha256 对账 + 防穿越 + 软/硬链）→ `CoreNative.extract`
- * - 写完成标记 `.zhengdao-rootfs-ok` → `CoreNative.writeMarker`
- * - 原子替换 `rootfs.tmp → rootfs`（旧树让位/回滚）→ `CoreNative.swap`
- * - 根外 sha 副本 `.zhengdao-last-archive-sha256` → `CoreNative.writeLastArchiveSha`
- * - 启动残局清理（tmp / rootfs.old 复原）→ `CoreNative.cleanupPartial`
- * - 读补丁首成员（增量元数据）→ `CoreNative.readFirstTarMember`
+ * T13 阶段 3a 起全部落盘内核在 Rust `runtime.rootfs_install_local`（`runtime_install.rs`）：
+ * 安装锁、残局清理、statvfs 空间预检、解包（tar/gzip/zstd + 流式 sha256 对账 + 防穿越 +
+ * 软/硬链）、写标记、原子换树、失败清理 tmp 全在 Rust。
  *
  * 旧 Java tar 解包兜底已**彻底删除**（连同 commons-compress / commons-lang3 依赖）：
  * Rust 不可用或流水线失败一律明确失败并留下 [FALLBACK_REFUSED] 证据。
- * 本对象只剩进程级锁、空间预检、安装追踪与用户文案。
+ * 本对象只剩 UI 状态镜像、存储预检适配、安装追踪映射与用户文案。
  */
 object RootfsInstaller {
 
@@ -38,14 +34,6 @@ object RootfsInstaller {
 
     /** 全量安装后的 distro 标记（老行为原样保留：标记内容里的发行版串一直是它）。 */
     private const val DEFAULT_DISTRO = "debian-13.8"
-
-    private const val REQUIRED_FREE_BYTES = 2_500_000_000L // 落盘约 1.5–2GB + 余量
-
-    /** Rust 核心完整性失败的文案标记（`ExtractError::ShaMismatch`）。 */
-    private const val SHA_MISMATCH_MARK = "SHA256 不匹配"
-
-    /** Rust 核心「这份归档一条都没解出来」的文案标记（`ExtractError::EmptyArchive`）。 */
-    private const val EMPTY_ARCHIVE_MARK = "归档不含任何条目"
 
     /**
      * T1（2026-10-28）：**拒绝静默回退**的日志标记。
@@ -83,24 +71,21 @@ object RootfsInstaller {
     fun isInstalling(): Boolean = lock.get()
 
     /**
-     * 进程级互斥：重入直接抛 [InstallFailed]（拒绝，不排队）。
-     * T13 阶段 2 起真正的互斥状态在 Rust RuntimeState（与 `runtime.prepare_launch` 共用），
-     * Kotlin 的 [lock] / [_installing] 只做 UI 状态镜像。
+     * 仅镜像 Kotlin 侧 UI 状态，不占用 Rust 安装 Gate。
+     *
+     * T13 阶段 3a/3c 起安装与增量更新均在 Rust 状态机内部获取同一把进程级安装锁；
+     * Kotlin 的 [lock] / [_installing] 只用于按钮禁用与启动残局清理互斥，不再另占 Gate。
      */
-    fun <T> withInstallLock(what: String, block: () -> T): T {
-        val began = CoreNative.op("runtime.install_begin")
-            ?: throw InstallFailed("Rust 安装锁不可用，本次「$what」未执行（fail-closed）")
-        if (began != "1") {
+    internal fun <T> withUiInstallMirror(what: String, block: () -> T): T {
+        if (!lock.compareAndSet(false, true)) {
             throw InstallFailed("已有安装/更新任务在跑，本次「$what」未执行（等它结束后再试）")
         }
-        lock.set(true)
         _installing.value = true
         try {
             return block()
         } finally {
             _installing.value = false
             lock.set(false)
-            CoreNative.op("runtime.install_end")
         }
     }
 
@@ -112,12 +97,6 @@ object RootfsInstaller {
             archiveBytes.coerceAtLeast(0L).toString(),
         )
         if (!res.ok) throw InstallFailed(res.error ?: "存储空间预检失败（Rust 核心无返回）")
-    }
-
-    /** 增量更新的存储预检（加固-4）；树大小量不出来传 0 退回常量口径。 */
-    fun ensureFreeSpaceForDelta(context: Context, patchBytes: Long, treeBytes: Long) {
-        val extra = (treeBytes - REQUIRED_FREE_BYTES).coerceAtLeast(0L)
-        ensureFreeSpace(context, patchBytes + extra)
     }
 
     /**
@@ -169,16 +148,6 @@ object RootfsInstaller {
         val recorded = RootfsMarker.installedArchiveSha256(rootfsDir) ?: return null
         if (!recorded.equals(sha, ignoreCase = true)) return null
         return RootfsMarker.installedEnv(rootfsDir)
-    }
-
-    /** 用 Rust 回报的实际 sha256 延迟解析 env；缺席/异常一律 null（照装但不写 env）。 */
-    fun envForActualSha(
-        resolveEnv: ((actualSha256: String) -> String?)?,
-        actualSha256: String?,
-    ): String? {
-        if (resolveEnv == null) return null
-        val sha = actualSha256?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return runCatching { resolveEnv(sha) }.getOrNull()
     }
 
     /**
@@ -358,70 +327,8 @@ object RootfsInstaller {
         Log.i(TAG, "RootFS 安装完成（Rust 路径）：${rootfsDir.path}")
     }
 
-    /**
-     * 解包归档——**Rust 唯一路径**：[install] 与 [RootfsDelta] 共用这一条。
-     * 补丁包也走这里（带 [skipNames]）。
-     *
-     * @throws InstallFailed 四种情况：Rust 不可用 / 流水线失败 / 0 条目 / sha 不匹配（均不回退）
-     */
-    internal fun extractArchive(
-        archive: File,
-        destDir: File,
-        skipNames: Set<String> = emptySet(),
-        expectedSha256: String? = null,
-        trace: InstallTrace? = null,
-        onEntry: (String) -> Unit = {},
-    ) {
-        InstallPulse.start()
-        try {
-            if (!com.example.zhengdao.rust.CoreNative.isRustAvailable()) {
-                throw InstallFailed(
-                    refuseFallback(
-                        why = "解包组件未加载：libzd_jni.so 不可用",
-                        hint = "重装 App 后再试",
-                    ),
-                )
-            }
-            val rust = runCatching {
-                val report = com.example.zhengdao.rust.CoreNative.extract(
-                    archive.canonicalPath,
-                    destDir.canonicalPath,
-                    expectedSha256,
-                    skipNames.toList(),
-                )
-                if (report.first <= 0L) {
-                    throw InstallFailed("压缩包不含任何条目或格式不受支持（Rust 核心）")
-                }
-                trace?.let {
-                    it.entries = report.first
-                    it.bytesWritten = report.second
-                    it.actualSha256 = report.third
-                    it.hashPasses += 1
-                }
-                Log.i(TAG, "Rust 解压完成: ${report.first} 条目 ${report.second / 1048576}MB sha=${report.third.take(12)}")
-            }
-            if (rust.isSuccess) return
-            val err = rust.exceptionOrNull()
-            if (err is InstallFailed) throw err
-            if (err is IllegalStateException && err.message?.contains(EMPTY_ARCHIVE_MARK) == true) {
-                throw InstallFailed("压缩包不含任何条目或格式不受支持（Rust 核心）：${err.message}")
-            }
-            if (err is IllegalStateException && err.message?.contains(SHA_MISMATCH_MARK) == true) {
-                throw InstallFailed("安装包完整性校验失败（Rust 核心）：${err.message}")
-            }
-            throw InstallFailed(
-                refuseFallback(
-                    why = "Rust 解包流水线失败：${err?.message ?: err?.javaClass?.simpleName ?: "未知原因"}",
-                    cause = err,
-                ),
-            )
-        } finally {
-            InstallPulse.stop()
-        }
-    }
-
     /** 记一条「拒绝回退」的证据（logcat + RunLog），并返回给用户看的那句话。 */
-    private fun refuseFallback(
+    internal fun refuseFallback(
         why: String,
         hint: String = "重进 App 可再试",
         cause: Throwable? = null,
@@ -430,36 +337,6 @@ object RootfsInstaller {
         Log.e(TAG, "$FALLBACK_REFUSED：$why ⇒ $text", cause)
         runCatching { com.example.zhengdao.core.RunLog.log("$FALLBACK_REFUSED：$why ⇒ $text") }
         return text
-    }
-
-    /** 自带锁的原子替换入口（[install] 与 [RootfsDelta] 内部已持锁，走 [swapLocked]）。 */
-    fun swapIntoPlace(tmpDir: File, rootfsDir: File) =
-        withInstallLock("替换环境") { swapLocked(tmpDir, rootfsDir) }
-
-    /**
-     * 替换实现（**调用方必须已持有安装锁**；落盘全在 Rust `install::swap_dirs`）：
-     * 旧树让位 → 新树就位（失败回滚）→ 删旧树或交给调用方。
-     *
-     * @param deferOldTreeCleanup true = 新树就位后不删旧树，作为返回值交给调用方后台删；
-     *   false = Rust 内同步删完。
-     */
-    internal fun swapLocked(
-        tmpDir: File,
-        rootfsDir: File,
-        deferOldTreeCleanup: Boolean = false,
-    ): File? {
-        val res = try {
-            com.example.zhengdao.rust.CoreNative.swap(tmpDir, rootfsDir, deferOldTreeCleanup)
-        } catch (e: IllegalStateException) {
-            throw InstallFailed(e.message ?: "环境替换失败")
-        }
-        if (res.restoredPrevious) {
-            Log.w(TAG, "发现上次替换留下的旧环境，已复原：${rootfsDir.path}")
-        }
-        if (res.oldDeleteFailed) {
-            Log.w(TAG, "旧环境目录删不掉（不影响使用，下次启动会再试）：${rootfsDir.parentFile?.resolve(OLD_NAME)?.path}")
-        }
-        return res.oldTree
     }
 
     // ── 阶段 3a：Rust `runtime.rootfs_install_local` 行载荷解析（薄编解码，不含策略） ──

@@ -39,6 +39,8 @@ pub mod providerstore;
 pub mod pure;
 pub mod rootfscache;
 pub mod rules;
+pub mod runtime_archive;
+pub mod runtime_delta;
 pub mod runtime_install;
 pub mod runtime_policy;
 pub mod runtime_launch;
