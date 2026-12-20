@@ -215,3 +215,25 @@
 - **Hugging Face 下载**：`hf.rs` 默认端点顺序 `huggingface.co → hf-mirror.com → modelscope.cn`，支持重定向到 cdn-lfs/xet（跨域去 Authorization）、Range 续传/分片、ETag/If-Modified-Since（本地无文件时 304 自动回退无条件重取）、LFS oid SHA-256 校验、401/403/429 分类与 429 `Retry-After` 退避、`HF_TOKEN` 仅输入/环境读取且只发官方域（第三方镜像一律剥 Authorization）、失败保留 `.part` 供续传。
 - **单测**：`zdhttp::` 43 项本地 TCP 测试在真机 aarch64 全过（含原 14 项下载加固测试零回归）；另有 3 项 `#[ignore]` 外网实测（GitHub / 公共 SSE / HF 直连与 hf-mirror）。外网实测读数（2026-12-20，Linux 云主机）：GitHub raw 13 B / sha256 `03ba204e…ab340` / 1.07 s；SSE `postman-echo.com/server-events/2` 2 事件 / 136 B / 4.19 s；HF 直连 631 B / sha256 `8feeb7fe…2faef` / 3.73 s，hf-mirror 631 B / 同 sha256 / 4.66 s。真机在 43 项单测通过后 adb 断开，3 项外网实测未能在真机复跑。**未做/可选**：HTTP/2（需求标注可选，未实现 ALPN）；DoT 仅有 wire/解析测试与真实 DoH 回退测试，未做本地 DoT TLS 测试服；OAuth 未与真实 provider 联调。
 - **产物**：`libzd_jni.so` 重编并同步 `PROVENANCE.md` §4（`versionCode`/`versionName` 未改，未发版）。
+
+### 6.5 未完成 / 待验收清单（2026-12-20 汇总）
+
+> 口径：只列「明确未做」或「已完成但还差真机/外部条件验收」的事项；已关闭条目里的单项测试覆盖说明仍留在原条目，不重复列。完成一项就在此划掉并回填证据。
+
+**A. 等待设备 / 外部条件的验收**
+1. **zdhttp 真机外网实测**：`zdhttp::live_tests` 的 3 项 `#[ignore]` 实测（GitHub raw、公共 SSE、HF 直连＋hf-mirror）仅在 Linux 云主机通过；真机 43 项本地单测通过后 adb 断开，外网 3 项未在真机复跑。
+2. **T1 / T3 / T4 设备欠账**：T1 设备读数与 0.1.5 回退复验；T3 索引验签真机实证（改一字节被拒／删 `.sig` 被拒／正确通过）；T4 残留的 rootfs 包内 `ShaMismatch` 硬失败路径（正常链路会先被缓存命中校验或本地包验签挡下），以及增量补丁 sha256 不符硬失败路径，均未真机实证。
+3. **T2 设置页三处真机复验**：清缓存读数、改字号生效、按下确认重装尚未拍满。
+4. **P4 第 19 / 20 / 21 项真实 ACP Agent 联调**：设备尚未安装真实 codex-acp / AGY 等 Agent；真实 Agent 的 initialize、工具/diff、fs/terminal、权限、模式切换、斜杠命令，以及 OAuth／设备码登录流程端到端真机联调待做（目前仅以 Mock ACP 验收）。
+5. **P2 第 16 项收尾**：新签名 `rootfs/agents.json` 已发布，真机刷新后 4 个出厂 Agent 卡片迁入新清单仍待干活 Agent 验收；Hermes AppImage `--appimage-extract` 直下模式待发布清单落地后补。
+6. **第 31 项设备遗留与可选后续**：旧设备中断 update 的 journal/lock 与 stale gateway 状态需清理并复核 `hermes gateway status`；`HermesEnv.writeRepairScript` 尚无调用点，可选后续为补 UI wiring 或清理旧 update journal（未验证前不删 Hermes 补丁）。
+
+**B. 明确未实现的可选项**
+7. **zdhttp HTTP/2（ALPN）**：需求标注可选，未实现。
+8. **zdhttp DoT 本地 TLS 测试服**：现有 DNS wire/解析测试与真实 DoH 回退测试；DoT 传输缺本地 TLS 测试服。
+9. **zdhttp OAuth 真实 provider 联调**：仅本地 TCP 测试服与 PKCE/state 单测，未接真实 provider 走通授权码交换与刷新。
+
+**C. 冻结 / 有意保留（不算待办）**
+- **T5 3D 工作台后续**（正交相机、角色参数读档、Mali/PowerVR 兼容矩阵、长时发热曲线）处于冻结状态；用户 2026-12-18 定「3D 的事以后再说」，解冻前不做。
+- Kotlin 薄门面（`CoreNative` / `ZdTermNative`）与 `HermesEnv` 的 `facts.json` 检查/宿主侧恢复编排为有意保留，不阻断。
+
