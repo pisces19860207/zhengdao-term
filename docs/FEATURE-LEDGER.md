@@ -322,3 +322,46 @@
 | 装订 OCSP good / revoked / wrong-cert / expired | Android 平台 `PKIXRevocationChecker` + 桥（`0c91005`） | good 通过；revoked 抛 `CertificateRevokedException`；错配/过期拒绝；JVM `CertificateVerifierTest` 7/7 |
 
 **说明**：本轮仅修改 `CertificateVerifier.kt` 的平台语义注释以纠正“主机名由系统 TrustManager 校验”的表述，未改生产逻辑、未改 `versionCode`/`versionName`、未发版；所有临时探针、夹具生成脚本均在仓外临时目录，未引入 Rust/Kotlin 之外的新仓内语言。CI 结果见本轮后续推送记录。
+
+### 6.10 Rust 运行时收口：ProotLauncher + 环境初始化 + rootfs（2026-12-20 入账，未开工）
+
+> 调研稿：`docs/RUST-RUNTIME-CONSOLIDATION.md`。本项为独立技术债（T13），不改变 P0–P5 已完成主体与 §6.5 验收欠账；**零新增第三方依赖/许可证**。
+
+**目标**：Rust 负责整套运行时状态机——rootfs 检查/规划 → 缓存或下载 → 验签/验 SHA → 解包/补丁 → 原子替换 → 环境自愈 → 生成 proot 启动计划；Kotlin 只做 Compose UI + Android 薄壳（`Context` 目录、权限、通知、进度、线程生命周期）。UI 不搬（主题/交互留 Compose）；不新增多窗口/常驻 supervisor/新功能。
+
+**现状**：重活已在 Rust（`extract`、`install`、`zdhttp`、`sha256`、`ed25519`、`rootfscache`、`prootrules`、`env.ensure_*` 等）；Kotlin 剩约 4046 行策略/编排/薄包装（rootfs 12 文件 3028 行 + `ProotLauncher` 622 行 + `ProotLaunchRules` 280 行 + `EnvSelfHeal` 116 行）。遗留问题：`ProotLaunchRules` / `RootfsMarker` 等仍有 Kotlin 字面量回退，违背 §6.0 fail-closed 红线，迁移时一并清除。
+
+**方案与落点**：
+
+- Rust 落点放 `rust/core/src/`（不新增 crate）：新增 `runtime_policy.rs`（EnvUpdatePolicy/IndexTrust/RootfsIndex schema）、`runtime_cache.rs`、`runtime_rootfs.rs`（安装/更新/修复状态机）、`runtime_env.rs`（环境自愈）；扩展 `prootrules.rs` 为完整启动计划；`ops.rs` 统一入口 `runtime.prepare_launch`、`runtime.rootfs_plan/install/repair/cleanup/status`。
+- 契约优先沿用 `CoreNative.op` + 结构化 JSON（复用 `json.rs` 手拼，**不引 serde**）；操作锁与进度快照分离，**不在持操作锁时回调 JVM**，取消用原子标记。若后续确需专用 JNI 结构体再单议。
+- Kotlin 薄壳只传纯数据：`filesDir` / `cacheDir` / `nativeLibDir` / 公共目录 / `workspaceHost` / `workspaceShared` / `storageGranted` / `memLimitMb` / 相关偏好；接收结构化事件映射到 `InstallTrace` / `InstallPulse` / `RunLog` / `IssueCenter`。
+- 不搬进 Rust：Compose UI/主题、Activity/Service/通知/权限/SAF、`SharedPreferences`、生命周期、KnowledgeBase UI 编排；`OldTreeCleaner` 调度留 Kotlin，删除底层调 Rust。
+
+**迁移顺序（每段独立合入、独立回滚；每段重编 `libzd_jni.so` 并同步 `PROVENANCE.md`）**：
+
+1. **阶段 0 冻结行为**：用 golden fixtures 固定启动计划（`cmd/args/env/isFallback` + 应写文件清单）与 rootfs 状态矩阵（全新/缓存/本地包/增量/无签名/坏签名/SHA 不符/包损坏/补丁基线不符/替换中断恢复/安装中重入/共享存储 FUSE）；保留现有测试。
+2. **阶段 1 纯策略进 Rust**：`EnvUpdatePolicy` → `IndexTrust` 判定 → `RootfsIndex` schema/签名归一 → `RootfsMarker` 剩余读写 → `RootfsCache` 选择/清理 → `GithubMirror`/`patchinfo` 收口；删除 Kotlin 回退。
+3. **阶段 2 `runtime.prepare_launch`**：收口 `ProotLauncher` + `EnvSelfHeal`：pinned 二进制校验、rootfs 就绪/回退判定、DNS/时区/uv/Hermes wrapper/profile.d/zzclean/git 加固/tmp 校验/banner/`~/.profile`/`~/.ignore`、共享存储/工作区/缓存 bind、最终启动计划；锁统一 Rust 状态。
+4. **阶段 3 rootfs 高层状态机**：3a 本地安装（`RootfsInstaller` 的锁/空间/tmp/extract/marker/swap/残局）→ 3b 索引与更新计划（`RootfsIndex`/`IndexTrust`/`EnvUpdatePolicy`）→ 3c 增量补丁（`RootfsDelta`）→ 3d 下载/缓存/清理（`RootfsDownloader`/`RootfsCache`，底层 `zdhttp` 已是 Rust）。
+5. **阶段 4 清理与门禁**：删除死代码/Kotlin 回退；更新 JNI 清单/文档/`PROVENANCE.md`；Rust 单测 + 真机 E2E 全绿。
+
+**注意点 / 红线**：
+
+1. **零新增第三方依赖、零新增许可证**：只用 std + 仓内已有依赖（`sha2`/`ruzstd`/`tar`/`flate2`/`rustls`/`rustls-platform-verifier`/`libc`/既有 Android `jni`）；JSON 用 `json.rs`，不引 `serde`/外部框架/外部源码；`Cargo.toml`/`Cargo.lock`/Gradle 依赖声明保持不动；`tools/check-purity-and-deps.py` 与许可证门禁必须绿。
+2. **签名与信任链**：Ed25519 验签 fail-closed；无签名/坏签名/格式坏三态分开；本地包信任顺序为签名索引 > 本地 `.sha256` sidecar > 本机 remember SHA；不信任线上 sidecar；补丁基线/元数据必须与索引一致。
+3. **解包与替换安全**：路径穿越/硬链穿越防护、流式 SHA 对账、原子 `swap`、残局清理与恢复、后台删旧树、共享存储 FUSE 下 uv 缓存必须在私有 f2fs。
+4. **并发与回调**：安装与准备会话互斥；操作锁不跨 JNI 回调；`InstallTrace`/`InstallPulse` 只在 Kotlin 映射；取消/后台生命周期由 Kotlin 薄壳接。
+5. **行为不变**：先策略后编排；golden 逐字节对比；真机回归冷启动、双 pane 分屏、全新/缓存/本地包安装、13.x 增量更新、坏签/SHA 不符/中断恢复、Hermes+DSH、`zzclean`、banner/DNS/时区。
+6. **工程门禁**：按 `AGENTS.md` §1/§2，Rust 改动须 NDK r27 重编 `libzd_jni.so` 并同步 `PROVENANCE.md`，跑受影响 cargo/Kotlin 测试与 JNI 描述符门禁；不夹带工作区其他 WIP。
+7. **不越界**：不顺手改 UI/多窗口/常驻 supervisor/新功能；不做 systemd 伪装、地区绕过等既有红线。
+
+**粗估**：阶段 0–2 约 3–6 个工作日；阶段 3 约 5–8 个工作日；阶段 4 约 2–3 个工作日；合计约 2–3 周（单人，含测试与真机验收）。
+
+**阶段 0 进展（2026-12-20，已完成并提交）**：
+
+- 新增 `fixtures/runtime/`：`launch_plan.golden.json`（8 个启动/回退场景的 `cmd/args/env/isFallback` + 应写路径/条件软链清单）、`rootfs_matrix.golden.json`（更新决策、下载/本地信任门、SHA 候选链、marker、索引解析、补丁元数据、安装 env 信任锚与文件树残局矩阵）、`README.md`。
+- 新增 Kotlin 对照测试 `terminal-core/src/test/kotlin/com/example/zhengdao/runtime/RuntimeGoldenTest.kt`（7 个用例，手写零依赖 JSON 解析，调用现有 `ProotLaunchRules`/`ProotLauncher`/`rootfs/*` 并使 golden 逐字段通过）；保留全部既有测试。
+- 新增 Rust host 夹具骨架 `rust/core/tests/runtime_golden.rs`（2 个用例，零新增依赖解析同一份 golden，校验现有 `proot.*`、`marker.render/parse`、`patchinfo.parse`、`rootfs_index.parse` ops）。
+- 验证：Windows 本机 `:app:testDebugUnitTest :terminal-core:testDebugUnitTest` 通过；Linux 云主机 `rust/core` `cargo test --quiet --locked` 通过（233 单测 + 2 golden）；`check-purity-and-deps.py`、`check_jni_signatures.py`、`check-unsafe.py`、`jni_bridge_manifest.py --check` 全绿。
+- 范围说明：本阶段只新增夹具与测试，不改生产代码/行为/依赖/UI/版本号；Rust 生产 `src` 与 `Cargo.toml`/`Cargo.lock` 未变，`libzd_jni.so` 源码指纹不变（下一阶段改 Rust 生产逻辑时按 `AGENTS.md` §1 重编并同步 `PROVENANCE.md`）。下一阶段进入阶段 1：`EnvUpdatePolicy`/`IndexTrust`/`RootfsIndex` schema 等纯策略进 Rust。
