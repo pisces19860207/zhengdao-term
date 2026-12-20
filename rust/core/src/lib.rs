@@ -38,6 +38,7 @@ pub mod providerstore;
 pub mod pure;
 pub mod rootfscache;
 pub mod rules;
+pub mod runtime_policy;
 pub mod sha256;
 pub mod agentstore;
 pub mod agents;

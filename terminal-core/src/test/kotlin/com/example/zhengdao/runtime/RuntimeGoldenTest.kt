@@ -13,7 +13,9 @@ import com.example.zhengdao.rootfs.RootfsIndexFetcher
 import com.example.zhengdao.rootfs.RootfsIndexParser
 import com.example.zhengdao.rootfs.RootfsInstaller
 import com.example.zhengdao.rootfs.RootfsMarker
+import com.example.zhengdao.rust.CoreNative
 import com.example.zhengdao.terminal.ProotLaunchRules
+import com.example.zhengdao.testkit.TestAssume
 import com.example.zhengdao.terminal.ProotLauncher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -31,6 +33,14 @@ import java.nio.file.Files
  * 阶段 1/2/3 的 Rust runtime 迁移落地后，必须继续让这些夹具逐字节通过。
  */
 class RuntimeGoldenTest {
+
+    /** T13 阶段 1 起 rootfs 策略/文件行为唯一真源在 Rust；JVM 无 libzd_jni 时跳过，由 Rust host 夹具覆盖。 */
+    private fun requireRust() {
+        TestAssume.assume(
+            CoreNative.isRustAvailable(),
+            "rootfs 策略已迁到 Rust；JVM 单测需 libzd_jni.so，golden 行为由 Rust runtime_golden 测试覆盖",
+        )
+    }
 
     // ── 极简 JSON 解析（测试专用，不引依赖；支持对象/数组/字符串/数字/布尔/null） ──
 
@@ -357,6 +367,7 @@ class RuntimeGoldenTest {
 
     @Test
     fun `rootfs 更新决策矩阵逐字段一致`() {
+        requireRust()
         val root = fixture("rootfs_matrix.golden.json")
         val fx = root["fixtures"].obj()
         val cases = root["updatePolicyCases"].arr()
@@ -402,6 +413,7 @@ class RuntimeGoldenTest {
 
     @Test
     fun `rootfs 下载与本地准入矩阵一致`() {
+        requireRust()
         val root = fixture("rootfs_matrix.golden.json")
         val fx = root["fixtures"].obj()
 
@@ -464,6 +476,7 @@ class RuntimeGoldenTest {
 
     @Test
     fun `rootfs SHA 候选链与 marker 文本解析渲染一致`() {
+        requireRust()
         val root = fixture("rootfs_matrix.golden.json")
 
         for (raw in root["shaChoiceCases"].arr()) {
@@ -515,6 +528,7 @@ class RuntimeGoldenTest {
 
     @Test
     fun `rootfs 索引解析 补丁元数据与 env 信任锚一致`() {
+        requireRust()
         val root = fixture("rootfs_matrix.golden.json")
         val fx = root["fixtures"].obj()
 
@@ -584,6 +598,7 @@ class RuntimeGoldenTest {
 
     @Test
     fun `rootfs 文件树残局矩阵一致`() {
+        requireRust()
         val root = fixture("rootfs_matrix.golden.json")
         val fx = root["fixtures"].obj()
         for (raw in root["filesystemCases"].arr()) {

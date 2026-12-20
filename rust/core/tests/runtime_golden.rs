@@ -486,3 +486,323 @@ fn rootfs_matrix_golden_matches_existing_rust_ops() {
         }
     }
 }
+fn hex_encode(s: &str) -> String {
+    s.as_bytes().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn opt_hex(s: Option<&str>) -> String {
+    match s {
+        Some(v) => hex_encode(v),
+        None => "-".to_string(),
+    }
+}
+
+fn fetch_lines(c: &J, fx: &J) -> Vec<String> {
+    let source = c.get_str_opt("fetchSource").unwrap_or("test");
+    let mut out = Vec::new();
+    match c.get_str("fetch") {
+        "ok" => {
+            out.push("ok".to_string());
+            out.push(hex_encode(source));
+            let patch_from = c.get_str_opt("patchFrom");
+            let idx_sha = c.get_str_opt("indexSha").unwrap_or_else(|| fx.get_str("fullSha"));
+            let idx_size = c.get("indexSize").map(|v| v.as_i64()).unwrap_or_else(|| fx.get_i64("fullSize"));
+            out.push("2".to_string());
+            out.push(hex_encode(fx.get_str("distro")));
+            out.push(hex_encode(fx.get_str("version")));
+            out.push(opt_hex(c.get_str_opt("indexEnv")));
+            out.push(hex_encode(fx.get_str("indexUrl")));
+            out.push(hex_encode(idx_sha));
+            out.push(idx_size.to_string());
+            out.push("-".to_string());
+            match patch_from {
+                None => out.push("0".to_string()),
+                Some(from) => {
+                    out.push("1".to_string());
+                    out.push(hex_encode(from));
+                    out.push(hex_encode(fx.get_str("patchUrl")));
+                    out.push(hex_encode(fx.get_str("patchSha")));
+                    out.push(fx.get_i64("patchSize").to_string());
+                }
+            }
+        }
+        "unsigned" => { out.push("unsigned".to_string()); out.push(hex_encode(source)); }
+        "bad_signature" => { out.push("bad_signature".to_string()); out.push(hex_encode(source)); }
+        "malformed" => { out.push("malformed".to_string()); out.push(hex_encode(source)); }
+        "unreachable" => { out.push("unreachable".to_string()); out.push(String::new()); }
+        other => panic!("未知 fetch 类型: {other}"),
+    }
+    out
+}
+
+fn append_marker_fields(c: &J, fx: &J, out: &mut Vec<String>) {
+    match c.get("marker") {
+        None | Some(J::Null) => out.push("0".to_string()),
+        Some(m) => {
+            out.push("1".to_string());
+            out.push(opt_hex(m.get_str_opt("distro")));
+            out.push(opt_hex(m.get_str_opt("env")));
+            out.push(opt_hex(fx.get_str_opt("installedAt")));
+            out.push(opt_hex(m.get_str_opt("archiveSha256")));
+        }
+    }
+}
+
+fn marker_payload_for_decide(c: &J, fx: &J) -> String {
+    let mut lines = fetch_lines(c, fx);
+    lines.push(opt_hex(c.get_str_opt("installedEnv")));
+    append_marker_fields(c, fx, &mut lines);
+    lines.join("\n")
+}
+
+#[test]
+fn rootfs_policy_golden_matches_rust_ops() {
+    let root = load("rootfs_matrix.golden.json");
+    let fx = root.req("fixtures");
+
+    // 更新决策矩阵
+    let update_cases = root.req("updatePolicyCases").as_arr();
+    assert!(update_cases.len() >= 10);
+    for raw in update_cases {
+        let id = raw.get_str("id");
+        let payload = marker_payload_for_decide(raw, fx);
+        let got = op("runtime.env_update_decide", Some(&payload), None, None, None);
+        let p = lines(&got);
+        let exp = raw.req("expected");
+        match exp.get_str("kind") {
+            "up_to_date" => {
+                assert_eq!(p[0], "UP_TO_DATE", "[{id}] kind");
+                assert_eq!(hex_decode(&p[1]), exp.get_str("distro"), "[{id}] distro");
+                assert_eq!(hex_decode(&p[2]), exp.get_str("env"), "[{id}] env");
+                assert_eq!(opt_hex_decode(&p[3]), exp.get_str_opt("backfillEnv").map(|s| s.to_string()), "[{id}] backfillEnv");
+            }
+            "update_available" => {
+                assert_eq!(p[0], "UPDATE", "[{id}] kind");
+                assert_eq!(hex_decode(&p[1]), exp.get_str("distro"), "[{id}] distro");
+                assert_eq!(hex_decode(&p[2]), exp.get_str("latestEnv"), "[{id}] latestEnv");
+                assert_eq!(opt_hex_decode(&p[3]), exp.get_str_opt("installedEnv").map(|s| s.to_string()), "[{id}] installedEnv");
+                assert_eq!(p[4], if exp.get_bool("canUseDelta") { "1" } else { "0" }, "[{id}] canUseDelta");
+                assert_eq!(p[5], if exp.get_bool("legacyMarker") { "1" } else { "0" }, "[{id}] legacyMarker");
+                assert_eq!(p[6], exp.get_i64("fullSize").to_string(), "[{id}] fullSize");
+                assert_eq!(p[7], exp.get_i64("patchSize").to_string(), "[{id}] patchSize");
+            }
+            "unavailable" => {
+                assert_eq!(p[0], "UNAVAILABLE", "[{id}] kind");
+                assert_eq!(hex_decode(&p[1]), exp.get_str("message"), "[{id}] message");
+                assert_eq!(hex_decode(&p[2]), exp.get_str("log"), "[{id}] log");
+            }
+            other => panic!("未知期望 kind: {other} ({id})"),
+        }
+    }
+
+    // 下载准入
+    for raw in root.req("downloadGateCases").as_arr() {
+        let id = raw.get_str("id");
+        let payload = fetch_lines(raw, fx).join("\n");
+        let got = op("runtime.index_gate_download", Some(&payload), None, None, None);
+        let p = lines(&got);
+        let exp = raw.req("expected");
+        match exp.get_str("kind") {
+            "allow" => {
+                assert_eq!(p[0], "ALLOW", "[{id}] kind");
+                assert_eq!(hex_decode(&p[1]), exp.get_str("sha256"), "[{id}] sha");
+                assert_eq!(hex_decode(&p[2]), exp.get_str("source"), "[{id}] source");
+                assert_eq!(opt_hex_decode(&p[3]), None, "[{id}] note");
+                assert_eq!(p[4], if exp.get_bool("fromSignedIndex") { "1" } else { "0" }, "[{id}] fromSignedIndex");
+            }
+            "deny" => {
+                assert_eq!(p[0], "DENY", "[{id}] kind");
+                assert_eq!(hex_decode(&p[1]), exp.get_str("title"), "[{id}] title");
+            }
+            other => panic!("未知 gate 类型: {other}"),
+        }
+    }
+
+    // 本地准入
+    for raw in root.req("localGateCases").as_arr() {
+        let id = raw.get_str("id");
+        let mut lines = fetch_lines(raw, fx);
+        lines.push(hex_encode(raw.get_str("localName")));
+        lines.push(raw.get_i64("localSize").to_string());
+        lines.push(opt_hex(raw.get_str_opt("sidecar")));
+        lines.push(opt_hex(raw.get_str_opt("remembered")));
+        let payload = lines.join("\n");
+        let got = op("runtime.index_gate_local", Some(&payload), None, None, None);
+        let p = lines(&got);
+        let exp = raw.req("expected");
+        match exp.get_str("kind") {
+            "allow" => {
+                assert_eq!(p[0], "ALLOW", "[{id}] kind");
+                assert_eq!(hex_decode(&p[1]), exp.get_str("sha256"), "[{id}] sha");
+                assert_eq!(hex_decode(&p[2]), exp.get_str("source"), "[{id}] source");
+                assert_eq!(opt_hex_decode(&p[3]), exp.get_str_opt("note").map(|s| s.to_string()), "[{id}] note");
+                assert_eq!(p[4], if exp.get_bool("fromSignedIndex") { "1" } else { "0" }, "[{id}] fromSignedIndex");
+                let count: usize = p[5].parse().unwrap();
+                let mut alts = Vec::new();
+                for i in 0..count {
+                    alts.push((hex_decode(&p[6 + i * 2]), hex_decode(&p[7 + i * 2])));
+                }
+                let want: Vec<(String, String)> = exp.req("alternates").as_arr().iter().map(|row| {
+                    let a = row.as_arr();
+                    (a[0].as_str().to_string(), a[1].as_str().to_string())
+                }).collect();
+                assert_eq!(alts, want, "[{id}] alternates");
+            }
+            "deny" => {
+                assert_eq!(p[0], "DENY", "[{id}] kind");
+                assert_eq!(hex_decode(&p[1]), exp.get_str("title"), "[{id}] title");
+            }
+            other => panic!("未知 gate 类型: {other}"),
+        }
+    }
+
+    // SHA 候选链
+    for raw in root.req("shaChoiceCases").as_arr() {
+        let id = raw.get_str("id");
+        let payload = [
+            raw.get_str("localName").to_string(),
+            raw.get_i64("localSize").to_string(),
+            raw.get_str_opt("indexUrl").unwrap_or("").to_string(),
+            raw.get_i64("indexSize").to_string(),
+            raw.get_str_opt("indexSha").unwrap_or("").to_string(),
+            raw.get_str_opt("sidecar").unwrap_or("").to_string(),
+            raw.get_str_opt("onlineSha").unwrap_or("").to_string(),
+            raw.get_str_opt("remembered").unwrap_or("").to_string(),
+        ].join("\n");
+        let got = op("rootfscache.pick_expected_sha", Some(&payload), None, None, None);
+        let p = lines(&got);
+        let exp = raw.req("expected");
+        if exp.req("sha").as_str_opt().is_none() {
+            assert_eq!(p[0], "NONE", "[{id}] sha");
+            assert_eq!(exp.get_str("source"), "无", "[{id}] source");
+        } else {
+            assert_eq!(p[0], exp.get_str("sha"), "[{id}] sha");
+            assert_eq!(p[1], exp.get_str("source"), "[{id}] source");
+            assert_eq!(p[2], if exp.get_bool("staleSidecar") { "1" } else { "0" }, "[{id}] staleSidecar");
+            let count: usize = p[3].parse().unwrap();
+            let mut alts = Vec::new();
+            for row in p.iter().skip(4).take(count) {
+                let mut it = row.splitn(2, '\t');
+                alts.push((it.next().unwrap().to_string(), it.next().unwrap_or("").to_string()));
+            }
+            let want: Vec<(String, String)> = exp.req("alternates").as_arr().iter().map(|row| {
+                let a = row.as_arr();
+                (a[0].as_str().to_string(), a[1].as_str().to_string())
+            }).collect();
+            assert_eq!(alts, want, "[{id}] alternates");
+        }
+    }
+
+    // 补丁基线 can_apply
+    for raw in root.req("deltaCases").as_arr() {
+        if raw.get("text").is_some() { continue; }
+        let id = raw.get_str("id");
+        let got = op(
+            "rootfsdelta.can_apply",
+            raw.get_str_opt("installedEnv"),
+            Some(raw.get_str("patchFrom")),
+            None,
+            None,
+        );
+        assert_eq!(got == "1", raw.req("expected").as_bool(), "[{id}] can_apply");
+    }
+
+    // 镜像链
+    let dl = lines(&op("rootfs.mirror_chain", Some("download"), None, None, None));
+    assert_eq!(dl, vec![
+        "https://ghfast.top/".to_string(),
+        "https://gh-proxy.org/".to_string(),
+        "https://gh-proxy.com/".to_string(),
+    ]);
+    let git = lines(&op("rootfs.mirror_chain", Some("git"), None, None, None));
+    assert_eq!(git, vec!["https://gh-proxy.com/".to_string(), "https://ghproxy.net/".to_string()]);
+}
+
+fn tmp_dir(name: &str) -> PathBuf {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zd-t13-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+#[test]
+fn rootfs_marker_and_cache_file_ops_roundtrip() {
+
+    let base = tmp_dir("files");
+    let files = base.join("files");
+    let rootfs = files.join("rootfs");
+    std::fs::create_dir_all(&rootfs).unwrap();
+    let sha = "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db";
+    let env = "64e5e26d4fbe48f3";
+    let rootfs_s = rootfs.to_string_lossy().to_string();
+    let packed = [
+        hex_encode("debian-13.8"),
+        hex_encode(env),
+        hex_encode("2026-12-18T20:49:18+08:00"),
+        hex_encode(sha),
+    ].join("\n");
+    assert_eq!(op("marker.write_file", Some(&rootfs_s), Some(&packed), None, None), "1");
+    assert_eq!(op("marker.installed_env", Some(&rootfs_s), None, None, None), env);
+    assert_eq!(op("marker.installed_sha", Some(&rootfs_s), None, None, None), sha);
+    assert_eq!(op("marker.remembered_sha", Some(&files.to_string_lossy()), None, None, None), sha);
+    let read = op("marker.read_file", Some(&rootfs_s), None, None, None);
+    assert_eq!(read, format!("debian-13.8\n{env}\n2026-12-18T20:49:18+08:00\n{sha}"));
+    // 根外副本
+    let files_s = files.to_string_lossy().to_string();
+    let ok = zhengdao_core::install::write_last_archive_sha(std::path::Path::new(&files_s), Some(sha));
+    assert!(ok.unwrap());
+    std::fs::remove_dir_all(&rootfs).unwrap();
+    assert_eq!(op("marker.installed_env", Some(&rootfs_s), None, None, None), "");
+    assert_eq!(op("marker.remembered_sha", Some(&files_s), None, None, None), sha);
+    assert_eq!(op("marker.read_last_sha", Some(&files_s), None, None, None), sha);
+
+    // 缓存目录 ops
+    let cache = base.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let cache_s = cache.to_string_lossy().to_string();
+    let a = cache.join("debian-13.7-base-arm64.tar.zst");
+    let b = cache.join("debian-13.8-base-arm64.tar.zst");
+    let part = cache.join("debian-13.9-base-arm64.tar.zst.part");
+    let delta = cache.join("rootfs-patch-aaaa-to-bbbb.tar.zst");
+    for f in [&a, &b, &part, &delta] { std::fs::write(f, b"x").unwrap(); }
+    // 调整 mtime 让 13.8 比 13.7 新（直接用内容长度无关，仅排序稳定检查集合）
+    let listed = lines(&op("rootfscache.list_archives", Some(&cache_s), None, None, None));
+    assert_eq!(listed.len(), 2);
+    assert!(listed.iter().any(|p| p.ends_with("debian-13.8-base-arm64.tar.zst")));
+    assert!(listed.iter().any(|p| p.ends_with("debian-13.7-base-arm64.tar.zst")));
+    let found = op("rootfscache.find_local_archive", Some(&cache_s), Some(&cache_s), Some(""), Some("0"));
+    assert!(found.ends_with(".tar.zst"));
+    assert!(!found.contains("rootfs-patch-"));
+    let rb = lines(&op("rootfscache.rollback_candidates", Some(&cache_s), Some("13.8"), None, None));
+    assert_eq!(rb.len(), 1);
+    assert!(rb[0].ends_with("debian-13.7-base-arm64.tar.zst"));
+    assert_eq!(op("rootfscache.cleanup_non_current", Some(&cache_s), Some("13.8"), None, None), "2");
+    assert!(!a.exists());
+    assert!(b.exists());
+    assert!(!part.exists());
+    assert!(delta.exists());
+    // cleanup_delta
+    let target = cache.join("rootfs-patch-c-d.tar.zst");
+    std::fs::write(&target, b"x").unwrap();
+    assert_eq!(op("rootfscache.cleanup_delta", Some(&cache_s), Some(&target.to_string_lossy()), None, None), "1");
+    assert!(!target.exists());
+    // 越界名拒绝
+    let evil = cache.parent().unwrap().join("rootfs-patch-evil.tar.zst");
+    std::fs::write(&evil, b"x").unwrap();
+    assert_eq!(op("rootfscache.cleanup_delta", Some(&cache_s), Some(&evil.to_string_lossy()), None, None), "0");
+    assert!(evil.exists());
+    // migrate_legacy
+    let legacy = base.join("legacy");
+    std::fs::create_dir_all(&legacy).unwrap();
+    let old = legacy.join("debian-13.6-base-arm64.tar.zst");
+    std::fs::write(&old, b"y").unwrap();
+    let moved = op("rootfscache.migrate_legacy", Some(&legacy.to_string_lossy()), Some(&cache_s), None, None);
+    assert_eq!(moved, "1");
+    assert!(cache.join("debian-13.6-base-arm64.tar.zst").is_file());
+    // current_version
+    let info = base.join("info");
+    std::fs::write(&info, "xfce\ndistro=debian-13.8\n").unwrap();
+    assert_eq!(op("rootfscache.current_version", Some(&info.to_string_lossy()), None, None, None), "13.8");
+    let _ = std::fs::remove_dir_all(&base);
+}

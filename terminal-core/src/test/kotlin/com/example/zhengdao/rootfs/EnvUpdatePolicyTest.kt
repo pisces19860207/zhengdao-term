@@ -1,10 +1,13 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 package com.example.zhengdao.rootfs
 
+import com.example.zhengdao.rust.CoreNative
+import com.example.zhengdao.testkit.TestAssume
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 /**
@@ -14,6 +17,14 @@ import org.junit.Test
  * - env 不同时只有命中 patch.from 才走增量，旧标记缺 env 必须标记 legacyMarker。
  */
 class EnvUpdatePolicyTest {
+
+    @Before
+    fun requireRust() {
+        TestAssume.assume(
+            CoreNative.isRustAvailable(),
+            "策略唯一真源已迁到 Rust runtime_policy.rs；JVM 单测需 libzd_jni.so，纯策略断言由 Rust host 测试覆盖",
+        )
+    }
 
     private val latestEnv = "64e5e26d4fbe48f3"
     private val oldEnv = "04c641b0f3ec4825"

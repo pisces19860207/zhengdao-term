@@ -2,6 +2,7 @@
 // 可参考的官方资料清单见仓库根目录 PROVENANCE.md。
 package com.example.zhengdao.rootfs
 
+import com.example.zhengdao.rust.CoreNative
 import com.example.zhengdao.rootfs.RootfsIndexFetcher.FetchResult
 
 /**
@@ -40,80 +41,39 @@ sealed interface InstallGate {
 }
 
 /**
- * 索引 → 安装准入的**纯函数**（无网络、无 Android，可在 JVM 单测里直接跑）。
+ * 索引 → 安装准入的唯一真源在 Rust `runtime.index_gate_download` / `runtime.index_gate_local`。
  *
- * 三条不可动摇的规矩：
+ * 三条不可动摇的规矩（由 Rust 实现，Kotlin 只解码字段）：
  * 1. 联网安装**只认验签通过**的索引；验签失败 / 没签名 / 索引损坏 / 索引取不到**一律拒绝**，
  *    不再回退到远端明文 `.sha256`（那条路等于没校验，是 267 前的真实后门）。
  * 2. 本地文件安装允许"用户自己负责"：验签索引 / 本地 `.sha256` / 本机上次装成的 sha 三者
  *    任一可用即放行 —— 但这三者都**不是远端可注入的**，所以不构成后门。
  * 3. 四种失败必须给出**不同**的文案。把"验签失败"说成"网络错误"会把用户引去换网络，
  *    而真实情况是发布端被篡改 / 密钥轮换（负例明确禁止）。
+ *
+ * Rust 不可用一律 fail-closed 为 [InstallGate.Deny]，不在 Kotlin 侧另写策略回退。
  */
 object IndexTrust {
 
-    /** SHA256 的严格形态：64 位十六进制。索引里写别的（短串、带前缀、空串）都不当校验值用。 */
-    private val SHA256_HEX = Regex("^[0-9a-f]{64}$")
+    private fun rustUnavailable(): InstallGate = InstallGate.Deny(
+        "Rust 运行时不可用",
+        "无法判断安装准入，已停止安装（fail-closed）。请重启 App 或重新安装后再试。",
+    )
 
     /**
      * 联网下载运行环境的准入。
      *
      * @param result [RootfsIndexFetcher.fetch] 的结论
      */
-    fun gateForDownload(result: FetchResult): InstallGate = when (result) {
-        is FetchResult.Ok -> {
-            val sha = result.index.sha256.trim().lowercase()
-            if (!SHA256_HEX.matches(sha)) {
-                InstallGate.Deny(
-                    "环境索引里没有可用的校验值",
-                    "索引已经验签通过，但里面的 sha256 缺失或格式不对，无法确认下载到的安装包" +
-                        "就是官方那一份。已停止安装；稍后重试，若一直如此属于发布方问题。",
-                )
-            } else {
-                InstallGate.Allow(
-                    sha256 = sha,
-                    index = result.index,
-                    source = "签名索引",
-                    fromSignedIndex = true,
-                )
-            }
-        }
-
-        is FetchResult.Unsigned -> InstallGate.Deny(
-            "环境索引没有签名，已拒绝使用",
-            "索引下载到了，但发布源上没有配套的 .sig 签名文件（或镜像返回的不是签名）。" +
-                "没签名的索引证明不了它来自发布方，不能拿它当校验依据。\n" +
-                "这不是网络错误。可稍后重试；急用请用本地已有的安装包「从文件安装」。",
-        )
-
-        is FetchResult.BadSignature -> InstallGate.Deny(
-            "环境索引验签失败，已拒绝使用",
-            "索引内容与发布方签名不符：要么发布源被篡改，要么签名密钥已经更换。" +
-                "请先更新 App 再试（新密钥随新版 App 下发）；如果刚换过密钥，旧版 App 会一直拒绝。\n" +
-                "这不是网络错误，换网络不会好。",
-        )
-
-        is FetchResult.Malformed -> InstallGate.Deny(
-            "环境索引内容损坏",
-            "索引验签通过但读不出来（多半是半截文件或发布时写坏了）。稍后重试；" +
-                "若一直如此请用本地安装包。",
-        )
-
-        FetchResult.Unreachable -> InstallGate.Deny(
-            "取不到环境索引",
-            "网络不通或发布源不可达，一个字节都没拿到。没有索引就无法确认安装包的校验值，" +
-                "已停止联网安装（不校验就装 = 谁都能替换包）。\n" +
-                "可换网络/开代理后重试，或用本地已有的安装包「从文件安装」。",
-        )
+    fun gateForDownload(result: FetchResult): InstallGate {
+        val payload = RootfsRuntimeCodec.fetchLines(result).joinToString("\n")
+        val raw = CoreNative.op("runtime.index_gate_download", payload) ?: return rustUnavailable()
+        val idx = (result as? FetchResult.Ok)?.index
+        return decodeGate(raw, idx)
     }
 
     /**
      * 本地文件安装的准入：三个**本地侧**来源里任一个有值就放行。
-     *
-     * 为什么本地路径不需要验签索引：用户手上这个包是用户自己的文件，风险由用户承担；
-     * 这里只做"别在完全没有校验值的情况下解压"（P3-6 的老约定）。但两个原则不变：
-     * - **远端明文 `.sha256` 不再参与**（它和包同源，等于没校验）；
-     * - 索引不可信时要明说一句，别让用户以为已经核对过官方值。
      *
      * @param localName 待装包的文件名（用于判断索引里的 url 是不是同一个包）
      * @param localSize 待装包的字节数（≤0 表示未知，此时不做大小对齐判断）
@@ -125,46 +85,49 @@ object IndexTrust {
         sidecar: String?,
         remembered: String?,
     ): InstallGate {
+        val lines = RootfsRuntimeCodec.fetchLines(result)
+        lines += RootfsRuntimeCodec.hex(localName)
+        lines += localSize.toString()
+        lines += RootfsRuntimeCodec.optHex(sidecar)
+        lines += RootfsRuntimeCodec.optHex(remembered)
+        val raw = CoreNative.op("runtime.index_gate_local", lines.joinToString("\n"))
+            ?: return rustUnavailable()
         val idx = (result as? FetchResult.Ok)?.index
-        val choice = RootfsCache.pickExpectedSha(
-            localName = localName,
-            localSize = localSize,
-            indexUrl = idx?.url,
-            indexSize = idx?.size ?: 0L,
-            indexSha = idx?.sha256,
-            sidecar = sidecar,
-            onlineSha = null,
-            rememberedSha = remembered,
-        )
-        val sha = choice.sha?.trim()?.lowercase()
-        if (sha.isNullOrEmpty() || !SHA256_HEX.matches(sha)) {
-            return InstallGate.Deny(
-                "拿不到这个安装包的校验值",
-                "签名索引、本地同名 .sha256、本机上次装成的记录都没有可用值，" +
-                    "无法确认这个包有没有被替换。为安全起见停止安装。\n" +
-                    "若包是官方渠道拿到的，可以在它旁边放一份同名 .sha256 文件再装；" +
-                    "或联网后改用「联网下载运行环境」。",
+        return decodeGate(raw, idx)
+    }
+
+    private fun decodeGate(raw: String, index: RootfsIndex?): InstallGate {
+        val lines = raw.split('\n')
+        return when (lines.getOrNull(0)) {
+            "DENY" -> InstallGate.Deny(
+                title = RootfsRuntimeCodec.unhex(lines.getOrNull(1).orEmpty()),
+                hint = RootfsRuntimeCodec.unhex(lines.getOrNull(2).orEmpty()),
+            )
+            "ALLOW" -> {
+                val count = lines.getOrNull(5)?.toIntOrNull() ?: 0
+                val alternates = ArrayList<Pair<String, String>>(count)
+                var pos = 6
+                repeat(count) {
+                    val sha = lines.getOrNull(pos)
+                    val src = lines.getOrNull(pos + 1)
+                    if (sha != null && src != null) {
+                        alternates += RootfsRuntimeCodec.unhex(sha) to RootfsRuntimeCodec.unhex(src)
+                    }
+                    pos += 2
+                }
+                InstallGate.Allow(
+                    sha256 = RootfsRuntimeCodec.unhex(lines.getOrNull(1).orEmpty()),
+                    index = index,
+                    source = RootfsRuntimeCodec.unhex(lines.getOrNull(2).orEmpty()),
+                    note = RootfsRuntimeCodec.unhexOpt(lines.getOrNull(3) ?: "-"),
+                    fromSignedIndex = lines.getOrNull(4) == "1",
+                    alternates = alternates,
+                )
+            }
+            else -> InstallGate.Deny(
+                "Rust 运行时返回了无法识别的安装准入结论",
+                "已停止安装（fail-closed）。请重启 App 或重新安装后再试。",
             )
         }
-        val note = when (result) {
-            is FetchResult.Ok -> null
-            is FetchResult.BadSignature ->
-                "环境索引验签失败，无法核对官方校验值，只能按${choice.source}校验"
-            is FetchResult.Unsigned ->
-                "环境索引没有签名，无法核对官方校验值，只能按${choice.source}校验"
-            is FetchResult.Malformed ->
-                "环境索引损坏，无法核对官方校验值，只能按${choice.source}校验"
-            FetchResult.Unreachable ->
-                "取不到环境索引，无法核对官方校验值，只能按${choice.source}校验"
-        }
-        return InstallGate.Allow(
-            sha256 = sha,
-            index = idx,
-            source = choice.source,
-            note = note,
-            fromSignedIndex = result is FetchResult.Ok && choice.source == "索引",
-            alternates = choice.alternates.map { (s, src) -> s.trim().lowercase() to src }
-                .filter { SHA256_HEX.matches(it.first) },
-        )
     }
 }

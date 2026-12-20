@@ -58,86 +58,33 @@ data class RootfsIndex(
 object RootfsIndexParser {
 
     fun parse(json: String): RootfsIndex? {
-        CoreNative.op("rootfs_index.parse", json)?.let { out ->
-            if (out.isEmpty()) return null
-            val p = out.split('\n', limit = 13)
-            if (p.size < 13) return null
-            fun unhex(s: String): String {
-                if (s.isEmpty()) return ""
-                val bytes = ByteArray(s.length / 2)
-                var i = 0
-                while (i + 1 < s.length) {
-                    bytes[i / 2] = s.substring(i, i + 2).toIntOrNull(16)?.toByte() ?: 0
-                    i += 2
-                }
-                return String(bytes, Charsets.UTF_8)
-            }
-            fun optHex(s: String): String? = if (s == "-") null else unhex(s)
-            val patch = if (p[8] == "1") {
-                PatchRef(
-                    from = unhex(p[9]).lowercase(),
-                    url = unhex(p[10]),
-                    sha256 = unhex(p[11]),
-                    size = p[12].toLongOrNull() ?: 0L,
-                )
-            } else {
-                null
-            }
-            return RootfsIndex(
-                schema = p[0].toIntOrNull() ?: 0,
-                distro = unhex(p[1]),
-                version = unhex(p[2]),
-                env = optHex(p[3])?.lowercase(),
-                url = unhex(p[4]),
-                sha256 = unhex(p[5]),
-                size = p[6].toLongOrNull() ?: 0L,
-                manifestUrl = optHex(p[7]),
-                patch = patch,
+        val out = CoreNative.op("rootfs_index.parse", json) ?: return null
+        if (out.isEmpty()) return null
+        val p = out.split('\n', limit = 13)
+        if (p.size < 13) return null
+        fun unhex(s: String): String = RootfsRuntimeCodec.unhex(s)
+        fun optHex(s: String): String? = if (s == "-") null else unhex(s)
+        val patch = if (p[8] == "1") {
+            PatchRef(
+                from = unhex(p[9]).lowercase(),
+                url = unhex(p[10]),
+                sha256 = unhex(p[11]),
+                size = p[12].toLongOrNull() ?: 0L,
             )
+        } else {
+            null
         }
-        val root = runCatching { JsonReader(json).readRootObject() }.getOrNull() ?: return null
-        val url = root.str("url") ?: return null
-
-        val patchObj = root["patch"] as? Map<*, *>
-        val patch = patchObj?.let { p ->
-            val from = p.str("from")?.lowercase()
-            val purl = p.str("url")
-            val psha = p.str("sha256")
-            if (from != null && purl != null && psha != null) {
-                PatchRef(from = from, url = purl, sha256 = psha, size = p.long("size"))
-            } else {
-                null
-            }
-        }
-
         return RootfsIndex(
-            schema = root.int("schema"),
-            distro = root.str("distro") ?: "",
-            version = root.str("version") ?: "",
-            env = root.str("env")?.lowercase(),
-            url = url,
-            sha256 = root.str("sha256") ?: "",
-            size = root.long("size"),
-            manifestUrl = root.str("manifestUrl"),
+            schema = p[0].toIntOrNull() ?: 0,
+            distro = unhex(p[1]),
+            version = unhex(p[2]),
+            env = optHex(p[3])?.lowercase(),
+            url = unhex(p[4]),
+            sha256 = unhex(p[5]),
+            size = p[6].toLongOrNull() ?: 0L,
+            manifestUrl = optHex(p[7]),
             patch = patch,
         )
-    }
-
-    // ── Map 取值助手（缺失/类型不符一律走默认值） ──
-
-    private fun Map<*, *>.str(key: String): String? =
-        (this[key] as? String)?.trim()?.takeIf { it.isNotEmpty() }
-
-    private fun Map<*, *>.long(key: String): Long = when (val v = this[key]) {
-        is Number -> v.toLong()
-        is String -> v.trim().toLongOrNull() ?: 0L
-        else -> 0L
-    }
-
-    private fun Map<*, *>.int(key: String): Int = when (val v = this[key]) {
-        is Number -> v.toInt()
-        is String -> v.trim().toIntOrNull() ?: 0
-        else -> 0
     }
 }
 
@@ -287,14 +234,10 @@ object RootfsIndexFetcher {
      * @return 去掉空白后的签名串；格式不合法返回 null。
      */
     fun normalizeSignature(raw: String): String? {
-        val s = raw.filterNot { it.isWhitespace() }
-        if (s.isEmpty() || s.length > 128) return null
-        return try {
-            if (Base64.getDecoder().decode(s).size == 64) s else null
-        } catch (t: Throwable) {
-            null
-        }
+        val s = CoreNative.op("runtime.index_normalize_signature", raw) ?: return null
+        return s.takeIf { it.isNotEmpty() }
     }
+
 
     /**
      * 索引抓取的四种结果。
@@ -319,158 +262,4 @@ object RootfsIndexFetcher {
         /** 验签通过但解析不出来（半截索引 / 脏数据）。 */
         data class Malformed(val source: String) : FetchResult
     }
-}
-
-/**
- * 极简 JSON 读取器：只认 RFC 8259 的五类值，**坏输入抛异常**（由 [RootfsIndexParser] 统一兜成 null）。
- * 对象落成 `Map<String, Any?>`、数组落成 `List<Any?>`，数字按有无小数点/指数落成 Long 或 Double。
- */
-private class JsonReader(private val s: String) {
-
-    private var i = 0
-    private var depth = 0
-
-    /** 读**整段**：必须是一个对象，且尾部只有空白（半截/多余内容都算坏输入）。 */
-    fun readRootObject(): Map<*, *> {
-        val v = readValue()
-        skipWs()
-        if (i < s.length) throw bad("JSON 尾部有多余内容")
-        if (v !is Map<*, *>) throw bad("JSON 顶层不是对象")
-        return v
-    }
-
-    private fun readValue(): Any? {
-        skipWs()
-        if (i >= s.length) throw bad("JSON 意外结束")
-        return when (val c = s[i]) {
-            '{' -> readObject()
-            '[' -> readArray()
-            '"' -> readString()
-            't' -> { expect("true"); true }
-            'f' -> { expect("false"); false }
-            'n' -> { expect("null"); null }
-            else -> if (c == '-' || c in '0'..'9') readNumber() else throw bad("非法字符 '$c'")
-        }
-    }
-
-    private fun readObject(): Map<String, Any?> {
-        enter()
-        i++ // '{'
-        val map = LinkedHashMap<String, Any?>()
-        skipWs()
-        if (peek() == '}') { i++; leave(); return map }
-        while (true) {
-            skipWs()
-            if (peek() != '"') throw bad("对象的键必须是字符串")
-            val key = readString()
-            skipWs()
-            if (peek() != ':') throw bad("对象键后缺少 ':'")
-            i++
-            map[key] = readValue()
-            skipWs()
-            when (peek()) {
-                ',' -> i++
-                '}' -> { i++; leave(); return map }
-                else -> throw bad("对象里缺少 ',' 或 '}'")
-            }
-        }
-    }
-
-    private fun readArray(): List<Any?> {
-        enter()
-        i++ // '['
-        val list = ArrayList<Any?>()
-        skipWs()
-        if (peek() == ']') { i++; leave(); return list }
-        while (true) {
-            list.add(readValue())
-            skipWs()
-            when (peek()) {
-                ',' -> i++
-                ']' -> { i++; leave(); return list }
-                else -> throw bad("数组里缺少 ',' 或 ']'")
-            }
-        }
-    }
-
-    private fun readString(): String {
-        i++ // '"'
-        val sb = StringBuilder()
-        while (true) {
-            if (i >= s.length) throw bad("字符串未闭合")
-            when (val c = s[i++]) {
-                '"' -> return sb.toString()
-                '\\' -> {
-                    if (i >= s.length) throw bad("转义未完成")
-                    when (val e = s[i++]) {
-                        '"' -> sb.append('"')
-                        '\\' -> sb.append('\\')
-                        '/' -> sb.append('/')
-                        'b' -> sb.append('\b')
-                        'f' -> sb.append('\u000C')
-                        'n' -> sb.append('\n')
-                        'r' -> sb.append('\r')
-                        't' -> sb.append('\t')
-                        'u' -> {
-                            if (i + 4 > s.length) throw bad("\\u 转义不完整")
-                            val hex = s.substring(i, i + 4)
-                            i += 4
-                            sb.append((hex.toIntOrNull(16) ?: throw bad("\\u 转义非法: $hex")).toChar())
-                        }
-                        else -> throw bad("未知转义 '\\$e'")
-                    }
-                }
-                else -> sb.append(c)
-            }
-        }
-    }
-
-    private fun readNumber(): Any {
-        val start = i
-        if (peek() == '-') i++
-        while (i < s.length && s[i] in '0'..'9') i++
-        var floating = false
-        if (i < s.length && s[i] == '.') {
-            floating = true
-            i++
-            while (i < s.length && s[i] in '0'..'9') i++
-        }
-        if (i < s.length && (s[i] == 'e' || s[i] == 'E')) {
-            floating = true
-            i++
-            if (i < s.length && (s[i] == '+' || s[i] == '-')) i++
-            while (i < s.length && s[i] in '0'..'9') i++
-        }
-        val text = s.substring(start, i)
-        return if (floating) {
-            text.toDoubleOrNull() ?: throw bad("非法数字: $text")
-        } else {
-            text.toLongOrNull() ?: text.toDoubleOrNull() ?: throw bad("非法数字: $text")
-        }
-    }
-
-    private fun expect(literal: String) {
-        if (!s.startsWith(literal, i)) throw bad("期望字面量 $literal")
-        i += literal.length
-    }
-
-    private fun peek(): Char {
-        if (i >= s.length) throw bad("JSON 意外结束")
-        return s[i]
-    }
-
-    private fun skipWs() {
-        while (i < s.length && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) i++
-    }
-
-    /** 嵌套深度上限：网络来的脏数据不该把递归栈打爆。 */
-    private fun enter() {
-        if (++depth > 32) throw bad("JSON 嵌套过深")
-    }
-
-    private fun leave() {
-        depth--
-    }
-
-    private fun bad(msg: String) = IllegalArgumentException("$msg（位置 $i）")
 }

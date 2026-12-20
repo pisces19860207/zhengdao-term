@@ -32,6 +32,9 @@ pub fn dispatch(
     if let Some(r) = crate::rootfscache::dispatch(op, a, b, c, d) {
         return r;
     }
+    if let Some(r) = crate::runtime_policy::dispatch(op, a, b, c, d) {
+        return r;
+    }
     if let Some(r) = crate::storageaudit::dispatch(op, a, b, c, d) {
         return r;
     }
@@ -184,15 +187,80 @@ pub fn dispatch(
         "marker.parse" => {
             let text = a.unwrap_or("");
             let d = parse_marker(text);
-            Ok(format!(
-                "{}\n{}\n{}\n{}",
-                d.distro.unwrap_or_default(),
-                d.env.unwrap_or_default(),
-                d.installed_at.unwrap_or_default(),
-                d.archive_sha256.unwrap_or_default()
-            ))
+            Ok(marker_lines(&d))
         }
         "marker.render" => Ok(render_marker(a, b, c, d)),
+        "marker.read_file" => {
+            let rootfs = req(a, "rootfs")?;
+            let Some(d) = read_marker_file(Path::new(rootfs)) else {
+                return Ok(String::new());
+            };
+            Ok(marker_lines(&d))
+        }
+        "marker.write_file" => {
+            let rootfs = req(a, "rootfs")?;
+            let packed = b.unwrap_or("");
+            let fields: Vec<&str> = packed.split('\n').collect();
+            if fields.len() < 4 {
+                return Err("marker.write_file 字段数不足".to_string());
+            }
+            let distro = decode_opt_hex(fields[0])?;
+            let env = decode_opt_hex(fields[1])?;
+            let installed_at = decode_opt_hex(fields[2])?;
+            let archive_sha = decode_opt_hex(fields[3])?;
+            let root = Path::new(rootfs);
+            fs::create_dir_all(root).map_err(|e| format!("创建 rootfs 目录失败: {e}"))?;
+            let body = render_marker(
+                distro.as_deref(),
+                env.as_deref(),
+                installed_at.as_deref(),
+                archive_sha.as_deref(),
+            );
+            fs::write(root.join(crate::install::MARKER_NAME), body)
+                .map_err(|e| format!("写标记失败: {e}"))?;
+            Ok("1".to_string())
+        }
+        "marker.installed_env" => {
+            let rootfs = req(a, "rootfs")?;
+            let Some(d) = read_marker_file(Path::new(rootfs)) else {
+                return Ok(String::new());
+            };
+            let v = d
+                .env
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .unwrap_or_default();
+            Ok(v)
+        }
+        "marker.installed_sha" => {
+            let rootfs = req(a, "rootfs")?;
+            let Some(d) = read_marker_file(Path::new(rootfs)) else {
+                return Ok(String::new());
+            };
+            let v = d
+                .archive_sha256
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .unwrap_or_default();
+            Ok(v)
+        }
+        "marker.read_last_sha" => {
+            let files_dir = req(a, "filesDir")?;
+            Ok(read_last_archive_sha(Path::new(files_dir)).unwrap_or_default())
+        }
+        "marker.remembered_sha" => {
+            let files_dir = req(a, "filesDir")?;
+            let dir = Path::new(files_dir);
+            let from_marker = read_marker_file(&dir.join("rootfs"))
+                .and_then(|d| d.archive_sha256)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+            Ok(from_marker
+                .or_else(|| read_last_archive_sha(dir))
+                .unwrap_or_default())
+        }
         "patchinfo.parse" => {
             let text = a.unwrap_or("");
             match parse_patch_info(text) {
@@ -1222,6 +1290,55 @@ fn render_marker(
         out.push('\n');
     }
     out
+}
+
+fn marker_lines(d: &MarkerData) -> String {
+    format!(
+        "{}\n{}\n{}\n{}",
+        d.distro.as_deref().unwrap_or(""),
+        d.env.as_deref().unwrap_or(""),
+        d.installed_at.as_deref().unwrap_or(""),
+        d.archive_sha256.as_deref().unwrap_or("")
+    )
+}
+
+fn read_marker_file(rootfs: &Path) -> Option<MarkerData> {
+    let text = fs::read_to_string(rootfs.join(crate::install::MARKER_NAME)).ok()?;
+    Some(parse_marker(&text))
+}
+
+fn read_last_archive_sha(files_dir: &Path) -> Option<String> {
+    let text = fs::read_to_string(files_dir.join(crate::install::LAST_ARCHIVE_NAME)).ok()?;
+    let low = text.trim().to_ascii_lowercase();
+    if low.len() == 64 && low.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(low)
+    } else {
+        None
+    }
+}
+
+fn decode_hex_text(raw: &str) -> Result<String, String> {
+    if raw.len() % 2 != 0 {
+        return Err("hex 长度非法".to_string());
+    }
+    let b = raw.as_bytes();
+    let mut bytes = Vec::with_capacity(raw.len() / 2);
+    let mut i = 0;
+    while i < b.len() {
+        let hi = (b[i] as char).to_digit(16).ok_or("hex 非法")?;
+        let lo = (b[i + 1] as char).to_digit(16).ok_or("hex 非法")?;
+        bytes.push((hi * 16 + lo) as u8);
+        i += 2;
+    }
+    String::from_utf8(bytes).map_err(|_| "hex 不是 UTF-8".to_string())
+}
+
+fn decode_opt_hex(raw: &str) -> Result<Option<String>, String> {
+    if raw == "-" {
+        Ok(None)
+    } else {
+        decode_hex_text(raw).map(Some)
+    }
 }
 
 struct PatchInfo {

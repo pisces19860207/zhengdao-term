@@ -8,6 +8,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
@@ -18,6 +19,14 @@ import java.nio.file.Files
  * cloneTree 文件树复制、deletePath 越界拒绝、applyTo 基线不匹配与失败清理。
  */
 class RootfsDeltaTest {
+
+    @Before
+    fun requireRust() {
+        TestAssume.assume(
+            CoreNative.isRustAvailable(),
+            "补丁元数据/基线/文件树操作已迁到 Rust；JVM 单测需 libzd_jni.so，纯策略断言由 Rust host 测试覆盖",
+        )
+    }
 
     // ── 补丁元数据解析 ────────────────────────────────────────────────
 

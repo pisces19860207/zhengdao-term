@@ -1,8 +1,11 @@
 package com.example.zhengdao.rootfs
 
+import com.example.zhengdao.rust.CoreNative
+import com.example.zhengdao.testkit.TestAssume
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -20,6 +23,14 @@ import java.io.File
  *  - (C) 备选链的优先级与去重口径。
  */
 class InstallLoopRegressionTest {
+
+    @Before
+    fun requireRust() {
+        TestAssume.assume(
+            CoreNative.isRustAvailable(),
+            "标记读写/校验值候选链已迁到 Rust；JVM 单测需 libzd_jni.so，纯策略断言由 Rust host 测试覆盖",
+        )
+    }
 
     @get:Rule
     val tmp = TemporaryFolder()

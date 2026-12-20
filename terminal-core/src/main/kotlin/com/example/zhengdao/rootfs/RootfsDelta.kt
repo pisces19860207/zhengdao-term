@@ -9,8 +9,6 @@ import android.content.Context
 import android.util.Log
 import com.example.zhengdao.rust.CoreNative
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 
 /**
  * 环境包**增量**更新（协议 §6）。
@@ -59,67 +57,26 @@ object RootfsDelta {
      * - 实际删除行数**少于**声明数（补丁下载被截断的典型征兆）。
      */
     fun parsePatchInfo(text: String): PatchInfo? {
-        CoreNative.op("patchinfo.parse", text)?.let { out ->
-            if (out.isEmpty()) return null
-            val lines = out.split('\n')
-            if (lines.size < 2) return null
-            return PatchInfo(
-                base = lines[0].lowercase(),
-                new = lines[1].lowercase(),
-                deletes = lines.drop(2).filter { it.isNotEmpty() },
-            )
-        }
-        val lines = text.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
-        if (lines.isEmpty() || lines.first() != HEADER) return null
-
-        var base: String? = null
-        var new: String? = null
-        var declared: Int? = null
-        val deletes = mutableListOf<String>()
-        var headerDone = false
-        for (line in lines.drop(1)) {
-            if (!headerDone) {
-                when {
-                    line.startsWith("base=") -> base = line.substringAfter('=').trim().ifEmpty { null }
-                    line.startsWith("new=") -> new = line.substringAfter('=').trim().ifEmpty { null }
-                    line.startsWith("deletes=") -> {
-                        declared = line.substringAfter('=').trim().toIntOrNull()?.takeIf { it >= 0 }
-                        headerDone = true
-                    }
-                    else -> return null // 头部出现未知行 ⇒ 不是本协议的补丁
-                }
-            } else {
-                deletes.add(line)
-            }
-        }
-        val count = declared ?: return null
-        if (base == null || new == null) return null
-        // 截断判定按原始删除行数：合法清单允许重复路径，不能用去重后的条数。
-        if (deletes.size < count) {
-            Log.w(TAG, "补丁删除清单不完整：声明 $count 行，实到 ${deletes.size} 行")
-            return null
-        }
-        val parsed = parseDeletes(deletes)
-        return PatchInfo(base = base.lowercase(), new = new.lowercase(), deletes = parsed)
+        val out = CoreNative.op("patchinfo.parse", text) ?: return null
+        if (out.isEmpty()) return null
+        val lines = out.split('\n')
+        if (lines.size < 2) return null
+        return PatchInfo(
+            base = lines[0].lowercase(),
+            new = lines[1].lowercase(),
+            deletes = lines.drop(2).filter { it.isNotEmpty() },
+        )
     }
 
     /**
-     * 删除清单规整（**纯函数**）：去空白行、去 `#` 注释、去 `./` 前缀与尾部 `/`、按序去重。
+     * 删除清单规整（**纯函数**，唯一真源 Rust `patchinfo.parse_deletes`）：
+     * 去空白行、去 `#` 注释、去 `./` 前缀与尾部 `/`、按序去重。
      * 不在这里做越界判定——那是 [deletePath] 的职责（它拿得到 rootDir）。
      */
     fun parseDeletes(lines: List<String>): List<String> {
-        CoreNative.op("patchinfo.parse_deletes", lines.joinToString("\n"))?.let { out ->
-            return if (out.isEmpty()) emptyList() else out.split('\n')
-        }
-        val out = LinkedHashSet<String>()
-        for (raw in lines) {
-            val line = raw.trim()
-            if (line.isEmpty() || line.startsWith("#")) continue
-            val cleaned = line.removePrefix("./").trimEnd('/')
-            if (cleaned.isEmpty() || cleaned == ".") continue
-            out.add(cleaned)
-        }
-        return out.toList()
+        val out = CoreNative.op("patchinfo.parse_deletes", lines.joinToString("\n"))
+            ?: throw IllegalStateException("Rust patchinfo.parse_deletes 不可用")
+        return if (out.isEmpty()) emptyList() else out.split('\n')
     }
 
     /**
@@ -138,9 +95,9 @@ object RootfsDelta {
     fun canApply(context: Context, patch: PatchRef): Boolean =
         canApplyTo(RootfsMarker.installedEnv(context), patch)
 
-    /** [canApply] 的纯函数内核（便于 JVM 单测）。 */
+    /** [canApply] 的纯函数内核（唯一真源 Rust `rootfsdelta.can_apply`；Rust 不可用返回 false）。 */
     fun canApplyTo(installedEnv: String?, patch: PatchRef): Boolean =
-        !installedEnv.isNullOrBlank() && installedEnv.equals(patch.from, ignoreCase = true)
+        CoreNative.op("rootfsdelta.can_apply", installedEnv, patch.from) == "1"
 
     /**
      * 生产编排：从验签索引尝试增量更新。
@@ -312,78 +269,19 @@ object RootfsDelta {
      * `RootfsInstaller.extractEntry`），否则会改到正在被 proot 使用的旧环境。
      */
     internal fun cloneTree(src: File, dst: File) {
-        if (CoreNative.op("fs.clone_tree", src.absolutePath, dst.absolutePath) != null) return
-        if (Files.isSymbolicLink(src.toPath())) {
-            val link = runCatching { Files.readSymbolicLink(src.toPath()) }.getOrNull()
-            dst.parentFile?.mkdirs()
-            dst.delete()
-            if (link == null) {
-                Log.w(TAG, "读取软链失败，跳过：${src.path}")
-            } else {
-                runCatching { Files.createSymbolicLink(dst.toPath(), link) }
-                    .onFailure { Log.w(TAG, "重建软链失败，跳过：${dst.path}", it) }
-            }
-            return
-        }
-        when {
-            src.isDirectory -> {
-                dst.mkdirs()
-                src.listFiles()?.forEach { child -> cloneTree(child, File(dst, child.name)) }
-                copyMode(src, dst)
-            }
-            src.isFile -> {
-                dst.parentFile?.mkdirs()
-                linkOrCopy(src, dst)
-                copyMode(src, dst)
-            }
-            else -> Log.w(TAG, "跳过特殊文件：${src.path}")
-        }
-    }
-
-    private fun linkOrCopy(src: File, dst: File) {
-        val linked = runCatching {
-            Files.deleteIfExists(dst.toPath())
-            Files.createLink(dst.toPath(), src.toPath())
-        }.isSuccess
-        if (!linked) {
-            // 硬链接在部分文件系统/权限下不可用（设计文档实测坑 #4：SELinux 拒非 root 建硬链接）
-            Files.copy(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        }
-    }
-
-    private fun copyMode(src: File, dst: File) {
-        runCatching {
-            Files.setPosixFilePermissions(dst.toPath(), Files.getPosixFilePermissions(src.toPath()))
-        }.onFailure { Log.w(TAG, "复制权限失败：${dst.path}", it) }
+        CoreNative.op("fs.clone_tree", src.absolutePath, dst.absolutePath)
+            ?: throw IllegalStateException("Rust fs.clone_tree 不可用（libzd_jni.so 加载失败）")
     }
 
     /**
      * 递归删除 `rootDir` 下的相对路径。
      *
-     * 安全性：**只接受落在 rootDir 内的普通相对路径**，以下一律抛 [IllegalArgumentException]，
-     * 绝不做"容错修正"（`../x`、`/abs`、`a/../../b`、含空段或 `.` 段、Windows 盘符）。
+     * 安全性：**只接受落在 rootDir 内的普通相对路径**（`../x`、`/abs`、`a/../../b`、
+     * 含空段或 `.` 段、Windows 盘符一律拒绝）——校验与删除唯一真源在 Rust `fs.delete_relative`；
+     * Rust 不可用或校验/删除失败一律抛 [IllegalArgumentException]，绝不做 Kotlin 侧容错删除。
      */
     fun deletePath(rootDir: File, rel: String) {
-        val raw = rel.trim()
-        if (raw.isEmpty()) throw IllegalArgumentException("删除路径为空")
-        val normalized = raw.replace('\\', '/')
-        require(!normalized.startsWith("/")) { "删除路径不能是绝对路径: $rel" }
-        require(!Regex("^[A-Za-z]:").containsMatchIn(normalized)) { "删除路径不能带盘符: $rel" }
-        val cleaned = normalized.removePrefix("./").trimEnd('/')
-        val parts = cleaned.split('/')
-        require(parts.isNotEmpty() && parts.none { it.isEmpty() || it == "." || it == ".." }) {
-            "删除路径含非法段: $rel"
-        }
-
-        val target = File(rootDir, cleaned)
-        val rootPath = rootDir.canonicalFile.path
-        val targetPath = target.canonicalFile.path
-        require(targetPath != rootPath && targetPath.startsWith(rootPath + File.separator)) {
-            "删除路径越界: $rel"
-        }
-        if (CoreNative.op("fs.delete_relative", rootDir.absolutePath, cleaned) != null) return
-        if (target.exists() && !target.deleteRecursively()) {
-            throw RootfsInstaller.InstallFailed("删除失败: $rel")
-        }
+        CoreNative.op("fs.delete_relative", rootDir.absolutePath, rel)
+            ?: throw IllegalArgumentException("删除路径非法或删除失败: $rel")
     }
 }

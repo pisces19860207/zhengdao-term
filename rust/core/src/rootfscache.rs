@@ -3,6 +3,8 @@
 //! `RootfsCache` 纯规则（2026-12 第四轮 Rust 化）：版本号提取、补丁命名、
 //! 本地候选选择、sha256 期望值候选链。目录定位/文件枚举/删除仍由 Kotlin 编排。
 
+use std::path::{Path, PathBuf};
+
 pub const ARCHIVE_PREFIX: &str = "debian-";
 pub const DELTA_PREFIX: &str = "rootfs-patch-";
 
@@ -160,6 +162,203 @@ pub fn pick_expected_sha(
     }
 }
 
+/// 目录中的可安装归档（`debian-*.tar.zst` / `.tar.gz`），按修改时间新→旧。
+pub fn list_archives(dir: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut out: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|s| s.to_str())
+                .map(is_archive_name)
+                .unwrap_or(false)
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        let ma = std::fs::metadata(a).and_then(|m| m.modified()).ok();
+        let mb = std::fs::metadata(b).and_then(|m| m.modified()).ok();
+        mb.cmp(&ma).then_with(|| {
+            let na = a.file_name().and_then(|s| s.to_str());
+            let nb = b.file_name().and_then(|s| s.to_str());
+            nb.cmp(&na)
+        })
+    });
+    out
+}
+
+fn paths_nl(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn find_local_archive(
+    shared_dir: &str,
+    cache_dir: &str,
+    preferred_name: Option<&str>,
+    min_bytes: i64,
+) -> Option<PathBuf> {
+    let mut cands: Vec<PathBuf> = Vec::new();
+    if let Some(name) = preferred_name.filter(|n| !n.is_empty() && !is_delta_name(n)) {
+        cands.push(Path::new(shared_dir).join(name));
+        if !cache_dir.is_empty() {
+            cands.push(Path::new(cache_dir).join(name));
+        }
+    }
+    cands.extend(list_archives(Path::new(cache_dir)));
+    cands.into_iter().find(|p| {
+        let ok_name = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(is_archive_name)
+            .unwrap_or(false);
+        if !ok_name {
+            return false;
+        }
+        let Ok(md) = std::fs::metadata(p) else { return false };
+        md.is_file() && md.len() as i64 >= min_bytes
+    })
+}
+
+pub fn cleanup_non_current(dir: &Path, current: Option<&str>) -> i32 {
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    let mut deleted = 0;
+    for e in rd.flatten() {
+        let path = e.path();
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else { continue };
+        let remove = if is_ours(name) && name.ends_with(".part") {
+            true
+        } else if is_archive_name(name) {
+            match (current, version_of(name)) {
+                (Some(cur), Some(ver)) => ver != cur,
+                _ => false,
+            }
+        } else {
+            false
+        };
+        if remove && std::fs::remove_file(&path).is_ok() {
+            deleted += 1;
+        }
+    }
+    deleted
+}
+
+pub fn rollback_candidates(dir: &Path, current: Option<&str>) -> Vec<PathBuf> {
+    let Some(cur) = current.filter(|c| !c.is_empty()) else { return Vec::new() };
+    list_archives(dir)
+        .into_iter()
+        .filter(|p| {
+            let Some(name) = p.file_name().and_then(|s| s.to_str()) else { return false };
+            !is_delta_name(name) && version_of(name).as_deref() != Some(cur)
+        })
+        .collect()
+}
+
+pub fn prune_keep(dir: &Path, keep: i64) -> i32 {
+    let keep = keep.max(0) as usize;
+    let mut deleted = 0;
+    for p in list_archives(dir).into_iter().skip(keep) {
+        if std::fs::remove_file(&p).is_ok() {
+            deleted += 1;
+        }
+    }
+    deleted
+}
+
+pub fn cleanup_delta(cache_dir: &str, target: &str) -> Result<bool, String> {
+    let target_path = Path::new(target);
+    let name = target_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "目标文件名为空".to_string())?;
+    if !name.starts_with(DELTA_PREFIX) {
+        return Ok(false);
+    }
+    let cache_c = std::fs::canonicalize(cache_dir).unwrap_or_else(|_| PathBuf::from(cache_dir));
+    let target_c = std::fs::canonicalize(target_path).unwrap_or_else(|_| {
+        let parent = target_path.parent().unwrap_or_else(|| Path::new(""));
+        let parent_c = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+        parent_c.join(name)
+    });
+    if target_c == cache_c || !target_c.starts_with(&cache_c) {
+        return Ok(false);
+    }
+    if let Err(e) = std::fs::remove_file(&target_c) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return Err(format!("删除补丁失败: {e}"));
+        }
+    }
+    let part = PathBuf::from(format!("{}.part", target_c.to_string_lossy()));
+    let _ = std::fs::remove_file(part);
+    Ok(true)
+}
+
+pub fn migrate_legacy(legacy_dir: &str, dst_dir: &str) -> Result<i32, String> {
+    let legacy = Path::new(legacy_dir);
+    if !legacy.is_dir() {
+        return Ok(0);
+    }
+    let dst = Path::new(dst_dir);
+    let mut moved = 0;
+    let rd = std::fs::read_dir(legacy).map_err(|e| format!("读旧缓存目录失败: {e}"))?;
+    for e in rd.flatten() {
+        let path = e.path();
+        let Ok(ft) = e.file_type() else { continue };
+        if !ft.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else { continue };
+        if !is_ours(name) {
+            continue;
+        }
+        let target = dst.join(name);
+        if target.exists() {
+            continue;
+        }
+        if std::fs::rename(&path, &target).is_ok() {
+            moved += 1;
+            continue;
+        }
+        let copied = std::fs::copy(&path, &target).is_ok()
+            && std::fs::remove_file(&path).is_ok();
+        if copied {
+            moved += 1;
+        } else {
+            // 中途失败留下半截目标时删掉，下一轮自愈（源仍在）。
+            let _ = std::fs::remove_file(&target);
+        }
+    }
+    if let Ok(mut it) = std::fs::read_dir(legacy) {
+        if it.next().is_none() {
+            let _ = std::fs::remove_dir(legacy);
+        }
+    }
+    Ok(moved)
+}
+
+/// 从 `<rootfs>/etc/zhengdao-rootfs.info` 提取 `distro=debian-X.Y` 的 X.Y。
+pub fn current_version(info_text: &str) -> Option<String> {
+    let needle = "distro=debian-";
+    let mut offset = 0usize;
+    while let Some(idx) = info_text[offset..].find(needle) {
+        let start = offset + idx + needle.len();
+        let bytes = info_text.as_bytes();
+        let mut end = start;
+        while end < bytes.len() && (bytes[end].is_ascii_digit() || bytes[end] == b'.') {
+            end += 1;
+        }
+        if end > start {
+            return Some(info_text[start..end].to_string());
+        }
+        offset = start;
+    }
+    None
+}
+
 pub fn dispatch(
     op: &str,
     a: Option<&str>,
@@ -223,6 +422,55 @@ pub fn dispatch(
             let _ = (c, d);
             Ok(out)
         })(),
+        "rootfscache.current_version" => {
+            let path = a.ok_or("info 路径为空")?;
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            Ok(current_version(&text).unwrap_or_default())
+        }
+        "rootfscache.list_archives" => {
+            let dir = a.unwrap_or("");
+            Ok(paths_nl(&list_archives(Path::new(dir))))
+        }
+        "rootfscache.find_local_archive" => (|| {
+            let shared = a.ok_or("sharedDir 为空")?;
+            let cache = b.unwrap_or("");
+            let preferred = c.filter(|s| !s.is_empty());
+            let min_bytes: i64 = d
+                .unwrap_or("0")
+                .parse()
+                .map_err(|_| "minBytes 非整数".to_string())?;
+            Ok(find_local_archive(shared, cache, preferred, min_bytes)
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default())
+        })(),
+        "rootfscache.cleanup_non_current" => {
+            let dir = a.unwrap_or("");
+            let cur = b.filter(|s| !s.is_empty());
+            Ok(cleanup_non_current(Path::new(dir), cur).to_string())
+        }
+        "rootfscache.rollback_candidates" => {
+            let dir = a.unwrap_or("");
+            let cur = b.filter(|s| !s.is_empty());
+            Ok(paths_nl(&rollback_candidates(Path::new(dir), cur)))
+        }
+        "rootfscache.prune_keep" => {
+            let dir = a.unwrap_or("");
+            let keep: i64 = b
+                .unwrap_or("2")
+                .parse()
+                .map_err(|_| "keep 非整数".to_string())?;
+            Ok(prune_keep(Path::new(dir), keep).to_string())
+        }
+        "rootfscache.cleanup_delta" => {
+            let cache = a.ok_or("cacheDir 为空")?;
+            let target = b.ok_or("target 为空")?;
+            cleanup_delta(cache, target).map(|deleted| if deleted { "1" } else { "0" }.to_string())
+        }
+        "rootfscache.migrate_legacy" => {
+            let legacy = a.ok_or("legacyDir 为空")?;
+            let dst = b.ok_or("dstDir 为空")?;
+            migrate_legacy(legacy, dst).map(|n| n.to_string())
+        }
         _ => return None,
     })
 }
