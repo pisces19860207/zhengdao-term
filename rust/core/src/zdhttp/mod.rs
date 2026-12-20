@@ -410,7 +410,34 @@ fn interleave_addrs(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
     out
 }
 
+struct ActiveConnectAttempt(Option<Arc<AtomicUsize>>);
+
+impl ActiveConnectAttempt {
+    fn new(counter: Option<Arc<AtomicUsize>>) -> Self {
+        if let Some(c) = &counter {
+            c.fetch_add(1, Ordering::SeqCst);
+        }
+        Self(counter)
+    }
+}
+
+impl Drop for ActiveConnectAttempt {
+    fn drop(&mut self) {
+        if let Some(c) = &self.0 {
+            c.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
 fn connect_tcp_addrs(addrs: Vec<SocketAddr>, timeout: Duration) -> Result<TcpStream, String> {
+    connect_tcp_addrs_impl(addrs, timeout, None)
+}
+
+fn connect_tcp_addrs_impl(
+    addrs: Vec<SocketAddr>,
+    timeout: Duration,
+    active_attempts: Option<Arc<AtomicUsize>>,
+) -> Result<TcpStream, String> {
     // 限制解析结果数量，避免恶意/异常 DNS 返回大量地址放大线程与连接消耗。
     let mut addrs = interleave_addrs(addrs);
     addrs.truncate(8);
@@ -423,8 +450,8 @@ fn connect_tcp_addrs(addrs: Vec<SocketAddr>, timeout: Duration) -> Result<TcpStr
             .map_err(|e| format!("{}: {e}", addrs[0]));
     }
     // Happy Eyeballs：首个地址先发 250ms，未成功再并发其余地址，谁先连上就用谁。
-    // 第一个成功连接会把 done 置位；未完成的尝试在 connect 返回后自行关闭套接字，
-    // 且最多只启动 8 个尝试（地址已截断），避免慢网/网络切换时线程与连接无限堆积。
+    // 每个 connect 尝试按 150ms 切片执行：done 置位后，未成功的线程在下一切片退出并关闭套接字，
+    // 最多只启动 8 个尝试（地址已截断），避免阻塞 connect 在线程里滞留到完整超时。
     let (tx, rx) = mpsc::channel::<(SocketAddr, io::Result<TcpStream>)>();
     let done = Arc::new(AtomicBool::new(false));
     let mut idx = 0usize;
@@ -438,18 +465,45 @@ fn connect_tcp_addrs(addrs: Vec<SocketAddr>, timeout: Duration) -> Result<TcpStr
             let tx = tx.clone();
             let done_flag = Arc::clone(&done);
             let per = timeout.min(Duration::from_secs(10));
+            let active = active_attempts.clone();
             let _ = thread::Builder::new().name("zd-http-he".into()).spawn(move || {
+                let _active = ActiveConnectAttempt::new(active);
                 if done_flag.load(Ordering::SeqCst) {
                     return;
                 }
-                let r = TcpStream::connect_timeout(&addr, per);
-                if let Ok(s) = &r {
-                    if done_flag.swap(true, Ordering::SeqCst) {
-                        drop(s);
+                let deadline = Instant::now() + per;
+                let mut last_timeout = None;
+                loop {
+                    if done_flag.load(Ordering::SeqCst) {
                         return;
                     }
+                    let now = Instant::now();
+                    if now >= deadline {
+                        let err = last_timeout.unwrap_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "连接超时"));
+                        let _ = tx.send((addr, Err(err)));
+                        return;
+                    }
+                    let step = deadline.saturating_duration_since(now).min(Duration::from_millis(150));
+                    match TcpStream::connect_timeout(&addr, step) {
+                        Ok(s) => {
+                            if done_flag.swap(true, Ordering::SeqCst) {
+                                drop(s);
+                            } else {
+                                let _ = s.set_nodelay(true);
+                                let _ = tx.send((addr, Ok(s)));
+                            }
+                            return;
+                        }
+                        Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
+                            last_timeout = Some(e);
+                            // 回到循环顶部检查 done；其他尝试成功后不会再用新 socket 重试。
+                        }
+                        Err(e) => {
+                            let _ = tx.send((addr, Err(e)));
+                            return;
+                        }
+                    }
                 }
-                let _ = tx.send((addr, r));
             });
             idx += 1;
             pending += 1;
@@ -4350,6 +4404,30 @@ mod tests {
             h.join().unwrap();
         }
     }
+
+    #[test]
+    fn happy_eyeballs_success_releases_losing_connect_attempts() {
+        use std::net::{IpAddr, Ipv4Addr, TcpListener};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // 两个不可路由测试网地址 + 本地可用地址；本地地址在 ~500ms 被启动并胜出。
+        let addrs = vec![
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 9),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1)), 9),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+        ];
+        let active = Arc::new(AtomicUsize::new(0));
+        let started = Instant::now();
+        let stream = connect_tcp_addrs_impl(addrs, Duration::from_secs(5), Some(Arc::clone(&active))).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2), "本地地址应及时胜出");
+        let deadline = Instant::now() + Duration::from_millis(800);
+        while active.load(Ordering::SeqCst) != 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(active.load(Ordering::SeqCst), 0, "胜出后失败尝试线程必须在切片内退出");
+        drop(stream);
+        drop(listener);
+    }
 }
 
 /// 真机外网实测（默认 `#[ignore]`，用 `./zd_core_tests zdhttp::live_tests --ignored --nocapture` 手动运行）。
@@ -4481,5 +4559,5 @@ mod live_tests {
         }
         let _ = fs::remove_dir_all(&dir);
     }
-}
 
+}

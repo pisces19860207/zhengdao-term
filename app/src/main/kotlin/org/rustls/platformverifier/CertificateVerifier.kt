@@ -92,6 +92,16 @@ object CertificateVerifier {
         else -> VerificationResult(3, "${e.javaClass.simpleName}: ${e.message}")
     }
 
+    /**
+     * 平台校验语义（与 rustls-platform-verifier 0.6.2 的 Android 反射接口对齐）：
+     * - 证书链、主机名、当前有效期与吊销策略全部委托 Android 系统
+     *   X509TrustManagerExtensions.checkServerTrusted；系统证书库/用户 CA 变化由系统 TrustManager 生效。
+     * - `now` 与 `ocspResponse` 是上游统一接口参数（Android 分支会把它们传进来），本薄桥不直接使用：
+     *   系统 TrustManager 没有注入校验时间或 OCSP 响应的槽位，实际按 Android 系统时钟与平台吊销策略
+     *   （证书里的 OCSP/CRL 分发信息由平台处理）校验；不是本桥自行忽略或绕过。
+     * - 因此 JVM 单测只证明错误分类/EKU 逻辑；正确 CA、错误域名、过期、吊销、不受信任 CA 等
+     *   系统 TrustManager 端到端矩阵仍需真实 Android 设备验收，不能由 JVM 单测替代。
+     */
     @JvmStatic
     @Suppress("UNUSED_PARAMETER")
     fun verifyCertificateChain(

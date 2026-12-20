@@ -227,11 +227,13 @@
 4. **P4 第 19 / 20 / 21 项真实 ACP Agent 联调**：设备尚未安装真实 codex-acp / AGY 等 Agent；真实 Agent 的 initialize、工具/diff、fs/terminal、权限、模式切换、斜杠命令，以及 OAuth／设备码登录流程端到端真机联调待做（目前仅以 Mock ACP 验收）。
 5. **P2 第 16 项收尾**：新签名 `rootfs/agents.json` 已发布，真机刷新后 4 个出厂 Agent 卡片迁入新清单仍待干活 Agent 验收；Hermes AppImage `--appimage-extract` 直下模式待发布清单落地后补。
 6. **第 31 项设备遗留与可选后续**：旧设备中断 update 的 journal/lock 与 stale gateway 状态需清理并复核 `hermes gateway status`；`HermesEnv.writeRepairScript` 尚无调用点，可选后续为补 UI wiring 或清理旧 update journal（未验证前不删 Hermes 补丁）。
+7. **Android 系统 TrustManager 端到端矩阵**：`CertificateVerifier.kt` 的 JVM 测试只覆盖错误归档/EKU；正确 CA、错误域名、过期/尚未生效、吊销、不受信任 CA 等正反例仍需真实 Android 设备逐项验收。平台语义已写进类注释：`ocspResponse` 与 `now` 由上游统一接口传入，本薄桥不直接使用，链验证/当前有效期/吊销策略全部交给 Android 系统 `X509TrustManagerExtensions`（系统时钟与平台证书库/吊销策略）；不能把 JVM 单测当作 Android TLS 全面验收。
+8. **云手机/真实 Android 设备完整回归记录**：本轮代码级验收与 Rust 测试在 **Linux 云主机**（`Linux 6.6.95 x86_64`，2 核，`rustc 1.100.1`）执行，已把命令、提交与读数写入 §6.7；**云主机不是云手机/Android 设备**，不能替代 APK 签名校验覆盖安装、启动、Android 系统 TLS/证书库、JNI 加载、Debian rootfs、PTY/Agent 全流程等设备证据。本机 ADB 设备在线但既有包签名与 debug APK 不一致，未做破坏性卸载；后续需在云手机或授权的真实 Android 设备补：设备型号/系统版本、APK 签名与版本、安装/覆盖安装方式、执行项、结果与日志，并在台账区分「冒烟通过」与「完整回归通过」。
 
 **B. 明确未实现的可选项**
-7. **zdhttp HTTP/2（ALPN）**：需求标注可选，未实现。
-8. **zdhttp DoT 本地 TLS 测试服**：现有 DNS wire/解析测试与真实 DoH 回退测试；DoT 传输缺本地 TLS 测试服。
-9. **zdhttp OAuth 真实 provider 联调**：仅本地 TCP 测试服与 PKCE/state 单测，未接真实 provider 走通授权码交换与刷新。
+10. **zdhttp HTTP/2（ALPN）**：需求标注可选，未实现。
+11. **zdhttp DoT 本地 TLS 测试服**：现有 DNS wire/解析测试与真实 DoH 回退测试；DoT 传输缺本地 TLS 测试服。
+12. **zdhttp OAuth 真实 provider 联调**：仅本地 TCP 测试服与 PKCE/state 单测，未接真实 provider 走通授权码交换与刷新。
 
 **C. 冻结 / 有意保留（不算待办）**
 - **T5 3D 工作台后续**（正交相机、角色参数读档、Mali/PowerVR 兼容矩阵、长时发热曲线）处于冻结状态；用户 2026-12-18 定「3D 的事以后再说」，解冻前不做。
@@ -257,3 +259,16 @@
 - **测试迁移映射**：新增 `docs/TEST-MIGRATION.md`，逐项列出 10 个被删 Kotlin 测试对应的新 Rust 测试/边界/CI 任务/真机状态；补 `ops.rs` 的 DNS 自愈与 uv wrapper 幂等回归。
 
 验证读数（Linux 云主机，2026-12-20）：`cargo test --lib -p zhengdao_core` 共 220 项通过 / 0 失败 / 3 ignored（外网 live），原 43 项 zdhttp 测试全部保留通过；其余 6 个 Rust crate CI 循环通过；Windows 本机 `:app:testDebugUnitTest :terminal-core:testDebugUnitTest` 通过、`:app:assembleDebug` 成功；`check-purity-and-deps.py` / `check-unsafe.py`（199 处，acpfs/agentstore 目录句柄薄封装登记并按处 SAFETY）/ JNI 84 项 / proot 58 条矩阵门禁通过；`.so` 重编哈希见 `PROVENANCE.md` §4。真机验收与 §6.5 待验收项未在本轮假装完成（设备已连但现有安装为不同签名，未做破坏性卸载重装）。
+
+
+### 6.7 独立仓复核 P2-01..05 整改（2026-12-20，`abee971` 之后）
+
+依据用户上传的独立仓验收报告，对 `abee971` 逐项复核并修复（不新增功能、3D 继续冻结）：
+
+- **P2-01 ProviderStore 事务一致性**：把 `providers` 档案文件（active 状态）也纳入 `provider_switch()` 同一事务——与配置文件一起备份、写同目录临时文件、写 journal（`phase\trollback` + 每个 `file\t目标\t备份`）并逐个原子 rename；删除 journal 才是提交点。任何失败或删除 journal 失败都全量回滚，回滚失败则保留 journal。`recover_switch_journal()` 恢复失败/日志损坏时保留 journal 并返回错误（不再静默删除），只有全部恢复成功才清理 journal；`provider_put/delete/list/switch` 不再忽略恢复错误。回归：`simulated_crash_after_profiles_commit_restores_config_and_active_together`（提交 profiles 后、删 journal 前模拟进程被杀，恢复后配置与 active 同时回旧值）、`failed_journal_recovery_keeps_journal_and_retry_completes`、`malformed_journal_is_preserved_for_manual_recovery`。
+- **P2-02 AgentStore 卸载一致性**：`delete_guest_path()` 区分不存在（`Ok(false)`）与删除失败（`Err`，含权限/占用/目录非空）；`uninstall()` 任一目标失败即返回错误并**保留安装记录**（已删文件下次按不存在跳过），全部成功/确认不存在才删记录；整段 `uninstall()` 全程持有安装记录互斥锁（记录删除用内部 `record_delete_locked`，避免重入死锁），与 `record_put/delete` 串行化；非 Unix 的 `delete_path()` 同样区分不存在与失败。回归：`uninstall_partial_failure_keeps_record_and_retry_succeeds`、`uninstall_missing_file_is_not_treated_as_failure`、`uninstall_serializes_against_record_put_for_other_agents`，并强化目录非空与软链拒绝用例保留记录断言。
+- **P2-03 OAuth loopback 慢连接/分片**：监听线程只做非阻塞 accept；每个回环连接交给独立有界读取线程，按 HTTP 头结束符循环拼装请求，单连接总读取期限 `min(3s, 授权总 deadline)`，请求上限 8192B、请求头 ≤64、请求目标 ≤2048B；总连接数上限 16，8 次无效请求仍按旧口径失败；慢连接不再阻塞监听与合法回调，分片请求可正确重组，超限/畸形请求回 400 后继续监听。回归：`loopback_slow_connection_does_not_block_valid_callback`、`loopback_reassembles_fragmented_request_and_rejects_oversized`、`loopback_connection_cap_bounds_idle_connection_flood`（原有用例保留）。
+- **P2-04 Happy Eyeballs 回收**：每个地址的连接尝试按 150ms 切片执行并循环检查 `done`；首个成功连接后，其他尝试在下一切片退出并关闭 socket，不再被 `connect_timeout` 拖到完整 10s；总地址数仍限 8、单地址总时限仍限 10s；生产路径增加可注入活动计数仅用于测试。回归：`zdhttp::tests::happy_eyeballs_success_releases_losing_connect_attempts`（多地址竞争胜出后 800ms 内活动尝试归零）。
+- **P2-05 TLS 桥说明与验收口径**：`CertificateVerifier.kt` 补充平台语义注释（`ocspResponse`/`now` 为 rustls-platform-verifier 0.6.2 统一接口参数，Android 分支会传入；本桥不直接使用，链/主机名/当前有效期/吊销策略全部委托系统 `X509TrustManagerExtensions`，按系统时钟与平台证书库/吊销策略处理）；明确 JVM 单测不等于 Android 系统 TrustManager 端到端验收，完整矩阵与云手机/真机证据继续列在 §6.5 A7/A8，不在本轮假装关闭。
+
+验证读数（**Linux 云主机**，`Linux 6.6.95.bck.4-rc5-amd64 x86_64`，2 核，`rustc 1.100.1`）：`cd rust/core && cargo test --lib` → **230 passed / 0 failed / 3 ignored**（3 项为外网 `live_tests`，本轮未跑外网）；CI 的 7 个 Rust crate 循环（core/pty/probe/vt/zdjni/proot/session）`cargo test --quiet --locked` 全部 exit 0；`check-purity-and-deps.py`、`check-unsafe.py`（199 处）、`check-proot-matrix.py`（58 syscall/58 PASS）通过；Windows 本机：`:terminal-core:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug` 通过（app 19 套件 / 138 例 / 0 失败 / 1 跳过，terminal-core 49 套件 / 382 例 / 0 失败 / 3 跳过；`CertificateVerifierTest` 5/5）；`jni_bridge_manifest.py --check` 84 项与 `check_jni_signatures.py` 84 项均通过；debug APK 42,258,144 B 生成（未发版，`versionCode`/`versionName` 未改）。云主机仅完成代码级/单测验收，Android 真机/云手机安装与系统 TLS 矩阵仍按 §6.5 留账。

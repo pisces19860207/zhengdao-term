@@ -73,7 +73,7 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 | 文件 | 模块/来源 | 字节 | SHA256（小写） |
 |---|---|---|---|
 | `terminal-core/.../libzd_proot.so` | `rust/proot` | 700200 | `a6f69581aa896a13a8db495d2f2e3d7789e834f1d3b54ec2d536319c21047c8a` |
-| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d` + `rust/session`） | 13232536 | `65133eb7fc4c3d3dfd1601b76647f9adaaa56c469425aff38a6f1d103ab9f3d4` |
+| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d` + `rust/session`） | 13296408 | `1e42573996eba54320ffde10e8839c8756519d86202635137040585853dd1ffa` |
 
 > **P3/P4（2026-12-17）**：原 Termux proot 四件套（GPL-2.0/LGPL-3.0/BSD-3）与 `libzstd-jni` 已整体删除。
 > `rust/core` 的 zstd 解码改为纯 Rust `ruzstd`（不再有 zstd crate / 静态 C libzstd）；
@@ -211,3 +211,5 @@ git 历史留在主仓；原 `zd/terminal` 下的上游改写已于 2026-12-18 �
 
 
 
+
+19. **独立仓复核 P2-01..05 整改（2026-12-20，未发版）**：ProviderStore 把 `providers` active 档案纳入同一 journal 事务并把删 journal 作为提交点，恢复失败/日志损坏保留 journal；AgentStore 卸载区分不存在与删除失败，部分失败保留安装记录，整段卸载持互斥锁；OAuth loopback 改非阻塞 accept + 独立有界读取线程（分片拼装、8192B/64 头/2048B URL/3s 单连接/16 连接/8 次无效限额）；Happy Eyeballs 连接尝试 150ms 切片并在胜出后回收；`CertificateVerifier.kt` 补充 `now`/`ocspResponse` 平台委托与验收口径注释（系统 TrustManager 真机矩阵仍为欠账）。Linux 云主机 core 单测 230 passed / 0 failed / 3 ignored，7 个 Rust crate 循环通过；`libzd_jni.so` 重编为 13,296,408 B / `1e42573996eba54320ffde10e8839c8756519d86202635137040585853dd1ffa`（4 个 PT_LOAD 均 0x4000 对齐；`versionCode`/`versionName` 未改，未发版）。

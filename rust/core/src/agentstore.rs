@@ -450,11 +450,7 @@ pub fn record_get(home: &Path, id: &str) -> Result<String, String> {
     Ok(encode_lines(&lines))
 }
 
-pub fn record_delete(home: &Path, id: &str) -> Result<(), String> {
-    if !valid_id(id) {
-        return Err("Agent id 非法".to_string());
-    }
-    let _guard = record_lock().lock().unwrap_or_else(|p| p.into_inner());
+fn record_delete_locked(home: &Path, id: &str) -> Result<(), String> {
     let mut raw = load_raw(home);
     let Some((rs, re)) = record_span(&raw, id) else {
         return Ok(());
@@ -498,6 +494,14 @@ pub fn record_delete(home: &Path, id: &str) -> Result<(), String> {
     raw.replace_range(del_start..del_end, "");
     let path = installed_path(home);
     write_installed_atomic(&path, raw.as_bytes())
+}
+
+pub fn record_delete(home: &Path, id: &str) -> Result<(), String> {
+    if !valid_id(id) {
+        return Err("Agent id 非法".to_string());
+    }
+    let _guard = record_lock().lock().unwrap_or_else(|p| p.into_inner());
+    record_delete_locked(home, id)
 }
 
 fn resolve_guest_path(home: &Path, rootfs: &Path, guest: &str) -> Result<PathBuf, String> {
@@ -623,7 +627,12 @@ fn delete_guest_path(home: &Path, rootfs: &Path, guest: &str) -> Result<bool, St
     if rr == 0 {
         Ok(true)
     } else {
-        Ok(false)
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() == Some(libc::ENOENT) {
+            Ok(false)
+        } else {
+            Err(format!("删除 {guest} 失败：{e}"))
+        }
     }
 }
 
@@ -686,56 +695,68 @@ fn ensure_guest_dir_fd(home: &Path, rootfs: &Path, guest: &str) -> Result<OwnedF
     Ok(cur)
 }
 
-fn delete_path(path: &Path) -> bool {
-    let Ok(meta) = fs::symlink_metadata(path) else { return false };
-    if meta.file_type().is_symlink() || meta.is_file() {
-        fs::remove_file(path).is_ok()
+fn delete_path(path: &Path) -> Result<bool, String> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("读取待卸载路径 {} 失败：{e}", path.display())),
+    };
+    let res = if meta.file_type().is_symlink() || meta.is_file() {
+        fs::remove_file(path)
     } else if meta.is_dir() {
         // 目录仅允许删除空目录，避免一条记录触发递归清空共享系统目录。
-        fs::remove_dir(path).is_ok()
+        fs::remove_dir(path)
     } else {
-        false
+        return Err(format!("不支持的卸载文件类型：{}", path.display()));
+    };
+    match res {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("删除 {} 失败：{e}", path.display())),
     }
 }
 
 /// 按 installed.json 删除记录中声明的文件；`clear_config=true` 时同时清 configs。
+/// 整个卸载过程持有安装记录互斥锁；只有全部目标成功删除/确认不存在时才移除安装记录，
+/// 任何实质性删除失败都返回错误并保留记录（已删部分下次重试按不存在跳过）。
 pub fn uninstall(home: &Path, rootfs: &Path, id: &str, clear_config: bool) -> Result<String, String> {
     if !valid_id(id) {
         return Err("Agent id 非法".to_string());
     }
+    let _guard = record_lock().lock().unwrap_or_else(|p| p.into_inner());
     let raw = load_raw(home);
     let Some((s, e)) = record_span(&raw, id) else {
         return Err("未找到该 Agent 的安装记录".to_string());
     };
     let rec = parse_record(&raw[s..e]);
     let mut removed = Vec::new();
-    for guest in &rec.files {
+    let mut failures = Vec::new();
+    let mut delete_one = |guest: &str, kind: &str| {
         #[cfg(unix)]
-        let deleted = delete_guest_path(home, rootfs, guest)?;
+        let result = delete_guest_path(home, rootfs, guest);
         #[cfg(not(unix))]
-        let deleted = {
-            let p = resolve_guest_path(home, rootfs, guest)?;
-            delete_path(&p)
-        };
-        if deleted {
-            removed.push(format!("file\t{guest}"));
+        let result = resolve_guest_path(home, rootfs, guest).and_then(|p| delete_path(&p));
+        match result {
+            Ok(true) => removed.push(format!("{kind}\t{guest}")),
+            Ok(false) => {}
+            Err(e) => failures.push(format!("{kind}\t{guest}: {e}")),
         }
+    };
+    for guest in &rec.files {
+        delete_one(guest, "file");
     }
     if clear_config {
         for guest in &rec.configs {
-            #[cfg(unix)]
-            let deleted = delete_guest_path(home, rootfs, guest)?;
-            #[cfg(not(unix))]
-            let deleted = {
-                let p = resolve_guest_path(home, rootfs, guest)?;
-                delete_path(&p)
-            };
-            if deleted {
-                removed.push(format!("config\t{guest}"));
-            }
+            delete_one(guest, "config");
         }
     }
-    record_delete(home, id)?;
+    if !failures.is_empty() {
+        return Err(format!(
+            "卸载未完成，已保留安装记录以便重试：{}",
+            failures.join("; ")
+        ));
+    }
+    record_delete_locked(home, id)?;
     Ok(removed.join("\n"))
 }
 
@@ -883,9 +904,15 @@ mod tests {
         fs::write(outside.join("secret"), b"secret").unwrap();
         // 非空目录只允许 rmdir，拒绝递归清空。
         record_put(&home, "dirtool", "script\n1\nx\n--files\n/usr/bin/tools\n--configs\n").unwrap();
-        let removed = uninstall(&home, &rootfs, "dirtool", false).unwrap();
-        assert!(removed.is_empty());
+        let err = uninstall(&home, &rootfs, "dirtool", false).unwrap_err();
+        assert!(err.contains("已保留安装记录"), "err={err}");
         assert!(rootfs.join("usr/bin/tools/keep").is_file());
+        assert!(!record_get(&home, "dirtool").unwrap().is_empty(), "删除失败不得丢安装记录");
+        // 清掉非空目录内容后重试成功，才移除记录。
+        fs::remove_file(rootfs.join("usr/bin/tools/keep")).unwrap();
+        let removed = uninstall(&home, &rootfs, "dirtool", false).unwrap();
+        assert!(removed.contains("/usr/bin/tools"));
+        assert_eq!(record_get(&home, "dirtool").unwrap(), "");
         #[cfg(unix)]
         {
             use std::os::unix::fs::symlink;
@@ -895,6 +922,7 @@ mod tests {
             let err = uninstall(&home, &rootfs, "linktool", false);
             assert!(err.is_err(), "应拒绝经软链卸载：{err:?}");
             assert!(outside.join("secret").is_file(), "软链外目标被误删");
+            assert!(!record_get(&home, "linktool").unwrap().is_empty(), "拒绝卸载也必须保留记录");
             // 解包目标含软链也必须拒绝。
             symlink(&outside, rootfs.join("usr/evil")).unwrap();
             let sha = "0".repeat(64);
@@ -950,5 +978,88 @@ mod tests {
         }
         assert!(raw.contains("agents"));
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn uninstall_partial_failure_keeps_record_and_retry_succeeds() {
+        let base = tmp("partial_uninstall");
+        let home = base.join("home");
+        let rootfs = base.join("rootfs");
+        fs::create_dir_all(home.join(".local/bin")).unwrap();
+        fs::create_dir_all(rootfs.join("opt/tool/sub")).unwrap();
+        fs::write(home.join(".local/bin/tool"), b"bin").unwrap();
+        fs::write(rootfs.join("opt/tool/sub/keep"), b"busy").unwrap();
+        record_put(
+            &home,
+            "part",
+            "script\n1\nx\n--files\n/root/.local/bin/tool\n/opt/tool\n--configs\n",
+        )
+        .unwrap();
+        let err = uninstall(&home, &rootfs, "part", false).unwrap_err();
+        assert!(err.contains("/opt/tool") && err.contains("已保留安装记录"), "err={err}");
+        #[cfg(not(windows))]
+        assert!(!home.join(".local/bin/tool").exists(), "已删文件应保留已删状态");
+        assert!(!record_get(&home, "part").unwrap().is_empty(), "部分失败不得删除记录");
+        // 文件占用/目录非空解除后重试：已删文件按不存在跳过，剩余目标删掉后才删记录。
+        fs::remove_file(rootfs.join("opt/tool/sub/keep")).unwrap();
+        fs::remove_dir(rootfs.join("opt/tool/sub")).unwrap();
+        let removed = uninstall(&home, &rootfs, "part", false).unwrap();
+        assert!(removed.contains("/opt/tool"));
+        assert!(!removed.contains("/root/.local/bin/tool"));
+        assert_eq!(record_get(&home, "part").unwrap(), "");
+    }
+
+    #[test]
+    fn uninstall_missing_file_is_not_treated_as_failure() {
+        let base = tmp("missing_uninstall");
+        let home = base.join("home");
+        let rootfs = base.join("rootfs");
+        fs::create_dir_all(home.join(".local/bin")).unwrap();
+        fs::create_dir_all(&rootfs).unwrap();
+        fs::write(home.join(".local/bin/present"), b"x").unwrap();
+        record_put(
+            &home,
+            "already-gone",
+            "script\n1\nx\n--files\n/root/.local/bin/missing\n/root/.local/bin/present\n--configs\n",
+        )
+        .unwrap();
+        let removed = uninstall(&home, &rootfs, "already-gone", false).unwrap();
+        assert!(removed.contains("/root/.local/bin/present"));
+        assert_eq!(record_get(&home, "already-gone").unwrap(), "");
+    }
+
+    #[test]
+    fn uninstall_serializes_against_record_put_for_other_agents() {
+        let base = tmp("uninstall_race");
+        let home = base.join("home");
+        let rootfs = base.join("rootfs");
+        fs::create_dir_all(home.join(".local/bin")).unwrap();
+        fs::create_dir_all(&rootfs).unwrap();
+        for i in 0..8 {
+            let id = format!("old-{i}");
+            let path = format!("/root/.local/bin/{id}");
+            fs::write(home.join(".local/bin").join(&id), b"x").unwrap();
+            record_put(&home, &id, &format!("script\n1\nx\n--files\n{path}\n--configs\n")).unwrap();
+        }
+        let h = home.clone();
+        let r = rootfs.clone();
+        let un = std::thread::spawn(move || {
+            for i in 0..8 {
+                uninstall(&h, &r, &format!("old-{i}"), false).unwrap();
+            }
+        });
+        let h2 = home.clone();
+        let puts = std::thread::spawn(move || {
+            for i in 0..8 {
+                let id = format!("new-{i}");
+                record_put(&h2, &id, &format!("direct\n1\nx\n--files\n/root/.local/bin/{id}\n--configs\n")).unwrap();
+            }
+        });
+        un.join().unwrap();
+        puts.join().unwrap();
+        for i in 0..8 {
+            assert!(record_get(&home, &format!("old-{i}")).unwrap().is_empty());
+            assert!(record_get(&home, &format!("new-{i}")).unwrap().starts_with("direct\n"));
+        }
     }
 }

@@ -188,7 +188,7 @@ fn load_profiles(home: &Path) -> Result<Vec<Profile>, String> {
     Ok(out)
 }
 
-fn save_profiles(home: &Path, profiles: &[Profile]) -> Result<(), String> {
+fn serialize_profiles(profiles: &[Profile]) -> Result<Vec<u8>, String> {
     let mut text = String::new();
     for p in profiles {
         validate_profile(p)?;
@@ -207,11 +207,16 @@ fn save_profiles(home: &Path, profiles: &[Profile]) -> Result<(), String> {
         text.push(if p.active { '1' } else { '0' });
         text.push('\n');
     }
-    atomic_write(&providers_path(home), text.as_bytes())
+    Ok(text.into_bytes())
+}
+
+fn save_profiles(home: &Path, profiles: &[Profile]) -> Result<(), String> {
+    let bytes = serialize_profiles(profiles)?;
+    atomic_write(&providers_path(home), &bytes)
 }
 
 fn provider_put(home: &Path, app: &str, id: &str, payload: &str) -> Result<(), String> {
-    let _ = recover_switch_journal(home);
+    recover_switch_journal(home)?;
     if target(app).is_none() {
         return Err(format!("不支持的配置目标：{app}"));
     }
@@ -256,7 +261,7 @@ fn mask_api_key(k: &str) -> String {
 }
 
 fn provider_list(home: &Path) -> Result<String, String> {
-    let _ = recover_switch_journal(home);
+    recover_switch_journal(home)?;
     let profiles = load_profiles(home)?;
     let mut rows = Vec::new();
     for p in profiles {
@@ -283,7 +288,7 @@ fn provider_list(home: &Path) -> Result<String, String> {
 }
 
 fn provider_delete(home: &Path, app: &str, id: &str) -> Result<(), String> {
-    let _ = recover_switch_journal(home);
+    recover_switch_journal(home)?;
     let mut profiles = load_profiles(home)?;
     let Some(pos) = profiles.iter().position(|p| p.app == app && p.id == id) else {
         return Err("供应商不存在".into());
@@ -305,45 +310,84 @@ fn switch_journal_path(home: &Path) -> PathBuf {
     home.join(".zhengdao").join("provider-switch.journal")
 }
 
-fn rollback_pending(pending: &[PendingWrite]) {
-    for w in pending {
-        if let Some(b) = &w.backup {
-            if let Ok(bytes) = fs::read(b) {
-                let _ = atomic_write(&w.path, &bytes);
-                continue;
-            }
+fn restore_pending_one(w: &PendingWrite) -> Result<(), String> {
+    match &w.backup {
+        Some(b) => {
+            let bytes = fs::read(b)
+                .map_err(|e| format!("读取备份 {} 失败：{e}", b.display()))?;
+            atomic_write(&w.path, &bytes)
+                .map_err(|e| format!("恢复 {} 失败：{e}", w.path.display()))
         }
-        let _ = fs::remove_file(&w.path);
+        None => match fs::remove_file(&w.path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("清理新建文件 {} 失败：{e}", w.path.display())),
+        },
     }
 }
 
+/// 按备份恢复全部文件；任何一项失败都返回 Err，调用方必须保留 journal 以便下次继续恢复。
+fn rollback_pending(pending: &[PendingWrite]) -> Result<(), String> {
+    let mut failures = Vec::new();
+    for w in pending {
+        if let Err(e) = restore_pending_one(w) {
+            failures.push(e);
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("; "))
+    }
+}
+
+fn parse_switch_journal(text: &str) -> Result<Vec<PendingWrite>, String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.is_empty() || line == "phase\trollback" {
+            continue;
+        }
+        let rest = line.strip_prefix("file\t").unwrap_or(line);
+        let Some((path, backup)) = rest.split_once('\t') else {
+            return Err("切换事务日志格式损坏".into());
+        };
+        if path.is_empty() {
+            return Err("切换事务日志缺少目标路径".into());
+        }
+        out.push(PendingWrite {
+            path: PathBuf::from(path),
+            content: Vec::new(),
+            backup: if backup == "-" { None } else { Some(PathBuf::from(backup)) },
+        });
+    }
+    if out.is_empty() {
+        return Err("切换事务日志为空".into());
+    }
+    Ok(out)
+}
+
+/// 恢复未删除 journal 的切换事务。只有全部文件恢复成功后才删除 journal；
+/// 任一恢复失败都保留 journal 并返回错误，绝不假装恢复完成。
 fn recover_switch_journal(home: &Path) -> Result<(), String> {
     let jp = switch_journal_path(home);
     if !jp.is_file() {
         return Ok(());
     }
-    let text = fs::read_to_string(&jp).unwrap_or_default();
-    for line in text.lines() {
-        let Some((path, backup)) = line.split_once('\t') else { continue };
-        let path = PathBuf::from(path);
-        if backup == "-" {
-            let _ = fs::remove_file(&path);
-        } else {
-            let backup = PathBuf::from(backup);
-            if backup.is_file() {
-                if let Ok(bytes) = fs::read(&backup) {
-                    let _ = atomic_write(&path, &bytes);
-                }
-            }
-        }
-    }
-    let _ = fs::remove_file(&jp);
-    Ok(())
+    let text = fs::read_to_string(&jp)
+        .map_err(|e| format!("读取切换事务日志失败（已保留）：{e}"))?;
+    let pending = parse_switch_journal(&text)
+        .map_err(|e| format!("{e}（已保留 {}）", jp.display()))?;
+    rollback_pending(&pending)
+        .map_err(|e| format!("切换事务恢复失败（已保留 journal 以便重试）：{e}"))?;
+    fs::remove_file(&jp).map_err(|e| format!("清理切换事务日志失败：{e}"))
 }
 
 fn write_switch_journal(home: &Path, pending: &[PendingWrite]) -> Result<(), String> {
-    let mut text = String::new();
+    // phase 恒为 rollback：journal 存在即表示事务尚未到提交点；恢复总是回滚到全部备份。
+    // profiles 文件也必须是 journal 中的一项，保证配置与 active 状态一起恢复。
+    let mut text = String::from("phase\trollback\n");
     for w in pending {
+        text.push_str("file\t");
         text.push_str(&w.path.to_string_lossy());
         text.push('\t');
         match &w.backup {
@@ -396,8 +440,18 @@ fn commit_staged(tmp: &Path, path: &Path) -> Result<(), String> {
     fs::rename(tmp, path).map_err(|e| format!("原子替换失败：{e}"))
 }
 
+#[cfg(test)]
+thread_local! {
+    static SIMULATE_CRASH_BEFORE_JOURNAL_DELETE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn crash_before_journal_delete_once() -> bool {
+    SIMULATE_CRASH_BEFORE_JOURNAL_DELETE.with(|c| c.replace(false))
+}
+
 fn provider_switch(home: &Path, app: &str, id: &str) -> Result<String, String> {
-    let _ = recover_switch_journal(home);
+    recover_switch_journal(home)?;
     let tgt = target(app).ok_or_else(|| format!("不支持的配置目标：{app}"))?;
     let mut profiles = load_profiles(home)?;
     let profile = profiles
@@ -454,27 +508,43 @@ fn provider_switch(home: &Path, app: &str, id: &str) -> Result<String, String> {
         }
     }
 
-    // 所有生成内容都通过校验后，才备份现有文件、预写全部临时文件，再统一提交。
+    // 配置文件和 profiles（active 状态）纳入同一事务：全部备份、预写、同一 journal，
+    // 最后才删除 journal 作为提交点。任何崩溃窗口恢复时都会把二者一起回到旧状态。
+    for p in &mut profiles {
+        if p.app == app {
+            p.active = p.id == id;
+        }
+    }
+    let profiles_path = providers_path(home);
+    let profiles_bytes = serialize_profiles(&profiles)?;
+    writes.push((profiles_path, profiles_bytes));
+
     let mut pending = Vec::new();
     let mut backup_notes = Vec::new();
-    for (path, content) in writes {
-        let backup = match backup_file(&path) {
+    for (idx, (path, content)) in writes.iter().enumerate() {
+        let backup = match backup_file(path) {
             Ok(b) => b,
             Err(e) => {
-                rollback_pending(&pending);
-                return Err(e);
+                let rb = rollback_pending(&pending);
+                return Err(match rb {
+                    Ok(()) => e,
+                    Err(re) => format!("{e}；回滚失败：{re}"),
+                });
             }
         };
+        // 最后一项是 profiles，只对外报告配置文件的备份路径。
         if let Some(b) = &backup {
-            backup_notes.push(b.to_string_lossy().to_string());
+            if idx + 1 < writes.len() {
+                backup_notes.push(b.to_string_lossy().to_string());
+            }
         }
         pending.push(PendingWrite {
-            path,
-            content,
+            path: path.clone(),
+            content: content.clone(),
             backup,
         });
     }
-    // 先将全部新配置写入各自同目录临时文件；任何一步失败都不碰旧文件。
+    // 先将全部新文件写入各自同目录临时文件；任何一步失败都不碰旧文件。
     let mut staged: Vec<PathBuf> = Vec::new();
     for w in &pending {
         match stage_write(&w.path, &w.content) {
@@ -483,7 +553,11 @@ fn provider_switch(home: &Path, app: &str, id: &str) -> Result<String, String> {
                 for t in &staged {
                     let _ = fs::remove_file(t);
                 }
-                return Err(format!("预写 {} 失败：{e}", w.path.display()));
+                let rb = rollback_pending(&pending);
+                return Err(match rb {
+                    Ok(()) => format!("预写 {} 失败：{e}", w.path.display()),
+                    Err(re) => format!("预写 {} 失败：{e}；回滚失败：{re}", w.path.display()),
+                });
             }
         }
     }
@@ -499,22 +573,29 @@ fn provider_switch(home: &Path, app: &str, id: &str) -> Result<String, String> {
             for rest in staged.iter().skip(i + 1) {
                 let _ = fs::remove_file(rest);
             }
-            rollback_pending(&pending);
-            let _ = fs::remove_file(switch_journal_path(home));
-            return Err(format!("写入 {} 失败（已回滚全部配置）：{e}", w.path.display()));
+            let rb = rollback_pending(&pending);
+            let journal_note = match rb {
+                Ok(()) => match fs::remove_file(switch_journal_path(home)) {
+                    Ok(()) => String::new(),
+                    Err(je) => format!("；已回滚但删除 journal 失败（已保留）：{je}"),
+                },
+                Err(re) => format!("；回滚失败（已保留 journal）：{re}"),
+            };
+            return Err(format!("写入 {} 失败：{e}{journal_note}", w.path.display()));
         }
     }
-    for p in &mut profiles {
-        if p.app == app {
-            p.active = p.id == id;
-        }
+    #[cfg(test)]
+    if crash_before_journal_delete_once() {
+        // 模拟“配置与 profiles 已提交、删除 journal 前进程被杀”：不清理 journal，交给恢复逻辑回滚。
+        return Err("simulated crash before journal delete".into());
     }
-    if let Err(e) = save_profiles(home, &profiles) {
-        rollback_pending(&pending);
-        let _ = fs::remove_file(switch_journal_path(home));
-        return Err(format!("保存供应商 active 状态失败（已回滚全部配置）：{e}"));
+    if let Err(e) = fs::remove_file(switch_journal_path(home)) {
+        let rb = rollback_pending(&pending);
+        return match rb {
+            Ok(()) => Err(format!("提交后清理事务日志失败（已回滚全部配置与 active 状态，journal 保留待重试）：{e}")),
+            Err(re) => Err(format!("提交后清理事务日志失败：{e}；回滚失败（journal 保留）：{re}")),
+        };
     }
-    let _ = fs::remove_file(switch_journal_path(home));
 
     let mut out = String::new();
     out.push_str(&format!("written\t{}\n", config_path.display()));
@@ -1376,7 +1457,7 @@ mod tests {
         ];
         // 模拟第一个文件已原子提交、第二个失败后回滚。
         atomic_write(&cfg, b"new-config").unwrap();
-        rollback_pending(&pending);
+        rollback_pending(&pending).unwrap();
         assert_eq!(fs::read_to_string(&cfg).unwrap(), "old-config");
         assert_eq!(fs::read_to_string(&auth).unwrap(), "old-auth");
 
@@ -1405,7 +1486,72 @@ mod tests {
         assert!(commit_staged(&tmp_bad, &bad_path).is_err());
         let _ = fs::remove_file(&tmp_bad);
         let pending = vec![PendingWrite { path: ok_path.clone(), content: b"new".to_vec(), backup }];
-        rollback_pending(&pending);
+        rollback_pending(&pending).unwrap();
         assert_eq!(fs::read_to_string(&ok_path).unwrap(), "old");
+    }
+
+    #[test]
+    fn simulated_crash_after_profiles_commit_restores_config_and_active_together() {
+        let home = tmp("crash_profiles");
+        provider_put(&home, "qwen", "q1", "Q1\nhttps://q1.example.com\nk1\nqwen-max").unwrap();
+        provider_put(&home, "qwen", "q2", "Q2\nhttps://q2.example.com\nk2\nqwen-plus").unwrap();
+        provider_switch(&home, "qwen", "q1").unwrap();
+        let cfg = home.join(".qwen/settings.json");
+        let old_cfg = fs::read_to_string(&cfg).unwrap();
+        let old_profiles = fs::read_to_string(providers_path(&home)).unwrap();
+        assert!(old_profiles.contains("\tq1\tQ1\t") && old_profiles.contains("\tq1\t") && old_profiles.contains("\t1\n"));
+        SIMULATE_CRASH_BEFORE_JOURNAL_DELETE.with(|c| c.set(true));
+        let err = provider_switch(&home, "qwen", "q2").unwrap_err();
+        assert!(err.contains("simulated crash"), "err={err}");
+        // 模拟进程被杀后磁盘状态：配置与 profiles 都已是新值，journal 仍在。
+        assert_ne!(fs::read_to_string(&cfg).unwrap(), old_cfg);
+        let new_profiles = fs::read_to_string(providers_path(&home)).unwrap();
+        assert_ne!(new_profiles, old_profiles);
+        assert!(new_profiles.lines().any(|l| l.starts_with("qwen\tq2\t") && l.ends_with("\t1")));
+        assert!(switch_journal_path(&home).is_file());
+        // 启动恢复必须把配置文件和 active 记录一起回滚到旧状态。
+        recover_switch_journal(&home).unwrap();
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), old_cfg);
+        assert_eq!(fs::read_to_string(providers_path(&home)).unwrap(), old_profiles);
+        assert!(fs::read_to_string(providers_path(&home)).unwrap().lines().any(|l| l.starts_with("qwen\tq1\t") && l.ends_with("\t1")));
+        assert!(!switch_journal_path(&home).exists());
+        // 恢复后仍可正常再次切换并成功清理 journal。
+        provider_switch(&home, "qwen", "q2").unwrap();
+        assert!(!switch_journal_path(&home).exists());
+        assert!(fs::read_to_string(providers_path(&home)).unwrap().lines().any(|l| l.starts_with("qwen\tq2\t") && l.ends_with("\t1")));
+    }
+
+    #[test]
+    fn failed_journal_recovery_keeps_journal_and_retry_completes() {
+        let home = tmp("recovery_retry");
+        let target = home.join("config.toml");
+        fs::write(&target, "new-state").unwrap();
+        let missing_backup = home.join("missing.backup");
+        let pending = vec![PendingWrite {
+            path: target.clone(),
+            content: b"new-state".to_vec(),
+            backup: Some(missing_backup.clone()),
+        }];
+        write_switch_journal(&home, &pending).unwrap();
+        let err = recover_switch_journal(&home).unwrap_err();
+        assert!(err.contains("已保留"), "err={err}");
+        assert!(switch_journal_path(&home).is_file(), "恢复失败不得删除 journal");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new-state");
+        // 备份恢复可用后，同一份 journal 可继续恢复并最终清理。
+        fs::write(&missing_backup, "old-state").unwrap();
+        recover_switch_journal(&home).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "old-state");
+        assert!(!switch_journal_path(&home).exists());
+    }
+
+    #[test]
+    fn malformed_journal_is_preserved_for_manual_recovery() {
+        let home = tmp("bad_journal");
+        let jp = switch_journal_path(&home);
+        fs::create_dir_all(jp.parent().unwrap()).unwrap();
+        fs::write(&jp, "phase\trollback\nbroken-line-without-tab\n").unwrap();
+        assert!(recover_switch_journal(&home).is_err());
+        assert!(jp.is_file(), "损坏的 journal 不得被静默删除");
+        assert_eq!(fs::read_to_string(&jp).unwrap(), "phase\trollback\nbroken-line-without-tab\n");
     }
 }
