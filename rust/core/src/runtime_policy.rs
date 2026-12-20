@@ -6,7 +6,7 @@
 //! `GithubMirror` / `RootfsDelta.canApplyTo` 只经 `CoreNative.op` 转发与解码字段，
 //! Rust 不可用一律 fail-closed。所有字符串字段走十六进制编码，避免分隔符/换行注入。
 
-fn hex_encode(s: &str) -> String {
+pub(crate) fn hex_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 2);
     for b in s.as_bytes() {
         out.push_str(&format!("{:02x}", b));
@@ -14,7 +14,7 @@ fn hex_encode(s: &str) -> String {
     out
 }
 
-fn hex_decode(raw: &str) -> Option<String> {
+pub(crate) fn hex_decode(raw: &str) -> Option<String> {
     if raw.len() % 2 != 0 {
         return None;
     }
@@ -30,14 +30,14 @@ fn hex_decode(raw: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-fn opt_hex(v: Option<&str>) -> String {
+pub(crate) fn opt_hex(v: Option<&str>) -> String {
     match v {
         Some(s) => hex_encode(s),
         None => "-".to_string(),
     }
 }
 
-fn opt_hex_decode(raw: &str) -> Option<Option<String>> {
+pub(crate) fn opt_hex_decode(raw: &str) -> Option<Option<String>> {
     if raw == "-" {
         Some(None)
     } else {
@@ -45,7 +45,7 @@ fn opt_hex_decode(raw: &str) -> Option<Option<String>> {
     }
 }
 
-fn is_env16(s: &str) -> bool {
+pub(crate) fn is_env16(s: &str) -> bool {
     s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -576,7 +576,7 @@ pub fn normalize_signature(raw: &str) -> Option<String> {
     }
 }
 
-fn decode_std_base64(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_std_base64(s: &str) -> Option<Vec<u8>> {
     fn val(c: u8) -> Option<u8> {
         match c {
             b'A'..=b'Z' => Some(c - b'A'),
@@ -645,7 +645,7 @@ pub fn can_apply_to(installed_env: Option<&str>, patch_from: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn encode_decision(d: &EnvDecision) -> String {
+pub(crate) fn encode_decision(d: &EnvDecision) -> String {
     match d {
         EnvDecision::UpToDate {
             distro,

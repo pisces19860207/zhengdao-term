@@ -7,8 +7,6 @@ package com.example.zhengdao.rootfs
 import android.util.Log
 import com.example.zhengdao.core.RunLog
 import com.example.zhengdao.rust.CoreNative
-import java.util.Base64
-import com.example.zhengdao.terminal.crypto.Ed25519Verify
 
 /**
  * 索引里的增量补丁引用（协议 §4 的 `patch` 对象）。
@@ -117,49 +115,45 @@ object RootfsIndexFetcher {
     const val URL =
         "https://github.com/pisces19860207/zhengdao-term/releases/download/rootfs-13.8-2026.12.19/rootfs-index.json"
 
-    /**
-     * 索引签名公钥（32 字节 raw 的 base64），固化在 APK 里。
-     *
-     * 为什么单独一把、而不是复用 `agents.json` 那把：发布主密钥只在本机签名器里、
-     * **绝不进 CI**；而索引是**构建产物**，必须由 CI 在构建时签 ⇒ 给它一把
-     * **只用于签索引**的密钥：公钥进 APK，私钥只以 GitHub Secret 形式存在。
-     * 代价是**换密钥要发一次新 App**（公钥在里面）——这是这条链的固有成本，写在这里免得将来踩。
-     *
-     * 生成与签发：`python tools/sign-rootfs-index.py --genkey`；签发默认作用于 `rootfs-out/rootfs-index.json`。
-     */
-    const val INDEX_SIGNING_PUBKEY_B64 = "o504TEF3eRPtLicRzp7qBF5AJyTam4voaO89tGYgxxk="
+    // 索引签名公钥已迁到 Rust 唯一真源：`rust/core/src/runtime_rootfs.rs` 的
+    // `INDEX_SIGNING_PUBKEY_B64`（32 字节 raw 的 base64）。
+    //
+    // 为什么单独一把、而不是复用 `agents.json` 那把：发布主密钥只在本机签名器里、
+    // **绝不进 CI**；而索引是**构建产物**，必须由 CI 在构建时签 ⇒ 给它一把
+    // **只用于签索引**的密钥：公钥进 APK，私钥只以 GitHub Secret 形式存在。
+    // 代价是**换密钥要发一次新 App**（公钥在里面）——这是这条链的固有成本，写在这里免得将来踩。
+    //
+    // 生成与签发：`python tools/sign-rootfs-index.py --genkey`；签发默认作用于 `rootfs-out/rootfs-index.json`。
 
     /** 签名边车地址：索引同目录下的同名 `.sig`（与 `agents.json.sig` 同一约定）。 */
     fun signatureUrl(indexUrl: String): String = "$indexUrl.sig"
 
     /**
-     * 验签（纯函数，JVM 可测）。
+     * 验签（纯函数，JVM 可测；唯一真源在 Rust `runtime.rootfs_verify_signature`）。
      *
      * ⚠️ 必须对**原始字节**验：签名覆盖文件全部字节，先 trim 再验恒败
      * （2026-10-04 在 manifest 上实测踩过，恰好差末尾一个换行）。
      *
-     * 计算走 `ui/Ed25519Verify`（Rust 核心优先 + 平台对拍，见 ERRATA E-051）——
-     * 与 agents 清单**同一条入口**：此前索引这条直连平台实现，等于同一信任链上
-     * 有两种验证强度，而 Rust 侧的真实签名输入只覆盖了清单。
-     *
-     * @param publicKeyBase64 仅测试会传入别的公钥（错钥方向要能覆盖）；生产走默认值。
+     * @param publicKeyBase64 仅测试会传入别的公钥（错钥方向要能覆盖）；null/空串走 Rust 内置发布公钥。
      */
     fun verifySignature(
         indexBytes: ByteArray,
         signatureBase64: String,
-        publicKeyBase64: String = INDEX_SIGNING_PUBKEY_B64,
+        publicKeyBase64: String? = null,
     ): Boolean = try {
-        val sig = Base64.getDecoder().decode(signatureBase64.trim())
-        val pub = Base64.getDecoder().decode(publicKeyBase64)
-        check(pub.size == 32) { "索引公钥配置非法（长度 ${pub.size} ≠ 32）" }
-        Ed25519Verify.verify(pub, sig, indexBytes, "索引")
+        CoreNative.op(
+            "runtime.rootfs_verify_signature",
+            RootfsRuntimeCodec.hexBytes(indexBytes),
+            signatureBase64,
+            publicKeyBase64,
+        ) == "1"
     } catch (t: Throwable) {
         Log.w("RootfsIndexFetcher", "索引验签异常（视为失败）: ${t.message}")
         false
     }
 
     /**
-     * 抓取索引：**先验签、后解析**（顺序不可颠倒）。
+     * 抓取索引：**先验签、后解析**（顺序不可颠倒），全部由 Rust `runtime.rootfs_fetch_index` 完成。
      *
      * 为什么索引需要签名：索引里的 sha256 与被校验的包在**同一个 Release** 里，
      * 所以"能改包的人也能顺手改哈希"——sha256 只能防传输损坏，防不住发布端被篡改。
@@ -176,51 +170,30 @@ object RootfsIndexFetcher {
      * 常把 404/限流变成 200 + HTML 错误页，把那种响应当"签名不符"会误报"发布端被篡改"。
      * 因此格式不合法的 `.sig` 一律算**该源没给签名**，不算篡改。
      *
-     * @param fetchBytes 取字节的注入口（仅测试会换掉；生产走 [RootfsDownloader.fetchBytes]）。
+     * Rust 不可用或响应损坏时 fail-closed 返回 [FetchResult.Unreachable]（绝不退回 Kotlin 抓取/验签策略）。
      */
-    fun fetch(
-        indexUrl: String = URL,
-        fetchBytes: (String) -> ByteArray? = RootfsDownloader::fetchBytes,
-    ): FetchResult {
-        var badSigSource: String? = null
-        var unsignedSource: String? = null
-        var malformedSource: String? = null
-        for (u in RootfsDownloader.withMirrorFallback(indexUrl)) {
-            val bytes = runCatching { fetchBytes(u) }.getOrNull() ?: continue
-            val sig = runCatching { fetchBytes(signatureUrl(u)) }.getOrNull()
-                ?.toString(Charsets.UTF_8)
-                ?.let { normalizeSignature(it) }
-            if (sig == null) {
-                if (unsignedSource == null) unsignedSource = u
-                continue
-            }
-            if (!verifySignature(bytes, sig)) {
-                if (badSigSource == null) badSigSource = u
-                Log.w("RootfsIndexFetcher", "该源的索引验签不通过：$u")
-                continue
-            }
-            val parsed = runCatching {
-                RootfsIndexParser.parse(String(bytes, Charsets.UTF_8))
-            }.getOrNull()
-            if (parsed == null) {
-                if (malformedSource == null) malformedSource = u
-                continue
-            }
-            Log.i("RootfsIndexFetcher", "索引验签通过：$u")
-            return FetchResult.Ok(parsed, u)
+    fun fetch(indexUrl: String = URL): FetchResult {
+        val proxy = CoreNative.systemProxy()
+        val raw = CoreNative.op("runtime.rootfs_fetch_index", indexUrl, proxy)
+        val decoded = raw?.let { RootfsRuntimeCodec.decodeFetchResponse(it) }
+        if (decoded == null) {
+            Log.w("RootfsIndexFetcher", "索引抓取结果不可用（Rust runtime 不可用或响应损坏）")
+            return FetchResult.Unreachable
         }
-        badSigSource?.let {
-            // 到了这里说明所有源都没通过，且至少有一个源给出了"格式合法但验不过"的签名。
-            RunLog.log(
-                "环境索引验签失败：内容与发布方签名不符（发布源可能被篡改，或签名密钥已更换）。" +
-                    "已拒绝使用该索引，联网安装已停止",
-            )
-            return FetchResult.BadSignature(it)
+        emitEvents(decoded.second)
+        return decoded.first
+    }
+
+    /** 把 Rust 返回的日志事件转成 Android 日志 / 用户可见运行日志（平台薄壳职责）。 */
+    internal fun emitEvents(events: List<RootfsRuntimeCodec.LogEvent>) {
+        for (ev in events) {
+            when (ev.level) {
+                "info" -> Log.i("RootfsIndexFetcher", ev.message)
+                "warn" -> Log.w("RootfsIndexFetcher", ev.message)
+                "runlog" -> RunLog.log(ev.message)
+                else -> Log.w("RootfsIndexFetcher", "未知日志事件（${ev.level}）：${ev.message}")
+            }
         }
-        malformedSource?.let { return FetchResult.Malformed(it) }
-        unsignedSource?.let { return FetchResult.Unsigned(it) }
-        Log.w("RootfsIndexFetcher", "索引抓取失败（已试全部源，一个字节都没拿到）")
-        return FetchResult.Unreachable
     }
 
     /**

@@ -42,6 +42,7 @@ pub mod rules;
 pub mod runtime_install;
 pub mod runtime_policy;
 pub mod runtime_launch;
+pub mod runtime_rootfs;
 pub mod sha256;
 pub mod agentstore;
 pub mod agents;

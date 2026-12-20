@@ -27,7 +27,7 @@
 # 第二百六十七批（2026-10-28）：本脚本随「环境包索引」从证道主仓迁到本仓（zhengdao-term）。
 #   私钥约定改为 **~/.zd/rootfs-index.key**（权限 600，仓库外），与用户口径一致；
 #   旧路径 ~/.zhengdao-keys/rootfs-index-signing.ed25519.key 仅作兼容兜底。
-#   签名前会**自检**：私钥推导出的公钥必须与 RootfsIndex.kt 里的
+#   签名前会**自检**：私钥推导出的公钥必须与 rust/core/src/runtime_rootfs.rs 里的
 #   `INDEX_SIGNING_PUBKEY_B64` 逐字相同，否则直接失败 —— 防止"签了一把 App 不认的钥匙"
 #   （这种失败在真机上表现为"索引验签失败"，很难一眼看出是钥匙拿错了）。
 #
@@ -60,10 +60,8 @@ DEFAULT_KEY_DISPLAY = "~/.zd/rootfs-index.key"
 DEFAULT_KEY = os.path.expanduser(DEFAULT_KEY_DISPLAY)
 #: 历史位置（2026-10-08 首版）：只作兼容兜底，找不到默认位置时才看它
 LEGACY_KEY = os.path.expanduser("~/.zhengdao-keys/rootfs-index-signing.ed25519.key")
-#: App 内置公钥常量所在的源文件（相对仓库根）
-PUBKEY_CONST_FILE = os.path.join(
-    "terminal-core", "src", "main", "kotlin", "com", "example", "zhengdao",
-    "rootfs", "RootfsIndex.kt")
+#: App 内置公钥常量所在的源文件（相对仓库根；T13 阶段 3b 起唯一真源在 Rust）
+PUBKEY_CONST_FILE = os.path.join("rust", "core", "src", "runtime_rootfs.rs")
 
 # ── Ed25519（RFC 8032）常量 ────────────────────────────────────────────────
 P = 2 ** 255 - 19
@@ -214,9 +212,9 @@ def _seed_to_pem(seed: bytes) -> str:
 
 
 def _read_pubkey_const(repo: str):
-    """读 App 内置的索引公钥常量（RootfsIndex.kt 的 INDEX_SIGNING_PUBKEY_B64）。
+    """读 App 内置的索引公钥常量（rust/core/src/runtime_rootfs.rs 的 INDEX_SIGNING_PUBKEY_B64）。
 
-    纯文本正则，不解析 Kotlin（解析器比这条链本身脆弱）。读不到返回 None，
+    纯文本正则，不解析 Rust（解析器比这条链本身脆弱）。读不到返回 None，
     调用方据此降级成"跳过自检"而不是直接失败。
     """
     path = os.path.join(repo, PUBKEY_CONST_FILE)
@@ -225,7 +223,7 @@ def _read_pubkey_const(repo: str):
             text = f.read()
     except OSError:
         return None
-    m = re.search(r'INDEX_SIGNING_PUBKEY_B64\s*=\s*"([^"]+)"', text)
+    m = re.search(r'INDEX_SIGNING_PUBKEY_B64\s*:\s*&str\s*=\s*"([^"]+)"', text)
     return m.group(1).strip() if m else None
 
 
@@ -267,7 +265,7 @@ def main() -> int:
         pub_b64 = base64.b64encode(_seed_to_public(seed)).decode()
         print(f"私钥已写入（仓库外，勿提交，权限 600）：{args.key_out}")
         print(f"公钥 raw(32B) base64：{pub_b64}")
-        print("把公钥填进 terminal-core/.../rootfs/RootfsIndex.kt 的 INDEX_SIGNING_PUBKEY_B64，")
+        print("把公钥填进 rust/core/src/runtime_rootfs.rs 的 INDEX_SIGNING_PUBKEY_B64，")
         print("并把私钥 PEM 配成 GitHub Secret：ROOTFS_INDEX_SIGNING_KEY_PEM")
         return 0
 
@@ -333,14 +331,14 @@ def main() -> int:
     pub_b64 = base64.b64encode(_seed_to_public(seed_bytes)).decode()
     const_b64 = _read_pubkey_const(repo)
     if const_b64 is None:
-        print("[警告] 没读到 RootfsIndex.kt 里的公钥常量，跳过自检（签名仍会产出）", file=sys.stderr)
+        print("[警告] 没读到 runtime_rootfs.rs 里的公钥常量，跳过自检（签名仍会产出）", file=sys.stderr)
     elif const_b64 != pub_b64:
         print(
             "[错误] 私钥与 App 内置公钥不配：\n"
             f"        私钥推出公钥 = {pub_b64}\n"
             f"        App 常量      = {const_b64}\n"
             "        这样签出来的 .sig 在 App 上必然验签失败。请改用配套的私钥，"
-            "或先更新 RootfsIndex.kt 的常量（换钥匙要发新版 App）。",
+            "或先更新 runtime_rootfs.rs 的常量（换钥匙要发新版 App）。",
             file=sys.stderr,
         )
         return 2

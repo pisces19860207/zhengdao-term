@@ -2,11 +2,12 @@
 package com.example.zhengdao.rootfs
 
 import com.example.zhengdao.rust.CoreNative
+import java.io.File
 
 /**
- * 「检查环境更新」的纯决策逻辑（T13 阶段 1：唯一真源在 Rust `runtime.env_update_decide`）。
+ * 「检查环境更新」的纯决策逻辑（T13 阶段 1/3b：唯一真源在 Rust `runtime_policy.rs` / `runtime_rootfs.rs`）。
  *
- * 规则（Rust `rust/core/src/runtime_policy.rs` 实现，Kotlin 只做载荷编解码与密封类还原）：
+ * 规则（Rust 实现，Kotlin 只做载荷编解码与密封类还原）：
  * 1. 索引抓取失败（不可达 / 无签名 / 验签失败 / 损坏）一律判 [Decision.Unavailable]，
  *    **绝不**当成"有更新"去 kill 会话或触发下载；调用方只需提示并回到现有终端。
  * 2. 索引缺少合法 16 位 env 指纹时同样判 [Decision.Unavailable]，不猜版本。
@@ -45,6 +46,48 @@ object EnvUpdatePolicy {
         data class Unavailable(val message: String, val log: String) : Decision
     }
 
+    /** 一次「检查更新」Rust 计划的薄壳还原结果（抓取结果 + 决策 + 读取到的标记）。 */
+    data class UpdatePlan(
+        val fetch: RootfsIndexFetcher.FetchResult,
+        val decision: Decision,
+        val marker: RootfsMarker.Data?,
+    )
+
+    /**
+     * T13 阶段 3b：一次调用 Rust `runtime.rootfs_check_update` 完成
+     * 本地标记读取 + 多源索引抓取/Ed25519 验签 + 更新决策，Kotlin 不做任何策略判断。
+     */
+    fun checkUpdate(
+        rootfsDir: File,
+        indexUrl: String = RootfsIndexFetcher.URL,
+    ): UpdatePlan {
+        val proxy = CoreNative.systemProxy()
+        val raw = CoreNative.op(
+            "runtime.rootfs_check_update",
+            rootfsDir.absolutePath,
+            indexUrl,
+            proxy,
+        ) ?: return UpdatePlan(
+            fetch = RootfsIndexFetcher.FetchResult.Unreachable,
+            decision = Decision.Unavailable(
+                message = "Rust 运行时不可用，无法检查更新（当前环境未改动）",
+                log = "检查环境更新：Rust runtime 不可用，保持现有环境",
+            ),
+            marker = null,
+        )
+        val parsed = RootfsRuntimeCodec.decodeCheckResponse(raw)
+            ?: return UpdatePlan(
+                fetch = RootfsIndexFetcher.FetchResult.Malformed("runtime.rootfs_check_update"),
+                decision = Decision.Unavailable(
+                    message = "Rust 运行时返回了无法识别的更新计划（当前环境未改动）",
+                    log = "检查环境更新：Rust runtime 计划输出损坏，保持现有环境",
+                ),
+                marker = null,
+            )
+        RootfsIndexFetcher.emitEvents(parsed.events)
+        return UpdatePlan(parsed.fetch, parsed.decision, parsed.marker)
+    }
+
     /**
      * @param installedEnv [RootfsMarker.installedEnv] 的结果（非法/缺失为 null）
      * @param marker 当前环境标记；环境未安装时为 null
@@ -70,31 +113,11 @@ object EnvUpdatePolicy {
                 message = "Rust 运行时不可用，无法判断更新（当前环境未改动）",
                 log = "检查环境更新：Rust runtime 不可用，保持现有环境",
             )
-        val out = raw.split('\n')
-        return when (out.getOrNull(0)) {
-            "UP_TO_DATE" -> Decision.UpToDate(
-                distro = RootfsRuntimeCodec.unhex(out.getOrNull(1).orEmpty()),
-                env = RootfsRuntimeCodec.unhex(out.getOrNull(2).orEmpty()),
-                backfillEnv = RootfsRuntimeCodec.unhexOpt(out.getOrNull(3) ?: "-"),
-            )
-            "UPDATE" -> Decision.UpdateAvailable(
-                distro = RootfsRuntimeCodec.unhex(out.getOrNull(1).orEmpty()),
-                latestEnv = RootfsRuntimeCodec.unhex(out.getOrNull(2).orEmpty()),
-                installedEnv = RootfsRuntimeCodec.unhexOpt(out.getOrNull(3) ?: "-"),
-                canUseDelta = out.getOrNull(4) == "1",
-                legacyMarker = out.getOrNull(5) == "1",
-                fullSize = out.getOrNull(6)?.toLongOrNull() ?: 0L,
-                patchSize = out.getOrNull(7)?.toLongOrNull() ?: 0L,
-            )
-            "UNAVAILABLE" -> Decision.Unavailable(
-                message = RootfsRuntimeCodec.unhex(out.getOrNull(1).orEmpty()),
-                log = RootfsRuntimeCodec.unhex(out.getOrNull(2).orEmpty()),
-            )
-            else -> Decision.Unavailable(
+        return RootfsRuntimeCodec.decodeDecision(RootfsRuntimeCodec.LineCursor(raw))
+            ?: Decision.Unavailable(
                 message = "Rust 运行时返回了无法识别的更新决策（当前环境未改动）",
                 log = "检查环境更新：Rust runtime 决策输出损坏，保持现有环境",
             )
-        }
     }
 
     /** 更新确认弹窗正文（把"为什么下载/会下多大/是否重装"说清楚；唯一真源在 Rust）。 */

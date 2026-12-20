@@ -1150,11 +1150,10 @@ class ComposeTerminalActivity : ComponentActivity() {
         ensureStartedAndAttach()
         Toast.makeText(this, "正在检查环境更新…", Toast.LENGTH_SHORT).show()
         Thread({
-            val result = RootfsIndexFetcher.fetch()
             val rootfsDir = File(filesDir, "rootfs")
-            val marker = RootfsMarker.read(rootfsDir)
-            val installed = RootfsMarker.installedEnv(rootfsDir)
-            val decision = EnvUpdatePolicy.decide(result, installed, marker)
+            val plan = EnvUpdatePolicy.checkUpdate(rootfsDir)
+            val marker = plan.marker
+            val decision = plan.decision
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 when (decision) {

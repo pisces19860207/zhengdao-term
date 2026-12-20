@@ -41,6 +41,9 @@ pub fn dispatch(
     if let Some(r) = crate::runtime_install::dispatch(op, a, b, c, d) {
         return r;
     }
+    if let Some(r) = crate::runtime_rootfs::dispatch(op, a, b, c, d) {
+        return r;
+    }
     if let Some(r) = crate::storageaudit::dispatch(op, a, b, c, d) {
         return r;
     }
@@ -1217,6 +1220,7 @@ fn find_ascii(units: &[u16], from: usize, needle: &str) -> Option<usize> {
 
 // ═══════════════════════════ rootfs 标记 / 补丁 / 索引 ═══════════════════════════
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MarkerData {
     pub(crate) distro: Option<String>,
     pub(crate) env: Option<String>,
@@ -1426,22 +1430,24 @@ fn parse_patch_info(text: &str) -> Option<PatchInfo> {
     })
 }
 
-struct IndexPatch {
-    from: String,
-    url: String,
-    sha256: String,
-    size: i64,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct IndexPatch {
+    pub(crate) from: String,
+    pub(crate) url: String,
+    pub(crate) sha256: String,
+    pub(crate) size: i64,
 }
-struct IndexData {
-    schema: i64,
-    distro: String,
-    version: String,
-    env: Option<String>,
-    url: String,
-    sha256: String,
-    size: i64,
-    manifest_url: Option<String>,
-    patch: Option<IndexPatch>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct IndexData {
+    pub(crate) schema: i64,
+    pub(crate) distro: String,
+    pub(crate) version: String,
+    pub(crate) env: Option<String>,
+    pub(crate) url: String,
+    pub(crate) sha256: String,
+    pub(crate) size: i64,
+    pub(crate) manifest_url: Option<String>,
+    pub(crate) patch: Option<IndexPatch>,
 }
 
 fn opt_str(v: Option<&JsonVal>) -> Option<String> {
@@ -1464,7 +1470,7 @@ fn field<'a>(obj: &'a [(String, JsonVal)], key: &str) -> Option<&'a JsonVal> {
     obj.iter().find(|(k, _)| k == key).map(|(_, v)| v)
 }
 
-fn parse_rootfs_index(text: &str) -> Option<IndexData> {
+pub(crate) fn parse_rootfs_index(text: &str) -> Option<IndexData> {
     let mut parser = JsonParser::new(text);
     let root = parser.parse_root()?;
     let obj = match root {

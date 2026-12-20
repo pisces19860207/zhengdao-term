@@ -60,7 +60,10 @@ class TerminalAutoInstallGateTest {
     fun `检查更新失败不得直接杀会话或触发安装`() {
         val src = activitySource()
         val body = memberBody(src, "private fun checkEnvUpdate()")
-        assertTrue("checkEnvUpdate 必须交给 EnvUpdatePolicy.decide 判定", body.contains("EnvUpdatePolicy.decide("))
+        assertTrue(
+            "checkEnvUpdate 必须交给 Rust runtime.rootfs_check_update 的 EnvUpdatePolicy.checkUpdate 判定",
+            body.contains("EnvUpdatePolicy.checkUpdate("),
+        )
         assertTrue("检查更新发现新版本必须先走确认弹窗", body.contains("showEnvUpdateDialog("))
         assertTrue(
             "checkEnvUpdate 自身不得直接 kill 会话（非 Ok 索引会误触发重装）",
