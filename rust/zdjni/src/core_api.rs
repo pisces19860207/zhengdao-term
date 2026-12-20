@@ -410,13 +410,32 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeOp(
         let b_s = opt_string(&mut env, &b)?;
         let c_s = opt_string(&mut env, &c)?;
         let d_s = opt_string(&mut env, &d)?;
+        // 阶段 3a：高层 op（如 runtime.rootfs_install_local）在 core 内解包时，
+        // 通过线程内进度桥把累计条目转发给既有 ZdJni.onProgress（限频与旧 extract 一致）。
+        let mut last_entries = 0u64;
+        // SAFETY: env 是当前已附着线程的 JNIEnv 副本；JNIEnv 只是 env_ptr 的 Copy 包装，
+        // 放宽生命周期仅用于存入本次同步 dispatch 内的线程局部回调，返回前即摘除，不逃逸。
+        let mut callback_env: JNIEnv<'static> = unsafe {
+            let cloned = env.unsafe_clone();
+            std::mem::transmute::<JNIEnv<'_>, JNIEnv<'static>>(cloned)
+        };
         crate::jni_support::guard(|| {
-            crate::dispatch::dispatch(
-                &op_s,
-                a_s.as_deref(),
-                b_s.as_deref(),
-                c_s.as_deref(),
-                d_s.as_deref(),
+            zhengdao_core::progress_hook::scope(
+                Some(Box::new(move |entries: u64, name: &str| {
+                    if entries >= last_entries + PROGRESS_STEP {
+                        last_entries = entries;
+                        report_progress(&mut callback_env, entries, name);
+                    }
+                })),
+                || {
+                    crate::dispatch::dispatch(
+                        &op_s,
+                        a_s.as_deref(),
+                        b_s.as_deref(),
+                        c_s.as_deref(),
+                        d_s.as_deref(),
+                    )
+                },
             )
         })
     })();

@@ -902,6 +902,24 @@ pub fn current_time_secs() -> u64 {
     now_secs()
 }
 
+/// 可用磁盘空间（字节）：`statvfs` 的 `f_bavail * f_frsize`；失败返回 None。
+/// 供安装前存储预检（`runtime.rootfs_install_local` / `runtime.rootfs_ensure_free_space`）使用；
+/// 放在本模块以复用已登记的 syscall 薄封装边界，业务模块不直接写 unsafe。
+#[cfg(unix)]
+pub fn available_bytes(path: &Path) -> Option<u64> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let c = CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: statvfs 只写入栈上临时结构体，随后先判返回码 0 才读取字段。
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: c 在整个调用期间有效且 NUL 结尾，st 为可写的正确类型；失败只返回非 0。
+    let rc = unsafe { libc::statvfs(c.as_ptr(), &mut st) };
+    if rc != 0 {
+        return None;
+    }
+    Some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
+}
+
 // 测试注入钩子（仅单测编译）：在 fstatat 之后、openat 之前可插入动作。
 #[cfg(all(test, unix))]
 mod test_hook {

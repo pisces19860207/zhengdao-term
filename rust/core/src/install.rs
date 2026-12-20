@@ -169,7 +169,7 @@ pub fn write_last_archive_sha(dir: &Path, sha256: Option<&str>) -> Result<bool, 
 }
 
 /// 递归删除：目录走 `remove_dir_all`，文件/软链直接删；路径不存在视为成功。
-fn remove_tree(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_tree(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),

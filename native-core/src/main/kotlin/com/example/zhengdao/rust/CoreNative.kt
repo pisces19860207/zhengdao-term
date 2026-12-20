@@ -266,6 +266,34 @@ object CoreNative {
         }
     }
 
+    /** [opResult] 的结构化结果：成功带 value，失败带 Rust 原文 error 或 JNI 不可用说明。 */
+    data class OpResult(
+        val ok: Boolean,
+        val value: String,
+        val error: String?,
+    )
+
+    /**
+     * 与 [op] 同走 `nativeOp`，但保留失败原因（不再折叠成 null）。
+     * 安装/更新等高层状态机需要把 Rust 的用户文案原样上抛，故新增此入口；不新增 JNI 符号。
+     */
+    fun opResult(
+        name: String,
+        a: String? = null,
+        b: String? = null,
+        c: String? = null,
+        d: String? = null,
+    ): OpResult {
+        if (!rustAvailable) return OpResult(false, "", "Rust 核心不可用（libzd_jni.so 加载失败）")
+        val json = runCatching { nativeOp(name, a, b, c, d) }.getOrNull()
+            ?: return OpResult(false, "", "Rust 调用无返回（JNI 层异常）")
+        val ok = Regex("\"ok\":(true|false)").find(json)?.groupValues?.get(1) == "true"
+        if (!ok) {
+            return OpResult(false, "", jsonStringOrNull(json, "error") ?: "Rust 返回失败")
+        }
+        return OpResult(true, jsonStringOrNull(json, "value") ?: "", null)
+    }
+
     /**
      * 通用纯逻辑 / 文件系统操作入口（2026-12 第 2 轮 Rust 化）。
      *

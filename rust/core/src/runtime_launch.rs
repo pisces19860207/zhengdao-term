@@ -76,6 +76,24 @@ pub fn is_installing() -> bool {
     lock_gate().installing
 }
 
+/// 安装锁租约：持有期间 install gate 置位，Drop 自动释放并唤醒等待者。
+/// 供 `runtime.rootfs_install_local` 等高层状态机在同一把锁下执行整个安装流程。
+pub(crate) struct InstallLease;
+
+impl Drop for InstallLease {
+    fn drop(&mut self) {
+        install_end();
+    }
+}
+
+pub(crate) fn try_acquire_install() -> Option<InstallLease> {
+    if install_begin() {
+        Some(InstallLease)
+    } else {
+        None
+    }
+}
+
 struct PrepareGuard;
 impl Drop for PrepareGuard {
     fn drop(&mut self) {

@@ -38,6 +38,9 @@ pub fn dispatch(
     if let Some(r) = crate::runtime_launch::dispatch(op, a, b, c, d) {
         return r;
     }
+    if let Some(r) = crate::runtime_install::dispatch(op, a, b, c, d) {
+        return r;
+    }
     if let Some(r) = crate::storageaudit::dispatch(op, a, b, c, d) {
         return r;
     }
@@ -1214,14 +1217,14 @@ fn find_ascii(units: &[u16], from: usize, needle: &str) -> Option<usize> {
 
 // ═══════════════════════════ rootfs 标记 / 补丁 / 索引 ═══════════════════════════
 
-struct MarkerData {
-    distro: Option<String>,
-    env: Option<String>,
-    installed_at: Option<String>,
-    archive_sha256: Option<String>,
+pub(crate) struct MarkerData {
+    pub(crate) distro: Option<String>,
+    pub(crate) env: Option<String>,
+    pub(crate) installed_at: Option<String>,
+    pub(crate) archive_sha256: Option<String>,
 }
 
-fn parse_marker(text: &str) -> MarkerData {
+pub(crate) fn parse_marker(text: &str) -> MarkerData {
     let mut distro = None;
     let mut env = None;
     let mut at = None;
@@ -1309,7 +1312,7 @@ fn marker_lines(d: &MarkerData) -> String {
     )
 }
 
-fn read_marker_file(rootfs: &Path) -> Option<MarkerData> {
+pub(crate) fn read_marker_file(rootfs: &Path) -> Option<MarkerData> {
     let text = fs::read_to_string(rootfs.join(crate::install::MARKER_NAME)).ok()?;
     Some(parse_marker(&text))
 }

@@ -3,7 +3,6 @@
 package com.example.zhengdao.rootfs
 
 import android.content.Context
-import android.os.StatFs
 import android.util.Log
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
@@ -105,16 +104,14 @@ object RootfsInstaller {
         }
     }
 
-    /** 存储预检（设计文档 §2：按落盘体积校验，不足时给出明确差额）。 */
+    /** 存储预检（Rust `statvfs`，阈值与文案唯一真源在 `runtime_install.rs`）。 */
     fun ensureFreeSpace(context: Context, archiveBytes: Long) {
-        val stat = StatFs(context.filesDir.absolutePath)
-        val free = stat.availableBytes
-        val needed = REQUIRED_FREE_BYTES + archiveBytes
-        if (free < needed) {
-            throw InstallFailed(
-                "存储空间不足：本次安装约需 ${(needed + 511) / 1_000_000}MB，当前可用 ${(free + 511) / 1_000_000}MB"
-            )
-        }
+        val res = CoreNative.opResult(
+            "runtime.rootfs_ensure_free_space",
+            context.filesDir.absolutePath,
+            archiveBytes.coerceAtLeast(0L).toString(),
+        )
+        if (!res.ok) throw InstallFailed(res.error ?: "存储空间预检失败（Rust 核心无返回）")
     }
 
     /** 增量更新的存储预检（加固-4）；树大小量不出来传 0 退回常量口径。 */
@@ -184,7 +181,12 @@ object RootfsInstaller {
         return runCatching { resolveEnv(sha) }.getOrNull()
     }
 
-    /** 解压归档并安装（参数顺序同旧实现：env 在 onEntry 之前，尾随 lambda 绑定 onEntry）。 */
+    /**
+     * 解压归档并安装（参数顺序同旧实现：env 在 onEntry 之前，尾随 lambda 绑定 onEntry）。
+     *
+     * T13 阶段 3a 起真正的安装锁在 Rust `runtime.rootfs_install_local` 内获取（与
+     * `runtime.prepare_launch` 共用进程级 Gate）；Kotlin 的 [lock]/[_installing] 只做 UI 镜像。
+     */
     fun install(
         context: Context,
         archive: File,
@@ -193,25 +195,38 @@ object RootfsInstaller {
         trace: InstallTrace = InstallTrace(),
         resolveEnv: ((actualSha256: String) -> String?)? = null,
         onEntry: (String) -> Unit,
-    ) = withInstallLock("安装环境") {
-        val files = context.filesDir
-        installInto(
-            rootfsDir = File(files, "rootfs"),
-            tmpDir = File(files, TMP_NAME),
-            archive = archive,
-            env = env,
-            archiveSha256 = archiveSha256,
-            ensureSpace = { ensureFreeSpace(context, archive.length()) },
-            trace = trace,
-            resolveEnv = resolveEnv,
-            onEntry = onEntry,
-        )
+    ) {
+        if (!lock.compareAndSet(false, true)) {
+            throw InstallFailed("已有安装/更新任务在跑，本次「安装环境」未执行（等它结束后再试）")
+        }
+        _installing.value = true
+        try {
+            val files = context.filesDir
+            installInto(
+                rootfsDir = File(files, "rootfs"),
+                tmpDir = File(files, TMP_NAME),
+                archive = archive,
+                env = env,
+                archiveSha256 = archiveSha256,
+                // 空间预检已由 Rust 状态机在 PREPARE 阶段做；此回调只保留给单测注入前置失败。
+                ensureSpace = {},
+                trace = trace,
+                resolveEnv = resolveEnv,
+                onEntry = onEntry,
+            )
+        } finally {
+            _installing.value = false
+            lock.set(false)
+        }
     }
 
     /**
      * [install] 的内核（与 Context 解耦，只吃目录 `File` ⇒ JVM 单测能直接注入失败）。
-     * 顺序：① 清残局 → ② 空间预检 → ③ 建临时树 → ④ Rust 解包 → ⑤ Rust 写标记 → ⑥ Rust 原子换树。
-     * 任何异常都在 catch 里清掉 tmp 再原样抛出——盘上不留半截树。
+     *
+     * T13 阶段 3a：整条落盘状态机在 Rust `runtime.rootfs_install_local` 内完成
+     * （安装锁 → 残局清理 → statvfs 空间预检 → 建临时树 → 解包+流式 SHA → 写标记 →
+     * 原子换树 → 根外 sha 副本）；Kotlin 只把返回的结构化阶段读数映射到 [InstallTrace]，
+     * 并按既有文案记日志。旧树后台清理（[OldTreeCleaner]）仍由 Kotlin 调度。
      */
     fun installInto(
         rootfsDir: File,
@@ -225,81 +240,122 @@ object RootfsInstaller {
         onEntry: (String) -> Unit,
     ) {
         trace.archiveBytes = archive.length()
-        try {
-            trace.begin(InstallTrace.Stage.PREPARE)
-            tmpDir.deleteRecursively()
-            ensureSpace()
-            if (!tmpDir.mkdirs() && !tmpDir.isDirectory) {
-                throw InstallFailed("无法创建临时解包目录，安装未开始（存储不可写或空间不足）：${tmpDir.path}")
-            }
-            trace.end()
-
-            // ── Rust 唯一路径：数据常驻 native，边界只跨一次 ──
-            trace.begin(InstallTrace.Stage.EXTRACT)
-            extractArchive(
-                archive,
-                tmpDir,
-                expectedSha256 = archiveSha256,
-                trace = trace,
-                onEntry = onEntry,
+        if (!CoreNative.isRustAvailable()) {
+            val msg = refuseFallback(
+                why = "解包组件未加载：libzd_jni.so 不可用",
+                hint = "重装 App 后再试",
             )
-            trace.extractionPath = "Rust"
-            trace.end("Rust，含整包对账")
-
-            // 完成标记（Rust 写；行序与 RootfsMarker.render 一致）
-            trace.begin(InstallTrace.Stage.MARKER)
-            val actualSha = trace.actualSha256.takeIf { it.isNotBlank() }
-            val shaForMarker = archiveSha256?.trim()?.takeIf { it.isNotEmpty() } ?: actualSha
-            val envToWrite = env ?: envForActualSha(resolveEnv, actualSha)
-            try {
-                com.example.zhengdao.rust.CoreNative.writeMarker(
-                    tmpDir,
-                    DEFAULT_DISTRO,
-                    envToWrite,
-                    null,
-                    shaForMarker,
-                )
-            } catch (e: IllegalStateException) {
-                throw InstallFailed(e.message ?: "写环境标记失败")
-            }
-            trace.end()
-
-            // 锁已在手（#11）：走无锁的 Rust 替换内核
-            trace.begin(InstallTrace.Stage.SWAP)
-            val oldTree = swapLocked(tmpDir, rootfsDir, deferOldTreeCleanup = true)
-            trace.end()
-            if (oldTree != null) {
-                // 旧树改名成垃圾名后交后台：安装先返回，"修复完成"不再等 1–2GB 删完
-                trace.begin(InstallTrace.Stage.CLEAN_OLD)
-                try {
-                    val trash = OldTreeCleaner.park(oldTree)
-                    trace.end("已交后台")
-                    OldTreeCleaner.submitDelete(trash)
-                } catch (t: Throwable) {
-                    trace.end("派发失败，留给下次启动")
-                    Log.w(TAG, "旧树后台清理派发失败（不影响安装，下次启动再试）", t)
-                }
-            }
-            trace.log(true)
-            // 根外副本（2026-12-08）：把"本次装的是哪个包"记到 rootfs 外面
-            rootfsDir.parentFile?.let { filesDir ->
-                val wroteLast = try {
-                    com.example.zhengdao.rust.CoreNative.writeLastArchiveSha(filesDir, shaForMarker)
-                } catch (t: Throwable) {
-                    Log.w(TAG, "根外副本写入失败（不影响安装，只是下次重装少一条兜底校验值）", t)
-                    false
-                }
-                if (!wroteLast) {
-                    Log.w(TAG, "根外副本未写入（不影响安装，只是下次重装少一条兜底校验值）")
-                }
-            }
-            Log.i(TAG, "RootFS 安装完成（Rust 路径）：${rootfsDir.path}")
+            trace.log(false, InstallTrace.Stage.EXTRACT, msg)
+            runCatching { tmpDir.deleteRecursively() }
+            throw InstallFailed(msg)
+        }
+        try {
+            ensureSpace()
         } catch (t: Throwable) {
-            val failedAt = trace.abortOpen()
+            val failedAt = InstallTrace.Stage.PREPARE
+            trace.record(failedAt, 0L)
             trace.log(false, failedAt, t.message ?: t.javaClass.simpleName)
             runCatching { tmpDir.deleteRecursively() }
             throw t
         }
+
+        val payload = listOf(
+            RootfsRuntimeCodec.hex(rootfsDir.absolutePath),
+            RootfsRuntimeCodec.hex(tmpDir.absolutePath),
+            RootfsRuntimeCodec.hex(archive.absolutePath),
+            RootfsRuntimeCodec.optHex(archiveSha256),
+            RootfsRuntimeCodec.optHex(env),
+            // 旧 API 的 resolveEnv 唯一生产调用方是「重装沿用旧标记 env」；
+            // 其语义已等价收进 Rust（reinstall_env=1），无需在持锁时回调 JVM。
+            if (resolveEnv != null) "1" else "0",
+        ).joinToString("\n")
+        // 进度脉冲：Rust 状态机解包阶段经 JNI 进度桥回调 ZdJni.onProgress → InstallPulse。
+        // 与旧 extractArchive 的 start/stop 口径一致（进度只在解包期间产生）。
+        InstallPulse.start()
+        val res = try {
+            CoreNative.opResult("runtime.rootfs_install_local", payload)
+        } finally {
+            InstallPulse.stop()
+        }
+        if (!res.ok) {
+            val msg = res.error ?: "Rust 安装状态机无返回（fail-closed）"
+            trace.log(false, null, msg)
+            runCatching { tmpDir.deleteRecursively() }
+            throw InstallFailed(msg)
+        }
+        val fields = parseInstallFields(res.value)
+
+        // ── 把 Rust 阶段读数映射到 InstallTrace（计时/日志只在 Kotlin） ──
+        val attempted = (fields["attempted"] ?: "").split(',').filter { it.isNotBlank() }
+        val extractOk = fields["extractOk"] == "1"
+        for (name in attempted) {
+            when (name) {
+                "prepare" -> trace.record(InstallTrace.Stage.PREPARE, fields.longOf("prepareMs"))
+                "extract" -> trace.record(
+                    InstallTrace.Stage.EXTRACT,
+                    fields.longOf("extractMs"),
+                    if (extractOk) "Rust，含整包对账" else "",
+                )
+                "marker" -> trace.record(InstallTrace.Stage.MARKER, fields.longOf("markerMs"))
+                "swap" -> trace.record(InstallTrace.Stage.SWAP, fields.longOf("swapMs"))
+            }
+        }
+        if (extractOk) {
+            trace.entries = fields.longOf("entries")
+            trace.bytesWritten = fields.longOf("bytes")
+            trace.actualSha256 = fields["sha256"] ?: ""
+            trace.hashPasses += 1
+            trace.extractionPath = "Rust"
+            Log.i(
+                TAG,
+                "Rust 解压完成: ${trace.entries} 条目 ${trace.bytesWritten / 1048576}MB " +
+                    "sha=${trace.actualSha256.take(12)}",
+            )
+        }
+
+        if (fields["status"] != "ok") {
+            val kind = fields["failureKind"] ?: ""
+            val failedAt = stageOf(fields["failedStage"])
+            val msg = when (kind) {
+                "extract_refused" -> refuseFallback(why = fields.hexOf("why"))
+                else -> fields.hexOf("message")
+            }
+            if (kind != "busy") trace.log(false, failedAt, msg)
+            runCatching { tmpDir.deleteRecursively() }
+            throw InstallFailed(msg)
+        }
+
+        if (fields["restoredPrevious"] == "1") {
+            Log.w(TAG, "发现上次替换留下的旧环境，已复原：${rootfsDir.path}")
+        }
+        if (fields["oldDeleteFailed"] == "1") {
+            Log.w(TAG, "旧环境目录删不掉（不影响使用，下次启动会再试）：${rootfsDir.parentFile?.resolve(OLD_NAME)?.path}")
+        }
+        val oldTree = fields.optHexOf("oldTree")?.let { File(it) }
+        if (oldTree != null) {
+            // 旧树改名成垃圾名后交后台：安装先返回，"修复完成"不再等 1–2GB 删完
+            val t0 = System.nanoTime()
+            try {
+                val trash = OldTreeCleaner.park(oldTree)
+                val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(0L)
+                trace.record(InstallTrace.Stage.CLEAN_OLD, ms, "已交后台")
+                OldTreeCleaner.submitDelete(trash)
+            } catch (t: Throwable) {
+                val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(0L)
+                trace.record(InstallTrace.Stage.CLEAN_OLD, ms, "派发失败，留给下次启动")
+                Log.w(TAG, "旧树后台清理派发失败（不影响安装，下次启动再试）", t)
+            }
+        }
+        trace.log(true)
+        when (fields["lastWrite"]) {
+            "ok" -> {}
+            "skipped" -> Log.w(TAG, "根外副本未写入（不影响安装，只是下次重装少一条兜底校验值）")
+            "error" -> Log.w(
+                TAG,
+                "根外副本写入失败（不影响安装，只是下次重装少一条兜底校验值）：${fields.hexOf("lastError")}",
+            )
+        }
+        Log.i(TAG, "RootFS 安装完成（Rust 路径）：${rootfsDir.path}")
     }
 
     /**
@@ -404,5 +460,33 @@ object RootfsInstaller {
             Log.w(TAG, "旧环境目录删不掉（不影响使用，下次启动会再试）：${rootfsDir.parentFile?.resolve(OLD_NAME)?.path}")
         }
         return res.oldTree
+    }
+
+    // ── 阶段 3a：Rust `runtime.rootfs_install_local` 行载荷解析（薄编解码，不含策略） ──
+
+    private fun parseInstallFields(raw: String): Map<String, String> =
+        raw.lineSequence()
+            .mapNotNull { line ->
+                val i = line.indexOf('=')
+                if (i <= 0) null else line.substring(0, i) to line.substring(i + 1)
+            }
+            .toMap()
+
+    private fun Map<String, String>.longOf(key: String): Long = this[key]?.trim()?.toLongOrNull() ?: 0L
+
+    private fun Map<String, String>.hexOf(key: String): String =
+        RootfsRuntimeCodec.unhex(this[key] ?: "")
+
+    private fun Map<String, String>.optHexOf(key: String): String? {
+        val raw = this[key] ?: return null
+        return if (raw == "-") null else RootfsRuntimeCodec.unhex(raw)
+    }
+
+    private fun stageOf(name: String?): InstallTrace.Stage? = when (name) {
+        "prepare" -> InstallTrace.Stage.PREPARE
+        "extract" -> InstallTrace.Stage.EXTRACT
+        "marker" -> InstallTrace.Stage.MARKER
+        "swap" -> InstallTrace.Stage.SWAP
+        else -> null
     }
 }
