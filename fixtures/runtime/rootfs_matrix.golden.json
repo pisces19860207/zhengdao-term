@@ -1,0 +1,526 @@
+{
+  "schema": 1,
+  "stage": "T13-0",
+  "description": "rootfs 阶段 0 行为冻结：更新决策、下载/本地信任准入、SHA 候选链、marker 渲染/解析、索引解析、补丁元数据与安装/残局文件矩阵。后续阶段 1/3 的 Rust runtime 必须逐条对齐。",
+  "fixtures": {
+    "distro": "debian-13.8",
+    "version": "13.8",
+    "latestEnv": "64e5e26d4fbe48f3",
+    "oldEnv": "04c641b0f3ec4825",
+    "otherEnv": "1111111111111111",
+    "fullSha": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db",
+    "patchSha": "74585db384808d96ecd2982c9fb726ddf5db0cfe0d36fff2da53234ec5afb538",
+    "sidecarSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "rememberedSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "fullSize": 201999860,
+    "patchSize": 59503051,
+    "indexUrl": "https://example.invalid/debian-13.8-base-arm64.tar.zst",
+    "patchUrl": "https://example.invalid/debian-13.8-patch.tar.zst",
+    "installedAt": "2026-12-18T20:49:18+08:00",
+    "patchBase": "0123456789abcdef",
+    "patchNew": "fedcba9876543210"
+  },
+  "updatePolicyCases": [
+    {
+      "id": "fresh-install",
+      "fetch": "ok",
+      "indexEnv": "64e5e26d4fbe48f3",
+      "indexSha": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db",
+      "indexSize": 201999860,
+      "patchFrom": "04c641b0f3ec4825",
+      "installedEnv": null,
+      "marker": null,
+      "expected": {
+        "kind": "update_available",
+        "distro": "debian-13.8",
+        "latestEnv": "64e5e26d4fbe48f3",
+        "installedEnv": null,
+        "canUseDelta": false,
+        "legacyMarker": true,
+        "fullSize": 201999860,
+        "patchSize": 59503051
+      }
+    },
+    {
+      "id": "up-to-date-same-env-ignore-case",
+      "fetch": "ok",
+      "indexEnv": "64e5e26d4fbe48f3",
+      "indexSha": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db",
+      "indexSize": 201999860,
+      "patchFrom": "04c641b0f3ec4825",
+      "installedEnv": "64E5E26D4FBE48F3",
+      "marker": {
+        "distro": "debian-13.8",
+        "env": "64e5e26d4fbe48f3",
+        "archiveSha256": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db"
+      },
+      "expected": {
+        "kind": "up_to_date",
+        "distro": "debian-13.8",
+        "env": "64e5e26d4fbe48f3",
+        "backfillEnv": null
+      }
+    },
+    {
+      "id": "up-to-date-legacy-marker-backfill",
+      "fetch": "ok",
+      "indexEnv": "64e5e26d4fbe48f3",
+      "indexSha": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db",
+      "indexSize": 201999860,
+      "patchFrom": "04c641b0f3ec4825",
+      "installedEnv": null,
+      "marker": {
+        "distro": "debian-13.8",
+        "env": null,
+        "archiveSha256": "DA37BE1DC4D1388C4CE3AAE17CF98817E504712E23BA7B5415D918CBD0A341DB"
+      },
+      "expected": {
+        "kind": "up_to_date",
+        "distro": "debian-13.8",
+        "env": "64e5e26d4fbe48f3",
+        "backfillEnv": "64e5e26d4fbe48f3"
+      }
+    },
+    {
+      "id": "update-available-delta",
+      "fetch": "ok",
+      "indexEnv": "64e5e26d4fbe48f3",
+      "indexSha": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db",
+      "indexSize": 201999860,
+      "patchFrom": "04C641B0F3EC4825",
+      "installedEnv": "04c641b0f3ec4825",
+      "marker": {
+        "distro": "debian-13.8",
+        "env": "04c641b0f3ec4825",
+        "archiveSha256": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db"
+      },
+      "expected": {
+        "kind": "update_available",
+        "distro": "debian-13.8",
+        "latestEnv": "64e5e26d4fbe48f3",
+        "installedEnv": "04c641b0f3ec4825",
+        "canUseDelta": true,
+        "legacyMarker": false,
+        "fullSize": 201999860,
+        "patchSize": 59503051
+      }
+    },
+    {
+      "id": "update-available-patch-baseline-mismatch",
+      "fetch": "ok",
+      "indexEnv": "64e5e26d4fbe48f3",
+      "indexSha": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db",
+      "indexSize": 201999860,
+      "patchFrom": "04c641b0f3ec4825",
+      "installedEnv": "1111111111111111",
+      "marker": {
+        "distro": "debian-13.8",
+        "env": "1111111111111111",
+        "archiveSha256": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db"
+      },
+      "expected": {
+        "kind": "update_available",
+        "distro": "debian-13.8",
+        "latestEnv": "64e5e26d4fbe48f3",
+        "installedEnv": "1111111111111111",
+        "canUseDelta": false,
+        "legacyMarker": false,
+        "fullSize": 201999860,
+        "patchSize": 59503051
+      }
+    },
+    {
+      "id": "update-available-legacy-marker-cannot-delta",
+      "fetch": "ok",
+      "indexEnv": "64e5e26d4fbe48f3",
+      "indexSha": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db",
+      "indexSize": 201999860,
+      "patchFrom": "04c641b0f3ec4825",
+      "installedEnv": null,
+      "marker": {
+        "distro": "debian-13.8",
+        "env": null,
+        "archiveSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "expected": {
+        "kind": "update_available",
+        "distro": "debian-13.8",
+        "latestEnv": "64e5e26d4fbe48f3",
+        "installedEnv": null,
+        "canUseDelta": false,
+        "legacyMarker": true,
+        "fullSize": 201999860,
+        "patchSize": 59503051
+      }
+    },
+    {
+      "id": "unavailable-unsigned",
+      "fetch": "unsigned",
+      "fetchSource": "mirror-a",
+      "installedEnv": "04c641b0f3ec4825",
+      "marker": {
+        "distro": "debian-13.8",
+        "env": "04c641b0f3ec4825",
+        "archiveSha256": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db"
+      },
+      "expected": {
+        "kind": "unavailable",
+        "message": "环境索引没有签名，已拒绝判断更新（当前环境未改动）",
+        "log": "检查环境更新：索引缺少合法签名（mirror-a），保持现有环境"
+      }
+    },
+    {
+      "id": "unavailable-bad-signature",
+      "fetch": "bad_signature",
+      "fetchSource": "mirror-b",
+      "installedEnv": "04c641b0f3ec4825",
+      "marker": {
+        "distro": "debian-13.8",
+        "env": "04c641b0f3ec4825",
+        "archiveSha256": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db"
+      },
+      "expected": {
+        "kind": "unavailable",
+        "message": "环境索引验签失败，已拒绝判断更新（当前环境未改动）",
+        "log": "检查环境更新：索引验签失败（mirror-b），保持现有环境"
+      }
+    },
+    {
+      "id": "unavailable-malformed",
+      "fetch": "malformed",
+      "fetchSource": "mirror-c",
+      "installedEnv": "04c641b0f3ec4825",
+      "marker": {
+        "distro": "debian-13.8",
+        "env": "04c641b0f3ec4825",
+        "archiveSha256": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db"
+      },
+      "expected": {
+        "kind": "unavailable",
+        "message": "环境索引内容损坏，无法判断更新（当前环境未改动）",
+        "log": "检查环境更新：索引解析失败（mirror-c），保持现有环境"
+      }
+    },
+    {
+      "id": "unavailable-unreachable",
+      "fetch": "unreachable",
+      "installedEnv": "04c641b0f3ec4825",
+      "marker": {
+        "distro": "debian-13.8",
+        "env": "04c641b0f3ec4825",
+        "archiveSha256": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db"
+      },
+      "expected": {
+        "kind": "unavailable",
+        "message": "取不到环境索引：请检查网络/代理后再试（当前环境未改动）",
+        "log": "检查环境更新：索引不可达（网络/源不可达），保持现有环境"
+      }
+    },
+    {
+      "id": "unavailable-invalid-index-env",
+      "fetch": "ok",
+      "indexEnv": "not-hex",
+      "indexSha": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db",
+      "indexSize": 201999860,
+      "patchFrom": "04c641b0f3ec4825",
+      "installedEnv": "04c641b0f3ec4825",
+      "marker": {
+        "distro": "debian-13.8",
+        "env": "04c641b0f3ec4825",
+        "archiveSha256": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db"
+      },
+      "expected": {
+        "kind": "unavailable",
+        "message": "环境索引缺少合法的版本指纹，无法判断更新（当前环境未改动）",
+        "log": "检查环境更新：索引 env=not-hex 非法，保持现有环境"
+      }
+    }
+  ],
+  "downloadGateCases": [
+    {
+      "id": "download-ok",
+      "fetch": "ok",
+      "fetchSource": "mirror-a",
+      "expected": {
+        "kind": "allow",
+        "sha256": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db",
+        "source": "签名索引",
+        "fromSignedIndex": true
+      }
+    },
+    {
+      "id": "download-ok-bad-index-sha",
+      "fetch": "ok",
+      "fetchSource": "mirror-a",
+      "indexSha": "not-a-sha",
+      "expected": {
+        "kind": "deny",
+        "title": "环境索引里没有可用的校验值"
+      }
+    },
+    {
+      "id": "download-unsigned",
+      "fetch": "unsigned",
+      "fetchSource": "mirror-a",
+      "expected": {
+        "kind": "deny",
+        "title": "环境索引没有签名，已拒绝使用"
+      }
+    },
+    {
+      "id": "download-bad-signature",
+      "fetch": "bad_signature",
+      "fetchSource": "mirror-a",
+      "expected": {
+        "kind": "deny",
+        "title": "环境索引验签失败，已拒绝使用"
+      }
+    },
+    {
+      "id": "download-malformed",
+      "fetch": "malformed",
+      "fetchSource": "mirror-a",
+      "expected": {
+        "kind": "deny",
+        "title": "环境索引内容损坏"
+      }
+    },
+    {
+      "id": "download-unreachable",
+      "fetch": "unreachable",
+      "expected": {
+        "kind": "deny",
+        "title": "取不到环境索引"
+      }
+    }
+  ],
+  "localGateCases": [
+    {
+      "id": "local-signed-index-primary-with-alternates",
+      "fetch": "ok",
+      "fetchSource": "mirror-a",
+      "localName": "debian-13.8-base-arm64.tar.zst",
+      "localSize": 201999860,
+      "sidecar": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "remembered": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expected": {
+        "kind": "allow",
+        "sha256": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db",
+        "source": "索引",
+        "note": null,
+        "fromSignedIndex": true,
+        "alternates": [
+          ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "本地 .sha256"],
+          ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "上次装过的包"]
+        ]
+      }
+    },
+    {
+      "id": "local-index-unreachable-sidecar-fallback",
+      "fetch": "unreachable",
+      "localName": "debian-13.8-base-arm64.tar.zst",
+      "localSize": 201999860,
+      "sidecar": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "remembered": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expected": {
+        "kind": "allow",
+        "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "source": "本地 .sha256",
+        "note": "取不到环境索引，无法核对官方校验值，只能按本地 .sha256校验",
+        "fromSignedIndex": false,
+        "alternates": [
+          ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "上次装过的包"]
+        ]
+      }
+    },
+    {
+      "id": "local-bad-signature-remembered-only",
+      "fetch": "bad_signature",
+      "fetchSource": "mirror-x",
+      "localName": "debian-13.7-base-arm64.tar.zst",
+      "localSize": 100,
+      "sidecar": null,
+      "remembered": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expected": {
+        "kind": "allow",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "source": "上次装过的包",
+        "note": "环境索引验签失败，无法核对官方校验值，只能按上次装过的包校验",
+        "fromSignedIndex": false,
+        "alternates": []
+      }
+    },
+    {
+      "id": "local-no-trust-source-denied",
+      "fetch": "unreachable",
+      "localName": "debian-13.8-base-arm64.tar.zst",
+      "localSize": 201999860,
+      "sidecar": null,
+      "remembered": null,
+      "expected": {
+        "kind": "deny",
+        "title": "拿不到这个安装包的校验值"
+      }
+    }
+  ],
+  "shaChoiceCases": [
+    {
+      "id": "sha-sidecar-remembered-dedupe-case-insensitive",
+      "localName": "pkg.tar.zst",
+      "localSize": 10,
+      "indexUrl": null,
+      "indexSize": 0,
+      "indexSha": null,
+      "sidecar": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "onlineSha": null,
+      "remembered": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expected": {
+        "sha": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "source": "本地 .sha256",
+        "staleSidecar": false,
+        "alternates": []
+      }
+    },
+    {
+      "id": "sha-index-with-stale-sidecar-and-remembered",
+      "localName": "debian-13.8-base-arm64.tar.zst",
+      "localSize": 201999860,
+      "indexUrl": "https://example.invalid/debian-13.8-base-arm64.tar.zst",
+      "indexSize": 201999860,
+      "indexSha": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db",
+      "sidecar": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "onlineSha": null,
+      "remembered": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expected": {
+        "sha": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db",
+        "source": "索引",
+        "staleSidecar": true,
+        "alternates": [
+          ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "本地 .sha256"],
+          ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "上次装过的包"]
+        ]
+      }
+    }
+  ],
+  "markerCases": [
+    {
+      "id": "marker-render-full",
+      "input": {
+        "distro": "debian-13.8",
+        "env": "64e5e26d4fbe48f3",
+        "installedAt": "2026-12-18T20:49:18+08:00",
+        "archiveSha256": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db"
+      },
+      "expectedText": "distro=debian-13.8\nenv=64e5e26d4fbe48f3\narchive-sha256=da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db\ninstalled-by=zhengdao\ninstalled-at=2026-12-18T20:49:18+08:00\n"
+    },
+    {
+      "id": "marker-parse-with-comment-and-unknown-field",
+      "inputText": "# comment\ndistro=debian-13.8\nenv=64e5e26d4fbe48f3\narchive-sha256=DA37BE1DC4D1388C4CE3AAE17CF98817E504712E23BA7B5415D918CBD0A341DB\ninstalled-by=zhengdao\ninstalled-at=2026-12-18T20:49:18+08:00\nfuture-field=x\n",
+      "expected": {
+        "distro": "debian-13.8",
+        "env": "64e5e26d4fbe48f3",
+        "installedAt": "2026-12-18T20:49:18+08:00",
+        "archiveSha256": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db"
+      }
+    },
+    {
+      "id": "marker-parse-invalid-sha-ignored",
+      "inputText": "distro=debian-13.8\nenv=bad-env\narchive-sha256=deadbeef\n",
+      "expected": {
+        "distro": "debian-13.8",
+        "env": "bad-env",
+        "installedAt": null,
+        "archiveSha256": null
+      }
+    }
+  ],
+  "indexParseCases": [
+    {
+      "id": "rootfs-index-json-valid",
+      "json": "{\"schema\":2,\"distro\":\"debian-13.8\",\"version\":\"13.8\",\"env\":\"64E5E26D4FBE48F3\",\"url\":\"https://example.invalid/debian-13.8-base-arm64.tar.zst\",\"sha256\":\"da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db\",\"size\":201999860,\"manifestUrl\":null,\"patch\":{\"from\":\"04C641B0F3EC4825\",\"url\":\"https://example.invalid/debian-13.8-patch.tar.zst\",\"sha256\":\"74585db384808d96ecd2982c9fb726ddf5db0cfe0d36fff2da53234ec5afb538\",\"size\":59503051}}",
+      "expected": {
+        "schema": 2,
+        "distro": "debian-13.8",
+        "version": "13.8",
+        "env": "64e5e26d4fbe48f3",
+        "url": "https://example.invalid/debian-13.8-base-arm64.tar.zst",
+        "sha256": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db",
+        "size": 201999860,
+        "manifestUrl": null,
+        "patchFrom": "04c641b0f3ec4825",
+        "patchUrl": "https://example.invalid/debian-13.8-patch.tar.zst",
+        "patchSha256": "74585db384808d96ecd2982c9fb726ddf5db0cfe0d36fff2da53234ec5afb538",
+        "patchSize": 59503051
+      }
+    },
+    {
+      "id": "rootfs-index-json-malformed",
+      "json": "{not-json",
+      "expected": null
+    }
+  ],
+  "deltaCases": [
+    {
+      "id": "patch-info-valid",
+      "text": "zhengdao-patch v1\nbase=0123456789ABCDEF\nnew=fedcba9876543210\ndeletes=3\n./usr/bin/old-tool\netc/obsolete/\nusr/bin/old-tool\n",
+      "expected": {
+        "base": "0123456789abcdef",
+        "new": "fedcba9876543210",
+        "deletes": ["usr/bin/old-tool", "etc/obsolete"]
+      }
+    },
+    {
+      "id": "patch-info-truncated-rejected",
+      "text": "zhengdao-patch v1\nbase=0123456789abcdef\nnew=fedcba9876543210\ndeletes=2\nonly/one\n",
+      "expected": null
+    },
+    {
+      "id": "patch-can-apply-baseline-case-insensitive",
+      "installedEnv": "04C641B0F3EC4825",
+      "patchFrom": "04c641b0f3ec4825",
+      "expected": true
+    },
+    {
+      "id": "patch-can-apply-baseline-mismatch",
+      "installedEnv": "1111111111111111",
+      "patchFrom": "04c641b0f3ec4825",
+      "expected": false
+    },
+    {
+      "id": "patch-can-apply-missing-baseline",
+      "installedEnv": null,
+      "patchFrom": "04c641b0f3ec4825",
+      "expected": false
+    }
+  ],
+  "installerEnvCases": [
+    {
+      "id": "env-for-marker-index-sha-matches-actual",
+      "indexEnv": "64e5e26d4fbe48f3",
+      "indexSha": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db",
+      "actualSha": "DA37BE1DC4D1388C4CE3AAE17CF98817E504712E23BA7B5415D918CBD0A341DB",
+      "expected": "64e5e26d4fbe48f3"
+    },
+    {
+      "id": "env-for-marker-sha-mismatch-null",
+      "indexEnv": "64e5e26d4fbe48f3",
+      "indexSha": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db",
+      "actualSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "expected": null
+    }
+  ],
+  "filesystemCases": [
+    {
+      "id": "marker-remembered-survives-rootfs-deletion",
+      "distro": "debian-13.8",
+      "env": "64e5e26d4fbe48f3",
+      "archiveSha256": "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db"
+    },
+    {
+      "id": "delta-baseline-mismatch-preserves-old-tree-and-tmp",
+      "installedEnv": "1111111111111111",
+      "patchBase": "2222222222222222",
+      "patchNew": "3333333333333333"
+    }
+  ]
+}

@@ -1,0 +1,361 @@
+{
+  "schema": 1,
+  "stage": "T13-0",
+  "description": "ProotLauncher.buildLaunchPlanLocked 阶段 0 行为冻结：纯启动计划（cmd/args/env/isFallback）、共享存储/缓存挂载与应写文件清单。后续阶段 1/2 必须逐字节对齐。",
+  "paths": {
+    "filesDir": "/data/user/0/com.example.zhengdao.term/files",
+    "cacheDir": "/data/user/0/com.example.zhengdao.term/cache",
+    "nativeDir": "/data/app/~~p/lib/arm64",
+    "prootBinPath": "/data/app/~~p/lib/arm64/libzd_proot.so",
+    "rootfsDir": "/data/user/0/com.example.zhengdao.term/files/rootfs",
+    "homeDir": "/data/user/0/com.example.zhengdao.term/files/home",
+    "wsHost": "/storage/emulated/0/Android/data/com.example.zhengdao.term/files/工作区",
+    "storeRoot": "/storage/emulated/0/Download/证道",
+    "sharedCacheRoot": "/storage/emulated/0/Download/证道/cache"
+  },
+  "env": {
+    "geo": [
+      "PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME=/root",
+      "TERM=xterm-256color",
+      "COLORTERM=truecolor",
+      "LANG=C.UTF-8",
+      "TZ=Asia/Shanghai",
+      "UV_LINK_MODE=copy",
+      "BUN_FEATURE_FLAG_DISABLE_IPV6=1",
+      "DISABLE_TELEMETRY=1",
+      "DISABLE_ERROR_REPORTING=1",
+      "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+      "NO_PROXY=localhost,127.0.0.1,::1",
+      "no_proxy=localhost,127.0.0.1,::1"
+    ],
+    "posixTz": [
+      "PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "HOME=/root",
+      "TERM=xterm-256color",
+      "COLORTERM=truecolor",
+      "LANG=C.UTF-8",
+      "TZ=CST-8",
+      "UV_LINK_MODE=copy",
+      "BUN_FEATURE_FLAG_DISABLE_IPV6=1",
+      "DISABLE_TELEMETRY=1",
+      "DISABLE_ERROR_REPORTING=1",
+      "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+      "NO_PROXY=localhost,127.0.0.1,::1",
+      "no_proxy=localhost,127.0.0.1,::1"
+    ],
+    "fallback": [
+      "PATH=/system/bin:/system/xbin:/vendor/bin",
+      "HOME=/data/user/0/com.example.zhengdao.term/files",
+      "TMPDIR=/data/user/0/com.example.zhengdao.term/cache",
+      "TERM=xterm-256color",
+      "COLORTERM=truecolor",
+      "LANG=C.UTF-8"
+    ]
+  },
+  "writes": {
+    "installedCommon": [
+      "{rootfs}/etc/resolv.conf",
+      "{rootfs}/etc/hosts",
+      "{rootfs}/etc/localtime",
+      "{rootfs}/etc/timezone",
+      "{home}/.profile",
+      "{rootfs}/etc/profile.d/zz-cursor-bar.sh",
+      "{rootfs}/usr/local/bin/zzclean",
+      "{rootfs}/etc/profile.d/zz-npm-registry.sh",
+      "{rootfs}/etc/profile.d/zz-local-bin-path.sh",
+      "{rootfs}/etc/profile.d/zz-colors.sh",
+      "{rootfs}/etc/uv/uv.toml",
+      "{home}/.gitconfig",
+      "{rootfs}/usr/local/bin/git",
+      "{home}/AGENTS.md",
+      "{home}/CLAUDE.md",
+      "{wsHost}/.ignore",
+      "{rootfs}/opt/zhengdao/",
+      "{rootfs}/tmp/",
+      "{rootfs}/etc/profile.d/zz-banner.sh",
+      "{rootfs}/tmp/.zhengdao-banner-pending"
+    ],
+    "conditional": [
+      {
+        "path": "{rootfs}/usr/local/bin/hermes",
+        "kind": "symlink",
+        "target": "/root/.local/bin/hermes",
+        "condition": "home/.local/bin/hermes 是文件且 rootfs 内链接不存在"
+      },
+      {
+        "path": "{home}/工作区",
+        "kind": "symlink",
+        "target": "/sdcard/Android/data/com.example.zhengdao.term/files/工作区",
+        "condition": "sharedStorageAllowed 且当前链接目标不同"
+      },
+      {
+        "path": "{home}/**/tools/uv-*/uv",
+        "kind": "shim",
+        "condition": "Hermes 内嵌 uv-* 目录存在时，真身挪为 uv.real 并写 UV_LINK_MODE=copy 包装器"
+      }
+    ],
+    "notes": [
+      "KnowledgeBase.refresh 还负责 {wsHost}/产物/AGENTS.md 等资料库产物；属资料库模块而非 ProotLauncher 控制流，阶段 0 只冻结上述启动/环境路径。",
+      "fallback 早返点只做 pinned 戳记检查，不写 rootfs/home 文件；本夹具冻结为 writes=[]。"
+    ]
+  },
+  "scenarios": [
+    {
+      "id": "installed-shared-mem0",
+      "inputs": {
+        "prootIsFile": true,
+        "prootExecutable": true,
+        "markerIsFile": true,
+        "storageGranted": true,
+        "wsShared": true,
+        "zoneinfoPresent": true,
+        "memLimitMb": 0
+      },
+      "expected": {
+        "cmd": "/data/app/~~p/lib/arm64/libzd_proot.so",
+        "args": [
+          "/data/app/~~p/lib/arm64/libzd_proot.so",
+          "--kill-on-exit",
+          "--link2symlink",
+          "-r", "/data/user/0/com.example.zhengdao.term/files/rootfs",
+          "-0",
+          "-w", "/root",
+          "-b", "/dev",
+          "-b", "/proc",
+          "-b", "/sys",
+          "-b", "/data/user/0/com.example.zhengdao.term/files/home:/root",
+          "-b", "/storage/emulated/0:/storage/emulated/0",
+          "-b", "/sdcard:/sdcard",
+          "-b", "/storage/emulated/0/Android/data/com.example.zhengdao.term/files/工作区:/workspace",
+          "-b", "/storage/emulated/0/Download/证道:/opt/zhengdao",
+          "-b", "/storage/emulated/0/Download/证道/cache/npm:/root/.npm",
+          "-b", "/storage/emulated/0/Download/证道/cache/pip:/root/.cache/pip",
+          "/bin/bash",
+          "-lc",
+          "exec /bin/bash -l"
+        ],
+        "env": "geo",
+        "isFallback": false,
+        "writesProfile": "installedCommon",
+        "workspaceSymlink": true,
+        "sharedCacheBinds": true
+      }
+    },
+    {
+      "id": "installed-shared-mem512",
+      "inputs": {
+        "prootIsFile": true,
+        "prootExecutable": true,
+        "markerIsFile": true,
+        "storageGranted": true,
+        "wsShared": true,
+        "zoneinfoPresent": true,
+        "memLimitMb": 512
+      },
+      "expected": {
+        "cmd": "/data/app/~~p/lib/arm64/libzd_proot.so",
+        "args": [
+          "/data/app/~~p/lib/arm64/libzd_proot.so",
+          "--kill-on-exit",
+          "--link2symlink",
+          "-r", "/data/user/0/com.example.zhengdao.term/files/rootfs",
+          "-0",
+          "-w", "/root",
+          "-b", "/dev",
+          "-b", "/proc",
+          "-b", "/sys",
+          "-b", "/data/user/0/com.example.zhengdao.term/files/home:/root",
+          "-b", "/storage/emulated/0:/storage/emulated/0",
+          "-b", "/sdcard:/sdcard",
+          "-b", "/storage/emulated/0/Android/data/com.example.zhengdao.term/files/工作区:/workspace",
+          "-b", "/storage/emulated/0/Download/证道:/opt/zhengdao",
+          "-b", "/storage/emulated/0/Download/证道/cache/npm:/root/.npm",
+          "-b", "/storage/emulated/0/Download/证道/cache/pip:/root/.cache/pip",
+          "/bin/bash",
+          "-lc",
+          "ulimit -v 524288; exec /bin/bash -l"
+        ],
+        "env": "geo",
+        "isFallback": false,
+        "writesProfile": "installedCommon",
+        "workspaceSymlink": true,
+        "sharedCacheBinds": true
+      }
+    },
+    {
+      "id": "installed-private-mem0",
+      "inputs": {
+        "prootIsFile": true,
+        "prootExecutable": true,
+        "markerIsFile": true,
+        "storageGranted": true,
+        "wsShared": false,
+        "zoneinfoPresent": true,
+        "memLimitMb": 0
+      },
+      "expected": {
+        "cmd": "/data/app/~~p/lib/arm64/libzd_proot.so",
+        "args": [
+          "/data/app/~~p/lib/arm64/libzd_proot.so",
+          "--kill-on-exit",
+          "--link2symlink",
+          "-r", "/data/user/0/com.example.zhengdao.term/files/rootfs",
+          "-0",
+          "-w", "/root",
+          "-b", "/dev",
+          "-b", "/proc",
+          "-b", "/sys",
+          "-b", "/data/user/0/com.example.zhengdao.term/files/home:/root",
+          "-b", "/storage/emulated/0/Android/data/com.example.zhengdao.term/files/工作区:/workspace",
+          "-b", "/storage/emulated/0/Download/证道:/opt/zhengdao",
+          "/bin/bash",
+          "-lc",
+          "exec /bin/bash -l"
+        ],
+        "env": "geo",
+        "isFallback": false,
+        "writesProfile": "installedCommon",
+        "workspaceSymlink": false,
+        "sharedCacheBinds": false
+      }
+    },
+    {
+      "id": "installed-storage-denied-mem0",
+      "inputs": {
+        "prootIsFile": true,
+        "prootExecutable": true,
+        "markerIsFile": true,
+        "storageGranted": false,
+        "wsShared": true,
+        "zoneinfoPresent": true,
+        "memLimitMb": 0
+      },
+      "expected": {
+        "cmd": "/data/app/~~p/lib/arm64/libzd_proot.so",
+        "args": [
+          "/data/app/~~p/lib/arm64/libzd_proot.so",
+          "--kill-on-exit",
+          "--link2symlink",
+          "-r", "/data/user/0/com.example.zhengdao.term/files/rootfs",
+          "-0",
+          "-w", "/root",
+          "-b", "/dev",
+          "-b", "/proc",
+          "-b", "/sys",
+          "-b", "/data/user/0/com.example.zhengdao.term/files/home:/root",
+          "-b", "/storage/emulated/0/Android/data/com.example.zhengdao.term/files/工作区:/workspace",
+          "-b", "/storage/emulated/0/Download/证道:/opt/zhengdao",
+          "/bin/bash",
+          "-lc",
+          "exec /bin/bash -l"
+        ],
+        "env": "geo",
+        "isFallback": false,
+        "writesProfile": "installedCommon",
+        "workspaceSymlink": false,
+        "sharedCacheBinds": false
+      }
+    },
+    {
+      "id": "installed-no-zoneinfo-mem0",
+      "inputs": {
+        "prootIsFile": true,
+        "prootExecutable": true,
+        "markerIsFile": true,
+        "storageGranted": true,
+        "wsShared": false,
+        "zoneinfoPresent": false,
+        "memLimitMb": 0
+      },
+      "expected": {
+        "cmd": "/data/app/~~p/lib/arm64/libzd_proot.so",
+        "args": [
+          "/data/app/~~p/lib/arm64/libzd_proot.so",
+          "--kill-on-exit",
+          "--link2symlink",
+          "-r", "/data/user/0/com.example.zhengdao.term/files/rootfs",
+          "-0",
+          "-w", "/root",
+          "-b", "/dev",
+          "-b", "/proc",
+          "-b", "/sys",
+          "-b", "/data/user/0/com.example.zhengdao.term/files/home:/root",
+          "-b", "/storage/emulated/0/Android/data/com.example.zhengdao.term/files/工作区:/workspace",
+          "-b", "/storage/emulated/0/Download/证道:/opt/zhengdao",
+          "/bin/bash",
+          "-lc",
+          "exec /bin/bash -l"
+        ],
+        "env": "posixTz",
+        "isFallback": false,
+        "writesProfile": "installedCommon",
+        "workspaceSymlink": false,
+        "sharedCacheBinds": false
+      }
+    },
+    {
+      "id": "fallback-not-installed",
+      "inputs": {
+        "prootIsFile": false,
+        "prootExecutable": false,
+        "markerIsFile": false,
+        "storageGranted": false,
+        "wsShared": false,
+        "zoneinfoPresent": false,
+        "memLimitMb": 0
+      },
+      "expected": {
+        "cmd": "/system/bin/sh",
+        "args": ["-l"],
+        "env": "fallback",
+        "isFallback": true,
+        "writesProfile": "none",
+        "workspaceSymlink": false,
+        "sharedCacheBinds": false
+      }
+    },
+    {
+      "id": "fallback-proot-missing-marker-present",
+      "inputs": {
+        "prootIsFile": false,
+        "prootExecutable": false,
+        "markerIsFile": true,
+        "storageGranted": true,
+        "wsShared": true,
+        "zoneinfoPresent": true,
+        "memLimitMb": 0
+      },
+      "expected": {
+        "cmd": "/system/bin/sh",
+        "args": ["-l"],
+        "env": "fallback",
+        "isFallback": true,
+        "writesProfile": "none",
+        "workspaceSymlink": false,
+        "sharedCacheBinds": false
+      }
+    },
+    {
+      "id": "fallback-proot-not-executable",
+      "inputs": {
+        "prootIsFile": true,
+        "prootExecutable": false,
+        "markerIsFile": true,
+        "storageGranted": true,
+        "wsShared": true,
+        "zoneinfoPresent": true,
+        "memLimitMb": 0
+      },
+      "expected": {
+        "cmd": "/system/bin/sh",
+        "args": ["-l"],
+        "env": "fallback",
+        "isFallback": true,
+        "writesProfile": "none",
+        "workspaceSymlink": false,
+        "sharedCacheBinds": false
+      }
+    }
+  ]
+}
