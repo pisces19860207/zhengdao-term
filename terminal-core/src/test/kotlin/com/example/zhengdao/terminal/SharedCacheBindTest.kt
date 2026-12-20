@@ -2,9 +2,12 @@
 // 可参考的官方资料清单见仓库根目录 PROVENANCE.md。
 package com.example.zhengdao.terminal
 
+import com.example.zhengdao.rust.CoreNative
+import com.example.zhengdao.testkit.TestAssume
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import com.example.zhengdao.core.ZhengdaoDirs
 
@@ -23,6 +26,14 @@ import com.example.zhengdao.core.ZhengdaoDirs
  * 是一条踩过的文件系统约束。
  */
 class SharedCacheBindTest {
+
+    @Before
+    fun requireRust() {
+        TestAssume.assume(
+            CoreNative.isRustAvailable(),
+            "共享缓存清单已迁到 Rust runtime.shared_cache_bindings；JVM 无 libzd_jni 时由 Rust golden 覆盖",
+        )
+    }
 
     @Test
     fun `挂载清单就是 npm 与 pip 两条`() {

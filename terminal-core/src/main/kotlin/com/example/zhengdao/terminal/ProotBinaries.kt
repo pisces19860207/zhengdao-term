@@ -3,7 +3,6 @@
 package com.example.zhengdao.terminal
 
 import android.content.Context
-import com.example.zhengdao.core.RunLog
 import java.io.File
 
 /**
@@ -34,22 +33,8 @@ object ProotBinaries {
     fun prootSo(context: Context): File = File(nativeLibDir(context), "libzd_proot.so")
 
     /**
-     * 运行期可写目录（`files/proot-runtime/`）：PinnedAssets 戳文件落这里
-     * （nativeLibraryDir 只读，戳只能放可写处）。
+     * 运行期可写目录（`files/proot-runtime/`）：pinned 戳文件 `.pinned-verified` 落这里
+     * （nativeLibraryDir 只读；戳记校验/写入已收口到 Rust `runtime_launch.rs`）。
      */
     fun runtimeDir(context: Context): File = File(context.filesDir, "proot-runtime")
-
-    /**
-     * 升级清理：删掉旧方案（assets 释放）的 `files/` 旧版目录 整目录。
-     * 幂等；目录不在就是干净态。失败只记日志。
-     */
-    fun cleanupLegacyProot(filesDir: File) {
-        runCatching {
-            val legacy = File(filesDir, "term" + "ux-proot")
-            if (legacy.isDirectory) {
-                legacy.deleteRecursively()
-                RunLog.log("已清理旧版 proot 目录 ${legacy.absolutePath}（第⑳刀：改用 jniLibs 内置）")
-            }
-        }.onFailure { RunLog.log("旧版 proot 目录清理失败（忽略，下次再试）: ${it.message}") }
-    }
 }

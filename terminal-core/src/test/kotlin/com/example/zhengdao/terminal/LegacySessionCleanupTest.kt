@@ -1,14 +1,25 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 package com.example.zhengdao.terminal
 
+import com.example.zhengdao.rust.CoreNative
+import com.example.zhengdao.testkit.TestAssume
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 
 class LegacySessionCleanupTest {
+
+    @Before
+    fun requireRust() {
+        TestAssume.assume(
+            CoreNative.isRustAvailable(),
+            "旧会话管理器清理已迁到 Rust runtime.legacy_cleanup；JVM 无 libzd_jni 时由 Rust 单测覆盖",
+        )
+    }
 
     private fun tempDir(): File = Files.createTempDirectory("zd-legacy-clean").toFile().apply { deleteOnExit() }
 

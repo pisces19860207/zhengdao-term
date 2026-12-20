@@ -1,11 +1,44 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 //!
-//! `GitAccel` 纯逻辑（合并 `.gitconfig`、生成 `/usr/local/bin/git` 包装器脚本）。
-//! 文件读写/权限位与日志仍由 Kotlin 编排；镜像链前缀由 Kotlin 传入，保持单一事实来源。
+//! `GitAccel` 文件落地与包装器生成（T13 阶段 2 起文件读写/权限位也收口到 Rust）。
+//! 镜像链唯一真源在 `runtime_policy`；Kotlin 只保留薄入口。
+
+use std::fs;
+use std::path::Path;
+
+use crate::runtime_policy::{DOWNLOAD_CHAIN, GIT_CHAIN};
 
 pub const BEGIN: &str = "# >>> zhengdao git accel >>>";
 pub const END: &str = "# <<< zhengdao git accel <<<";
 pub const WRAPPER_MARK: &str = "# zhengdao git accel wrapper";
+pub const WRAPPER_REL_PATH: &str = "usr/local/bin/git";
+pub const LOG_PATH: &str = "/root/.zz-git-accel.log";
+
+/// 历史镜像前缀（只用于清理旧 `insteadOf` 段，不用于提速）。
+pub const LEGACY_MIRROR_PREFIXES: [&str; 3] = [
+    "https://hk.gh-proxy.com/",
+    "https://hub.gitmirror.com/",
+    "https://gh.llkk.cc/",
+];
+
+/// 当前与历史镜像前缀全集（下载链 + git 链 + 旧前缀，按出现顺序去重）。
+pub fn known_mirror_prefixes() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in DOWNLOAD_CHAIN
+        .iter()
+        .chain(GIT_CHAIN.iter())
+        .chain(LEGACY_MIRROR_PREFIXES.iter())
+    {
+        if !out.iter().any(|x| x == p) {
+            out.push((*p).to_string());
+        }
+    }
+    out
+}
+
+pub fn default_git_mirrors() -> String {
+    GIT_CHAIN.join(" ")
+}
 
 fn managed_section() -> String {
     format!(
@@ -419,6 +452,93 @@ pub fn wrapper_script(mirrors: &str, log_path: &str) -> String {
         .replace("__MIRRORS__", mirrors)
 }
 
+#[cfg(unix)]
+pub(crate) fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn is_executable(path: &Path) -> bool {
+    fs::metadata(path).map(|m| m.is_file()).unwrap_or(false)
+}
+
+#[cfg(unix)]
+fn make_executable(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = fs::metadata(path).map_err(|e| e.to_string())?;
+    let mode = meta.permissions().mode();
+    fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o111))
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(unix))]
+fn make_executable(_path: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// 落盘：`<home>/.gitconfig`（按内容比对）＋ `<rootfs>/usr/local/bin/git`（包装器）。
+/// 返回动作列表（幂等时为空）；错误语义与原 Kotlin 一致（写失败向上返回）。
+pub fn apply(rootfs: &Path, home: &Path) -> Result<Vec<String>, String> {
+    let mut actions: Vec<String> = Vec::new();
+    let gitconfig = home.join(".gitconfig");
+    let existing = if gitconfig.is_file() {
+        fs::read_to_string(&gitconfig).ok()
+    } else {
+        None
+    };
+    if let Some(merged) = merge_config(existing.as_deref(), &known_mirror_prefixes()) {
+        if let Some(p) = gitconfig.parent() {
+            let _ = fs::create_dir_all(p);
+        }
+        fs::write(&gitconfig, merged).map_err(|e| e.to_string())?;
+        actions.push(if existing.is_none() {
+            format!("git 加固配置已写入（{}）", gitconfig.display())
+        } else {
+            format!(
+                "git 配置已更新（清掉旧镜像段 + 加固键，{}）",
+                gitconfig.display()
+            )
+        });
+    }
+
+    let wrapper = rootfs.join(WRAPPER_REL_PATH);
+    let want = wrapper_script(&default_git_mirrors(), LOG_PATH);
+    let current = if wrapper.is_file() {
+        fs::read_to_string(&wrapper).ok()
+    } else {
+        None
+    };
+    match current {
+        None => {
+            let parent_ok = wrapper
+                .parent()
+                .map(|p| p.is_dir() || fs::create_dir_all(p).is_ok())
+                .unwrap_or(false);
+            if parent_ok {
+                fs::write(&wrapper, want).map_err(|e| e.to_string())?;
+                make_executable(&wrapper)?;
+                actions.push(format!("git 加速包装器已就绪（/{WRAPPER_REL_PATH}）"));
+            }
+        }
+        Some(cur) if !cur.contains(WRAPPER_MARK) => {
+            actions.push(format!(
+                "警告：/{WRAPPER_REL_PATH} 已存在且不是证道的包装器，拒绝覆盖"
+            ));
+        }
+        Some(cur) => {
+            if cur != want || !is_executable(&wrapper) {
+                fs::write(&wrapper, want).map_err(|e| e.to_string())?;
+                make_executable(&wrapper)?;
+                actions.push(format!("git 加速包装器已更新（/{WRAPPER_REL_PATH}）"));
+            }
+        }
+    }
+    Ok(actions)
+}
+
 pub fn dispatch(
     op: &str,
     a: Option<&str>,
@@ -428,19 +548,34 @@ pub fn dispatch(
 ) -> Option<Result<String, String>> {
     Some(match op {
         "gitaccel.merge_config" => {
-            let known: Vec<String> = b
-                .unwrap_or("")
-                .split('\n')
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string())
-                .collect();
+            let known: Vec<String> = match b.filter(|s| !s.is_empty()) {
+                Some(raw) => raw
+                    .split('\n')
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .collect(),
+                None => known_mirror_prefixes(),
+            };
             Ok(merge_config(a, &known).unwrap_or_default())
         }
         "gitaccel.wrapper_script" => {
-            let mirrors = a.unwrap_or("");
-            let log_path = b.unwrap_or("/root/.zz-git-accel.log");
-            Ok(wrapper_script(mirrors, log_path))
+            let mirrors = match a.filter(|s| !s.is_empty()) {
+                Some(s) => s.to_string(),
+                None => default_git_mirrors(),
+            };
+            let log_path = b.filter(|s| !s.is_empty()).unwrap_or(LOG_PATH);
+            Ok(wrapper_script(&mirrors, log_path))
         }
+        "gitaccel.apply" => (|| {
+            let rootfs = a.ok_or("rootfs 为空")?;
+            let home = b.ok_or("home 为空")?;
+            let actions = apply(Path::new(rootfs), Path::new(home))?;
+            Ok(actions
+                .into_iter()
+                .map(|s| crate::hexcodec::encode(s.as_bytes()))
+                .collect::<Vec<_>>()
+                .join("\n"))
+        })(),
         _ => return None,
     })
 }

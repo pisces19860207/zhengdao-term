@@ -14,13 +14,16 @@
 package com.example.zhengdao.terminal
 
 import com.example.zhengdao.SrcRoots
+import com.example.zhengdao.core.RunLog
+import com.example.zhengdao.rust.CoreNative
+import com.example.zhengdao.testkit.TestAssume
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import java.io.File
-import com.example.zhengdao.core.RunLog
 
 /**
  * §B 80 切片「ProotLauncher 启动计划纯逻辑抽取」的验收（2026-10-20）。
@@ -32,6 +35,18 @@ import com.example.zhengdao.core.RunLog
  * 第三部分用源码门禁钉住这条分界。
  */
 class ProotLaunchRulesTest {
+
+    /** T13 阶段 2：ProotLaunchRules 已无 Kotlin 回退，全部转发 Rust op；无 libzd_jni 时跳过。 */
+    @Before
+    fun requireRust() {
+        TestAssume.assume(
+            CoreNative.isRustAvailable(),
+            "启动规则已迁到 Rust proot.* op；JVM 无 libzd_jni 时由 Rust 单测/golden 覆盖",
+        )
+    }
+
+    /** 内存上限夹取上界（与 Rust `prootrules.rs` 一致，1 TB 虚拟空间）。 */
+    private val MAX_MEM_MB = 1024 * 1024
 
     /** Gradle 单测的工作目录是模块目录 `app/`（单测以模块目录为工作目录）。 */
     private fun appFile(rel: String): File =
@@ -399,7 +414,7 @@ class ProotLaunchRulesTest {
         val out = ProotLaunchRules.memLimitPrefix(2_097_152)
         assertTrue("ulimit 的 KB 数必须是正数", ulimitKb(out) > 0L)
         assertEquals(
-            "ulimit -v ${ProotLaunchRules.MEM_LIMIT_MAX_MB.toLong() * 1024L}; ",
+            "ulimit -v ${MAX_MEM_MB.toLong() * 1024L}; ",
             out,
         )
     }
@@ -408,13 +423,13 @@ class ProotLaunchRulesTest {
     fun `memLimitPrefix_恰好在上界内按原值换算`() {
         // 上界本身（1 TB 虚拟空间）不被夹
         assertEquals(
-            "ulimit -v ${ProotLaunchRules.MEM_LIMIT_MAX_MB.toLong() * 1024L}; ",
-            ProotLaunchRules.memLimitPrefix(ProotLaunchRules.MEM_LIMIT_MAX_MB),
+            "ulimit -v ${MAX_MEM_MB.toLong() * 1024L}; ",
+            ProotLaunchRules.memLimitPrefix(MAX_MEM_MB),
         )
         // 上界减 1 也不被夹
         assertEquals(
-            "ulimit -v ${(ProotLaunchRules.MEM_LIMIT_MAX_MB - 1).toLong() * 1024L}; ",
-            ProotLaunchRules.memLimitPrefix(ProotLaunchRules.MEM_LIMIT_MAX_MB - 1),
+            "ulimit -v ${(MAX_MEM_MB - 1).toLong() * 1024L}; ",
+            ProotLaunchRules.memLimitPrefix(MAX_MEM_MB - 1),
         )
     }
 
@@ -493,81 +508,56 @@ class ProotLaunchRulesTest {
 
     // ── 三、源码门禁（结构不回归） ────────────────────────────────────────
 
+    private fun rustSrc(rel: String): String {
+        val candidates = listOf(
+            File("rust/$rel"),
+            File("../rust/$rel"),
+            File("../../rust/$rel"),
+        )
+        return candidates.firstOrNull { it.isFile }?.readText()
+            ?: error("找不到 Rust 源码 $rel（试过：${candidates.joinToString { it.path }}）")
+    }
+
     @Test
-    fun `launcher_不得残留env表第二份实现`() {
+    fun `launcher_只做取值与事件回放_不再持锁写盘或拼策略`() {
         val launcher = launcherSrc()
-        for (lit in listOf(
-            "DISABLE_TELEMETRY=1",
-            "BUN_FEATURE_FLAG_DISABLE_IPV6=1",
-            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
-            "PATH=/root/.local/bin:/usr/local/sbin",
+        assertTrue("必须调用唯一启动准备 op", launcher.contains("CoreNative.op(\"runtime.prepare_launch\""))
+        assertTrue("必须用 codec 打包 Android 侧输入", launcher.contains("RuntimeLaunchCodec.encodePayload("))
+        assertTrue("资料库刷新仍由 Kotlin 事件回放触发", launcher.contains("KnowledgeBase.refresh(context)"))
+        for (bad in listOf(
+            "withPrepareLock", "buildLaunchPlanLocked", "withInstallLock",
+            "writeText(", "Os.symlink", "mkdirs(", "deleteRecursively",
+            "ProotLaunchRules.", "EnvSelfHeal.", "GitAccel.", "LegacySessionCleanup.",
+            "PinnedAssets.", "DISABLE_TELEMETRY=1", "PATH=/root/.local/bin",
+            "ulimit -v", "/storage/emulated/0", "CST-8",
         )) {
-            assertFalse("launcher 里还留着 env 字面量「$lit」——抽取不完整或有人加回了第二份实现", launcher.contains(lit))
-        }
-        assertFalse("launcher 里还有 env 表构造函数", launcher.contains("val env = mutableListOf("))
-        // TZ 内联选择也不在了（zoneinfo 文件查询可以留，选择逻辑必须走 helper）
-        assertFalse("launcher 里还有内联 TZ 二选一", launcher.contains("else \"CST-8\""))
-        // helper 侧恰好一份
-        val rules = rulesSrc()
-        for (lit in listOf(
-            "DISABLE_TELEMETRY=1",
-            "BUN_FEATURE_FLAG_DISABLE_IPV6=1",
-            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
-            "PATH=/root/.local/bin:/usr/local/sbin",
-        )) {
-            assertEquals("helper 里「$lit」应恰好一份", 1, rules.split(lit).size - 1)
+            assertFalse("launcher 里不应再出现「$bad」（策略/副作用应全部在 Rust）", launcher.contains(bad))
         }
     }
 
     @Test
-    fun `launcher_不得残留fallbackPlan私有定义_唯一早返点走helper`() {
-        val launcher = launcherSrc()
-        assertFalse("私有 fallbackPlan 定义应已删除", launcher.contains("private fun fallbackPlan"))
-        assertEquals(
-            "早返点（rootfs 未就绪）必须走 helper（P3 起 talloc 运行库准备早返点已随四件套移除）",
-            1,
-            launcher.split("ProotLaunchRules.fallbackPlan(files, context.cacheDir)").size - 1,
-        )
+    fun `rules_只留Rust转发_无Kotlin回退字面量`() {
         val rules = rulesSrc()
+        for (lit in listOf(
+            "DISABLE_TELEMETRY=1",
+            "BUN_FEATURE_FLAG_DISABLE_IPV6=1",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+            "PATH=/root/.local/bin:/usr/local/sbin",
+            "CST-8", "ulimit -v", "/storage/emulated/0", "/system/bin/sh",
+        )) {
+            assertFalse("rules 里不应保留回退字面量「$lit」", rules.contains(lit))
+        }
+        for (op in listOf(
+            "proot.env", "proot.base_args", "proot.shared_storage_bind_args",
+            "proot.guest_symlink_target", "proot.workspace_bind_arg",
+            "proot.store_root_bind_arg", "proot.parse_mem_limit_mb",
+            "proot.mem_limit_prefix", "proot.guest_command_args",
+            "proot.shared_storage_allowed", "proot.rootfs_ready",
+            "proot.fallback_plan", "proot.tz_name",
+        )) {
+            assertTrue("rules 必须转发 $op", rules.contains("\"$op\""))
+        }
         assertEquals("helper 里 fallbackPlan 定义应恰好一份", 1, rules.split("fun fallbackPlan(").size - 1)
-    }
-
-    @Test
-    fun `launcher_不得残留内存前缀与会话命令的字面量实现`() {
-        val launcher = launcherSrc()
-        assertFalse("内存前缀实现应已搬走", launcher.contains("\"ulimit -v \${memLimitMb * 1024}; \""))
-        assertFalse("会话命令实现应已搬走", launcher.contains("\${memPrefix}exec /bin/bash -l"))
-        assertFalse("副会话 paneCmd 变量应已删掉", launcher.contains("paneCmd"))
-        // 固定段参数串（arrayOf 形态）也应搬走
-        assertFalse("固定段参数串实现应已搬走", launcher.contains("\"--kill-on-exit\","))
-        assertFalse("共享存储 bind 实现应已搬走", launcher.contains("val shared = \"/storage/emulated/0\""))
-    }
-
-    @Test
-    fun `launcher_15处helper调用点全部在位`() {
-        val launcher = launcherSrc()
-        val expectCalls = mapOf(
-            "ProotLaunchRules.tzNameFor(" to 1,
-            "ProotLaunchRules.envEntries(" to 1,
-            "ProotLaunchRules.baseArgs(" to 1,
-            "ProotLaunchRules.sharedStorageBindArgs()" to 1,
-            "ProotLaunchRules.sharedStorageAllowed(" to 2,
-            "ProotLaunchRules.guestSymlinkTargetFor(" to 1,
-            "ProotLaunchRules.workspaceBindArg(" to 1,
-            "ProotLaunchRules.storeRootBindArg(" to 1,
-            "ProotLaunchRules.parseMemLimitMb(" to 1,
-            "ProotLaunchRules.memLimitPrefix(" to 1,
-            "ProotLaunchRules.guestCommandArgs(" to 1,
-            "ProotLaunchRules.rootfsReady(" to 1,
-        )
-        for ((call, want) in expectCalls) {
-            assertEquals("调用点 $call 数量不对", want, launcher.split(call).size - 1)
-        }
-        // fallbackPlan 的一处在上一断言里单独核；这里核总数（expectCalls 14 处 + fallback 1 处）
-        val total = expectCalls.values.sum() + 1
-        val actual = Regex("ProotLaunchRules\\.(tzNameFor|envEntries|baseArgs|sharedStorageBindArgs|sharedStorageAllowed|guestSymlinkTargetFor|workspaceBindArg|storeRootBindArg|parseMemLimitMb|memLimitPrefix|guestCommandArgs|rootfsReady|fallbackPlan)\\(")
-            .findAll(launcher).count()
-        assertEquals("helper 调用总数不对（另有 2 处 KDoc 提及不算调用）", total, actual)
     }
 
     @Test
@@ -585,21 +575,38 @@ class ProotLaunchRulesTest {
     fun `已纯函数未搬_sharedCacheBindings仍在launcher且helper没有第二份`() {
         val launcher = launcherSrc()
         val rules = rulesSrc()
-        for (fn in listOf("sharedCacheBindings")) {
-            assertTrue("$fn 应仍在 launcher", launcher.contains("fun $fn"))
-            assertFalse("$fn 不该被搬进 helper（避免两份实现）", rules.contains("fun $fn"))
-        }
+        assertTrue("sharedCacheBindings 应仍在 launcher（薄转发 Rust op）", launcher.contains("fun sharedCacheBindings"))
+        assertTrue("共享缓存清单必须走 Rust op", launcher.contains("runtime.shared_cache_bindings"))
+        assertFalse("sharedCacheBindings 不该被搬进 rules（避免两份实现）", rules.contains("fun sharedCacheBindings"))
     }
 
     @Test
-    fun `副作用编排原位_持锁写盘日志软链文件查询都还在launcher`() {
-        val launcher = launcherSrc()
-        assertTrue("持锁调用必须留在 launcher", launcher.contains("withPrepareLock"))
-        assertTrue("buildLaunchPlanLocked 本体必须留在 launcher", launcher.contains("private fun buildLaunchPlanLocked"))
-        assertTrue("工作区软链刷新失败日志必须留在 launcher", launcher.contains("RunLog.log(\"工作区软链刷新失败"))
-        assertTrue("软链刷新本体必须留在 launcher", launcher.contains("android.system.Os.symlink(target, link.absolutePath)"))
-        assertTrue("横幅写盘必须留在 launcher", launcher.contains(".zhengdao-banner-pending"))
-        assertTrue("zoneinfo 文件查询必须留在 launcher", launcher.contains("File(rootfsDir, \"usr/share/zoneinfo/Asia/Shanghai\").isFile"))
-        assertTrue("内存上限日志必须留在 launcher", launcher.contains("RunLog.log(\"guest 内存上限"))
+    fun `rust_是启动准备与t13策略唯一真源`() {
+        val launch = rustSrc("core/src/runtime_launch.rs")
+        for (needle in listOf(
+            "\"runtime.prepare_launch\"", "install_busy", "GATE_CV", "install_begin",
+            "install_end", "is_installing", "legacy_cleanup", "proot-asset-sha",
+            "proot-fallback", "selfheal-dns", "selfheal-timezone", "selfheal-uv",
+            "selfheal-uv-wrapper", "zz-cursor-bar.sh", "zzclean",
+            "zz-npm-registry.sh", "zz-local-bin-path.sh", "zz-colors.sh",
+            "zz-banner.sh", ".zhengdao-banner-pending", ".profile", ".ignore",
+            "opt/zhengdao", "ensure_and_clean_rootfs_tmp", "shared_storage_bind_args",
+            "guest_symlink_target_for", "workspace_bind_arg", "store_root_bind_arg",
+            "guest_command_args", "proot.fallback_plan", "runtime.shared_cache_bindings",
+        )) {
+            assertTrue("Rust runtime_launch.rs 缺少唯一真源标记「$needle」", launch.contains(needle))
+        }
+        val prootrules = rustSrc("core/src/prootrules.rs") + "\n" + rustSrc("core/src/ops.rs")
+        for (needle in listOf("DISABLE_TELEMETRY=1", "CST-8", "ulimit -v", "/storage/emulated/0")) {
+            assertTrue("Rust prootrules/ops 缺少策略字面量「$needle」", prootrules.contains(needle))
+        }
+        val gitaccel = rustSrc("core/src/gitaccel.rs")
+        for (needle in listOf(".gitconfig", "usr/local/bin/git", "gitaccel.apply", "known_mirror_prefixes")) {
+            assertTrue("Rust gitaccel.rs 缺少唯一真源标记「$needle」", gitaccel.contains(needle))
+        }
+        val envSelfHeal = appFile("src/main/kotlin/com/example/zhengdao/terminal/EnvSelfHeal.kt").readText()
+        for (bad in listOf("writeText", "mkdirs", "Os.symlink", "deleteRecursively")) {
+            assertFalse("EnvSelfHeal 不应再自己做磁盘写操作「$bad」", envSelfHeal.contains(bad))
+        }
     }
 }

@@ -35,6 +35,9 @@ pub fn dispatch(
     if let Some(r) = crate::runtime_policy::dispatch(op, a, b, c, d) {
         return r;
     }
+    if let Some(r) = crate::runtime_launch::dispatch(op, a, b, c, d) {
+        return r;
+    }
     if let Some(r) = crate::storageaudit::dispatch(op, a, b, c, d) {
         return r;
     }
@@ -122,24 +125,7 @@ pub fn dispatch(
         "hermes.repair_script" => Ok(HERMES_ENV_REPAIR_SCRIPT.to_string()),
         "cache.zzclean_script" => Ok(cache_zzclean_script()),
         "cache.guest_command" => Ok(cache_guest_command()),
-        "proot.startup_script" => match a.unwrap_or("") {
-            "cursor" => Ok("printf '\\u001B[6 q'\n".to_string()),
-            "npm_registry" => Ok(format!(
-                "export NPM_CONFIG_REGISTRY=https://registry.npmmirror.com\n"
-            )),
-            "local_bin_path" => Ok("export PATH=\"/root/.local/bin:$PATH\"\n".to_string()),
-            "colors" => Ok(PROOT_COLORS_SCRIPT.to_string()),
-            "banner" => Ok(PROOT_BANNER_SCRIPT.to_string()),
-            "banner_text" => {
-                let notice = b.unwrap_or("").trim();
-                Ok(format!(
-                    "[提示] 不要执行 apt upgrade（可能损坏环境）；优先用 pip / npm 装依赖\n[网络] 安装失败时：检查代理 App 的「分应用代理」是否已勾选证道\n{}",
-                    if notice.is_empty() { String::new() } else { format!("[环境] {notice}\n") }
-                ))
-            }
-            "hermes_link" => Ok("/root/.local/bin/hermes".to_string()),
-            other => Err(format!("未知 proot.startup_script: {other}")),
-        },
+        "proot.startup_script" => proot_startup_script(a.unwrap_or(""), b),
         // ── 环境自愈 ────────────────────────────────────────────────────
         "env.ensure_dns" => {
             let resolv = req(a, "resolv")?;
@@ -702,6 +688,27 @@ fn hermes_stage_ladder(script: &str, wrap: &str) -> String {
 
 pub const HERMES_ENV_REPAIR_SCRIPT: &str = include_str!("../assets/hermes_env_repair.sh");
 
+pub(crate) fn proot_startup_script(kind: &str, arg: Option<&str>) -> Result<String, String> {
+    match kind {
+        "cursor" => Ok("printf '\\u001B[6 q'\n".to_string()),
+        "npm_registry" => Ok(
+            "export NPM_CONFIG_REGISTRY=https://registry.npmmirror.com\n".to_string(),
+        ),
+        "local_bin_path" => Ok("export PATH=\"/root/.local/bin:$PATH\"\n".to_string()),
+        "colors" => Ok(PROOT_COLORS_SCRIPT.to_string()),
+        "banner" => Ok(PROOT_BANNER_SCRIPT.to_string()),
+        "banner_text" => {
+            let notice = arg.unwrap_or("").trim();
+            Ok(format!(
+                "[提示] 不要执行 apt upgrade（可能损坏环境）；优先用 pip / npm 装依赖\n[网络] 安装失败时：检查代理 App 的「分应用代理」是否已勾选证道\n{}",
+                if notice.is_empty() { String::new() } else { format!("[环境] {notice}\n") }
+            ))
+        }
+        "hermes_link" => Ok("/root/.local/bin/hermes".to_string()),
+        other => Err(format!("未知 proot.startup_script: {other}")),
+    }
+}
+
 pub const HERMES_UV_WRAPPER_SCRIPT: &str = r#"#!/bin/sh
 # zhengdao: proot 无硬链接；hermes pm 会剥 UV_* 环境变量，只能在这里注入
 export UV_LINK_MODE=copy
@@ -941,7 +948,7 @@ fn is_writable(path: &Path) -> bool {
     fs::metadata(path).map(|m| !m.permissions().readonly()).unwrap_or(false)
 }
 
-fn ensure_dns_files(resolv: &Path, hosts: &Path) -> Result<bool, String> {
+pub(crate) fn ensure_dns_files(resolv: &Path, hosts: &Path) -> Result<bool, String> {
     let mut changed = false;
     let exists = resolv.is_file();
     let resolv_text = if exists {
@@ -976,7 +983,7 @@ fn ensure_dns_files(resolv: &Path, hosts: &Path) -> Result<bool, String> {
     Ok(changed)
 }
 
-fn ensure_timezone(rootfs: &Path) -> Result<bool, String> {
+pub(crate) fn ensure_timezone(rootfs: &Path) -> Result<bool, String> {
     let localtime = rootfs.join("etc/localtime");
     let wanted = "/usr/share/zoneinfo/Asia/Shanghai";
     if !rootfs.join("usr/share/zoneinfo/Asia/Shanghai").is_file() {
@@ -1008,7 +1015,7 @@ fn ensure_timezone(rootfs: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-fn ensure_uv_config(rootfs: &Path) -> Result<bool, String> {
+pub(crate) fn ensure_uv_config(rootfs: &Path) -> Result<bool, String> {
     let dir = rootfs.join("etc/uv");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let f = dir.join("uv.toml");
@@ -1041,7 +1048,7 @@ fn is_elf(path: &Path) -> bool {
     }
 }
 
-fn ensure_hermes_uv_wrappers(home: &Path, script: &str) -> Result<bool, String> {
+pub(crate) fn ensure_hermes_uv_wrappers(home: &Path, script: &str) -> Result<bool, String> {
     let tools = home.join(".hermes/tools");
     let rd = match fs::read_dir(&tools) {
         Ok(r) => r,
@@ -1876,7 +1883,7 @@ fn prune_generations(root: &Path, keep_extra: i32) -> (i32, u64) {
 
 // ═══════════════════════════ proot 启动规则 ═══════════════════════════
 
-fn proot_env_entries(tz: &str) -> Vec<String> {
+pub(crate) fn proot_env_entries(tz: &str) -> Vec<String> {
     vec![
         "PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string(),
         "HOME=/root".to_string(),
@@ -1894,7 +1901,7 @@ fn proot_env_entries(tz: &str) -> Vec<String> {
     ]
 }
 
-fn proot_fallback_env(files_dir: &str, cache_dir: &str) -> Vec<String> {
+pub(crate) fn proot_fallback_env(files_dir: &str, cache_dir: &str) -> Vec<String> {
     vec![
         "PATH=/system/bin:/system/xbin:/vendor/bin".to_string(),
         format!("HOME={files_dir}"),

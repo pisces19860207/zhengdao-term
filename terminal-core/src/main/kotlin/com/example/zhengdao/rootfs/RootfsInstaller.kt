@@ -7,10 +7,10 @@ import android.os.StatFs
 import android.util.Log
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
+import com.example.zhengdao.rust.CoreNative
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.locks.ReentrantLock
 
 /**
  * RootFS 解包安装器（设计文档 §6/§8）。
@@ -75,12 +75,6 @@ object RootfsInstaller {
 
     private val lock = AtomicBoolean(false)
 
-    /**
-     * 「会话准备」与「安装置位」之间的互斥（§B 顺序 18）：保护"开始往 rootfs 写"与
-     * "开始安装"不能同时发生（持锁秒级）。
-     */
-    private val prepareLock = ReentrantLock()
-
     private val _installing = mutableStateOf(false)
 
     /** Compose 可读的进行中状态（设置页 / 终端页据此禁用按钮）。 */
@@ -89,35 +83,25 @@ object RootfsInstaller {
     /** 非 Compose 调用方（后台线程、`ui/InstallFlow`）用。 */
     fun isInstalling(): Boolean = lock.get()
 
-    /** 进程级互斥：重入直接抛 [InstallFailed]（拒绝，不排队）。 */
+    /**
+     * 进程级互斥：重入直接抛 [InstallFailed]（拒绝，不排队）。
+     * T13 阶段 2 起真正的互斥状态在 Rust RuntimeState（与 `runtime.prepare_launch` 共用），
+     * Kotlin 的 [lock] / [_installing] 只做 UI 状态镜像。
+     */
     fun <T> withInstallLock(what: String, block: () -> T): T {
-        prepareLock.lock()
-        try {
-            if (!lock.compareAndSet(false, true)) {
-                throw InstallFailed("已有安装/更新任务在跑，本次「$what」未执行（等它结束后再试）")
-            }
-            _installing.value = true
-        } finally {
-            prepareLock.unlock()
+        val began = CoreNative.op("runtime.install_begin")
+            ?: throw InstallFailed("Rust 安装锁不可用，本次「$what」未执行（fail-closed）")
+        if (began != "1") {
+            throw InstallFailed("已有安装/更新任务在跑，本次「$what」未执行（等它结束后再试）")
         }
+        lock.set(true)
+        _installing.value = true
         try {
             return block()
         } finally {
             _installing.value = false
             lock.set(false)
-        }
-    }
-
-    /** 「开启一次会话前的准备」临界区（§B 顺序 18）。 */
-    fun <T> withPrepareLock(what: String, block: () -> T): T {
-        prepareLock.lock()
-        try {
-            if (lock.get()) {
-                throw InstallFailed("正在安装/更新环境，本次「$what」未执行（等它结束后再开会话）")
-            }
-            return block()
-        } finally {
-            prepareLock.unlock()
+            CoreNative.op("runtime.install_end")
         }
     }
 

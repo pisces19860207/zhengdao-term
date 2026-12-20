@@ -202,6 +202,7 @@ class RuntimeGoldenTest {
 
     @Test
     fun `launch plan golden 全部场景逐字节一致`() {
+        requireRust()
         val root = fixture("launch_plan.golden.json")
         val paths = root["paths"].obj()
         val filesDir = paths.str("filesDir")
@@ -282,6 +283,17 @@ class RuntimeGoldenTest {
         }
     }
 
+    private fun readRustSource(rel: String): String {
+        val candidates = listOf(
+            File("rust/$rel"),
+            File("../rust/$rel"),
+            File("../../rust/$rel"),
+        )
+        val f = candidates.firstOrNull { it.isFile }
+            ?: error("找不到 Rust 源码 $rel（试过：${candidates.joinToString { it.path }}）")
+        return f.readText(Charsets.UTF_8)
+    }
+
     @Test
     fun `launch plan golden 的应写文件仍能在现有启动准备实现中找到落点`() {
         val root = fixture("launch_plan.golden.json")
@@ -289,26 +301,29 @@ class RuntimeGoldenTest {
         val launcher = SrcRoots.find("src/main/kotlin/com/example/zhengdao/terminal/ProotLauncher.kt").readText()
         val envSelfHeal = SrcRoots.find("src/main/kotlin/com/example/zhengdao/terminal/EnvSelfHeal.kt").readText()
         val gitAccel = SrcRoots.find("src/main/kotlin/com/example/zhengdao/terminal/GitAccel.kt").readText()
-        val combined = launcher + "\n" + envSelfHeal + "\n" + gitAccel
+        val rust = readRustSource("core/src/runtime_launch.rs") + "\n" +
+            readRustSource("core/src/ops.rs") + "\n" +
+            readRustSource("core/src/gitaccel.rs")
+        val combined = launcher + "\n" + envSelfHeal + "\n" + gitAccel + "\n" + rust
         val probes = mapOf(
-            "{rootfs}/etc/resolv.conf" to "etc/resolv.conf",
+            "{rootfs}/etc/resolv.conf" to "resolv.conf",
             "{rootfs}/etc/hosts" to "etc/hosts",
-            "{rootfs}/etc/localtime" to "ensureTimezone",
-            "{rootfs}/etc/timezone" to "ensureTimezone",
+            "{rootfs}/etc/localtime" to "ensure_timezone",
+            "{rootfs}/etc/timezone" to "ensure_timezone",
             "{home}/.profile" to ".profile",
             "{rootfs}/etc/profile.d/zz-cursor-bar.sh" to "zz-cursor-bar.sh",
             "{rootfs}/usr/local/bin/zzclean" to "zzclean",
             "{rootfs}/etc/profile.d/zz-npm-registry.sh" to "zz-npm-registry.sh",
             "{rootfs}/etc/profile.d/zz-local-bin-path.sh" to "zz-local-bin-path.sh",
             "{rootfs}/etc/profile.d/zz-colors.sh" to "zz-colors.sh",
-            "{rootfs}/etc/uv/uv.toml" to "ensureUvConfig",
+            "{rootfs}/etc/uv/uv.toml" to "ensure_uv_config",
             "{home}/.gitconfig" to ".gitconfig",
             "{rootfs}/usr/local/bin/git" to "usr/local/bin/git",
             "{home}/AGENTS.md" to "KnowledgeBase.refresh",
             "{home}/CLAUDE.md" to "KnowledgeBase.refresh",
             "{wsHost}/.ignore" to ".ignore",
             "{rootfs}/opt/zhengdao/" to "opt/zhengdao",
-            "{rootfs}/tmp/" to "GuestTmp.ensure",
+            "{rootfs}/tmp/" to "ensure_and_clean_rootfs_tmp",
             "{rootfs}/etc/profile.d/zz-banner.sh" to "zz-banner.sh",
             "{rootfs}/tmp/.zhengdao-banner-pending" to ".zhengdao-banner-pending",
         )

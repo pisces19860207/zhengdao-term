@@ -399,6 +399,55 @@ fn launch_plan_golden_matches_rust_proot_ops() {
 }
 
 #[test]
+fn launch_plan_fallback_plan_op_matches_golden_scenarios() {
+    let root = load("launch_plan.golden.json");
+    let paths = root.req("paths");
+    let files_dir = paths.get_str("filesDir");
+    let cache_dir = paths.get_str("cacheDir");
+    let envs = root.req("env");
+    let mut checked = 0;
+    for raw in root.req("scenarios").as_arr() {
+        let id = raw.get_str("id");
+        let inp = raw.req("inputs");
+        let exp = raw.req("expected");
+        let ready = prootrules::rootfs_ready(
+            inp.get_bool("prootIsFile"),
+            inp.get_bool("prootExecutable"),
+            inp.get_bool("markerIsFile"),
+        );
+        if ready {
+            continue;
+        }
+        checked += 1;
+        let out = op("proot.fallback_plan", Some(files_dir), Some(cache_dir), None, None);
+        let mut cmd = String::new();
+        let mut args: Vec<String> = Vec::new();
+        let mut env: Vec<String> = Vec::new();
+        let mut is_fallback = false;
+        for line in lines(&out) {
+            if line.is_empty() {
+                continue;
+            }
+            let (k, v) = line.split_once('=').unwrap_or_else(|| panic!("[{id}] 非法回执行 {line}"));
+            match k {
+                "cmd" => cmd = hex_decode(v),
+                "arg" => args.push(hex_decode(v)),
+                "env" => env.push(hex_decode(v)),
+                "is_fallback" => is_fallback = v == "1",
+                "fatal_kind" => panic!("[{id}] fallback 不应有 fatal_kind={v}"),
+                other => panic!("[{id}] 未知回执字段 {other}"),
+            }
+        }
+        assert_eq!(cmd, exp.get_str("cmd"), "[{id}] fallback cmd");
+        assert_eq!(args, exp.req("args").str_list(), "[{id}] fallback args");
+        assert_eq!(env, envs.req(exp.get_str("env")).str_list(), "[{id}] fallback env");
+        assert!(is_fallback, "[{id}] fallback is_fallback");
+        assert_eq!(exp.get_str("writesProfile"), "none", "[{id}] writesProfile");
+    }
+    assert!(checked >= 1, "golden 至少要有一个回退场景");
+}
+
+#[test]
 fn rootfs_matrix_golden_matches_existing_rust_ops() {
     let root = load("rootfs_matrix.golden.json");
 
