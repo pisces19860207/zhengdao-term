@@ -174,14 +174,15 @@ object CertificateVerifier {
 
     /**
      * 平台校验语义（与 rustls-platform-verifier 0.6.2 的 Android 反射接口对齐）：
-     * - 证书链、主机名与信任锚由 Android 系统 TrustManagerExtensions.checkServerTrusted 校验；
-     *   系统证书库/用户 CA 变化由系统 TrustManager 生效。
+     * - 证书链、有效期、EKU 与信任锚由 Android 系统 TrustManagerExtensions.checkServerTrusted 校验；
+     *   系统证书库/用户 CA 变化由系统 TrustManager 生效。`serverName` 传入系统 TrustManager 只用于
+     *   证书钉扎/按主机策略；Android 17 实测该层不校验主机名，错误域名由上层 rustls-platform-verifier
+     *   在 code=0 后调用 `rustls::client::verify_server_name` 拒绝（见 FEATURE-LEDGER §6.9）。
      * - `now`（毫秒时间戳）实际参与：先用它检查叶证书有效期，并在校验装订 OCSP 响应时作为当前时间。
      * - `ocspResponse` 不为空时，对系统已验证链执行隔离的 PKIXRevocationChecker 校验并消费响应；
      *   报告已吊销返回 code=4，响应无效/过期返回 code=3（fail-closed）。
-     * - 无装订响应时不启动第二次 PKIX 校链；CRL/无装订 OCSP 的网络吊销由系统 TrustManager 的
-     *   平台策略负责，本桥不声称独立证明其完整生效。正确 CA、错误域名、过期、吊销、OCSP 有效/无效
-     *   响应等系统 TrustManager 端到端矩阵仍需真实 Android 设备验收（见 FEATURE-LEDGER A7）。
+     * - 无装订响应时不启动第二次 PKIX 校链；Android 17 实测系统 TrustManager 默认不做 CRL/无装订 OCSP
+     *   的吊销检查，CRL 由平台 PKIXRevocationChecker 显式加载分发点验证；本桥仅消费装订 OCSP。
      */
     @JvmStatic
     fun verifyCertificateChain(
