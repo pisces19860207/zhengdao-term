@@ -530,25 +530,35 @@ fn resolve_guest_path(home: &Path, rootfs: &Path, guest: &str) -> Result<PathBuf
 }
 
 #[cfg(unix)]
-fn open_dir_raw(path: &Path) -> Result<OwnedFd, String> {
+fn open_dir_raw_maybe_missing(path: &Path) -> Result<Option<OwnedFd>, String> {
     let c = CString::new(path.as_os_str().as_bytes()).map_err(|_| "路径包含 NUL".to_string())?;
 // SAFETY: 仅对经 valid_guest_path 校验的路径与已打开的目录 fd 调用 libc syscall；CString 无 NUL、fd 由 OwnedFd 持有，错误码立即处理。
     let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
     if fd < 0 {
-        return Err(format!("打开目录失败：{}", std::io::Error::last_os_error()));
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() == Some(libc::ENOENT) {
+            return Ok(None);
+        }
+        return Err(format!("打开目录失败：{e}"));
     }
 // SAFETY: 仅对经 valid_guest_path 校验的路径与已打开的目录 fd 调用 libc syscall；CString 无 NUL、fd 由 OwnedFd 持有，错误码立即处理。
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    Ok(Some(unsafe { OwnedFd::from_raw_fd(fd) }))
+}
+
+fn open_dir_raw(path: &Path) -> Result<OwnedFd, String> {
+    open_dir_raw_maybe_missing(path)?.ok_or_else(|| "打开目录失败：目录不存在".to_string())
 }
 
 /// 以 home/rootfs 目录 fd 为根逐段 O_NOFOLLOW 打开父目录。
+/// `create=false` 时任意一级父目录不存在返回 `Ok(None)`（卸载语义：目标已不存在）；
+/// 软链、权限、非目录等其他错误仍返回 `Err`。
 #[cfg(unix)]
 fn guest_parent_fd(
     home: &Path,
     rootfs: &Path,
     guest: &str,
     create: bool,
-) -> Result<(OwnedFd, String), String> {
+) -> Result<Option<(OwnedFd, String)>, String> {
     if !valid_guest_path(guest) {
         return Err(format!("清单路径非法：{guest}"));
     }
@@ -557,14 +567,20 @@ fn guest_parent_fd(
         return Err(format!("拒绝操作根/共享目录：{guest}"));
     }
     let base = if parts[0] == "root" {
-        open_dir_raw(home)?
+        open_dir_raw_maybe_missing(home)?
     } else {
-        open_dir_raw(rootfs)?
+        open_dir_raw_maybe_missing(rootfs)?
+    };
+    let Some(mut cur) = base else {
+        return if create {
+            Err(format!("打开目录失败：根目录不存在：{guest}"))
+        } else {
+            Ok(None)
+        };
     };
     // /root/... 已由 home fd 承接；系统路径必须保留完整相对段（如 /usr/bin/tools -> rootfs/usr/bin/tools）。
     let dirs: Vec<&str> = if parts[0] == "root" { parts[1..parts.len() - 1].to_vec() } else { parts[..parts.len() - 1].to_vec() };
     let name = parts[parts.len() - 1].to_string();
-    let mut cur = base;
     for seg in &dirs {
         let c = CString::new(*seg).map_err(|_| "路径段包含 NUL".to_string())?;
 // SAFETY: 仅对经 valid_guest_path 校验的路径与已打开的目录 fd 调用 libc syscall；CString 无 NUL、fd 由 OwnedFd 持有，错误码立即处理。
@@ -597,18 +613,25 @@ fn guest_parent_fd(
             }
         }
         if fd < 0 {
-            return Err(format!("打开父目录失败（拒绝软链/穿越）：{}", std::io::Error::last_os_error()));
+            let e = std::io::Error::last_os_error();
+            if !create && e.raw_os_error() == Some(libc::ENOENT) {
+                return Ok(None);
+            }
+            return Err(format!("打开父目录失败（拒绝软链/穿越）：{e}"));
         }
 // SAFETY: 仅对经 valid_guest_path 校验的路径与已打开的目录 fd 调用 libc syscall；CString 无 NUL、fd 由 OwnedFd 持有，错误码立即处理。
         cur = unsafe { OwnedFd::from_raw_fd(fd) };
     }
-    Ok((cur, name))
+    Ok(Some((cur, name)))
 }
 
 /// 只删除文件 / 软链本身，目录最多 rmdir（必须为空）；绝不递归删除共享系统目录。
 #[cfg(unix)]
 fn delete_guest_path(home: &Path, rootfs: &Path, guest: &str) -> Result<bool, String> {
-    let (parent, name) = guest_parent_fd(home, rootfs, guest, false)?;
+    let Some((parent, name)) = guest_parent_fd(home, rootfs, guest, false)? else {
+        // 父目录任意一级不存在，说明目标本身早已不存在；不是删除失败。
+        return Ok(false);
+    };
     let c = CString::new(name).map_err(|_| "文件名包含 NUL".to_string())?;
 // SAFETY: 仅对经 valid_guest_path 校验的路径与已打开的目录 fd 调用 libc syscall；CString 无 NUL、fd 由 OwnedFd 持有，错误码立即处理。
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
@@ -1060,6 +1083,52 @@ mod tests {
         for i in 0..8 {
             assert!(record_get(&home, &format!("old-{i}")).unwrap().is_empty());
             assert!(record_get(&home, &format!("new-{i}")).unwrap().starts_with("direct\n"));
+        }
+    }
+
+    #[test]
+    fn uninstall_missing_parent_directories_are_absent_not_failure() {
+        let base = tmp("missing_parents");
+        let home = base.join("home");
+        let rootfs = base.join("rootfs");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&rootfs).unwrap();
+        // /root/old/bin 与 /opt/agent/bin 的整条父目录链都不存在：应视为目标已不存在并清掉记录。
+        record_put(
+            &home,
+            "gone-parents",
+            "script\n1\nx\n--files\n/root/old/bin/tool\n/opt/agent/bin/tool\n--configs\n",
+        )
+        .unwrap();
+        let removed = uninstall(&home, &rootfs, "gone-parents", true).unwrap();
+        assert!(removed.is_empty(), "removed={removed}");
+        assert_eq!(record_get(&home, "gone-parents").unwrap(), "");
+
+        // 连 rootfs 根目录也已不存在时，同样按目标不存在处理。
+        fs::remove_dir(&rootfs).unwrap();
+        record_put(
+            &home,
+            "gone-rootfs",
+            "script\n1\nx\n--files\n/usr/bin/tool\n--configs\n",
+        )
+        .unwrap();
+        uninstall(&home, &rootfs, "gone-rootfs", false).unwrap();
+        assert_eq!(record_get(&home, "gone-rootfs").unwrap(), "");
+
+        // 非目录/权限类错误仍必须失败并保留记录（用普通文件挡住父目录路径触发 ENOTDIR）。
+        #[cfg(unix)]
+        {
+            fs::create_dir_all(rootfs.join("opt")).unwrap();
+            fs::write(rootfs.join("opt/blocked"), b"not-a-dir").unwrap();
+            record_put(
+                &home,
+                "not-dir",
+                "script\n1\nx\n--files\n/opt/blocked/tool\n--configs\n",
+            )
+            .unwrap();
+            let err = uninstall(&home, &rootfs, "not-dir", false).unwrap_err();
+            assert!(err.contains("已保留安装记录"), "err={err}");
+            assert!(!record_get(&home, "not-dir").unwrap().is_empty());
         }
     }
 }

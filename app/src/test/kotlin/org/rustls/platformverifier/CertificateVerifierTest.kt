@@ -9,11 +9,13 @@ import java.security.cert.CertificateParsingException
 import java.security.cert.CertificateRevokedException
 import java.security.cert.X509CRL
 import java.security.cert.X509Certificate
+import java.time.Instant
 import java.util.Date
 import javax.security.auth.x500.X500Principal
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -79,4 +81,57 @@ class CertificateVerifierTest {
         assertFalse(CertificateVerifier.ekuAllowed(client, arrayOf("serverAuth", "timeStamping")))
     }
 
+
+    private fun bytes(name: String): ByteArray =
+        CertificateVerifierTest::class.java.getResourceAsStream(name)!!.use { it.readBytes() }
+
+    private fun ocspChain(): List<X509Certificate> = listOf(
+        cert("/org/rustls/platformverifier/ocsp-leaf.pem"),
+        cert("/org/rustls/platformverifier/ocsp-ca.pem"),
+    )
+
+    @Test fun supplied_now_participates_in_leaf_validity() {
+        val leaf = cert("/org/rustls/platformverifier/ocsp-leaf.pem")
+        val inside = Instant.parse("2026-12-21T00:00:00Z").toEpochMilli()
+        assertNull(CertificateVerifier.checkLeafValidityAt(leaf, inside))
+        val before = Instant.parse("2026-11-30T23:59:59Z").toEpochMilli()
+        val after = Instant.parse("2027-12-02T00:00:00Z").toEpochMilli()
+        assertEquals(2, CertificateVerifier.checkLeafValidityAt(leaf, before)?.code)
+        assertEquals(2, CertificateVerifier.checkLeafValidityAt(leaf, after)?.code)
+    }
+
+    @Test fun stapled_ocsp_is_consumed_and_reports_good_revoked_invalid() {
+        val chain = ocspChain()
+        val now = Instant.parse("2026-12-21T00:00:00Z").toEpochMilli()
+        val good = bytes("/org/rustls/platformverifier/ocsp-good.der")
+        val revoked = bytes("/org/rustls/platformverifier/ocsp-revoked.der")
+        val wrongCert = bytes("/org/rustls/platformverifier/ocsp-wrong-cert.der")
+        val expired = bytes("/org/rustls/platformverifier/ocsp-expired.der")
+        val malformed = byteArrayOf(0x30, 0x03, 0x0a, 0x01, 0x00)
+
+        val goodResult = CertificateVerifier.verifyStapledOcsp(chain, good, now)
+        assertEquals("good result=$goodResult", CertificateVerifier.StapledOcspStatus.VALID, goodResult?.status)
+        assertEquals(
+            CertificateVerifier.StapledOcspStatus.REVOKED,
+            CertificateVerifier.verifyStapledOcsp(chain, revoked, now)?.status,
+        )
+        assertEquals(
+            CertificateVerifier.StapledOcspStatus.INVALID,
+            CertificateVerifier.verifyStapledOcsp(chain, wrongCert, now)?.status,
+        )
+        assertEquals(
+            CertificateVerifier.StapledOcspStatus.INVALID,
+            CertificateVerifier.verifyStapledOcsp(chain, expired, now)?.status,
+        )
+        assertEquals(
+            CertificateVerifier.StapledOcspStatus.INVALID,
+            CertificateVerifier.verifyStapledOcsp(chain, malformed, now)?.status,
+        )
+        assertEquals(
+            CertificateVerifier.StapledOcspStatus.INVALID,
+            CertificateVerifier.verifyStapledOcsp(chain, good.copyOf().also { it[10] = (it[10].toInt() xor 0x5a).toByte() }, now)?.status,
+        )
+        assertNull(CertificateVerifier.verifyStapledOcsp(chain, null, now))
+        assertNull(CertificateVerifier.verifyStapledOcsp(chain, ByteArray(0), now))
+    }
 }

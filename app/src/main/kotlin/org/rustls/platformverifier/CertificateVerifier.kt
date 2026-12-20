@@ -2,10 +2,11 @@
 //
 // rustls-platform-verifier（Rust 侧）在 Android 上按类名/方法名反射本类，并直接读取
 // VerificationResult.code / message。上游 AAR 0.1.1 在 Android 17（SDK 37）上会在
-// checkServerTrusted 通过之后再做一次 PKIXBuilderParameters(AndroidCAStore) 校链，
+// checkServerTrusted 通过之后再用 PKIXBuilderParameters(AndroidCAStore) 重建/校验链，
 // 该步在 Android 17 抛 CertPathValidatorException 并被上游一律映射成 Revoked，导致
-// 所有 HTTPS 都失败。这里只保留系统 TrustManager 的校验结果（复用 Android 系统证书库
-// 与吊销策略），不再重复做第二遍 PKIX 校链。
+// 所有 HTTPS 都失败。这里以系统 TrustManager 的结果为信任根，不再用 AndroidCAStore
+// 重建链；仅在上游实际传入装订 OCSP 响应时，对系统已返回的 validChain 做一次隔离的
+// PKIXRevocationChecker 校验，消费该响应；未装订时不启动第二次 PKIX 校链。
 package org.rustls.platformverifier
 
 import android.content.Context
@@ -19,8 +20,14 @@ import java.security.cert.CertificateFactory
 import java.security.cert.CertificateNotYetValidException
 import java.security.cert.CertificateParsingException
 import java.security.cert.CertificateRevokedException
+import java.security.cert.CertPathValidator
 import java.security.cert.CertPathValidatorException
+import java.security.cert.PKIXParameters
+import java.security.cert.PKIXRevocationChecker
+import java.security.cert.TrustAnchor
 import java.security.cert.X509Certificate
+import java.util.Date
+import java.util.EnumSet
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
@@ -92,18 +99,91 @@ object CertificateVerifier {
         else -> VerificationResult(3, "${e.javaClass.simpleName}: ${e.message}")
     }
 
+    internal enum class StapledOcspStatus { VALID, REVOKED, INVALID }
+
+    internal data class StapledOcspResult(
+        val status: StapledOcspStatus,
+        val message: String? = null,
+    )
+
+    /** 用上游传入的校验时间检查叶证书有效期；返回 null 表示有效。 */
+    internal fun checkLeafValidityAt(leaf: X509Certificate, nowMillis: Long): VerificationResult? = try {
+        leaf.checkValidity(Date(nowMillis))
+        null
+    } catch (e: Throwable) {
+        classifyTrustFailure(e)
+    }
+
+    private fun isRevocationFailure(t: Throwable): Boolean {
+        var cur: Throwable? = t
+        var depth = 0
+        while (cur != null && depth < 8) {
+            if (cur is CertificateRevokedException) return true
+            if (cur is CertPathValidatorException &&
+                cur.reason == CertPathValidatorException.BasicReason.REVOKED
+            ) return true
+            cur = cur.cause
+            depth++
+        }
+        return false
+    }
+
+    /**
+     * 消费上游装订的 OCSP 响应：仅对系统 TrustManager 已经验证通过的链，用显式 TrustAnchor
+     * 运行 PKIXRevocationChecker（不访问 AndroidCAStore / 不重建证书链），并校验响应签名、
+     * CertID、thisUpdate/nextUpdate（以 nowMillis 为当前时间）与吊销状态。
+     * 无装订响应返回 null；有响应但无效/过期/签发给其他证书时返回 INVALID（fail-closed）。
+     */
+    internal fun verifyStapledOcsp(
+        validChain: List<X509Certificate>,
+        ocspResponse: ByteArray?,
+        nowMillis: Long,
+    ): StapledOcspResult? {
+        if (ocspResponse == null || ocspResponse.isEmpty()) return null
+        if (validChain.size < 2) {
+            return StapledOcspResult(StapledOcspStatus.INVALID, "证书链缺少签发者，无法校验 OCSP")
+        }
+        val leaf = validChain.first()
+        val anchorCert = validChain.last()
+        return try {
+            val validator = CertPathValidator.getInstance("PKIX")
+            val checker = validator.revocationChecker as? PKIXRevocationChecker
+                ?: return StapledOcspResult(StapledOcspStatus.INVALID, "平台 PKIX 实现不支持吊销检查")
+            checker.options = EnumSet.of(PKIXRevocationChecker.Option.ONLY_END_ENTITY)
+            checker.ocspResponses = mapOf(leaf to ocspResponse)
+            val params = PKIXParameters(setOf(TrustAnchor(anchorCert, null))).apply {
+                isRevocationEnabled = false
+                certPathCheckers = listOf(checker)
+                date = Date(nowMillis)
+            }
+            val cf = CertificateFactory.getInstance("X.509")
+            val path = cf.generateCertPath(validChain)
+            validator.validate(path, params)
+            StapledOcspResult(StapledOcspStatus.VALID)
+        } catch (t: Throwable) {
+            if (isRevocationFailure(t)) {
+                StapledOcspResult(StapledOcspStatus.REVOKED, t.message)
+            } else {
+                StapledOcspResult(
+                    StapledOcspStatus.INVALID,
+                    "${t.javaClass.simpleName}: ${t.message}",
+                )
+            }
+        }
+    }
+
     /**
      * 平台校验语义（与 rustls-platform-verifier 0.6.2 的 Android 反射接口对齐）：
-     * - 证书链、主机名、当前有效期与吊销策略全部委托 Android 系统
-     *   X509TrustManagerExtensions.checkServerTrusted；系统证书库/用户 CA 变化由系统 TrustManager 生效。
-     * - `now` 与 `ocspResponse` 是上游统一接口参数（Android 分支会把它们传进来），本薄桥不直接使用：
-     *   系统 TrustManager 没有注入校验时间或 OCSP 响应的槽位，实际按 Android 系统时钟与平台吊销策略
-     *   （证书里的 OCSP/CRL 分发信息由平台处理）校验；不是本桥自行忽略或绕过。
-     * - 因此 JVM 单测只证明错误分类/EKU 逻辑；正确 CA、错误域名、过期、吊销、不受信任 CA 等
-     *   系统 TrustManager 端到端矩阵仍需真实 Android 设备验收，不能由 JVM 单测替代。
+     * - 证书链、主机名与信任锚由 Android 系统 TrustManagerExtensions.checkServerTrusted 校验；
+     *   系统证书库/用户 CA 变化由系统 TrustManager 生效。
+     * - `now`（毫秒时间戳）实际参与：先用它检查叶证书有效期，并在校验装订 OCSP 响应时作为当前时间。
+     * - `ocspResponse` 不为空时，对系统已验证链执行隔离的 PKIXRevocationChecker 校验并消费响应；
+     *   报告已吊销返回 code=4，响应无效/过期返回 code=3（fail-closed）。
+     * - 无装订响应时不启动第二次 PKIX 校链；CRL/无装订 OCSP 的网络吊销由系统 TrustManager 的
+     *   平台策略负责，本桥不声称独立证明其完整生效。正确 CA、错误域名、过期、吊销、OCSP 有效/无效
+     *   响应等系统 TrustManager 端到端矩阵仍需真实 Android 设备验收（见 FEATURE-LEDGER A7）。
      */
     @JvmStatic
-    @Suppress("UNUSED_PARAMETER")
     fun verifyCertificateChain(
         context: Context,
         serverName: String,
@@ -129,6 +209,10 @@ object CertificateVerifier {
             Log.w(TAG, "叶证书 EKU 不在允许集合: $serverName")
             return VerificationResult(3, "证书扩展密钥用法不允许服务器认证")
         }
+        checkLeafValidityAt(chain[0], now)?.let { result ->
+            Log.w(TAG, "叶证书在指定校验时间无效: $serverName code=${result.code}")
+            return result
+        }
         val tm = systemTrustManager ?: return VerificationResult(1, "系统 TrustManager 不可用")
         return try {
             val valid = tm.checkServerTrusted(chain.toTypedArray(), authType, serverName)
@@ -136,7 +220,20 @@ object CertificateVerifier {
                 Log.w(TAG, "系统 TrustManager 返回空链: $serverName")
                 VerificationResult(3, "系统 TrustManager 未返回已验证链")
             } else {
-                VerificationResult(0, null)
+                when (val ocsp = verifyStapledOcsp(valid, ocspResponse, now)) {
+                    null -> VerificationResult(0, null)
+                    else -> when (ocsp.status) {
+                        StapledOcspStatus.VALID -> VerificationResult(0, null)
+                        StapledOcspStatus.REVOKED -> {
+                            Log.w(TAG, "装订 OCSP 报告证书已吊销: $serverName: ${ocsp.message}")
+                            VerificationResult(4, "装订 OCSP 响应报告证书已吊销")
+                        }
+                        StapledOcspStatus.INVALID -> {
+                            Log.w(TAG, "装订 OCSP 响应无效: $serverName: ${ocsp.message}")
+                            VerificationResult(3, "装订 OCSP 响应无效: ${ocsp.message}")
+                        }
+                    }
+                }
             }
         } catch (t: Throwable) {
             val result = classifyTrustFailure(t)

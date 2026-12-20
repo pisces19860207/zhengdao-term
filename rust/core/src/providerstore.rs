@@ -13,14 +13,25 @@
 //!
 //! 不碰 JNI，由 `ops::dispatch` 以 `provider.*` 暴露给 Kotlin 薄桥。
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_CONFIG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_JSON_DEPTH: usize = 64;
 const MAX_JSON_NODES: usize = 50_000;
 const APPS: [&str; 6] = ["claude", "codex", "gemini", "kimi", "qwen", "dsh"];
+
+/// 每个 home 一把 ProviderStore 事务锁：串行化 journal 恢复、读当前状态、生成事务、提交与清理。
+fn home_lock(home: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let key = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
+    guard.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Profile {
@@ -216,7 +227,9 @@ fn save_profiles(home: &Path, profiles: &[Profile]) -> Result<(), String> {
 }
 
 fn provider_put(home: &Path, app: &str, id: &str, payload: &str) -> Result<(), String> {
-    recover_switch_journal(home)?;
+    let lock = home_lock(home);
+    let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    recover_switch_journal_locked(home)?;
     if target(app).is_none() {
         return Err(format!("不支持的配置目标：{app}"));
     }
@@ -261,7 +274,9 @@ fn mask_api_key(k: &str) -> String {
 }
 
 fn provider_list(home: &Path) -> Result<String, String> {
-    recover_switch_journal(home)?;
+    let lock = home_lock(home);
+    let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    recover_switch_journal_locked(home)?;
     let profiles = load_profiles(home)?;
     let mut rows = Vec::new();
     for p in profiles {
@@ -288,7 +303,9 @@ fn provider_list(home: &Path) -> Result<String, String> {
 }
 
 fn provider_delete(home: &Path, app: &str, id: &str) -> Result<(), String> {
-    recover_switch_journal(home)?;
+    let lock = home_lock(home);
+    let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    recover_switch_journal_locked(home)?;
     let mut profiles = load_profiles(home)?;
     let Some(pos) = profiles.iter().position(|p| p.app == app && p.id == id) else {
         return Err("供应商不存在".into());
@@ -368,7 +385,8 @@ fn parse_switch_journal(text: &str) -> Result<Vec<PendingWrite>, String> {
 
 /// 恢复未删除 journal 的切换事务。只有全部文件恢复成功后才删除 journal；
 /// 任一恢复失败都保留 journal 并返回错误，绝不假装恢复完成。
-fn recover_switch_journal(home: &Path) -> Result<(), String> {
+/// 调用方必须已持有该 home 的事务锁。
+fn recover_switch_journal_locked(home: &Path) -> Result<(), String> {
     let jp = switch_journal_path(home);
     if !jp.is_file() {
         return Ok(());
@@ -380,6 +398,12 @@ fn recover_switch_journal(home: &Path) -> Result<(), String> {
     rollback_pending(&pending)
         .map_err(|e| format!("切换事务恢复失败（已保留 journal 以便重试）：{e}"))?;
     fs::remove_file(&jp).map_err(|e| format!("清理切换事务日志失败：{e}"))
+}
+
+fn recover_switch_journal(home: &Path) -> Result<(), String> {
+    let lock = home_lock(home);
+    let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    recover_switch_journal_locked(home)
 }
 
 fn write_switch_journal(home: &Path, pending: &[PendingWrite]) -> Result<(), String> {
@@ -451,7 +475,9 @@ fn crash_before_journal_delete_once() -> bool {
 }
 
 fn provider_switch(home: &Path, app: &str, id: &str) -> Result<String, String> {
-    recover_switch_journal(home)?;
+    let lock = home_lock(home);
+    let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    recover_switch_journal_locked(home)?;
     let tgt = target(app).ok_or_else(|| format!("不支持的配置目标：{app}"))?;
     let mut profiles = load_profiles(home)?;
     let profile = profiles
@@ -1553,5 +1579,117 @@ mod tests {
         assert!(recover_switch_journal(&home).is_err());
         assert!(jp.is_file(), "损坏的 journal 不得被静默删除");
         assert_eq!(fs::read_to_string(&jp).unwrap(), "phase\trollback\nbroken-line-without-tab\n");
+    }
+
+    #[test]
+    fn concurrent_put_switch_delete_are_serialized() {
+        use std::sync::{Arc, Barrier};
+        let home = tmp("concurrent_ops");
+        for i in 0..4 {
+            provider_put(
+                &home,
+                "qwen",
+                &format!("p{i}"),
+                &format!("P{i}\nhttps://p{i}.example.com\nkey{i}\nmodel{i}"),
+            )
+            .unwrap();
+        }
+        for i in 0..4 {
+            provider_put(
+                &home,
+                "qwen",
+                &format!("temp-{i}"),
+                &format!("T{i}\nhttps://t{i}.example.com\ntkey{i}\nmodel{i}"),
+            )
+            .unwrap();
+        }
+        provider_switch(&home, "qwen", "p0").unwrap();
+        let barrier = Arc::new(Barrier::new(5));
+        let mut handles = Vec::new();
+        {
+            let (home, barrier) = (home.clone(), Arc::clone(&barrier));
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                for i in 0..8 {
+                    provider_put(
+                        &home,
+                        "qwen",
+                        &format!("new-{i}"),
+                        &format!("N{i}\nhttps://n{i}.example.com\nnkey{i}\nmodel{i}"),
+                    )
+                    .unwrap();
+                }
+            }));
+        }
+        for target in ["p0", "p1", "p2"] {
+            let (home, barrier, target) = (home.clone(), Arc::clone(&barrier), target.to_string());
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                for _ in 0..12 {
+                    provider_switch(&home, "qwen", &target).unwrap();
+                }
+            }));
+        }
+        {
+            let (home, barrier) = (home.clone(), Arc::clone(&barrier));
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                for i in 0..4 {
+                    provider_delete(&home, "qwen", &format!("temp-{i}")).unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let list = provider_list(&home).unwrap();
+        let rows: Vec<Vec<&str>> = list.lines().map(|l| l.split('\t').collect()).collect();
+        for i in 0..4 {
+            assert!(rows.iter().any(|r| r[1] == format!("p{i}")), "p{i} 丢失");
+            assert!(!rows.iter().any(|r| r[1] == format!("temp-{i}")), "temp-{i} 未删除");
+        }
+        for i in 0..8 {
+            assert!(rows.iter().any(|r| r[1] == format!("new-{i}")), "new-{i} 丢更新");
+        }
+        let active: Vec<&Vec<&str>> = rows.iter().filter(|r| r[6] == "1").collect();
+        assert_eq!(active.len(), 1, "同一 app 只能有一个 active: {rows:?}");
+        let active_row = active[0];
+        assert!(["p0", "p1", "p2"].contains(&active_row[1]));
+        let active_url = active_row[3];
+        let cfg = fs::read_to_string(home.join(".qwen/settings.json")).unwrap();
+        let compact: String = cfg.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(compact.contains(&format!("\"OPENAI_BASE_URL\":\"{active_url}\"")), "配置与 active 不一致：active={active:?} cfg={cfg}");
+        assert!(!switch_journal_path(&home).exists());
+    }
+
+    #[test]
+    fn concurrent_journal_recovery_is_serialized() {
+        use std::sync::{Arc, Barrier};
+        let home = tmp("concurrent_recover");
+        let target = home.join(".qwen/settings.json");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, "old-config").unwrap();
+        let backup = backup_file(&target).unwrap().unwrap();
+        let pending = vec![PendingWrite {
+            path: target.clone(),
+            content: b"half-new".to_vec(),
+            backup: Some(backup),
+        }];
+        atomic_write(&target, b"half-new").unwrap();
+        write_switch_journal(&home, &pending).unwrap();
+        let barrier = Arc::new(Barrier::new(4));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let (home, barrier) = (home.clone(), Arc::clone(&barrier));
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                recover_switch_journal(&home)
+            }));
+        }
+        for h in handles {
+            h.join().unwrap().unwrap();
+        }
+        assert_eq!(fs::read_to_string(&target).unwrap(), "old-config");
+        assert!(!switch_journal_path(&home).exists());
     }
 }
