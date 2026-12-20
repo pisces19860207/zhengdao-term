@@ -3979,7 +3979,7 @@ mod live_tests {
         cfg.max_delay_ms = 3_000;
         cfg.speed_min_bps = 1;
         cfg.speed_grace_ms = 60_000;
-        let urls = vec!["https://raw.githubusercontent.com/octocat/Hello-World/master/README.md".to_string()];
+        let urls = vec!["https://raw.githubusercontent.com/octocat/Hello-World/master/README".to_string()];
         let started = Instant::now();
         let sha = download(&urls, &dest, None, &cfg).expect("GitHub 下载失败");
         let bytes = fs::read(&dest).unwrap();
@@ -4004,7 +4004,7 @@ mod live_tests {
         let mut events = 0usize;
         let mut first_len = 0usize;
         let started = Instant::now();
-        let stats = stream_sse("https://stream.wikimedia.org/v2/stream/recentchange", &[], &opts, |ev| {
+        let stats = stream_sse("https://postman-echo.com/server-events/2", &[], &opts, |ev| {
             events += 1;
             if events == 1 {
                 first_len = ev.data.len();
