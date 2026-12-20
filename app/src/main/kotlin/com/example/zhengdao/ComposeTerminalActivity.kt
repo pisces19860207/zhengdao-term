@@ -1403,7 +1403,7 @@ private fun ComposeTerminalScreen(
                     .fillMaxWidth()
                     .height(48.dp)
                     .background(colors.background)
-                    .padding(horizontal = 14.dp),
+                    .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TrafficDot(Color(0xFFFF5F57), onClick = onClose) { showTrafficHelp = true }
@@ -1415,13 +1415,13 @@ private fun ComposeTerminalScreen(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(end = 8.dp),
+                        .padding(end = 4.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = title,
                         color = colors.onBackground,
-                        fontSize = 17.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1437,7 +1437,7 @@ private fun ComposeTerminalScreen(
                     fontWeight = if (managerOpen) FontWeight.Bold else FontWeight.Normal,
                     maxLines = 1,
                     modifier = Modifier
-                        .width(40.dp)
+                        .width(38.dp)
                         .clickable { managerOpen = !managerOpen }
                         .padding(vertical = 12.dp),
                     textAlign = TextAlign.Center,
@@ -1448,7 +1448,7 @@ private fun ComposeTerminalScreen(
                     fontSize = 13.sp,
                     maxLines = 1,
                     modifier = Modifier
-                        .width(36.dp)
+                        .width(32.dp)
                         .combinedClickable(
                             onClick = onCopy,
                             onLongClick = {
