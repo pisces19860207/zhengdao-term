@@ -108,7 +108,7 @@ pub fn check_free_space(_files_dir: &Path, _archive_bytes: u64) -> Result<(), St
     Ok(())
 }
 
-/// 重装同一份包时沿用旧标记里的 env（等价 Kotlin `envForReinstall`）。
+/// 重装同一份包时沿用旧标记里的 env（T13 阶段 4：Rust 唯一实现，经 `reuseReinstallEnv=1` 触发）。
 fn resolve_reinstall_env(rootfs_dir: &Path, actual_sha: &str) -> Option<String> {
     let want = actual_sha.trim().to_ascii_lowercase();
     if want.len() != 64 || !want.bytes().all(|b| b.is_ascii_hexdigit()) {

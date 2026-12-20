@@ -645,6 +645,31 @@ pub fn can_apply_to(installed_env: Option<&str>, patch_from: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// 全量安装写 marker 的 env 信任锚：只有索引 env/sha 齐全且索引 sha == 实际校验 sha 才认索引 env。
+pub fn env_for_marker(
+    index_env: Option<&str>,
+    index_sha256: Option<&str>,
+    actual_sha256: Option<&str>,
+) -> Option<String> {
+    let env = index_env?.trim();
+    let index_sha = index_sha256?.trim();
+    let actual_sha = actual_sha256?.trim();
+    if env.is_empty() || index_sha.is_empty() || actual_sha.is_empty() {
+        return None;
+    }
+    if index_sha.eq_ignore_ascii_case(actual_sha) {
+        Some(env.to_lowercase())
+    } else {
+        None
+    }
+}
+
+/// 预解包整包校验策略：Rust 可用时由解包流水线对恰好被解压的字节流式对账，无需先另扫一遍；
+/// Rust 不可用时调用方需自行校验（fail-closed，随后安装仍会被拒绝）。
+pub fn needs_pre_extract_verify(rust_available: bool) -> bool {
+    !rust_available
+}
+
 pub(crate) fn encode_decision(d: &EnvDecision) -> String {
     match d {
         EnvDecision::UpToDate {
@@ -796,6 +821,31 @@ pub fn dispatch(
             let from = b.unwrap_or("");
             Ok(if can_apply_to(installed, from) { "1" } else { "0" }.to_string())
         }
+        "runtime.rootfs_marker_env" => (|| {
+            let payload = a.ok_or("payload 为空")?;
+            let lines: Vec<&str> = payload.split('\n').collect();
+            if lines.len() < 3 {
+                return Err("marker env 字段数不足".to_string());
+            }
+            let index_env = opt_hex_decode(lines[0]).ok_or("indexEnv 非法")?;
+            let index_sha = opt_hex_decode(lines[1]).ok_or("indexSha 非法")?;
+            let actual_sha = opt_hex_decode(lines[2]).ok_or("actualSha 非法")?;
+            Ok(env_for_marker(
+                index_env.as_deref(),
+                index_sha.as_deref(),
+                actual_sha.as_deref(),
+            )
+            .unwrap_or_default())
+        })(),
+        "runtime.pre_extract_verify" => (|| {
+            let flag = a.map(str::trim).ok_or("pre_extract_verify 参数为空")?;
+            let rust_available = match flag {
+                "1" => true,
+                "0" => false,
+                _ => return Err("pre_extract_verify 参数非法".to_string()),
+            };
+            Ok(if needs_pre_extract_verify(rust_available) { "1" } else { "0" }.to_string())
+        })(),
         _ => return None,
     })
 }
@@ -973,5 +1023,64 @@ mod tests {
         assert!(can_apply_to(Some("ABCDEF0123456789"), "abcdef0123456789"));
         assert!(!can_apply_to(Some(" "), "abcdef0123456789"));
         assert!(!can_apply_to(None, "abcdef0123456789"));
+    }
+
+    #[test]
+    fn env_for_marker_trust_anchor() {
+        let sha = "da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db";
+        assert_eq!(
+            env_for_marker(
+                Some("64E5E26D4FBE48F3"),
+                Some(sha),
+                Some(&sha.to_ascii_uppercase())
+            )
+            .as_deref(),
+            Some("64e5e26d4fbe48f3")
+        );
+        assert_eq!(
+            env_for_marker(
+                Some(" 64e5e26d4fbe48f3 "),
+                Some(&format!(" {sha} ")),
+                Some(sha)
+            )
+            .as_deref(),
+            Some("64e5e26d4fbe48f3")
+        );
+        assert_eq!(env_for_marker(Some("64e5e26d4fbe48f3"), Some(sha), Some(&"b".repeat(64))), None);
+        assert_eq!(env_for_marker(Some("   "), Some(sha), Some(sha)), None);
+        assert_eq!(env_for_marker(None, Some(sha), Some(sha)), None);
+        assert_eq!(env_for_marker(Some("64e5e26d4fbe48f3"), None, Some(sha)), None);
+        assert_eq!(env_for_marker(Some("64e5e26d4fbe48f3"), Some(sha), None), None);
+    }
+
+    #[test]
+    fn pre_extract_verify_policy_and_dispatch() {
+        assert!(!needs_pre_extract_verify(true));
+        assert!(needs_pre_extract_verify(false));
+        let call = |a: Option<&str>| dispatch("runtime.pre_extract_verify", a, None, None, None).unwrap();
+        assert_eq!(call(Some("1")).unwrap(), "0");
+        assert_eq!(call(Some("0")).unwrap(), "1");
+        assert!(call(None).is_err());
+        assert!(call(Some("x")).is_err());
+        let payload = format!(
+            "{}\n{}\n{}",
+            opt_hex(Some("64E5E26D4FBE48F3")),
+            opt_hex(Some("DA37BE1DC4D1388C4CE3AAE17CF98817E504712E23BA7B5415D918CBD0A341DB")),
+            opt_hex(Some("da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db"))
+        );
+        let out = dispatch("runtime.rootfs_marker_env", Some(&payload), None, None, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(out, "64e5e26d4fbe48f3");
+        let payload = format!(
+            "{}\n{}\n{}",
+            opt_hex(None),
+            opt_hex(Some("aa")),
+            opt_hex(Some("aa"))
+        );
+        let out = dispatch("runtime.rootfs_marker_env", Some(&payload), None, None, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(out, "");
     }
 }

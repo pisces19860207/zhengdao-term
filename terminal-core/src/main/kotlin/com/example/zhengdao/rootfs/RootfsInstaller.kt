@@ -44,13 +44,24 @@ object RootfsInstaller {
     class InstallFailed(message: String) : IOException(message)
 
     /**
-     * 「解包前该不该再自己整包哈希一遍」——纯函数，JVM 单测钉住（T1 P1）。
+     * 「解包前该不该再自己整包哈希一遍」——唯一策略在 Rust `runtime.pre_extract_verify`。
      *
-     * Rust 可用 ⇒ 不该：`CoreNative.extract` 的第一步就是对整包做流式 sha256 并与
-     * `expectedSha256` 对账；信任锚落在恰好被解压的那些字节上。
-     * Rust 不可用 ⇒ 该：那条路上没有第二道完整性关（不过安装主路会直接失败）。
+     * Rust 可用 ⇒ 不该：解包流水线第一步就是对整包做流式 sha256 并与 `expectedSha256` 对账，
+     * 信任锚落在恰好被解压的那些字节上；Rust 不可用 ⇒ 该：fail-closed 保留调用方校验，
+     * 随后 `runtime.rootfs_install_local` 仍会明确拒绝安装。
      */
-    fun needsPreExtractVerify(rustAvailable: Boolean): Boolean = !rustAvailable
+    fun needsPreExtractVerify(rustAvailable: Boolean): Boolean =
+        when (
+            CoreNative.op(
+                "runtime.pre_extract_verify",
+                if (rustAvailable) "1" else "0",
+            )
+        ) {
+            "0" -> false
+            "1" -> true
+            // Rust 不可用/响应损坏：fail-closed，由调用方补校验。
+            else -> true
+        }
 
     /**
      * 「拒绝回退」时给用户看的那句话（纯函数，JVM 单测钉住措辞）。
@@ -132,22 +143,18 @@ object RootfsInstaller {
         runCatching { com.example.zhengdao.rust.CoreNative.isRustAvailable() }.getOrDefault(false)
 
     /**
-     * 决定全量安装后要不要把索引的 env 写进标记 —— **信任锚**。
-     * 只有"实际校验通过的 sha256" == "索引里的 sha256" 时才认索引的 env。
+     * 决定全量安装后要不要把索引的 env 写进标记 —— **信任锚**，唯一策略在 Rust
+     * `runtime.rootfs_marker_env`：只有索引 env/sha 齐全且实际校验 sha == 索引 sha 时才认索引 env。
      */
     fun envForMarker(indexEnv: String?, indexSha256: String?, actualSha256: String?): String? {
-        if (indexEnv.isNullOrBlank() || indexSha256.isNullOrBlank() || actualSha256.isNullOrBlank()) return null
-        return if (indexSha256.trim().equals(actualSha256.trim(), ignoreCase = true)) indexEnv.trim().lowercase() else null
-    }
-
-    /**
-     * 「重装同一份包」时该不该把已有的 env 写回：标记里的 archive-sha256 与本次包的 sha 相等才写回。
-     */
-    fun envForReinstall(rootfsDir: File, archiveSha256: String?): String? {
-        val sha = archiveSha256?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val recorded = RootfsMarker.installedArchiveSha256(rootfsDir) ?: return null
-        if (!recorded.equals(sha, ignoreCase = true)) return null
-        return RootfsMarker.installedEnv(rootfsDir)
+        val payload = listOf(
+            RootfsRuntimeCodec.optHex(indexEnv),
+            RootfsRuntimeCodec.optHex(indexSha256),
+            RootfsRuntimeCodec.optHex(actualSha256),
+        ).joinToString("\n")
+        val out = CoreNative.op("runtime.rootfs_marker_env", payload)
+            ?: throw IllegalStateException("Rust runtime.rootfs_marker_env 不可用（libzd_jni.so 加载失败）")
+        return out.takeIf { it.isNotEmpty() }
     }
 
     /**
@@ -162,7 +169,7 @@ object RootfsInstaller {
         env: String? = null,
         archiveSha256: String? = null,
         trace: InstallTrace = InstallTrace(),
-        resolveEnv: ((actualSha256: String) -> String?)? = null,
+        reuseReinstallEnv: Boolean = false,
         onEntry: (String) -> Unit,
     ) {
         if (!lock.compareAndSet(false, true)) {
@@ -180,7 +187,7 @@ object RootfsInstaller {
                 // 空间预检已由 Rust 状态机在 PREPARE 阶段做；此回调只保留给单测注入前置失败。
                 ensureSpace = {},
                 trace = trace,
-                resolveEnv = resolveEnv,
+                reuseReinstallEnv = reuseReinstallEnv,
                 onEntry = onEntry,
             )
         } finally {
@@ -205,7 +212,7 @@ object RootfsInstaller {
         archiveSha256: String?,
         ensureSpace: () -> Unit = {},
         trace: InstallTrace = InstallTrace(),
-        resolveEnv: ((actualSha256: String) -> String?)? = null,
+        reuseReinstallEnv: Boolean = false,
         onEntry: (String) -> Unit,
     ) {
         trace.archiveBytes = archive.length()
@@ -232,9 +239,9 @@ object RootfsInstaller {
             RootfsRuntimeCodec.hex(archive.absolutePath),
             RootfsRuntimeCodec.optHex(archiveSha256),
             RootfsRuntimeCodec.optHex(env),
-            // 旧 API 的 resolveEnv 唯一生产调用方是「重装沿用旧标记 env」；
-            // 其语义已等价收进 Rust（reinstall_env=1），无需在持锁时回调 JVM。
-            if (resolveEnv != null) "1" else "0",
+            // 重装同一个包时，Rust 以实际校验出的 sha 与旧标记 archive-sha256/env 核对后沿用 env；
+            // 说不清来源就不写 env 行（策略唯一真源在 Rust resolve_reinstall_env）。
+            if (reuseReinstallEnv) "1" else "0",
         ).joinToString("\n")
         // 进度脉冲：Rust 状态机解包阶段经 JNI 进度桥回调 ZdJni.onProgress → InstallPulse。
         // 与旧 extractArchive 的 start/stop 口径一致（进度只在解包期间产生）。

@@ -105,8 +105,8 @@ object TermSettingsActions {
     /**
      * 重装/修复环境：**复用** [RootfsInstaller.install]（与终端页首次安装同一台内核）。
      *
-     * env 的写回走 [RootfsInstaller.envForReinstall]（安装内核用实际校验出的 sha 回调），
-     * 这样"重装同一个包"不会把增量基线抹掉；说不清来源时它返回 null ⇒ 照装但不写 env 行。
+     * env 的写回由 Rust 安装内核按实际校验出的 sha 与旧标记核对（`reuseReinstallEnv = true`），
+     * 这样"重装同一个包"不会把增量基线抹掉；说不清来源时 Rust 不写 env 行。
      *
      * 调用方必须先过 [ReinstallGate]（二次确认）。这里只做一次进程级 busy 复核。
      */
@@ -131,13 +131,10 @@ object TermSettingsActions {
             block = {
                 InstallFlow.start(app, runningText, fromLocal = true)
                 try {
-                    val rootfs = rootfsDir(app)
                     RootfsInstaller.install(
                         context = app,
                         archive = archive,
-                        resolveEnv = { actualSha ->
-                            RootfsInstaller.envForReinstall(rootfs, actualSha)
-                        },
+                        reuseReinstallEnv = true,
                     ) { }
                     runCatching { RootfsCache.pruneKeep(app) }
                     RootfsState.markInstalled()

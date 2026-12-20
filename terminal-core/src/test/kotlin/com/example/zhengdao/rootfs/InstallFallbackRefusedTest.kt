@@ -35,13 +35,23 @@ class InstallFallbackRefusedTest {
     // ── 1. 纯函数口径 ────────────────────────────────────────────────────────
 
     @Test
-    fun `P1 口径：Rust 可用就不再自己整包哈希，只有不可用时才补一遍`() {
+    fun `P1 口径：Rust 决定 pre-extract 校验策略`() {
+        TestAssume.assume(CoreNative.isRustAvailable(), "需 Rust runtime.pre_extract_verify 可用")
         assertFalse(
-            "Rust 可用时不该再整包哈希：CoreNative.extract 开解前已对整包做流式 sha256 并与期望值对账",
+            "Rust 可用时不该再整包哈希：解包流水线已对恰好被解压的字节做流式 sha256 对账",
             RootfsInstaller.needsPreExtractVerify(rustAvailable = true),
         )
         assertTrue(
-            "Rust 不可用时必须由调用方自己校验一遍——那条路上没有第二道完整性关",
+            "Rust 不可用时调用方必须自己校验一遍（fail-closed）",
+            RootfsInstaller.needsPreExtractVerify(rustAvailable = false),
+        )
+    }
+
+    @Test
+    fun `P1 口径：Rust 不可用时 pre-extract 校验 fail-closed`() {
+        TestAssume.assume(!CoreNative.isRustAvailable(), "需验证 Rust 核心不可用时的 fail-closed 分支")
+        assertTrue(
+            "Rust 核心不可用时必须由调用方补校验，随后安装主路仍会拒绝回退",
             RootfsInstaller.needsPreExtractVerify(rustAvailable = false),
         )
     }
@@ -256,6 +266,40 @@ class InstallFallbackRefusedTest {
         assertTrue(
             "OldTreeCleaner 删除底层仍调用 Rust 实现",
             oldTree.contains("CacheCleaner.deleteTreeCounted(root)"),
+        )
+    }
+
+    @Test
+    fun `门禁：T13 阶段 4 剩余三处策略已迁 Rust，Kotlin 只转发`() {
+        val installer = SrcRoots.find("src/main/kotlin/com/example/zhengdao/rootfs/RootfsInstaller.kt").readText()
+        assertTrue(
+            "envForMarker 必须转发 Rust runtime.rootfs_marker_env",
+            installer.contains("\"runtime.rootfs_marker_env\""),
+        )
+        assertTrue(
+            "needsPreExtractVerify 必须转发 Rust runtime.pre_extract_verify",
+            installer.contains("\"runtime.pre_extract_verify\""),
+        )
+        assertFalse(
+            "Kotlin 不得再保留 envForReinstall 纯策略（重装沿用 env 由 Rust resolve_reinstall_env 负责）",
+            installer.contains("fun envForReinstall("),
+        )
+        assertFalse(
+            "envForMarker 不得在 Kotlin 本地比较 sha 字符串",
+            installer.contains("equals(actualSha256.trim(), ignoreCase = true)"),
+        )
+        val actions = listOf(
+            File("../app/src/main/kotlin/com/example/zhengdao/term/TermSettingsActions.kt"),
+            File("app/src/main/kotlin/com/example/zhengdao/term/TermSettingsActions.kt"),
+        ).firstOrNull { it.isFile }?.readText()
+            ?: error("找不到 TermSettingsActions.kt")
+        assertTrue(
+            "重装沿用旧标记 env 必须经 RootfsInstaller.install 的 reuseReinstallEnv 标志进入 Rust",
+            actions.contains("reuseReinstallEnv = true"),
+        )
+        assertFalse(
+            "重装路径不得再构造 Kotlin envForReinstall 回调",
+            actions.contains("envForReinstall"),
         )
     }
 }
