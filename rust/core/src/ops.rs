@@ -17,7 +17,7 @@ pub fn dispatch(
     c: Option<&str>,
     d: Option<&str>,
 ) -> Result<String, String> {
-    if let Some(r) = crate::http::dispatch(op, a, b, c, d) {
+    if let Some(r) = crate::zdhttp::dispatch(op, a, b, c, d) {
         return r;
     }
     if let Some(r) = crate::kb::dispatch(op, a, b, c, d) {

@@ -131,27 +131,44 @@ impl Url {
 
     fn pool_key(&self, proxy: Option<&Proxy>) -> String {
         match proxy {
-            Some(p) => format!("{}|{}:{}|proxy={}:{}", self.scheme, self.host, self.port, p.host, p.port),
+            Some(p) => format!(
+                "{}|{}:{}|proxy={:?}:{}:{}",
+                self.scheme, self.host, self.port, p.kind, p.host, p.port
+            ),
             None => format!("{}|{}:{}", self.scheme, self.host, self.port),
         }
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProxyKind {
+    Http,
+    Socks5,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Proxy {
-    host: String,
-    port: u16,
+pub(crate) struct Proxy {
+    pub(crate) kind: ProxyKind,
+    pub(crate) host: String,
+    pub(crate) port: u16,
 }
 
 fn parse_proxy(raw: Option<&str>) -> Result<Option<Proxy>, String> {
     let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
-    // 只支持 HTTP 代理（http://host:port 或 host:port）；https/socks 不走此路。
-    let rest = raw
-        .strip_prefix("http://")
-        .or_else(|| raw.strip_prefix("HTTP://"))
-        .unwrap_or(raw);
+    let lower = raw.to_ascii_lowercase();
+    let (kind, rest) = if let Some(r) = lower.strip_prefix("http://") {
+        (ProxyKind::Http, &raw[raw.len() - r.len()..])
+    } else if let Some(r) = lower.strip_prefix("socks5://") {
+        (ProxyKind::Socks5, &raw[raw.len() - r.len()..])
+    } else if let Some(r) = lower.strip_prefix("socks5h://") {
+        (ProxyKind::Socks5, &raw[raw.len() - r.len()..])
+    } else if lower.contains("://") {
+        return Err(format!("不支持的代理协议：{raw}"));
+    } else {
+        (ProxyKind::Http, raw)
+    };
     let rest = rest.trim_end_matches('/');
     let (host, port) = if let Some(r) = rest.strip_prefix('[') {
         let (h, after) = r.split_once(']').ok_or_else(|| format!("代理地址非法：{raw}"))?;
@@ -171,7 +188,7 @@ fn parse_proxy(raw: Option<&str>) -> Result<Option<Proxy>, String> {
     if host.is_empty() || port == 0 {
         return Err(format!("代理地址非法：{raw}"));
     }
-    Ok(Some(Proxy { host, port }))
+    Ok(Some(Proxy { kind, host, port }))
 }
 
 fn resolve_location(base: &Url, location: &str) -> Result<String, String> {
@@ -311,7 +328,7 @@ fn pool_put(key: &str, reader: BufReader<Conn>) {
     });
 }
 
-fn resolve_addrs(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+fn system_resolve_addrs(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
     let addrs: Vec<SocketAddr> = (host, port)
         .to_socket_addrs()
         .map_err(|e| format!("解析 {host} 失败: {e}"))?
@@ -322,22 +339,159 @@ fn resolve_addrs(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
     Ok(addrs)
 }
 
-fn connect_tcp(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, String> {
-    let addrs = resolve_addrs(host, port)?;
-    let mut last: Option<String> = None;
-    for addr in addrs {
-        match TcpStream::connect_timeout(&addr, timeout) {
-            Ok(s) => {
-                let _ = s.set_nodelay(true);
-                return Ok(s);
+fn resolve_addrs(host: &str, port: u16, force: bool, bypass_dns: bool) -> Result<Vec<SocketAddr>, String> {
+    if bypass_dns {
+        return system_resolve_addrs(host, port);
+    }
+    crate::zdhttp::dns::resolve(host, port, force)
+}
+
+/// RFC 8305 风格地址交错：IPv6/IPv4 交替发出，保留解析器返回的相对顺序。
+fn interleave_addrs(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    let mut v6: Vec<SocketAddr> = Vec::new();
+    let mut v4: Vec<SocketAddr> = Vec::new();
+    for a in addrs {
+        if a.is_ipv6() { v6.push(a); } else { v4.push(a); }
+    }
+    let mut out = Vec::with_capacity(v6.len() + v4.len());
+    let mut first_v6 = true;
+    let (mut i, mut j) = (0, 0);
+    while i < v6.len() || j < v4.len() {
+        if first_v6 {
+            if i < v6.len() { out.push(v6[i]); i += 1; }
+            if j < v4.len() { out.push(v4[j]); j += 1; }
+        } else {
+            if j < v4.len() { out.push(v4[j]); j += 1; }
+            if i < v6.len() { out.push(v6[i]); i += 1; }
+        }
+        first_v6 = !first_v6;
+    }
+    out
+}
+
+fn connect_tcp_addrs(addrs: Vec<SocketAddr>, timeout: Duration) -> Result<TcpStream, String> {
+    let addrs = interleave_addrs(addrs);
+    if addrs.is_empty() {
+        return Err("无可用地址".into());
+    }
+    if addrs.len() == 1 {
+        return TcpStream::connect_timeout(&addrs[0], timeout)
+            .map(|s| { let _ = s.set_nodelay(true); s })
+            .map_err(|e| format!("{}: {e}", addrs[0]));
+    }
+    // Happy Eyeballs：首个地址先发 250ms，未成功再并发其余地址，谁先连上就用谁。
+    let (tx, rx) = mpsc::channel::<(SocketAddr, io::Result<TcpStream>)>();
+    let mut idx = 0usize;
+    let mut pending = 0usize;
+    let mut last_err = String::from("无可用地址");
+    let overall_deadline = Instant::now() + timeout + Duration::from_millis(250 * addrs.len() as u64);
+    let mut next_launch = Instant::now();
+    loop {
+        if idx < addrs.len() && Instant::now() >= next_launch {
+            let addr = addrs[idx];
+            let tx = tx.clone();
+            let per = timeout;
+            let _ = thread::Builder::new().name("zd-http-he".into()).spawn(move || {
+                let r = TcpStream::connect_timeout(&addr, per);
+                let _ = tx.send((addr, r));
+            });
+            idx += 1;
+            pending += 1;
+            next_launch = Instant::now() + Duration::from_millis(250);
+        }
+        if pending == 0 && idx >= addrs.len() {
+            break;
+        }
+        let now = Instant::now();
+        if now >= overall_deadline {
+            break;
+        }
+        let wait_until = if idx < addrs.len() { next_launch.min(overall_deadline) } else { overall_deadline };
+        let wait = wait_until.saturating_duration_since(now).max(Duration::from_millis(1));
+        match rx.recv_timeout(wait) {
+            Ok((_addr, Ok(stream))) => {
+                let _ = stream.set_nodelay(true);
+                return Ok(stream);
             }
-            Err(e) => last = Some(format!("{addr}: {e}")),
+            Ok((addr, Err(e))) => {
+                pending -= 1;
+                last_err = format!("{addr}: {e}");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
-    Err(format!(
-        "连接 {host}:{port} 失败: {}",
-        last.unwrap_or_else(|| "无可用地址".into())
-    ))
+    Err(format!("连接失败: {last_err}"))
+}
+
+fn connect_tcp_with(host: &str, port: u16, timeout: Duration, bypass_dns: bool) -> Result<TcpStream, String> {
+    let first = resolve_addrs(host, port, false, bypass_dns)?;
+    match connect_tcp_addrs(first.clone(), timeout) {
+        Ok(s) => Ok(s),
+        Err(first_err) => {
+            if bypass_dns {
+                return Err(format!("连接 {host}:{port} 失败: {first_err}"));
+            }
+            // 失败后强制重解析（丢弃缓存）；若地址集合变化或网络切换后恢复，再试一轮。
+            let second = resolve_addrs(host, port, true, false)?;
+            if second == first {
+                return Err(format!("连接 {host}:{port} 失败: {first_err}"));
+            }
+            connect_tcp_addrs(second, timeout)
+                .map_err(|e| format!("连接 {host}:{port} 失败: {first_err} / 重解析后 {e}"))
+        }
+    }
+}
+
+fn connect_tcp(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, String> {
+    connect_tcp_with(host, port, timeout, false)
+}
+
+/// 仅供 DoH/DoT 解析器自身连接使用：绕过可配置 DNS，直接系统解析。
+pub(crate) fn tcp_connect_system(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, String> {
+    connect_tcp_with(host, port, timeout, true)
+}
+
+fn socks5_connect(stream: &mut TcpStream, target: &Url) -> Result<(), String> {
+    stream
+        .write_all(&[0x05, 0x01, 0x00])
+        .and_then(|_| stream.flush())
+        .map_err(|e| format!("SOCKS5 握手写失败: {e}"))?;
+    let mut greet = [0u8; 2];
+    stream.read_exact(&mut greet).map_err(|e| format!("SOCKS5 握手读取失败: {e}"))?;
+    if greet != [0x05, 0x00] {
+        return Err(format!("SOCKS5 无认证协商失败：{:02x?}", greet));
+    }
+    let host_bytes = target.host.as_bytes();
+    if host_bytes.is_empty() || host_bytes.len() > 255 {
+        return Err("SOCKS5 目标主机名过长".into());
+    }
+    let mut req = Vec::with_capacity(7 + host_bytes.len());
+    req.extend_from_slice(&[0x05, 0x01, 0x00, 0x03, host_bytes.len() as u8]);
+    req.extend_from_slice(host_bytes);
+    req.extend_from_slice(&target.port.to_be_bytes());
+    stream
+        .write_all(&req)
+        .and_then(|_| stream.flush())
+        .map_err(|e| format!("SOCKS5 CONNECT 写失败: {e}"))?;
+    let mut head = [0u8; 4];
+    stream.read_exact(&mut head).map_err(|e| format!("SOCKS5 CONNECT 读取失败: {e}"))?;
+    if head[0] != 0x05 || head[1] != 0x00 {
+        return Err(format!("SOCKS5 CONNECT 失败：rep={}", head[1]));
+    }
+    let addr_len = match head[3] {
+        0x01 => 4,
+        0x04 => 16,
+        0x03 => {
+            let mut l = [0u8; 1];
+            stream.read_exact(&mut l).map_err(|e| format!("SOCKS5 地址读取失败: {e}"))?;
+            l[0] as usize
+        }
+        other => return Err(format!("SOCKS5 地址类型非法：{other}")),
+    };
+    let mut skip = vec![0u8; addr_len + 2];
+    stream.read_exact(&mut skip).map_err(|e| format!("SOCKS5 绑定地址读取失败: {e}"))?;
+    Ok(())
 }
 
 fn read_head_raw(stream: &mut TcpStream, what: &str) -> Result<String, String> {
@@ -362,7 +516,7 @@ fn read_head_raw(stream: &mut TcpStream, what: &str) -> Result<String, String> {
 
 fn proxy_connect(stream: &mut TcpStream, target: &Url) -> Result<(), String> {
     let req = format!(
-        "CONNECT {} HTTP/1.1\r\nHost: {}\r\nProxy-Connection: keep-alive\r\nUser-Agent: zhengdao-http/1.0\r\n\r\n",
+        "CONNECT {} HTTP/1.1\r\nHost: {}\r\nProxy-Connection: keep-alive\r\nUser-Agent: zdhttp/1.0\r\n\r\n",
         target.authority(),
         target.authority()
     );
@@ -389,18 +543,34 @@ fn open_conn(
     connect_timeout: Duration,
     read_timeout: Duration,
 ) -> Result<Conn, String> {
+    open_conn_ex(url, proxy, connect_timeout, read_timeout, false)
+}
+
+fn open_conn_ex(
+    url: &Url,
+    proxy: Option<&Proxy>,
+    connect_timeout: Duration,
+    read_timeout: Duration,
+    bypass_dns: bool,
+) -> Result<Conn, String> {
     let (host, port) = match proxy {
         Some(p) => (p.host.as_str(), p.port),
         None => (url.host.as_str(), url.port),
     };
-    let mut tcp = connect_tcp(host, port, connect_timeout)?;
+    let mut tcp = connect_tcp_with(host, port, connect_timeout, bypass_dns)?;
     tcp.set_read_timeout(Some(read_timeout))
         .and_then(|_| tcp.set_write_timeout(Some(connect_timeout)))
         .map_err(|e| format!("设置超时失败: {e}"))?;
     if let Some(p) = proxy {
-        if url.scheme == "https" {
-            let _ = p;
-            proxy_connect(&mut tcp, url)?;
+        match p.kind {
+            ProxyKind::Http => {
+                if url.scheme == "https" {
+                    proxy_connect(&mut tcp, url)?;
+                }
+            }
+            ProxyKind::Socks5 => {
+                socks5_connect(&mut tcp, url)?;
+            }
         }
     }
     if url.scheme == "https" {
@@ -423,7 +593,288 @@ fn open_conn(
     }
 }
 
-// ───────────────────────────── 响应对象 ─────────────────────────────
+// ───────────────────────────── 请求/响应对象 ─────────────────────────────
+
+#[derive(Debug, Clone)]
+pub struct HopTrace {
+    pub attempt: usize,
+    pub url: String,
+    pub status: u16,
+    pub elapsed_ms: u64,
+    pub action: String,
+}
+
+fn sanitized_url(u: &Url) -> String {
+    let path = u.path.split('?').next().unwrap_or(&u.path);
+    let path = path.split('#').next().unwrap_or(path);
+    format!("{}://{}{}", u.scheme, u.authority(), path)
+}
+
+#[derive(Clone)]
+pub enum Body {
+    Empty,
+    Bytes(Vec<u8>),
+    Multipart(crate::zdhttp::multipart::Multipart),
+}
+
+impl Body {
+    fn len(&self) -> Option<u64> {
+        match self {
+            Body::Empty => Some(0),
+            Body::Bytes(b) => Some(b.len() as u64),
+            Body::Multipart(m) => Some(m.content_length()),
+        }
+    }
+    fn is_empty(&self) -> bool {
+        matches!(self, Body::Empty) || matches!(self, Body::Bytes(b) if b.is_empty())
+    }
+    fn write_to(&self, out: &mut dyn Write) -> io::Result<()> {
+        match self {
+            Body::Empty => Ok(()),
+            Body::Bytes(b) => out.write_all(b),
+            Body::Multipart(m) => m.write_to(out),
+        }
+    }
+}
+
+static EMPTY_BODY: Body = Body::Empty;
+
+/// 百分号编码（RFC 3986 unreserved 保留；空格在 form 模式下编码为 '+'）。
+pub fn percent_encode(input: &str, space_plus: bool) -> String {
+    let mut out = String::with_capacity(input.len() * 3);
+    for b in input.as_bytes() {
+        let c = *b as char;
+        if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~') {
+            out.push(c);
+        } else if space_plus && c == ' ' {
+            out.push('+');
+        } else {
+            out.push('%');
+            out.push_str(&format!("{:02X}", b));
+        }
+    }
+    out
+}
+
+pub fn form_urlencoded(pairs: &[(&str, &str)]) -> String {
+    pairs
+        .iter()
+        .map(|(k, v)| format!("{}={}", percent_encode(k, true), percent_encode(v, true)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+pub fn query_urlencoded(pairs: &[(&str, &str)]) -> String {
+    pairs
+        .iter()
+        .map(|(k, v)| format!("{}={}", percent_encode(k, false), percent_encode(v, false)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+#[derive(Clone)]
+pub struct HttpRequest {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Body,
+}
+
+impl HttpRequest {
+    pub fn new(method: &str, url: &str) -> Self {
+        Self {
+            method: method.to_ascii_uppercase(),
+            url: url.to_string(),
+            headers: Vec::new(),
+            body: Body::Empty,
+        }
+    }
+    pub fn get(url: &str) -> Self { Self::new("GET", url) }
+    pub fn post(url: &str) -> Self { Self::new("POST", url) }
+    pub fn put(url: &str) -> Self { Self::new("PUT", url) }
+    pub fn delete(url: &str) -> Self { Self::new("DELETE", url) }
+    pub fn header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.to_string(), value.to_string()));
+        self
+    }
+    pub fn header_set(mut self, name: &str, value: &str) -> Self {
+        self.headers.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
+        self.headers.push((name.to_string(), value.to_string()));
+        self
+    }
+    pub fn body(mut self, bytes: Vec<u8>) -> Self {
+        self.body = Body::Bytes(bytes);
+        self
+    }
+    pub fn form(self, pairs: &[(&str, &str)]) -> Self {
+        let encoded = form_urlencoded(pairs);
+        self.header_set("Content-Type", "application/x-www-form-urlencoded")
+            .body(encoded.into_bytes())
+    }
+    pub fn json(self, json: &str) -> Self {
+        self.header_set("Content-Type", "application/json")
+            .body(json.as_bytes().to_vec())
+    }
+}
+
+fn header_has(headers: &[(String, String)], name: &str) -> bool {
+    headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name))
+}
+
+fn strip_cross_origin_headers(headers: &mut Vec<(String, String)>) {
+    headers.retain(|(k, _)| {
+        !k.eq_ignore_ascii_case("authorization")
+            && !k.eq_ignore_ascii_case("proxy-authorization")
+            && !k.eq_ignore_ascii_case("cookie")
+            && !k.eq_ignore_ascii_case("host")
+    });
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EncodingKind {
+    Identity,
+    Gzip,
+    Deflate,
+}
+
+struct BodyDecoder {
+    kind: EncodingKind,
+    dec: flate2::Decompress,
+    pending: Vec<u8>,
+    pos: usize,
+    stream_end: bool,
+    gzip_header_done: bool,
+}
+
+impl BodyDecoder {
+    fn from_headers(headers: &HashMap<String, String>) -> Result<Option<Self>, String> {
+        let enc = headers
+            .get("content-encoding")
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let kind = match enc.as_str() {
+            "" | "identity" => return Ok(None),
+            "gzip" | "x-gzip" => EncodingKind::Gzip,
+            "deflate" => EncodingKind::Deflate,
+            other => return Err(format!("不支持的 Content-Encoding：{other}")),
+        };
+        // 未启用 flate2 的 any_zlib 特性时没有 new_gzip：gzip 头部自行剥离后按 raw DEFLATE 解压。
+        let dec = match kind {
+            EncodingKind::Gzip => flate2::Decompress::new(false),
+            EncodingKind::Deflate => flate2::Decompress::new(true),
+            EncodingKind::Identity => unreachable!(),
+        };
+        Ok(Some(Self {
+            kind,
+            dec,
+            pending: Vec::new(),
+            pos: 0,
+            stream_end: false,
+            gzip_header_done: kind != EncodingKind::Gzip,
+        }))
+    }
+
+    fn has_pending(&self) -> bool {
+        self.pos < self.pending.len()
+    }
+
+    fn strip_gzip_header(&mut self) -> io::Result<()> {
+        if self.gzip_header_done {
+            return Ok(());
+        }
+        let p = &self.pending[self.pos..];
+        if p.len() < 10 {
+            return Ok(());
+        }
+        if p[0] != 0x1f || p[1] != 0x8b || p[2] != 8 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "gzip 头非法"));
+        }
+        let flg = p[3];
+        if flg & 0xE0 != 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "gzip 保留标志位非零"));
+        }
+        let mut off = 10usize;
+        if flg & 0x02 != 0 {
+            if p.len() < off + 2 {
+                return Ok(());
+            }
+            let xlen = u16::from_le_bytes([p[off], p[off + 1]]) as usize;
+            off += 2 + xlen;
+        }
+        if flg & 0x04 != 0 {
+            match p[off.min(p.len())..].iter().position(|b| *b == 0) {
+                Some(i) => off += i + 1,
+                None => return Ok(()),
+            }
+        }
+        if flg & 0x08 != 0 {
+            match p[off.min(p.len())..].iter().position(|b| *b == 0) {
+                Some(i) => off += i + 1,
+                None => return Ok(()),
+            }
+        }
+        if flg & 0x10 != 0 {
+            match p[off.min(p.len())..].iter().position(|b| *b == 0) {
+                Some(i) => off += i + 1,
+                None => return Ok(()),
+            }
+        }
+        if flg & 0x01 != 0 {
+            off += 2;
+        }
+        if p.len() < off {
+            return Ok(());
+        }
+        self.pos += off;
+        self.gzip_header_done = true;
+        Ok(())
+    }
+
+    /// 把压缩数据喂给解压器；返回本次产出的明文字节数（0 可能表示需要更多输入）。
+    fn pump(&mut self, input: &[u8], out: &mut [u8]) -> io::Result<usize> {
+        if !input.is_empty() {
+            if self.pos > 0 {
+                self.pending.drain(..self.pos);
+                self.pos = 0;
+            }
+            self.pending.extend_from_slice(input);
+        }
+        if self.stream_end {
+            return Ok(0);
+        }
+        if self.kind == EncodingKind::Gzip && !self.gzip_header_done {
+            self.strip_gzip_header()?;
+            if !self.gzip_header_done {
+                return Ok(0);
+            }
+        }
+        loop {
+            let before_in = self.dec.total_in();
+            let before_out = self.dec.total_out();
+            let status = self
+                .dec
+                .decompress(&self.pending[self.pos..], out, flate2::FlushDecompress::None)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{:?} 解压失败: {e}", self.kind)))?;
+            let consumed = (self.dec.total_in() - before_in) as usize;
+            let produced = (self.dec.total_out() - before_out) as usize;
+            self.pos += consumed;
+            if status == flate2::Status::StreamEnd {
+                self.stream_end = true;
+                return Ok(produced);
+            }
+            if produced > 0 {
+                return Ok(produced);
+            }
+            if consumed == 0 && self.pos >= self.pending.len() {
+                return Ok(0);
+            }
+            if consumed == 0 && produced == 0 && self.pos < self.pending.len() {
+                // 输出缓冲区太小或压缩流需要更多输出空间；让调用方先消费已产出的数据。
+                return Ok(0);
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BodyMode {
@@ -437,12 +888,16 @@ pub struct HttpResponse {
     pub status: u16,
     pub final_url: String,
     pub headers: HashMap<String, String>,
+    pub raw_headers: Vec<(String, String)>,
+    pub trace: Vec<HopTrace>,
     reader: Option<BufReader<Conn>>,
     mode: BodyMode,
     chunk_remaining: u64,
     keep_alive: bool,
     pool_key: String,
     finished: bool,
+    raw_done: bool,
+    decoder: Option<BodyDecoder>,
 }
 
 impl HttpResponse {
@@ -450,11 +905,21 @@ impl HttpResponse {
         self.headers.get(&name.to_ascii_lowercase()).map(String::as_str)
     }
 
+    /// 保留重复响应头（例如多条 Set-Cookie、多个 WWW-Authenticate）。
+    pub fn headers_all(&self, name: &str) -> Vec<&str> {
+        self.raw_headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+            .collect()
+    }
+
     fn finish(&mut self) {
         if self.finished {
             return;
         }
         self.finished = true;
+        self.raw_done = true;
         self.mode = BodyMode::Done;
         if let Some(reader) = self.reader.take() {
             if self.keep_alive {
@@ -463,12 +928,15 @@ impl HttpResponse {
         }
     }
 
-    pub fn read_body(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if buf.is_empty() || self.finished {
+    fn raw_read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() || self.raw_done {
             return Ok(0);
         }
         match self.mode {
-            BodyMode::Done => Ok(0),
+            BodyMode::Done => {
+                self.raw_done = true;
+                Ok(0)
+            }
             BodyMode::Length(0) => {
                 self.finish();
                 Ok(0)
@@ -480,13 +948,11 @@ impl HttpResponse {
                     reader.read(&mut buf[..want])?
                 };
                 if n == 0 {
+                    self.raw_done = true;
                     self.finished = true;
                     self.mode = BodyMode::Done;
                     self.reader.take();
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "响应体提前中断",
-                    ));
+                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "响应体提前中断"));
                 }
                 let left = rem - n as u64;
                 if left == 0 {
@@ -510,6 +976,59 @@ impl HttpResponse {
         }
     }
 
+    /// 流式读取并在每次底层读取前检查取消令牌（大响应/SSE 用）。
+    pub fn read_body_cancellable(&mut self, buf: &mut [u8], token: Option<&str>) -> io::Result<usize> {
+        check_cancel(token).map_err(|m| io::Error::new(io::ErrorKind::Interrupted, m))?;
+        self.read_body(buf)
+    }
+
+    pub fn read_body(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.decoder.is_none() {
+            if self.finished {
+                return Ok(0);
+            }
+            return self.raw_read(buf);
+        }
+        let mut tmp = [0u8; 16 * 1024];
+        loop {
+            {
+                let dec = self.decoder.as_mut().expect("decoder");
+                if dec.stream_end {
+                    self.finish();
+                    return Ok(0);
+                }
+                // 先尝试从解压器内部/待处理输入继续产出（底层报文可能已读完，finished 已置位）。
+                let n = dec.pump(&[], buf)?;
+                if n > 0 {
+                    return Ok(n);
+                }
+                if dec.stream_end {
+                    self.finish();
+                    return Ok(0);
+                }
+                if dec.has_pending() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "压缩响应解压停滞"));
+                }
+            }
+            if self.raw_done {
+                self.finished = true;
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "压缩响应提前结束"));
+            }
+            let raw_n = self.raw_read(&mut tmp)?;
+            if raw_n == 0 {
+                continue;
+            }
+            let dec = self.decoder.as_mut().expect("decoder");
+            let n = dec.pump(&tmp[..raw_n], buf)?;
+            if n > 0 {
+                return Ok(n);
+            }
+        }
+    }
+
     fn read_chunked(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.chunk_remaining > 0 {
             let want = (buf.len() as u64).min(self.chunk_remaining) as usize;
@@ -518,6 +1037,7 @@ impl HttpResponse {
                 reader.read(&mut buf[..want])?
             };
             if n == 0 {
+                self.raw_done = true;
                 return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "chunked 响应提前中断"));
             }
             self.chunk_remaining -= n as u64;
@@ -561,6 +1081,17 @@ impl HttpResponse {
     }
 }
 
+impl std::fmt::Debug for HttpResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpResponse")
+            .field("status", &self.status)
+            .field("final_url", &self.final_url.split('?').next().unwrap_or(""))
+            .field("header_count", &self.raw_headers.len())
+            .field("trace", &self.trace)
+            .finish()
+    }
+}
+
 impl Drop for HttpResponse {
     fn drop(&mut self) {
         if !self.finished && self.keep_alive {
@@ -598,7 +1129,9 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, max: usize) -> io::Result<Strin
     String::from_utf8(line).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "响应行非 UTF-8"))
 }
 
-fn read_response_head(reader: &mut BufReader<Conn>) -> Result<(String, u16, HashMap<String, String>, usize), String> {
+fn read_response_head(
+    reader: &mut BufReader<Conn>,
+) -> Result<(String, u16, HashMap<String, String>, Vec<(String, String)>, usize), String> {
     loop {
         let mut total = 0usize;
         let status_line = read_bounded_line(reader, MAX_HEAD_BYTES)
@@ -614,6 +1147,7 @@ fn read_response_head(reader: &mut BufReader<Conn>) -> Result<(String, u16, Hash
             return Err(format!("不支持的 HTTP 版本：{version}"));
         }
         let mut headers: HashMap<String, String> = HashMap::new();
+        let mut raw_headers: Vec<(String, String)> = Vec::new();
         loop {
             let line = read_bounded_line(reader, MAX_HEAD_BYTES)
             .map_err(|e| if is_timeout_io(&e) { "读取超时（timeout）".to_string() } else { e.to_string() })?;
@@ -627,6 +1161,7 @@ fn read_response_head(reader: &mut BufReader<Conn>) -> Result<(String, u16, Hash
             if let Some((k, v)) = line.split_once(':') {
                 let key = k.trim().to_ascii_lowercase();
                 let val = v.trim().to_string();
+                raw_headers.push((key.clone(), val.clone()));
                 headers
                     .entry(key)
                     .and_modify(|old| {
@@ -640,7 +1175,7 @@ fn read_response_head(reader: &mut BufReader<Conn>) -> Result<(String, u16, Hash
             // 跳过 1xx 中间响应
             continue;
         }
-        return Ok((version, code, headers, total));
+        return Ok((version, code, headers, raw_headers, total));
     }
 }
 
@@ -650,22 +1185,60 @@ struct RequestOpts<'a> {
     read_timeout: Duration,
     range: Option<(u64, u64)>,
     cancel_token: Option<&'a str>,
+    method: &'a str,
+    headers: &'a [(String, String)],
+    body: &'a Body,
+    follow_redirects: bool,
+    bypass_dns: bool,
+    identity_encoding: bool,
 }
 
-fn request_open(url_str: &str, opts: &RequestOpts<'_>) -> Result<HttpResponse, String> {
-    let mut current = Url::parse(url_str)?;
+impl<'a> RequestOpts<'a> {
+    fn get(proxy: Option<&'a Proxy>, connect_timeout: Duration, read_timeout: Duration) -> Self {
+        static EMPTY: &[(String, String)] = &[];
+        static EMPTY_BODY: Body = Body::Empty;
+        Self {
+            proxy,
+            connect_timeout,
+            read_timeout,
+            range: None,
+            cancel_token: None,
+            method: "GET",
+            headers: EMPTY,
+            body: &EMPTY_BODY,
+            follow_redirects: true,
+            bypass_dns: false,
+            identity_encoding: true,
+        }
+    }
+}
+
+fn same_origin(a: &Url, b: &Url) -> bool {
+    a.scheme == b.scheme && a.host.eq_ignore_ascii_case(&b.host) && a.port == b.port
+}
+
+fn request_send(req: &HttpRequest, opts: &RequestOpts<'_>) -> Result<HttpResponse, String> {
+    let mut current = Url::parse(&req.url)?;
+    let mut method = req.method.clone();
+    let mut body = req.body.clone();
+    let mut user_headers = req.headers.clone();
     let mut redirects = 0usize;
+    let mut trace: Vec<HopTrace> = Vec::new();
     loop {
         check_cancel(opts.cancel_token)?;
+        let hop_started = Instant::now();
         let pool_key = current.pool_key(opts.proxy);
+        let mut reused = true;
         let mut conn = match pool_take(&pool_key) {
             Some(r) => r,
             None => {
-                let c = open_conn(
+                reused = false;
+                let c = open_conn_ex(
                     &current,
                     opts.proxy,
                     opts.connect_timeout,
                     opts.read_timeout,
+                    opts.bypass_dns,
                 )?;
                 BufReader::new(c)
             }
@@ -673,29 +1246,116 @@ fn request_open(url_str: &str, opts: &RequestOpts<'_>) -> Result<HttpResponse, S
         let _ = conn
             .get_ref()
             .set_timeouts(opts.read_timeout, opts.connect_timeout);
-        let target = if opts.proxy.is_some() && current.scheme == "http" {
+        let target = if opts.proxy.map(|p| p.kind == ProxyKind::Http).unwrap_or(false)
+            && current.scheme == "http"
+        {
             format!("http://{}{}", current.host_header(), current.path)
         } else {
             current.path.clone()
         };
-        let mut req = format!(
-            "GET {target} HTTP/1.1\r\nHost: {}\r\nUser-Agent: zhengdao-http/1.0\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n",
-            current.host_header()
-        );
-        if let Some((start, end)) = opts.range {
-            req.push_str(&format!("Range: bytes={start}-{end}\r\n"));
-        }
-        req.push_str("\r\n");
-        conn.get_mut()
-            .write_all(req.as_bytes())
-            .and_then(|_| conn.get_mut().flush())
-            .map_err(|e| format!("发送请求失败: {e}"))?;
 
-        let (version, status, headers, _head_len) = read_response_head(&mut conn)?;
+        let mut headers: Vec<(String, String)> = Vec::new();
+        headers.push(("Host".into(), current.host_header()));
+        if !header_has(&user_headers, "User-Agent") {
+            headers.push(("User-Agent".into(), "zdhttp/1.0".into()));
+        }
+        if !header_has(&user_headers, "Accept") {
+            headers.push(("Accept".into(), "*/*".into()));
+        }
+        if !header_has(&user_headers, "Accept-Encoding") {
+            let enc = if opts.identity_encoding { "identity" } else { "gzip, deflate" };
+            headers.push(("Accept-Encoding".into(), enc.into()));
+        }
+        if !header_has(&user_headers, "Connection") {
+            headers.push(("Connection".into(), "keep-alive".into()));
+        }
+        if let Some((start, end)) = opts.range {
+            headers.push(("Range".into(), format!("bytes={start}-{end}")));
+        }
+        let body_len = if body.is_empty() { None } else { body.len() };
+        if let Some(len) = body_len {
+            if !header_has(&user_headers, "Content-Length") {
+                headers.push(("Content-Length".into(), len.to_string()));
+            }
+        }
+        for (k, v) in &user_headers {
+            headers.push((k.clone(), v.clone()));
+        }
+
+        let mut head = format!("{method} {target} HTTP/1.1\r\n");
+        for (k, v) in &headers {
+            head.push_str(&format!("{k}: {v}\r\n"));
+        }
+        head.push_str("\r\n");
+
+        let send_res = (|| -> Result<(String, u16, HashMap<String, String>, Vec<(String, String)>), String> {
+            conn.get_mut()
+                .write_all(head.as_bytes())
+                .and_then(|_| if !body.is_empty() { body.write_to(conn.get_mut()) } else { Ok(()) })
+                .and_then(|_| conn.get_mut().flush())
+                .map_err(|e| format!("发送请求失败: {e}"))?;
+            let (version, status, headers, raw_headers, _head_len) = read_response_head(&mut conn)?;
+            Ok((version, status, headers, raw_headers))
+        })();
+        let (version, status, headers, raw_headers) = match send_res {
+            Ok(v) => v,
+            Err(e) => {
+                if reused {
+                    // 池中旧连接可能已被对端关闭：丢弃池连接，换新连接重试一次。
+                    drop(conn);
+                    let c = open_conn_ex(
+                        &current,
+                        opts.proxy,
+                        opts.connect_timeout,
+                        opts.read_timeout,
+                        opts.bypass_dns,
+                    )?;
+                    conn = BufReader::new(c);
+                    let _ = conn.get_ref().set_timeouts(opts.read_timeout, opts.connect_timeout);
+                    conn.get_mut()
+                        .write_all(head.as_bytes())
+                        .and_then(|_| if !body.is_empty() { body.write_to(conn.get_mut()) } else { Ok(()) })
+                        .and_then(|_| conn.get_mut().flush())
+                        .map_err(|e| format!("发送请求失败: {e}"))?;
+                    let (v, s, h, r, _) = read_response_head(&mut conn)?;
+                    (v, s, h, r)
+                } else {
+                    return Err(e);
+                }
+            }
+        };
+
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
             let location = headers
                 .get("location")
                 .ok_or_else(|| format!("HTTP {status} 缺少 Location"))?;
+            if !opts.follow_redirects {
+                trace.push(HopTrace {
+                    attempt: 1,
+                    url: sanitized_url(&current),
+                    status,
+                    elapsed_ms: hop_started.elapsed().as_millis() as u64,
+                    action: "redirect_not_followed".into(),
+                });
+                let keep_alive = false;
+                let mut resp = HttpResponse {
+                    status,
+                    final_url: format!("{}://{}{}", current.scheme, current.authority(), current.path),
+                    headers,
+                    raw_headers,
+                    trace,
+                    reader: Some(conn),
+                    mode: BodyMode::Length(0),
+                    chunk_remaining: 0,
+                    keep_alive,
+                    pool_key,
+                    finished: false,
+                    raw_done: false,
+                    decoder: None,
+                };
+                resp.finish();
+                return Ok(resp);
+            }
             redirects += 1;
             if redirects > MAX_REDIRECTS {
                 return Err("重定向次数过多".into());
@@ -703,6 +1363,24 @@ fn request_open(url_str: &str, opts: &RequestOpts<'_>) -> Result<HttpResponse, S
             let next = Url::parse(&resolve_location(&current, location)?)?;
             if current.scheme == "https" && next.scheme == "http" {
                 return Err("拒绝 https→http 降级重定向".into());
+            }
+            let cross = !same_origin(&current, &next);
+            trace.push(HopTrace {
+                attempt: 1,
+                url: sanitized_url(&current),
+                status,
+                elapsed_ms: hop_started.elapsed().as_millis() as u64,
+                action: if cross { "redirect_cross_origin".into() } else { "redirect".into() },
+            });
+            if status == 303 || ((status == 301 || status == 302) && method != "GET" && method != "HEAD") {
+                method = "GET".into();
+                body = Body::Empty;
+                user_headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-length") && !k.eq_ignore_ascii_case("content-type"));
+            } else if cross && !body.is_empty() {
+                return Err("拒绝跨域重放带请求体的重定向".into());
+            }
+            if cross {
+                strip_cross_origin_headers(&mut user_headers);
             }
             // 丢弃当前响应连接，跟随重定向（不把未读 body 的连接回池）。
             drop(conn);
@@ -724,9 +1402,7 @@ fn request_open(url_str: &str, opts: &RequestOpts<'_>) -> Result<HttpResponse, S
             }
         };
 
-        let no_body = status == 204
-            || status == 304
-            || (100..200).contains(&status);
+        let no_body = status == 204 || status == 304 || (100..200).contains(&status);
         let mode = if no_body {
             BodyMode::Length(0)
         } else if headers
@@ -747,23 +1423,328 @@ fn request_open(url_str: &str, opts: &RequestOpts<'_>) -> Result<HttpResponse, S
         } else {
             BodyMode::Eof
         };
-        let final_keep_alive = keep_alive && !matches!(mode, BodyMode::Eof);
+        let decoder = if matches!(mode, BodyMode::Length(0)) {
+            None
+        } else {
+            BodyDecoder::from_headers(&headers)?
+        };
+        let final_keep_alive = keep_alive && !matches!(mode, BodyMode::Eof) && decoder.is_none();
+        trace.push(HopTrace {
+            attempt: 1,
+            url: sanitized_url(&current),
+            status,
+            elapsed_ms: hop_started.elapsed().as_millis() as u64,
+            action: "response".into(),
+        });
         let mut resp = HttpResponse {
             status,
             final_url: format!("{}://{}{}", current.scheme, current.authority(), current.path),
             headers,
+            raw_headers,
+            trace,
             reader: Some(conn),
             mode,
             chunk_remaining: 0,
             keep_alive: final_keep_alive,
             pool_key,
             finished: false,
+            raw_done: false,
+            decoder,
         };
         if matches!(mode, BodyMode::Length(0)) {
             resp.finish();
         }
         return Ok(resp);
     }
+}
+
+fn request_open(url_str: &str, opts: &RequestOpts<'_>) -> Result<HttpResponse, String> {
+    let mut req = HttpRequest::new(opts.method, url_str);
+    req.headers = opts.headers.to_vec();
+    if !opts.body.is_empty() {
+        req.body = opts.body.clone();
+    }
+    request_send(&req, opts)
+}
+
+// ───────────────────────────── 重试 / 熔断 / jitter ─────────────────────────────
+
+#[derive(Debug, Clone)]
+pub struct RetryPolicy {
+    pub max_attempts: usize,
+    pub base_delay_ms: u64,
+    pub max_delay_ms: u64,
+    pub use_circuit_breaker: bool,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self {
+            max_attempts: 3,
+            base_delay_ms: 300,
+            max_delay_ms: 5_000,
+            use_circuit_breaker: true,
+        }
+    }
+}
+
+pub fn is_idempotent_method(method: &str) -> bool {
+    matches!(
+        method.to_ascii_uppercase().as_str(),
+        "GET" | "HEAD" | "PUT" | "DELETE" | "OPTIONS" | "TRACE"
+    )
+}
+
+/// 退避 + 抖动：返回 [base/2, base] 区间内的毫秒数（确定性 seed 便于单测）。
+pub fn jittered_delay_ms(base: u64, attempt: usize, seed: u64) -> u64 {
+    if base == 0 {
+        return 0;
+    }
+    let exp = base.saturating_mul(1u64 << attempt.min(10));
+    let lo = exp / 2;
+    let span = exp.saturating_sub(lo).max(1);
+    let x = seed.wrapping_add(attempt as u64).wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    lo + (x % span)
+}
+
+struct BreakerState {
+    consecutive_failures: u32,
+    open_until_ms: u64,
+}
+
+pub struct CircuitBreaker {
+    threshold: u32,
+    cooldown_ms: u64,
+    map: Mutex<HashMap<String, BreakerState>>,
+}
+
+impl CircuitBreaker {
+    pub fn new(threshold: u32, cooldown_ms: u64) -> Self {
+        Self { threshold: threshold.max(1), cooldown_ms, map: Mutex::new(HashMap::new()) }
+    }
+    pub fn allow_at(&self, key: &str, now_ms: u64) -> bool {
+        let guard = self.map.lock().unwrap_or_else(|p| p.into_inner());
+        match guard.get(key) {
+            Some(st) if st.open_until_ms > now_ms => false,
+            _ => true,
+        }
+    }
+    pub fn record_at(&self, key: &str, ok: bool, now_ms: u64) {
+        let mut guard = self.map.lock().unwrap_or_else(|p| p.into_inner());
+        if ok {
+            guard.remove(key);
+            return;
+        }
+        let st = guard.entry(key.to_string()).or_insert(BreakerState { consecutive_failures: 0, open_until_ms: 0 });
+        if st.open_until_ms > 0 && st.open_until_ms <= now_ms {
+            // 冷却结束后的半开探测失败：重新计数并立即进入下一轮冷却。
+            st.open_until_ms = 0;
+            st.consecutive_failures = self.threshold.saturating_sub(1);
+        }
+        st.consecutive_failures += 1;
+        if st.consecutive_failures >= self.threshold {
+            st.open_until_ms = now_ms.saturating_add(self.cooldown_ms);
+        }
+    }
+    pub fn reset(&self) {
+        self.map.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    }
+}
+
+fn global_breaker() -> &'static CircuitBreaker {
+    static B: OnceLock<CircuitBreaker> = OnceLock::new();
+    B.get_or_init(|| CircuitBreaker::new(3, 60_000))
+}
+
+fn origin_key(u: &Url) -> String {
+    format!("{}://{}:{}", u.scheme, u.host.to_ascii_lowercase(), u.port)
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn retryable_status(status: u16) -> bool {
+    matches!(status, 408 | 429 | 500 | 502 | 503 | 504)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SendOptions {
+    pub proxy: Option<String>,
+    pub connect_timeout_ms: u64,
+    pub read_timeout_ms: u64,
+    pub cancel_token: Option<String>,
+    pub follow_redirects: bool,
+    pub use_dns_config: bool,
+}
+
+impl SendOptions {
+    pub fn new() -> Self {
+        Self {
+            proxy: None,
+            connect_timeout_ms: CONNECT_TIMEOUT_MS,
+            read_timeout_ms: READ_TIMEOUT_MS,
+            cancel_token: None,
+            follow_redirects: true,
+            use_dns_config: true,
+        }
+    }
+}
+
+pub fn send(req: &HttpRequest, opts: &SendOptions) -> Result<HttpResponse, String> {
+    let proxy = parse_proxy(opts.proxy.as_deref())?;
+    let ro = RequestOpts {
+        proxy: proxy.as_ref(),
+        connect_timeout: Duration::from_millis(if opts.connect_timeout_ms == 0 { CONNECT_TIMEOUT_MS } else { opts.connect_timeout_ms }),
+        read_timeout: Duration::from_millis(if opts.read_timeout_ms == 0 { READ_TIMEOUT_MS } else { opts.read_timeout_ms }),
+        range: None,
+        cancel_token: opts.cancel_token.as_deref(),
+        method: &req.method,
+        headers: &req.headers,
+        body: &req.body,
+        follow_redirects: opts.follow_redirects,
+        bypass_dns: !opts.use_dns_config,
+        identity_encoding: false,
+    };
+    request_send(req, &ro)
+}
+
+/// 带退避+jitter+熔断的请求：只重放幂等方法；POST/PATCH 等非幂等请求绝不自动重放。
+pub fn send_with_retry(req: &HttpRequest, opts: &SendOptions, policy: &RetryPolicy) -> Result<HttpResponse, String> {
+    let proxy = parse_proxy(opts.proxy.as_deref())?;
+    let parsed = Url::parse(&req.url)?;
+    let key = origin_key(&parsed);
+    let idem = is_idempotent_method(&req.method);
+    let attempts = if idem { policy.max_attempts.max(1) } else { 1 };
+    let mut last_err = String::new();
+    for attempt in 0..attempts {
+        if policy.use_circuit_breaker && !idem {
+            // 非幂等请求也检查熔断（只读保护，不重放）。
+            if !global_breaker().allow_at(&key, now_ms()) {
+                return Err(format!("源 {key} 已熔断冷却中"));
+            }
+        } else if policy.use_circuit_breaker && !global_breaker().allow_at(&key, now_ms()) {
+            return Err(format!("源 {key} 已熔断冷却中"));
+        }
+        let ro = RequestOpts {
+            proxy: proxy.as_ref(),
+            connect_timeout: Duration::from_millis(if opts.connect_timeout_ms == 0 { CONNECT_TIMEOUT_MS } else { opts.connect_timeout_ms }),
+            read_timeout: Duration::from_millis(if opts.read_timeout_ms == 0 { READ_TIMEOUT_MS } else { opts.read_timeout_ms }),
+            range: None,
+            cancel_token: opts.cancel_token.as_deref(),
+            method: &req.method,
+            headers: &req.headers,
+            body: &req.body,
+            follow_redirects: opts.follow_redirects,
+            bypass_dns: !opts.use_dns_config,
+            identity_encoding: false,
+        };
+        match request_send(req, &ro) {
+            Ok(mut resp) => {
+                if retryable_status(resp.status) && attempt + 1 < attempts {
+                    if policy.use_circuit_breaker {
+                        global_breaker().record_at(&key, false, now_ms());
+                    }
+                    last_err = format!("HTTP {}", resp.status);
+                    let retry_after = resp
+                        .header("retry-after")
+                        .and_then(|v| v.trim().parse::<u64>().ok())
+                        .map(|s| s.saturating_mul(1000).min(policy.max_delay_ms));
+                    let delay = retry_after.unwrap_or_else(|| {
+                        jittered_delay_ms(policy.base_delay_ms.min(policy.max_delay_ms), attempt, now_ms())
+                    });
+                    if delay > 0 {
+                        thread::sleep(Duration::from_millis(delay));
+                    }
+                    continue;
+                }
+                if policy.use_circuit_breaker {
+                    global_breaker().record_at(&key, !retryable_status(resp.status) && resp.status < 500, now_ms());
+                }
+                for hop in &mut resp.trace {
+                    hop.attempt = attempt + 1;
+                }
+                return Ok(resp);
+            }
+            Err(e) => {
+                if policy.use_circuit_breaker {
+                    global_breaker().record_at(&key, false, now_ms());
+                }
+                last_err = e;
+                if attempt + 1 < attempts {
+                    let delay = jittered_delay_ms(policy.base_delay_ms.min(policy.max_delay_ms), attempt, now_ms());
+                    if delay > 0 {
+                        thread::sleep(Duration::from_millis(delay));
+                    }
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
+/// 返回当前全局熔断器中某 origin 是否放行（供测试与诊断）。
+pub fn circuit_allows(origin: &str) -> bool {
+    global_breaker().allow_at(origin, now_ms())
+}
+
+pub fn circuit_reset_for_test() {
+    global_breaker().reset();
+}
+
+// ───────────────────────────── 子模块与内部工具 ─────────────────────────────
+
+pub mod dns;
+pub mod hf;
+pub mod multipart;
+pub mod oauth;
+pub mod sse;
+
+/// DoT（RFC 7858）交换一个 DNS 报文：TLS 到解析器 853，2 字节长度前缀。仅供 dns 模块调用。
+pub(crate) fn dot_exchange(host: &str, port: u16, packet: &[u8], timeout: Duration) -> Result<Vec<u8>, String> {
+    if packet.len() > u16::MAX as usize {
+        return Err("DoT 查询报文过长".into());
+    }
+    let url = Url { scheme: "https".into(), host: host.to_string(), port, path: "/".into() };
+    let mut conn = open_conn_ex(&url, None, timeout, timeout, true)?;
+    let mut framed = Vec::with_capacity(packet.len() + 2);
+    framed.extend_from_slice(&(packet.len() as u16).to_be_bytes());
+    framed.extend_from_slice(packet);
+    conn.write_all(&framed)
+        .and_then(|_| conn.flush())
+        .map_err(|e| format!("DoT 写失败: {e}"))?;
+    let mut len_buf = [0u8; 2];
+    conn.read_exact(&mut len_buf)
+        .map_err(|e| format!("DoT 读取长度失败: {e}"))?;
+    let len = u16::from_be_bytes(len_buf) as usize;
+    if len == 0 || len > 65_535 {
+        return Err(format!("DoT 响应长度非法：{len}"));
+    }
+    let mut out = vec![0u8; len];
+    conn.read_exact(&mut out)
+        .map_err(|e| format!("DoT 读取响应失败: {e}"))?;
+    Ok(out)
+}
+
+pub(crate) fn read_all_limited(resp: &mut HttpResponse, limit: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        let n = resp.read_body(&mut buf).map_err(|e| {
+            if is_timeout_io(&e) { "读取超时（timeout）".to_string() } else { format!("读取响应失败: {e}") }
+        })?;
+        if n == 0 {
+            break;
+        }
+        if out.len() + n > limit {
+            return Err(format!("响应超过上限 {limit}B"));
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    Ok(out)
 }
 
 // ───────────────────────────── 取消 ─────────────────────────────
@@ -819,6 +1800,12 @@ pub fn fetch_bytes(
         read_timeout,
         range: None,
         cancel_token: None,
+        method: "GET",
+        headers: &[],
+        body: &EMPTY_BODY,
+        follow_redirects: true,
+        bypass_dns: false,
+        identity_encoding: true,
     };
     let mut resp = request_open(url, &opts)?;
     if !(200..300).contains(&resp.status) {
@@ -855,20 +1842,24 @@ pub fn fetch_bytes(
 // ───────────────────────────── 下载 ─────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum DlErrKind {
+pub enum DlErrKind {
     ShaMismatch,
     SlowTransfer,
     Timeout,
     Http,
+    Unauthorized,
+    Forbidden,
+    RateLimited,
     Io,
     Cancelled,
     Failed,
 }
 
 #[derive(Debug, Clone)]
-struct DlErr {
-    kind: DlErrKind,
-    message: String,
+pub struct DlErr {
+    pub kind: DlErrKind,
+    pub message: String,
+    pub retry_after_ms: Option<u64>,
 }
 
 impl DlErr {
@@ -876,18 +1867,47 @@ impl DlErr {
         Self {
             kind,
             message: message.into(),
+            retry_after_ms: None,
         }
     }
-    fn kind_str(&self) -> &'static str {
+    pub fn kind_str(&self) -> &'static str {
         match self.kind {
             DlErrKind::ShaMismatch => "sha_mismatch",
             DlErrKind::SlowTransfer => "slow_transfer",
             DlErrKind::Timeout => "timeout",
             DlErrKind::Http => "http",
+            DlErrKind::Unauthorized => "unauthorized",
+            DlErrKind::Forbidden => "forbidden",
+            DlErrKind::RateLimited => "rate_limited",
             DlErrKind::Io => "io",
             DlErrKind::Cancelled => "cancelled",
             DlErrKind::Failed => "failed",
         }
+    }
+}
+
+pub fn parse_retry_after_ms(raw: Option<&str>) -> Option<u64> {
+    let v = raw?.trim();
+    if v.is_empty() {
+        return None;
+    }
+    if let Ok(secs) = v.parse::<u64>() {
+        return Some(secs.saturating_mul(1000).min(60_000));
+    }
+    // HTTP-date：不引入日历库，保守给 1s 退避。
+    Some(1_000)
+}
+
+pub fn classify_http_status(status: u16, retry_after: Option<&str>) -> DlErr {
+    match status {
+        401 => DlErr::new(DlErrKind::Unauthorized, "HTTP 401：未授权（检查 HF_TOKEN/凭证）"),
+        403 => DlErr::new(DlErrKind::Forbidden, "HTTP 403：禁止访问（权限/风控）"),
+        429 => {
+            let mut e = DlErr::new(DlErrKind::RateLimited, "HTTP 429：请求过于频繁");
+            e.retry_after_ms = parse_retry_after_ms(retry_after).or(Some(1_000));
+            e
+        }
+        _ => DlErr::new(DlErrKind::Http, format!("HTTP {status}")),
     }
 }
 
@@ -919,19 +1939,24 @@ fn is_timeout_io(e: &io::Error) -> bool {
     ) || matches!(e.raw_os_error(), Some(11) | Some(110))
 }
 
-#[derive(Clone)]
-struct DownloadCfg {
-    proxy: Option<String>,
-    cancel_token: Option<String>,
-    connect_timeout_ms: u64,
-    read_timeout_ms: u64,
-    attempts_per_url: usize,
-    base_delay_ms: u64,
-    max_delay_ms: u64,
-    speed_min_bps: u64,
-    speed_grace_ms: u64,
-    segment_min_bytes: u64,
-    segment_parts: usize,
+#[derive(Debug, Clone)]
+pub struct DownloadCfg {
+    pub proxy: Option<String>,
+    pub cancel_token: Option<String>,
+    pub connect_timeout_ms: u64,
+    pub read_timeout_ms: u64,
+    pub attempts_per_url: usize,
+    pub base_delay_ms: u64,
+    pub max_delay_ms: u64,
+    pub speed_min_bps: u64,
+    pub speed_grace_ms: u64,
+    pub segment_min_bytes: u64,
+    pub segment_parts: usize,
+    /// 追加到每个下载请求的自定义请求头（如 HF Authorization / If-Modified-Since）。
+    /// 跨域重定向时 `request_send` 会去掉 Authorization/Cookie，避免凭证外泄。
+    pub extra_headers: Vec<(String, String)>,
+    /// 全部源失败时是否保留 `.part`/分片，便于下次断点续传（HF 等大文件用 true）。
+    pub retain_part_on_failure: bool,
 }
 
 impl Default for DownloadCfg {
@@ -948,8 +1973,49 @@ impl Default for DownloadCfg {
             speed_grace_ms: SPEED_GRACE_MS,
             segment_min_bytes: SEGMENT_MIN_BYTES,
             segment_parts: SEGMENT_PARTS,
+            extra_headers: Vec::new(),
+            retain_part_on_failure: false,
         }
     }
+}
+
+fn dl_request_opts_with<'a>(
+    cfg: &'a DownloadCfg,
+    proxy: Option<&'a Proxy>,
+    range: Option<(u64, u64)>,
+    headers: &'a [(String, String)],
+) -> RequestOpts<'a> {
+    RequestOpts {
+        proxy,
+        connect_timeout: Duration::from_millis(cfg.connect_timeout_ms),
+        read_timeout: Duration::from_millis(cfg.read_timeout_ms),
+        range,
+        cancel_token: cfg.cancel_token.as_deref(),
+        method: "GET",
+        headers,
+        body: &EMPTY_BODY,
+        follow_redirects: true,
+        bypass_dns: false,
+        identity_encoding: true,
+    }
+}
+
+fn dl_request_opts<'a>(
+    cfg: &'a DownloadCfg,
+    proxy: Option<&'a Proxy>,
+    range: Option<(u64, u64)>,
+) -> RequestOpts<'a> {
+    dl_request_opts_with(cfg, proxy, range, &cfg.extra_headers)
+}
+
+fn without_conditional_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .filter(|(k, _)| {
+            !k.eq_ignore_ascii_case("if-modified-since") && !k.eq_ignore_ascii_case("if-none-match")
+        })
+        .cloned()
+        .collect()
 }
 
 fn backoff_delay_ms(cfg: &DownloadCfg, retry_index: usize) -> u64 {
@@ -1094,13 +2160,8 @@ fn probe_range(url: &str, cfg: &DownloadCfg) -> Option<u64> {
         Ok(p) => p,
         Err(_) => return None,
     };
-    let opts = RequestOpts {
-        proxy: proxy.as_ref(),
-        connect_timeout: Duration::from_millis(cfg.connect_timeout_ms),
-        read_timeout: Duration::from_millis(cfg.read_timeout_ms),
-        range: Some((0, 0)),
-        cancel_token: cfg.cancel_token.as_deref(),
-    };
+    let clean = without_conditional_headers(&cfg.extra_headers);
+    let opts = dl_request_opts_with(cfg, proxy.as_ref(), Some((0, 0)), &clean);
     let resp = request_open(url, &opts).ok()?;
     if resp.status != 206 {
         return None;
@@ -1164,13 +2225,8 @@ fn download_segment_once(
     }
     let from = start + already;
     let to = end - 1;
-    let opts = RequestOpts {
-        proxy,
-        connect_timeout: Duration::from_millis(cfg.connect_timeout_ms),
-        read_timeout: Duration::from_millis(cfg.read_timeout_ms),
-        range: Some((from, to)),
-        cancel_token: cfg.cancel_token.as_deref(),
-    };
+    let clean = without_conditional_headers(&cfg.extra_headers);
+    let opts = dl_request_opts_with(cfg, proxy, Some((from, to)), &clean);
     let mut resp = request_open(url, &opts).map_err(classify_transport_err)?;
     if resp.status == 416 {
         let _ = fs::remove_file(&seg_path);
@@ -1178,6 +2234,9 @@ fn download_segment_once(
             DlErrKind::Http,
             format!("分片 {} HTTP 416，残片已清理", idx + 1),
         ));
+    }
+    if matches!(resp.status, 401 | 403 | 429) {
+        return Err(classify_http_status(resp.status, resp.header("retry-after")));
     }
     if resp.status != 206 {
         return Err(DlErr::new(
@@ -1407,24 +2466,49 @@ fn download_single(
         _ => 0,
     };
     let resume_from = already;
-    let opts = RequestOpts {
+    let clean;
+    let headers_ref: &[(String, String)] = if resume_from > 0 {
+        clean = without_conditional_headers(&cfg.extra_headers);
+        &clean
+    } else {
+        &cfg.extra_headers
+    };
+    let opts = dl_request_opts_with(
+        cfg,
         proxy,
-        connect_timeout: Duration::from_millis(cfg.connect_timeout_ms),
-        read_timeout: Duration::from_millis(cfg.read_timeout_ms),
-        range: if resume_from > 0 {
+        if resume_from > 0 {
             Some((resume_from, u64::MAX))
         } else {
             None
         },
-        cancel_token: cfg.cancel_token.as_deref(),
-    };
+        headers_ref,
+    );
     let mut resp = request_open(url, &opts).map_err(classify_transport_err)?;
+    if resp.status == 304 && !dest.is_file() {
+        // 本地没有可复用的文件，304 不可用：去掉条件请求头重新拉取一次。
+        drop(resp);
+        let clean2 = without_conditional_headers(&cfg.extra_headers);
+        let opts2 = dl_request_opts_with(
+            cfg,
+            proxy,
+            if resume_from > 0 {
+                Some((resume_from, u64::MAX))
+            } else {
+                None
+            },
+            &clean2,
+        );
+        resp = request_open(url, &opts2).map_err(classify_transport_err)?;
+    }
     if resp.status == 416 {
         let _ = fs::remove_file(&part);
         return Err(DlErr::new(DlErrKind::Http, "HTTP 416：本地断点失效，需重新下载"));
     }
+    if resp.status == 304 && dest.is_file() {
+        return Ok(());
+    }
     if !(200..300).contains(&resp.status) {
-        return Err(DlErr::new(DlErrKind::Http, format!("HTTP {}", resp.status)));
+        return Err(classify_http_status(resp.status, resp.header("retry-after")));
     }
     let resumed = resume_from > 0 && resp.status == 206;
     let content_length = resp
@@ -1523,6 +2607,20 @@ fn download_one(
     let proxy = parse_proxy(cfg.proxy.as_deref()).map_err(|m| DlErr::new(DlErrKind::Io, m))?;
     if let Some(parent) = dest.parent() {
         let _ = fs::create_dir_all(parent);
+    }
+    // 条件请求预检：调用方给了 If-Modified-Since / If-None-Match 时先问一次是否未修改。
+    // 已有目标文件且收到 304 → 直接复用；没有本地文件时的 304 不可用，忽略并继续正常下载。
+    let has_conditional = cfg.extra_headers.iter().any(|(k, _)| {
+        k.eq_ignore_ascii_case("if-modified-since") || k.eq_ignore_ascii_case("if-none-match")
+    });
+    if has_conditional {
+        let opts = dl_request_opts_with(cfg, proxy.as_ref(), None, &cfg.extra_headers);
+        if let Ok(resp) = request_open(url, &opts) {
+            if resp.status == 304 && dest.is_file() {
+                return Ok(());
+            }
+            drop(resp);
+        }
     }
     let part = part_path(dest);
     let has_segments = any_segment_exists(&part, cfg.segment_parts);
@@ -1641,6 +2739,17 @@ pub fn download(
                     }
                     match e.kind {
                         DlErrKind::SlowTransfer => break,
+                        DlErrKind::Unauthorized | DlErrKind::Forbidden => break,
+                        DlErrKind::RateLimited => {
+                            if consecutive_no_progress < cfg.attempts_per_url.max(1) {
+                                let wait = e.retry_after_ms.unwrap_or(1_000).min(60_000);
+                                if wait > 0 {
+                                    thread::sleep(Duration::from_millis(wait));
+                                }
+                                continue;
+                            }
+                            break;
+                        }
                         // 超时但已有落盘进度时先同源续传；完全没进展才换源，避免主源偶发卡顿被过早放弃。
                         DlErrKind::Timeout if has_fallback && !progressed => break,
                         _ => {}
@@ -1653,7 +2762,12 @@ pub fn download(
             .unwrap_or_else(|| "未尝试".to_string());
         summaries.push(format!("{label} 尝试{total_attempts}次：{tail}"));
     }
-    cleanup_all(dest, cfg.segment_parts, true);
+    if cfg.retain_part_on_failure {
+        // 保留 .part / 分片 / .total，供下次断点续传（只清理未完成的目标文件）。
+        let _ = fs::remove_file(dest);
+    } else {
+        cleanup_all(dest, cfg.segment_parts, true);
+    }
     let base = last.unwrap_or_else(|| DlErr::new(DlErrKind::Failed, "全部下载通道失败"));
     let detail = if summaries.is_empty() {
         base.message
@@ -2340,4 +3454,632 @@ mod tests {
         reset_cancel(&token);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    fn read_full_request(stream: &mut TcpStream, head: &str) -> String {
+        let cl = head
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                if k.trim().eq_ignore_ascii_case("content-length") {
+                    v.trim().parse::<usize>().ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0);
+        let mut body = vec![0u8; cl];
+        if cl > 0 {
+            let _ = stream.read_exact(&mut body);
+        }
+        format!("{head}{}", String::from_utf8_lossy(&body))
+    }
+
+    #[test]
+    fn post_put_delete_form_json_custom_and_duplicate_headers() {
+        let captured = Arc::new(Mutex::new(Vec::<String>::new()));
+        let cap2 = Arc::clone(&captured);
+        let (base, _) = spawn_server(move |head, stream, _| {
+            let full = read_full_request(stream, head);
+            cap2.lock().unwrap().push(full.clone());
+            if full.starts_with("POST /form ") {
+                let body = "ok-form";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nSet-Cookie: a=1; Path=/\r\nSet-Cookie: b=2; Path=/\r\nX-Multi: one\r\nX-Multi: two\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            } else if full.starts_with("POST /json ") {
+                stream.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
+            } else if full.starts_with("PUT /put ") || full.starts_with("DELETE /del ") {
+                stream.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            } else {
+                stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            }
+        });
+
+        // application/x-www-form-urlencoded 编码 + 自定义/重复请求头
+        let req = HttpRequest::post(&format!("{base}/form"))
+            .form(&[("name", "a b&c=d"), ("token", "x+y")])
+            .header("X-Custom", "v1")
+            .header("X-Multi-Req", "first")
+            .header("X-Multi-Req", "second");
+        let mut resp = send(&req, &SendOptions::new()).unwrap();
+        assert_eq!(resp.status, 200);
+        let mut body = String::new();
+        let mut buf = [0u8; 64];
+        loop {
+            let n = resp.read_body(&mut buf).unwrap();
+            if n == 0 { break; }
+            body.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+        assert_eq!(body, "ok-form");
+        // 重复响应头必须完整保留
+        assert_eq!(resp.headers_all("set-cookie"), vec!["a=1; Path=/", "b=2; Path=/"]);
+        assert_eq!(resp.headers_all("x-multi"), vec!["one", "two"]);
+
+        // application/json
+        let req_json = HttpRequest::post(&format!("{base}/json")).json(r#"{"k":"v"}"#);
+        let resp_json = send(&req_json, &SendOptions::new()).unwrap();
+        assert_eq!(resp_json.status, 201);
+
+        // PUT / DELETE
+        let put = HttpRequest::put(&format!("{base}/put")).body(b"put-data".to_vec());
+        assert_eq!(send(&put, &SendOptions::new()).unwrap().status, 204);
+        let del = HttpRequest::delete(&format!("{base}/del"));
+        assert_eq!(send(&del, &SendOptions::new()).unwrap().status, 204);
+
+        let all = captured.lock().unwrap().clone();
+        let form_req = all.iter().find(|r| r.starts_with("POST /form ")).unwrap();
+        assert!(form_req.contains("Content-Type: application/x-www-form-urlencoded"));
+        assert!(form_req.contains("Content-Length: 28"), "form body: {form_req}");
+        assert!(form_req.ends_with("name=a+b%26c%3Dd&token=x%2By"));
+        assert!(form_req.contains("X-Custom: v1"));
+        // 两个同名请求头都要发出，不能被合并/吞掉
+        assert_eq!(form_req.matches("X-Multi-Req:").count(), 2);
+        let json_req = all.iter().find(|r| r.starts_with("POST /json ")).unwrap();
+        assert!(json_req.contains("Content-Type: application/json"));
+        assert!(json_req.ends_with("{\"k\":\"v\"}"));
+        let put_req = all.iter().find(|r| r.starts_with("PUT /put ")).unwrap();
+        assert!(put_req.contains("Content-Length: 8"));
+        assert!(put_req.ends_with("put-data"));
+        assert!(all.iter().any(|r| r.starts_with("DELETE /del ")));
+        // form 编码纯函数
+        assert_eq!(form_urlencoded(&[("a b", "c&d=e")]), "a+b=c%26d%3De");
+        assert_eq!(percent_encode("ok-_.~ /", false), "ok-_.~%20%2F");
+    }
+
+    #[test]
+    fn gzip_and_deflate_decode_streaming_and_unsupported_encoding_fails() {
+        use flate2::write::{GzEncoder, ZlibEncoder};
+        use flate2::Compression;
+        let plain: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&plain).unwrap();
+        let gz_bytes = gz.finish().unwrap();
+        let mut zl = ZlibEncoder::new(Vec::new(), Compression::default());
+        zl.write_all(&plain).unwrap();
+        let zl_bytes = zl.finish().unwrap();
+        let gz_body = gz_bytes.clone();
+        let zl_body = zl_bytes.clone();
+        let (base, _) = spawn_server(move |req, stream, _| {
+            let (enc, body): (&str, &[u8]) = if req.starts_with("GET /gzip ") {
+                ("gzip", &gz_body)
+            } else if req.starts_with("GET /deflate ") {
+                ("deflate", &zl_body)
+            } else if req.starts_with("GET /br ") {
+                ("br", b"xxx")
+            } else {
+                ("identity", b"plain")
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Encoding: {enc}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            // 分多次写，验证解压器处理任意分块边界
+            for chunk in body.chunks(997) {
+                let _ = stream.write_all(chunk);
+                let _ = stream.flush();
+            }
+        });
+        for path in ["/gzip", "/deflate"] {
+            let mut resp = send(&HttpRequest::get(&format!("{base}{path}")), &SendOptions::new()).unwrap();
+            assert_eq!(resp.status, 200);
+            let mut got = Vec::new();
+            let mut b = [0u8; 4096];
+            loop {
+                let n = resp.read_body(&mut b).unwrap();
+                if n == 0 { break; }
+                got.extend_from_slice(&b[..n]);
+            }
+            assert_eq!(got.len(), plain.len(), "{path} 解压长度");
+            assert_eq!(got, plain, "{path} 解压内容");
+        }
+        let err = send(&HttpRequest::get(&format!("{base}/br")), &SendOptions::new()).unwrap_err();
+        assert!(err.contains("不支持"), "err={err}");
+    }
+
+    #[test]
+    fn large_response_streams_without_buffering_and_honors_cancel_and_timeout() {
+        let (base, _) = spawn_server(|_req, stream, _| {
+            let total = 4 * 1024 * 1024usize;
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n");
+            stream.write_all(head.as_bytes()).unwrap();
+            let chunk = vec![b'z'; 64 * 1024];
+            stream.write_all(&chunk[..1024]).unwrap();
+            stream.flush().unwrap();
+            thread::sleep(Duration::from_millis(250));
+            let mut left = total - 1024;
+            while left > 0 {
+                let n = left.min(chunk.len());
+                if stream.write_all(&chunk[..n]).is_err() { break; }
+                left -= n;
+            }
+        });
+        let started = Instant::now();
+        let mut resp = send(&HttpRequest::get(&format!("{base}/big")), &SendOptions::new()).unwrap();
+        let mut first = [0u8; 4096];
+        let n = resp.read_body(&mut first).unwrap();
+        let first_ms = started.elapsed().as_millis();
+        assert!(n > 0);
+        assert!(first_ms < 180, "首块应在剩余响应写完前到达（streaming），耗时 {first_ms}ms");
+        // 取消令牌在流式读取中生效
+        let tok = format!("stream-cancel-{}-{}", std::process::id(), now_ms());
+        cancel(&tok);
+        let err = resp.read_body_cancellable(&mut first, Some(&tok)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+        reset_cancel(&tok);
+        drop(resp);
+        // 读超时生效：服务器发完头后挂起
+        let (slow_base, _) = spawn_server(|_req, stream, _| {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nabc");
+            let _ = stream.flush();
+            thread::sleep(Duration::from_millis(600));
+        });
+        let opts = SendOptions { read_timeout_ms: 120, ..SendOptions::new() };
+        let mut resp = send(&HttpRequest::get(&format!("{slow_base}/slow")), &opts).unwrap();
+        let mut buf = [0u8; 16];
+        // 第一次可能读到 'abc'，继续读到超时
+        let mut timed_out = false;
+        for _ in 0..4 {
+            match resp.read_body(&mut buf) {
+                Ok(0) => break,
+                Ok(_) => continue,
+                Err(e) => {
+                    if is_timeout_io(&e) { timed_out = true; break; }
+                    panic!("unexpected error: {e}");
+                }
+            }
+        }
+        assert!(timed_out, "read_timeout 应触发");
+    }
+
+    #[test]
+    fn multipart_upload_over_http_streams_file_and_fields() {
+        let captured = Arc::new(Mutex::new(String::new()));
+        let cap2 = Arc::clone(&captured);
+        let (base, _) = spawn_server(move |head, stream, _| {
+            let full = read_full_request(stream, head);
+            *cap2.lock().unwrap() = full;
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+        });
+        let dir = temp_dir("mp-upload");
+        let file = dir.join("payload.bin");
+        let data: Vec<u8> = (0..1024 * 1024u32).map(|i| (i % 90 + 33) as u8).collect();
+        fs::write(&file, &data).unwrap();
+        let mut mp = multipart::Multipart::new();
+        mp.text("note", "hello world");
+        mp.file("file", Some("payload \"x\".bin"), Some("application/octet-stream"), &file).unwrap();
+        let ct = mp.content_type();
+        let mut req = HttpRequest::post(&format!("{base}/upload")).header_set("Content-Type", &ct);
+        req.body = Body::Multipart(mp);
+        let mut resp = send(&req, &SendOptions::new()).unwrap();
+        assert_eq!(resp.status, 200);
+        let all = captured.lock().unwrap().clone();
+        assert!(all.starts_with("POST /upload HTTP/1.1"));
+        assert!(all.contains(&format!("Content-Type: {ct}")));
+        let boundary = ct.split("boundary=").nth(1).unwrap();
+        assert!(all.contains(&format!("--{boundary}\r\n")));
+        assert!(all.contains("name=\"note\"\r\n\r\nhello world\r\n"));
+        assert!(all.contains("filename=\"payload \\\"x\\\".bin\""));
+        assert!(all.contains("Content-Length: "));
+        // 文件内容完整且分块写出
+        let body_start = all.find("\r\n\r\n").unwrap() + 4;
+        let raw_body = &all.as_bytes()[body_start..];
+        let needle = &data[..4096];
+        assert!(raw_body.windows(needle.len()).any(|w| w == needle));
+        assert!(all.contains(&format!("--{boundary}--\r\n")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn redirect_cross_origin_strips_auth_keeps_trace_clean_and_method_rules() {
+        let b_cap = Arc::new(Mutex::new(Vec::<String>::new()));
+        let b_cap2 = Arc::clone(&b_cap);
+        let (base_b, _) = spawn_server(move |head, stream, _| {
+            let full = read_full_request(stream, head);
+            b_cap2.lock().unwrap().push(full);
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+        });
+        let b_port = Url::parse(&base_b).unwrap().port;
+        let b_url = format!("http://127.0.0.1:{b_port}/landing?secret=querysecret");
+        let b_url_a = b_url.clone();
+        let (base_a, _) = spawn_server(move |head, stream, _| {
+            if head.starts_with("GET /redir") {
+                let resp = format!("HTTP/1.1 302 Found\r\nLocation: {b_url_a}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                stream.write_all(resp.as_bytes()).unwrap();
+            } else if head.starts_with("POST /see-other ") {
+                let resp = format!("HTTP/1.1 303 See Other\r\nLocation: {b_url_a}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                stream.write_all(resp.as_bytes()).unwrap();
+            } else if head.starts_with("POST /temp ") {
+                // 同源 307：保留方法与请求体
+                stream.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /echo307\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            } else if head.starts_with("POST /echo307 ") {
+                let full = read_full_request(stream, head);
+                let out = format!("ECHO:{}:{}", full.contains("post-body"), full.len());
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
+                stream.write_all(resp.as_bytes()).unwrap();
+            } else {
+                stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            }
+        });
+        let req = HttpRequest::get(&format!("{base_a}/redir?token=topsecret"))
+            .header("Authorization", "Bearer topsecret")
+            .header("Cookie", "sid=topsecret")
+            .header("X-Keep", "yes");
+        let resp = send(&req, &SendOptions::new()).unwrap();
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.trace.len(), 2);
+        assert_eq!(resp.trace[0].status, 302);
+        assert!(resp.trace[0].action.contains("cross_origin"));
+        assert_eq!(resp.trace[1].status, 200);
+        assert_eq!(resp.trace[1].attempt, 1);
+        for hop in &resp.trace {
+            assert!(!hop.url.contains("secret"), "trace 不应记录查询串/令牌: {:?}", hop.url);
+        }
+        let reqs = b_cap.lock().unwrap().clone();
+        assert_eq!(reqs.len(), 1);
+        let low = reqs[0].to_ascii_lowercase();
+        assert!(!low.contains("authorization:"), "跨域重定向不得带 Authorization");
+        assert!(!low.contains("cookie:"), "跨域重定向不得带 Cookie");
+        assert!(low.contains("x-keep: yes"));
+        assert!(reqs[0].starts_with("GET /landing?secret=querysecret HTTP/1.1"));
+
+        // 303：POST 变 GET 且丢 body
+        let post = HttpRequest::post(&format!("{base_a}/see-other")).body(b"body-data".to_vec());
+        let resp303 = send(&post, &SendOptions::new()).unwrap();
+        assert_eq!(resp303.status, 200);
+        let reqs2 = b_cap.lock().unwrap().clone();
+        assert!(reqs2[1].starts_with("GET /landing"), "303 后应 GET: {}", reqs2[1].lines().next().unwrap_or(""));
+        // 307 同源保留 POST + body
+        let post307 = HttpRequest::post(&format!("{base_a}/temp")).body(b"post-body".to_vec());
+        let mut r307 = send(&post307, &SendOptions::new()).unwrap();
+        assert_eq!(r307.status, 200);
+        let mut out = String::new();
+        let mut buf = [0u8; 64];
+        loop {
+            let n = r307.read_body(&mut buf).unwrap();
+            if n == 0 { break; }
+            out.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+        assert!(out.starts_with("ECHO:true"), "307 应保留 body: {out}");
+        // https→http 降级拒绝（直接构造 Url 检查逻辑，避免真实 TLS 证书依赖）
+        assert_eq!(resolve_location(&Url::parse("https://a.test/x").unwrap(), "http://b.test/y").unwrap(), "http://b.test/y");
+        // 跨域 307 带 body 拒绝在 request_send 中；用两个本地端口验证
+        let (cross_a, _) = spawn_server(move |_head, stream, _| {
+            let resp = format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {b_url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let _ = stream.write_all(resp.as_bytes());
+        });
+        let post_cross = HttpRequest::post(&format!("{cross_a}/cross307")).body(b"secret-body".to_vec());
+        let err = send(&post_cross, &SendOptions::new()).unwrap_err();
+        assert!(err.contains("跨域重放"), "err={err}");
+    }
+
+    #[test]
+    fn socks5_proxy_uses_domain_connect_and_happy_eyeballs_fallback() {
+        // 本地假 SOCKS5 服务器：协商无认证，接收域名 CONNECT 后直接扮演 HTTP 源站
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(String::new()));
+        let seen2 = Arc::clone(&seen);
+        thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut greet = [0u8; 3];
+            s.read_exact(&mut greet).unwrap();
+            assert_eq!(greet, [0x05, 0x01, 0x00]);
+            s.write_all(&[0x05, 0x00]).unwrap();
+            let mut hdr = [0u8; 5];
+            s.read_exact(&mut hdr).unwrap();
+            assert_eq!(hdr[3], 0x03, "应走 SOCKS5 域名地址类型");
+            let mut host = vec![0u8; hdr[4] as usize];
+            s.read_exact(&mut host).unwrap();
+            let mut port = [0u8; 2];
+            s.read_exact(&mut port).unwrap();
+            *seen2.lock().unwrap() = format!("{}:{}", String::from_utf8_lossy(&host), u16::from_be_bytes(port));
+            s.write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]).unwrap();
+            let head = read_request(&mut s).unwrap();
+            *seen2.lock().unwrap() += &format!(" | {}", head.lines().next().unwrap_or(""));
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nproxy").unwrap();
+            s.flush().unwrap();
+        });
+        let opts = SendOptions { proxy: Some(format!("socks5://127.0.0.1:{proxy_port}")), ..SendOptions::new() };
+        let mut resp = send(&HttpRequest::get("http://example.invalid/via-socks"), &opts).unwrap();
+        assert_eq!(resp.status, 200);
+        let mut body = String::new();
+        let mut b = [0u8; 32];
+        loop {
+            let n = resp.read_body(&mut b).unwrap();
+            if n == 0 { break; }
+            body.push_str(&String::from_utf8_lossy(&b[..n]));
+        }
+        assert_eq!(body, "proxy");
+        let s = seen.lock().unwrap().clone();
+        assert!(s.starts_with("example.invalid:80 | GET /via-socks HTTP/1.1"), "seen={s}");
+        assert!(parse_proxy(Some("socks5h://127.0.0.1:1080")).unwrap().unwrap().kind == ProxyKind::Socks5);
+        assert!(parse_proxy(Some("ftp://127.0.0.1:21")).is_err());
+
+        // Happy Eyeballs：地址交错 + 首个地址不可用时回退到可用 IPv4
+        let a6: SocketAddr = "[2001:db8::1]:443".parse().unwrap();
+        let a4: SocketAddr = "1.2.3.4:443".parse().unwrap();
+        let inter = interleave_addrs(vec![a6, a6, a4]);
+        assert!(inter[0].is_ipv6() && inter[1].is_ipv4());
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_port = target.local_addr().unwrap().port();
+        thread::spawn(move || {
+            if let Ok((mut s, _)) = target.accept() {
+                let _ = s.write_all(b"hi");
+            }
+        });
+        // 一个未监听的回环 IPv6 端口（立即 refused）+ 可用 IPv4
+        let dead6 = TcpListener::bind("[::1]:0").ok().map(|l| l.local_addr().unwrap().port());
+        let mut addrs = Vec::new();
+        if let Some(p) = dead6 {
+            addrs.push(SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], p)));
+        }
+        addrs.push(SocketAddr::from(([127, 0, 0, 1], target_port)));
+        let mut stream = connect_tcp_addrs(addrs, Duration::from_millis(800)).unwrap();
+        let mut two = [0u8; 2];
+        stream.read_exact(&mut two).unwrap();
+        assert_eq!(&two, b"hi");
+    }
+
+    #[test]
+    fn retry_with_jitter_only_idempotent_and_retry_after_and_breaker() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let h2 = Arc::clone(&hits);
+        let flaky_hits = Arc::new(AtomicUsize::new(0));
+        let fh2 = Arc::clone(&flaky_hits);
+        let retry_after_hits = Arc::new(AtomicUsize::new(0));
+        let rh2 = Arc::clone(&retry_after_hits);
+        let captured = Arc::new(Mutex::new(Vec::<String>::new()));
+        let c2 = Arc::clone(&captured);
+        let (base, _) = spawn_server(move |head, stream, _| {
+            let full = read_full_request(stream, head);
+            c2.lock().unwrap().push(full);
+            h2.fetch_add(1, Ordering::SeqCst);
+            if head.starts_with("GET /flaky ") && fh2.fetch_add(1, Ordering::SeqCst) < 2 {
+                stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            } else if head.starts_with("GET /retry-after ") && rh2.fetch_add(1, Ordering::SeqCst) == 0 {
+                stream.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            } else if head.starts_with("POST /flaky ") {
+                stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            } else {
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+            }
+        });
+        circuit_reset_for_test();
+        let policy = RetryPolicy { max_attempts: 3, base_delay_ms: 1, max_delay_ms: 5, use_circuit_breaker: false };
+        let resp = send_with_retry(&HttpRequest::get(&format!("{base}/flaky")), &SendOptions::new(), &policy).unwrap();
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.trace.last().unwrap().attempt, 3);
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+
+        // 非幂等 POST 503：不自动重放，直接返回第一次的 503
+        let post = HttpRequest::post(&format!("{base}/flaky")).body(b"once".to_vec());
+        let before = hits.load(Ordering::SeqCst);
+        let resp = send_with_retry(&post, &SendOptions::new(), &policy).unwrap();
+        assert_eq!(resp.status, 503);
+        assert_eq!(hits.load(Ordering::SeqCst), before + 1, "POST 不得重放");
+
+        // 429 Retry-After 尊重（0s）+ 重试成功
+        let resp = send_with_retry(&HttpRequest::get(&format!("{base}/retry-after")), &SendOptions::new(), &policy).unwrap();
+        assert_eq!(resp.status, 200);
+        // 纯函数：jitter 在 [base/2, base*2^attempt] 内，且不同 seed 有抖动
+        let vals: Vec<u64> = (0..16).map(|s| jittered_delay_ms(100, 0, s)).collect();
+        assert!(vals.iter().all(|v| (50..=100).contains(v)), "vals={vals:?}");
+        assert!(vals.iter().any(|v| *v != vals[0]));
+        assert!(jittered_delay_ms(0, 5, 1) == 0);
+        assert!(is_idempotent_method("GET") && is_idempotent_method("put") && !is_idempotent_method("POST") && !is_idempotent_method("PATCH"));
+
+        // 熔断：连续失败 3 次后打开，冷却前拒绝，冷却后放行
+        let cb = CircuitBreaker::new(3, 10_000);
+        let k = "https://bad.example:443";
+        assert!(cb.allow_at(k, 0));
+        cb.record_at(k, false, 0);
+        cb.record_at(k, false, 1);
+        assert!(cb.allow_at(k, 2));
+        cb.record_at(k, false, 2);
+        assert!(!cb.allow_at(k, 5_000));
+        assert!(cb.allow_at(k, 10_003));
+        cb.record_at(k, false, 10_004); // 半开探测失败 -> 重新冷却
+        assert!(!cb.allow_at(k, 15_000));
+        cb.record_at(k, true, 20_005);
+        assert!(cb.allow_at(k, 20_005));
+        // 全局熔断 + send_with_retry 集成
+        circuit_reset_for_test();
+        let fails = Arc::new(AtomicUsize::new(0));
+        let f2 = Arc::clone(&fails);
+        let (bad_base, _) = spawn_server(move |_req, stream, _| {
+            f2.fetch_add(1, Ordering::SeqCst);
+            stream.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let pol = RetryPolicy { max_attempts: 1, base_delay_ms: 1, max_delay_ms: 2, use_circuit_breaker: true };
+        for _ in 0..3 {
+            let _ = send_with_retry(&HttpRequest::get(&format!("{bad_base}/x")), &SendOptions::new(), &pol);
+        }
+        let origin = Url::parse(&bad_base).unwrap();
+        assert!(!circuit_allows(&origin_key(&origin)));
+        let before = fails.load(Ordering::SeqCst);
+        let err = send_with_retry(&HttpRequest::get(&format!("{bad_base}/x")), &SendOptions::new(), &pol).unwrap_err();
+        assert!(err.contains("熔断"), "err={err}");
+        assert_eq!(fails.load(Ordering::SeqCst), before, "熔断打开后不应再发请求");
+        circuit_reset_for_test();
+        let _ = captured;
+    }
+
+    #[test]
+    fn conditional_request_headers_and_304_returned() {
+        let capture = Arc::new(Mutex::new(String::new()));
+        let c2 = Arc::clone(&capture);
+        let (base, _) = spawn_server(move |head, stream, _| {
+            *c2.lock().unwrap() = head.to_string();
+            let low = head.to_ascii_lowercase();
+            if low.contains("if-none-match: \"v1\"") && low.contains("if-modified-since: wed, 21 oct 2015 07:28:00 gmt") {
+                stream.write_all(b"HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            } else {
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno").unwrap();
+            }
+        });
+        let req = HttpRequest::get(&format!("{base}/file"))
+            .header("If-None-Match", "\"v1\"")
+            .header("If-Modified-Since", "Wed, 21 Oct 2015 07:28:00 GMT");
+        let resp = send(&req, &SendOptions::new()).unwrap();
+        assert_eq!(resp.status, 304);
+        assert_eq!(resp.header("etag"), Some("\"v1\""));
+        let head = capture.lock().unwrap().clone();
+        assert!(head.contains("If-None-Match: \"v1\""));
+        assert!(head.contains("If-Modified-Since: Wed, 21 Oct 2015 07:28:00 GMT"));
+    }
 }
+
+/// 真机外网实测（默认 `#[ignore]`，用 `./zd_core_tests zdhttp::live_tests --ignored --nocapture` 手动运行）。
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    use crate::zdhttp::hf::{hf_download, HfConfig, HfDownloadRequest, HfEndpoint};
+    use crate::zdhttp::sse::{stream_sse, SseClientOptions};
+    use std::fs;
+    use std::time::Instant;
+
+    fn live_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("zdhttp_live_{tag}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    #[ignore = "live network: GitHub raw download"]
+    fn live_github_download_readings() {
+        let dir = live_dir("gh");
+        let dest = dir.join("README.md");
+        let mut cfg = DownloadCfg::default();
+        cfg.attempts_per_url = 2;
+        cfg.base_delay_ms = 500;
+        cfg.max_delay_ms = 3_000;
+        cfg.speed_min_bps = 1;
+        cfg.speed_grace_ms = 60_000;
+        let urls = vec!["https://raw.githubusercontent.com/octocat/Hello-World/master/README.md".to_string()];
+        let started = Instant::now();
+        let sha = download(&urls, &dest, None, &cfg).expect("GitHub 下载失败");
+        let bytes = fs::read(&dest).unwrap();
+        println!(
+            "LIVE_GITHUB ok bytes={} sha={} elapsed_ms={} preview={:?}",
+            bytes.len(),
+            sha,
+            started.elapsed().as_millis(),
+            String::from_utf8_lossy(&bytes[..bytes.len().min(48)])
+        );
+        assert!(!bytes.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "live network: public SSE stream"]
+    fn live_sse_readings() {
+        let mut opts = SseClientOptions::default();
+        opts.max_reconnects = 0;
+        opts.send.connect_timeout_ms = 15_000;
+        opts.send.read_timeout_ms = 20_000;
+        let mut events = 0usize;
+        let mut first_len = 0usize;
+        let started = Instant::now();
+        let stats = stream_sse("https://stream.wikimedia.org/v2/stream/recentchange", &[], &opts, |ev| {
+            events += 1;
+            if events == 1 {
+                first_len = ev.data.len();
+                println!(
+                    "LIVE_SSE_FIRST event={:?} id={:?} data_len={} sample={:?}",
+                    ev.event,
+                    ev.id,
+                    ev.data.len(),
+                    &ev.data[..ev.data.len().min(96)]
+                );
+            }
+            events < 2
+        })
+        .expect("SSE 流失败");
+        println!(
+            "LIVE_SSE ok events={} bytes_read={} reconnect={} elapsed_ms={} first_len={}",
+            stats.events,
+            stats.bytes_read,
+            stats.reconnects,
+            started.elapsed().as_millis(),
+            first_len
+        );
+        assert!(events >= 1);
+    }
+
+    #[test]
+    #[ignore = "live network: Hugging Face direct + hf-mirror download"]
+    fn live_hf_direct_and_mirror_readings() {
+        let dir = live_dir("hf");
+        let mut cfg = DownloadCfg::default();
+        cfg.attempts_per_url = 2;
+        cfg.base_delay_ms = 500;
+        cfg.max_delay_ms = 3_000;
+        cfg.speed_min_bps = 1;
+        cfg.speed_grace_ms = 60_000;
+        cfg.segment_min_bytes = 4 * 1024 * 1024;
+        let hf_url = "https://huggingface.co/hf-internal-testing/tiny-random-BertModel/resolve/main/config.json";
+        for (tag, ep) in [("direct", HfEndpoint::HuggingFace), ("mirror", HfEndpoint::HfMirror)] {
+            let dest = dir.join(format!("config_{tag}.json"));
+            let hf_cfg = HfConfig { endpoints: vec![ep] };
+            let started = Instant::now();
+            match hf_download(&HfDownloadRequest {
+                hf_url,
+                dest: &dest,
+                expected_oid: None,
+                token_input: None,
+                if_modified_since: None,
+                etag: None,
+                config: &cfg,
+                hf_config: &hf_cfg,
+            }) {
+                Ok(report) => {
+                    let bytes = fs::read(&dest).unwrap_or_default();
+                    println!(
+                        "LIVE_HF {tag} ok selected={} sha256={} bytes={} elapsed_ms={} health={:?}",
+                        report.selected_url,
+                        report.sha256,
+                        bytes.len(),
+                        started.elapsed().as_millis(),
+                        report.health
+                    );
+                    assert!(!bytes.is_empty());
+                }
+                Err(e) => {
+                    println!(
+                        "LIVE_HF {tag} FAILED kind={} elapsed_ms={} msg={}",
+                        e.kind_str(),
+                        started.elapsed().as_millis(),
+                        e.message
+                    );
+                    panic!("HF {tag} 下载失败: {}", e.message);
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+

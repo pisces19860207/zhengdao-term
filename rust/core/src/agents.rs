@@ -9,7 +9,7 @@
 //! - `agents.parse_manifest`：单元测试/纯逻辑入口。
 
 use crate::ed25519;
-use crate::http;
+use crate::zdhttp as http;
 use crate::json::json_escape;
 use crate::providerstore::{parse_json, J};
 

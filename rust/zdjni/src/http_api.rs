@@ -58,16 +58,16 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeHttpFetch(
         let url_s = req_string(&mut env, &url, "url")?;
         let proxy_s = opt_string(&mut env, &proxy)?;
         let cap = if max_bytes <= 0 {
-            zhengdao_core::http::MAX_SMALL_FILE_BYTES
+            zhengdao_core::zdhttp::MAX_SMALL_FILE_BYTES
         } else {
-            (max_bytes as usize).min(zhengdao_core::http::MAX_SMALL_FILE_BYTES)
+            (max_bytes as usize).min(zhengdao_core::zdhttp::MAX_SMALL_FILE_BYTES)
         };
         let timeout = if timeout_ms <= 0 {
             60_000u64
         } else {
             timeout_ms as u64
         };
-        zhengdao_core::http::fetch_bytes(&url_s, cap, proxy_s.as_deref(), timeout)
+        zhengdao_core::zdhttp::fetch_bytes(&url_s, cap, proxy_s.as_deref(), timeout)
             .map_err(ZdError::from_message)
     });
     match result {
@@ -103,7 +103,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeHttpDownload(
         let dest_s = req_string(&mut env, &dest, "dest")?;
         let sha_s = opt_string(&mut env, &expected_sha)?;
         let opts_s = opt_string(&mut env, &options)?;
-        Ok(zhengdao_core::http::download_json(
+        Ok(zhengdao_core::zdhttp::download_json(
             &urls,
             &dest_s,
             sha_s.as_deref(),
@@ -125,7 +125,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeHttpReleaseId
     _env: JNIEnv,
     _class: JClass,
 ) {
-    let _ = std::panic::catch_unwind(zhengdao_core::http::release_idle_resources);
+    let _ = std::panic::catch_unwind(zhengdao_core::zdhttp::release_idle_resources);
 }
 
 /// Kotlin: `ZdJni.nativeHttpCancel(token)`
@@ -138,7 +138,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeHttpCancel(
     let result = guard(|| -> Result<(), ZdError> {
         let t = opt_string(&mut env, &token)?;
         if let Some(t) = t.as_deref() {
-            zhengdao_core::http::cancel(t);
+            zhengdao_core::zdhttp::cancel(t);
         }
         Ok(())
     });

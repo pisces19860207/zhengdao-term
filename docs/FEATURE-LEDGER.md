@@ -200,4 +200,18 @@
   - 异常分类：`DownloadFailed` / `ShaMismatch` / `SlowTransfer` / HTTP 错误 / 超时 / 断连；`sha256Of` 走 Rust 核心优先。
 - **测试与验收**：Rust 侧本地 TCP 测试服（可加自签 TLS）覆盖 302、chunked、206/416、提前中断、超时、慢速换源、分片降级、4MiB 上限；Kotlin 现有 `InstallShaGateTest` 等注入点不动；`assembleRelease` 无误；APK 内无 okhttp/okio；`THIRD-PARTY-LICENSES.md` 删除 OkHttp 与 MPL-2.0 正文/NOTICE（若 MPL 仅此一处）；重编 `libzd_jni.so` 并同步 `PROVENANCE.md` 与指纹门禁；真机走一遍 rootfs 增量下载 + 断网续传 + 镜像换源。
 - **排期**：P5 第 23 项（hex/pollster/num-bigint）已完成；随后做第 24 项；动工前先确认 rustls 依赖树许可证（MIT/Apache/ISC，无 MPL）并登记。
-- **命名备忘（2026-12-20，用户定）**：第一方 HTTP/1.1 客户端统一命名为 **`zdhttp`**（Rust crate/模块名用 `zdhttp`，当前实现暂在 `rust/core/src/http.rs`，实际重命名/导出待当前 WIP 收尾后进行）；后续代码注释与文档不再自称为「自研版 OkHttp」，改为「证道 HTTP/1.1 客户端（zdhttp）」；历史台账、PROVENANCE 与许可证中提及 OkHttp/Okio 的字样仅作为依赖已移除的审计记录保留。
+- **命名备忘（2026-12-20，用户定）**：第一方 HTTP/1.1 客户端统一命名为 **`zdhttp`**（Rust crate/模块名用 `zdhttp`，实际实现已收尾并重命名为 `rust/core/src/zdhttp/` 模块，见 §6.4）；后续代码注释与文档不再自称为「自研版 OkHttp」，改为「证道 HTTP/1.1 客户端（zdhttp）」；历史台账、PROVENANCE 与许可证中提及 OkHttp/Okio 的字样仅作为依赖已移除的审计记录保留。
+
+### 6.4 P5 追加 · zdhttp HTTP/1.1 客户端补齐（2026-12-20，未发版）
+
+> 用户追加：让第一方 Rust HTTP 够格当「主仓替代候选」（不改主仓），并顺手完成 `zdhttp` 改名落地。
+
+- **改名落地**：删除 `rust/core/src/http.rs`，迁入 `rust/core/src/zdhttp/{mod.rs,dns.rs,multipart.rs,sse.rs,oauth.rs,hf.rs}`；`lib.rs` 导出 `pub mod zdhttp;`，`ops.rs` / `agents.rs` / `rust/zdjni/src/http_api.rs` 改调 `zdhttp`；User-Agent 改为 `zdhttp/1.0`。JNI 导出名与描述符不变（84 项门禁通过）。
+- **请求/响应**：`Body::{Empty,Bytes,Multipart}`；POST/PUT/DELETE；`application/x-www-form-urlencoded`、`application/json`、自定义与重复请求头；响应保留 `raw_headers` + `headers_all(name)`（重复 Set-Cookie 不丢）；gzip/deflate 流式解压（`BodyDecoder`，压缩响应不复用连接池）；大响应流式读取与 `read_body_cancellable`；超时/取消；301/302/303 改 GET 丢 body、307/308 同源保留 body、跨域带 body 拒绝、跨域去 Authorization/Proxy-Authorization/Cookie/Host、https→http 拒绝。
+- **SSE**：`SseParser` 增量解析 `data:`/`event:`/`id:`/`retry:`、多行 data、注释/心跳、UTF-8 跨块；`stream_sse` 逐事件回调、取消、`Last-Event-ID` 条件重连、非幂等请求不重放。
+- **multipart**：`Multipart` 随机 boundary、`escape_param` 去 CR/LF/NUL 并转义引号/反斜杠、文件 part 按 64KiB 流式写出、`content_length` 预计算。
+- **OAuth**：PKCE S256（RFC 7636 向量）、state 随机与常量时间比较、`127.0.0.1` 随机端口 loopback 回调（state 错 400 拒收）、`exchange_code` / `refresh_token`（form POST + `follow_redirects=false`）、401/403/429/400 错误归类、`TokenSet` Debug 脱敏。
+- **外网强化**：`ProxyKind::{Http,Socks5}`（含 `socks5h://` 域名 CONNECT）；`connect_tcp_addrs` Happy Eyeballs + IPv6/IPv4 交错；`dns.rs` 支持系统 / DoH / DoT、TTL 缓存、多解析器回退、失败后强制重解析（默认系统解析，保持既有行为）；`send_with_retry` + jitter 重试（仅幂等方法）、429 `Retry-After`、`CircuitBreaker`（连续失败 3 次冷却 60s）；`HttpResponse.trace` 记录每跳 URL（去查询串）/状态/耗时/动作；条件请求 304。
+- **Hugging Face 下载**：`hf.rs` 默认端点顺序 `huggingface.co → hf-mirror.com → modelscope.cn`，支持重定向到 cdn-lfs/xet（跨域去 Authorization）、Range 续传/分片、ETag/If-Modified-Since（本地无文件时 304 自动回退无条件重取）、LFS oid SHA-256 校验、401/403/429 分类与 429 `Retry-After` 退避、`HF_TOKEN` 仅输入/环境读取且只发官方域（第三方镜像一律剥 Authorization）、失败保留 `.part` 供续传。
+- **单测**：`zdhttp::` 43 项本地 TCP 测试在真机 aarch64 全过（含原 14 项下载加固测试零回归）；另有 3 项 `#[ignore]` 外网实测（GitHub / 公共 SSE / HF 直连与 hf-mirror）。**未做/可选**：HTTP/2（需求标注可选，未实现 ALPN）；DoT 仅有 wire/解析测试与真实 DoH 回退测试，未做本地 DoT TLS 测试服；OAuth 未与真实 provider 联调。
+- **产物**：`libzd_jni.so` 重编并同步 `PROVENANCE.md` §4（`versionCode`/`versionName` 未改，未发版）。

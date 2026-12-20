@@ -27,7 +27,7 @@ pub mod ed25519;
 pub mod extract;
 pub mod gitaccel;
 pub mod hexcodec;
-pub mod http;
+pub mod zdhttp;
 pub mod install;
 pub mod json;
 pub mod kb;
@@ -49,3 +49,4 @@ pub mod workbench;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+
