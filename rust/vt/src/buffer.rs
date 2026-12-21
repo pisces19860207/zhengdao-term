@@ -239,8 +239,55 @@ impl Buffer {
         }
         if self.transcript_cap == 0 {
             self.resize_simple(new_columns, new_rows, fill, cursor)
+        } else if new_columns == self.columns {
+            // 键盘弹出/收起只改行数：保持屏幕与回滚区的边界，收缩时顶部行进回滚，
+            // 增高时底部补空行；不能把回滚区重新并回屏幕，否则反复 resize 会把旧 prompt 复制回来。
+            self.resize_height(new_rows, fill, cursor)
         } else {
             self.reflow(new_columns, new_rows, fill, cursor)
+        }
+    }
+
+    fn resize_height(
+        &mut self,
+        new_rows: usize,
+        fill: u64,
+        cursor: (usize, usize),
+    ) -> CursorAfterResize {
+        let (row, col, pending_wrap) = if cursor.1 >= self.columns {
+            (cursor.0.min(self.rows - 1), self.columns - 1, true)
+        } else {
+            (cursor.0.min(self.rows - 1), cursor.1.min(self.columns - 1), false)
+        };
+        let new_cursor_row = if new_rows < self.rows {
+            let drop = self.rows - new_rows;
+            for _ in 0..drop {
+                if let Some(r) = self.screen.pop_front() {
+                    self.transcript.push_back(r);
+                    while self.transcript.len() > self.transcript_cap {
+                        self.transcript.pop_front();
+                    }
+                }
+            }
+            row.saturating_sub(drop).min(new_rows - 1)
+        } else {
+            for _ in self.rows..new_rows {
+                self.screen.push_back(Row::new(self.columns, fill));
+            }
+            row.min(new_rows - 1)
+        };
+        while self.screen.len() < new_rows {
+            self.screen.push_back(Row::new(self.columns, fill));
+        }
+        while self.screen.len() > new_rows {
+            self.screen.pop_back();
+        }
+        self.rows = new_rows;
+        self.reset_scroll_region();
+        CursorAfterResize {
+            row: new_cursor_row,
+            col,
+            pending_wrap,
         }
     }
 
@@ -582,6 +629,45 @@ mod tests {
         let c = b.resize(3, 4, style::normal(), (0, 4));
         assert_eq!(b.screen_text(), vec!["a中", "b", "", ""]);
         assert_eq!(c, CursorAfterResize { row: 1, col: 1, pending_wrap: false });
+    }
+
+    #[test]
+    fn height_only_resize_keeps_scrollback_boundary_and_does_not_duplicate_prompt() {
+        let mut b = Buffer::new(5, 4, 10, style::normal());
+        write_str(b.screen_row_mut(0), 0, "root#", style::normal());
+        // 键盘弹出：只改行数，顶行（prompt）进入回滚，屏幕余下空行，光标夹到顶行。
+        let c = b.resize(5, 2, style::normal(), (0, 5));
+        assert_eq!(b.screen_text(), vec!["", ""]);
+        assert_eq!(b.transcript_text(), vec!["root#", ""]);
+        assert_eq!(c, CursorAfterResize { row: 0, col: 4, pending_wrap: true });
+        // shell 收到 SIGWINCH 后在当前光标行重画 prompt。
+        write_str(b.screen_row_mut(0), 0, "root#", style::normal());
+        // 键盘收起：只应在底部补空行，不能把回滚里旧 prompt 并回屏幕。
+        let c = b.resize(5, 4, style::normal(), (c.row, 5));
+        assert_eq!(b.screen_text(), vec!["root#", "", "", ""]);
+        assert_eq!(b.transcript_text(), vec!["root#", ""]);
+        assert_eq!(c, CursorAfterResize { row: 0, col: 4, pending_wrap: true });
+        // 再来一轮，可见屏幕仍只有一个 prompt。
+        let c = b.resize(5, 2, style::normal(), (0, 5));
+        write_str(b.screen_row_mut(0), 0, "root#", style::normal());
+        let _ = b.resize(5, 4, style::normal(), (c.row, 5));
+        assert_eq!(b.screen_text(), vec!["root#", "", "", ""]);
+    }
+
+    #[test]
+    fn height_only_shrink_keeps_bottom_lines_and_grow_adds_blank_rows() {
+        let mut b = Buffer::new(4, 4, 10, style::normal());
+        for i in 0..4 {
+            write_str(b.screen_row_mut(i), 0, &format!("R{i}"), style::normal());
+        }
+        let c = b.resize(4, 2, style::normal(), (3, 2));
+        assert_eq!(b.screen_text(), vec!["R2", "R3"]);
+        assert_eq!(b.transcript_text(), vec!["R0", "R1"]);
+        assert_eq!(c, CursorAfterResize { row: 1, col: 2, pending_wrap: false });
+        let c = b.resize(4, 4, style::normal(), (c.row, c.col));
+        assert_eq!(b.screen_text(), vec!["R2", "R3", "", ""]);
+        assert_eq!(b.transcript_text(), vec!["R0", "R1"]);
+        assert_eq!(c, CursorAfterResize { row: 1, col: 2, pending_wrap: false });
     }
 
     #[test]
