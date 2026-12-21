@@ -1845,13 +1845,13 @@ private fun TrafficDot(
 ) {
     Box(
         modifier = Modifier
-            .size(32.dp)
+            .size(30.dp)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
-                .size(10.dp)
+                .size(11.dp)
                 .background(color, CircleShape),
         )
     }
