@@ -45,6 +45,7 @@ import com.example.zhengdao.ComposeTerminalActivity
 import com.example.zhengdao.core.RunLog
 import com.example.zhengdao.rootfs.RootfsDownloader
 import com.example.zhengdao.terminal.AgentStore
+import com.example.zhengdao.terminal.ProotBinaries
 import com.example.zhengdao.terminal.ProotExec
 import com.example.zhengdao.terminal.SoftwareNative
 import com.example.zhengdao.ui.AgentInstaller
@@ -198,8 +199,14 @@ internal fun AgentCardsContent() {
                                     statusLine = if (pct >= 0) "下载 ${agent.name} $pct%" else "下载 ${agent.name}…"
                                 }
                             })
-                            val out = AgentStore.extractDirect(home, rootfs, archive, destGuest, sha)
-                                ?: error("校验或解包失败（sha256 不匹配或归档格式不支持）")
+                            val out = AgentStore.extractDirect(
+                                home,
+                                rootfs,
+                                archive,
+                                destGuest,
+                                sha,
+                                ProotBinaries.prootSo(context).absolutePath,
+                            ) ?: error("校验或解包失败（sha256 不匹配、归档格式不支持或 AppImage 自解包失败）")
                             mainHandler.post { logText = (logText + "解包完成：$out\n").takeLast(12_000) }
                         }
                         val rec = AgentStore.Record(

@@ -187,6 +187,51 @@ fn remove_tree_best_effort(path: &Path) {
     let _ = remove_tree(path);
 }
 
+#[cfg(test)]
+thread_local! {
+    static PREPARE_TMP_FAULT: std::cell::Cell<u8> = std::cell::Cell::new(0);
+}
+
+/// 仅测试用：在当前线程注入一次 `prepare_empty_dir` 的清理失败。
+#[cfg(test)]
+pub(crate) fn inject_prepare_tmp_failure_once() {
+    PREPARE_TMP_FAULT.with(|c| c.set(1));
+}
+
+fn prepare_empty_dir_inner<F>(path: &Path, remover: F) -> io::Result<()>
+where
+    F: FnOnce(&Path) -> io::Result<()>,
+{
+    remover(path)?;
+    // 删除返回 Ok 不等于路径一定消失（并发重建、文件系统异常等）；必须确认后再建空目录。
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("临时目录删除后仍然存在：{}", path.display()),
+            ));
+        }
+        Err(e) => return Err(e),
+    }
+    fs::create_dir_all(path)
+}
+
+/// 安装/补丁 PREPARE 专用：彻底删除旧临时树，确认路径不存在后创建新的空目录。
+/// 任何一步失败都返回 Err，调用方必须终止，不得继续解包、克隆、写标记或换树。
+pub(crate) fn prepare_empty_dir(path: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    {
+        if PREPARE_TMP_FAULT.with(|c| c.replace(0)) == 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "测试注入：临时目录清理失败",
+            ));
+        }
+    }
+    prepare_empty_dir_inner(path, remove_tree)
+}
+
 /// 保留 mtime/atime 并回读校验：设置失败或文件系统精度截断导致不一致都返回 false，
 /// 由调用方记入语义降级，不再静默视为保留成功。
 fn apply_times(src_md: &fs::Metadata, dst: &Path) -> bool {
@@ -699,6 +744,46 @@ mod tests {
         assert_eq!(read_first_member_text(&tar_path, "other", 1024).unwrap(), None);
         let missing = root.join("missing.tar");
         assert!(read_first_member_text(&missing, ".zhengdao-patch-info", 1024).is_err());
+        let _ = remove_tree(&root);
+    }
+
+    #[test]
+    fn 临时目录_删除成功后仍存在则拒绝创建空目录() {
+        let root = scratch("tmp-still-there");
+        let tmp = root.join("rootfs.tmp");
+        fs::create_dir_all(tmp.join("stale")).unwrap();
+        fs::write(tmp.join("stale/leak.txt"), b"old").unwrap();
+        // 注入“删除返回 Ok 但路径仍在”的异常文件系统行为
+        let err = prepare_empty_dir_inner(&tmp, |_| Ok(())).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists, "{err}");
+        assert!(tmp.join("stale/leak.txt").is_file(), "拒绝后不得清空或改写旧路径");
+        let _ = remove_tree(&root);
+    }
+
+    #[test]
+    fn 临时目录_删除失败必须返回错误且不创建新目录() {
+        let root = scratch("tmp-remove-err");
+        let tmp = root.join("rootfs.tmp");
+        fs::create_dir_all(tmp.join("stale")).unwrap();
+        fs::write(tmp.join("stale/leak.txt"), b"old").unwrap();
+        let err = prepare_empty_dir_inner(&tmp, |_| {
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "注入删除失败"))
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(tmp.join("stale/leak.txt").is_file());
+        let _ = remove_tree(&root);
+    }
+
+    #[test]
+    fn 临时目录_清理成功后创建全新空目录() {
+        let root = scratch("tmp-clean");
+        let tmp = root.join("rootfs.tmp");
+        fs::create_dir_all(tmp.join("stale")).unwrap();
+        fs::write(tmp.join("stale/leak.txt"), b"old").unwrap();
+        prepare_empty_dir(&tmp).unwrap();
+        assert!(tmp.is_dir());
+        assert_eq!(fs::read_dir(&tmp).unwrap().count(), 0, "新临时目录必须是空的");
         let _ = remove_tree(&root);
     }
 }

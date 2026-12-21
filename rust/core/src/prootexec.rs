@@ -174,7 +174,23 @@ pub fn build_plan(
     timeout_ms: i64,
 ) -> Result<ExecPlan, String> {
     validate_guest_argv(guest_argv)?;
-    for (name, value) in [("prootBin", proot_bin), ("rootfs", rootfs), ("home", home)] {
+    compose_plan(proot_bin, rootfs, home, "/root", guest_argv, timeout_ms)
+}
+
+fn compose_plan(
+    proot_bin: &str,
+    rootfs: &str,
+    home: &str,
+    guest_cwd: &str,
+    guest_argv: &[String],
+    timeout_ms: i64,
+) -> Result<ExecPlan, String> {
+    for (name, value) in [
+        ("prootBin", proot_bin),
+        ("rootfs", rootfs),
+        ("home", home),
+        ("guestCwd", guest_cwd),
+    ] {
         if value.is_empty() || value.contains('\0') {
             return Err(format!("{name} 非法"));
         }
@@ -186,7 +202,7 @@ pub fn build_plan(
         "-r".to_string(),
         rootfs.to_string(),
         "-w".to_string(),
-        "/root".to_string(),
+        guest_cwd.to_string(),
         "-b".to_string(),
         "/dev".to_string(),
         "-b".to_string(),
@@ -216,6 +232,62 @@ pub fn build_plan(
         env,
         timeout_ms: normalize_timeout(timeout_ms),
     })
+}
+
+fn safe_agent_segments(rest: &str) -> bool {
+    if rest.is_empty()
+        || rest.len() > 512
+        || rest.contains('\0')
+        || rest.contains("//")
+        || rest.ends_with('/')
+    {
+        return false;
+    }
+    rest.split('/').all(|seg| {
+        !seg.is_empty()
+            && seg != "."
+            && seg != ".."
+            && seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    })
+}
+
+/// 校验直下包位于 guest 下载目录（只有该目录内的 AppImage 允许交给 proot 执行）。
+pub(crate) fn validate_appimage_guest_path(guest: &str) -> Result<(), String> {
+    const PREFIX: &str = "/root/.zhengdao/downloads/";
+    let Some(rest) = guest.strip_prefix(PREFIX) else {
+        return Err("AppImage 直下包不在 /root/.zhengdao/downloads/ 内".to_string());
+    };
+    if !safe_agent_segments(rest) || rest.contains('/') {
+        return Err("AppImage 直下包路径非法".to_string());
+    }
+    Ok(())
+}
+
+/// 组装 Agent 直下 AppImage 的自解包计划：在 guest 内以目标安装目录为 cwd
+/// 执行 `<archive> --appimage-extract`，产出自解包目录 `squashfs-root`。
+/// 独立于管理面板白名单，只允许固定参数 `--appimage-extract`，不经过 shell。
+pub(crate) fn build_appimage_extract_plan(
+    proot_bin: &str,
+    rootfs: &str,
+    home: &str,
+    guest_archive: &str,
+    dest_guest: &str,
+    timeout_ms: i64,
+) -> Result<ExecPlan, String> {
+    validate_appimage_guest_path(guest_archive)?;
+    let Some(dest_rest) = dest_guest.strip_prefix("/root/") else {
+        return Err("AppImage 目标安装目录非法".to_string());
+    };
+    if !safe_agent_segments(dest_rest) {
+        return Err("AppImage 目标安装目录非法".to_string());
+    }
+    let guest_argv = vec![
+        guest_archive.to_string(),
+        "--appimage-extract".to_string(),
+    ];
+    compose_plan(proot_bin, rootfs, home, dest_guest, &guest_argv, timeout_ms)
 }
 
 #[derive(Clone)]
@@ -527,6 +599,61 @@ mod tests {
         assert_eq!(plan.timeout_ms, 15_000);
         assert!(plan.env.iter().any(|(k, v)| k == "DEBIAN_FRONTEND" && v == "noninteractive"));
         assert!(plan.env.iter().any(|(k, v)| k == "HOME" && v == "/root"));
+    }
+
+    #[test]
+    fn appimage_extract_plan_is_fixed_and_path_validated() {
+        let plan = build_appimage_extract_plan(
+            "/native/libzd_proot.so",
+            "/files/rootfs",
+            "/files/home",
+            "/root/.zhengdao/downloads/hermes-hermes.AppImage",
+            "/root/.zhengdao/agents/hermes",
+            300_000,
+        )
+        .unwrap();
+        let idx = plan
+            .args
+            .iter()
+            .position(|a| a == "/root/.zhengdao/downloads/hermes-hermes.AppImage")
+            .unwrap();
+        assert_eq!(plan.args[idx..], [
+            "/root/.zhengdao/downloads/hermes-hermes.AppImage",
+            "--appimage-extract"
+        ]);
+        let w = plan.args.iter().position(|a| a == "-w").unwrap();
+        assert_eq!(plan.args[w + 1], "/root/.zhengdao/agents/hermes");
+        assert!(!plan.args.iter().any(|a| a == "/bin/sh" || a == "-c"));
+        // 管理面板白名单不因 AppImage 通道被放宽
+        assert!(validate_guest_argv(&[s("/root/.zhengdao/downloads/hermes.AppImage"), s("--appimage-extract")]).is_err());
+        for bad in [
+            "/root/.zhengdao/downloads/../evil.AppImage",
+            "/root/.zhengdao/downloads/sub/evil.AppImage",
+            "/root/evil.AppImage",
+            "/root/.zhengdao/downloads/a b.AppImage",
+            "/root/.zhengdao/downloads/",
+        ] {
+            assert!(build_appimage_extract_plan(
+                "/native/libzd_proot.so",
+                "/files/rootfs",
+                "/files/home",
+                bad,
+                "/root/.zhengdao/agents/hermes",
+                300_000,
+            )
+            .is_err(), "应拒绝下载路径 {bad}");
+        }
+        for bad_dest in ["/root", "/root/../etc", "/root/a/../../b", "/usr/bin", "/root/a b"] {
+            assert!(build_appimage_extract_plan(
+                "/native/libzd_proot.so",
+                "/files/rootfs",
+                "/files/home",
+                "/root/.zhengdao/downloads/hermes.AppImage",
+                bad_dest,
+                300_000,
+            )
+            .is_err(), "应拒绝目标目录 {bad_dest}");
+        }
     }
 
     #[test]

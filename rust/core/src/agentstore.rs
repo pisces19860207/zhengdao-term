@@ -783,10 +783,168 @@ pub fn uninstall(home: &Path, rootfs: &Path, id: &str, clear_config: bool) -> Re
     Ok(removed.join("\n"))
 }
 
+/// 读取归档头 11 字节识别 AppImage（ELF + 偏移 8 的 `AI\x01`/`AI\x02` 魔数）。
+fn detect_appimage(path: &Path) -> Result<bool, String> {
+    use std::io::Read;
+    let mut f = fs::File::open(path).map_err(|e| format!("打开直下包失败：{e}"))?;
+    let mut head = [0u8; 11];
+    match f.read_exact(&mut head) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
+        Err(e) => return Err(format!("读取直下包头部失败：{e}")),
+    }
+    Ok(&head[..4] == b"\x7fELF" && (&head[8..11] == b"AI\x02" || &head[8..11] == b"AI\x01"))
+}
+
+/// 校验 AppImage 位于宿主 `<home>/.zhengdao/downloads/` 且不是符号链接，返回其 guest 路径。
+fn validate_appimage_host_path(home: &Path, archive: &Path) -> Result<String, String> {
+    for dir in [home.join(".zhengdao"), home.join(".zhengdao/downloads")] {
+        let md = fs::symlink_metadata(&dir)
+            .map_err(|e| format!("直下包目录不可用：{}（{e}）", dir.display()))?;
+        if md.file_type().is_symlink() || !md.is_dir() {
+            return Err(format!("直下包目录类型异常：{}", dir.display()));
+        }
+    }
+    let rel = archive
+        .strip_prefix(home)
+        .map_err(|_| "AppImage 直下包不在应用 home 目录内".to_string())?;
+    if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
+        return Err("AppImage 直下包路径包含非法分量".to_string());
+    }
+    let rel_str = rel
+        .to_str()
+        .ok_or_else(|| "AppImage 直下包路径不是 UTF-8".to_string())?;
+    if !rel_str.starts_with(".zhengdao/downloads/") {
+        return Err("AppImage 直下包不在 /root/.zhengdao/downloads/ 内".to_string());
+    }
+    let guest = format!("/root/{rel_str}");
+    crate::prootexec::validate_appimage_guest_path(&guest)?;
+    let md = fs::symlink_metadata(archive).map_err(|e| format!("AppImage 直下包不可读：{e}"))?;
+    if md.file_type().is_symlink() || !md.is_file() {
+        return Err("AppImage 直下包必须是普通文件（拒绝符号链接）".to_string());
+    }
+    Ok(guest)
+}
+
+#[cfg(not(unix))]
+fn extract_appimage_direct(
+    _home: &Path,
+    _rootfs: &Path,
+    _archive: &Path,
+    _dest_guest: &str,
+    _sha: &str,
+    _proot_bin: &str,
+) -> Result<String, String> {
+    Err("AppImage 直下解包仅支持 Android/Unix（需在 guest proot 内执行 --appimage-extract）".to_string())
+}
+
+#[cfg(unix)]
+fn extract_appimage_direct(
+    home: &Path,
+    rootfs: &Path,
+    archive: &Path,
+    dest_guest: &str,
+    sha: &str,
+    proot_bin: &str,
+) -> Result<String, String> {
+    use std::os::unix::fs::PermissionsExt;
+    if proot_bin.trim().is_empty() {
+        return Err("AppImage 直下解包缺少 proot 可执行路径".to_string());
+    }
+    let guest_archive = validate_appimage_host_path(home, archive)?;
+    // 执行前必须完成 SHA-256 对账，绝不把未校验的下载物交给 proot 执行。
+    let actual = crate::sha256::sha256_file_hex(archive)
+        .map_err(|e| format!("直下包校验/解包失败：无法计算 SHA-256（{e}）"))?;
+    if !actual.eq_ignore_ascii_case(sha) {
+        return Err(format!(
+            "直下包校验/解包失败：AppImage SHA-256 不匹配（actual={}），已拒绝执行",
+            actual.chars().take(12).collect::<String>()
+        ));
+    }
+    let proot = proot_bin.trim();
+    let proot_path = Path::new(proot);
+    let pmd = fs::symlink_metadata(proot_path)
+        .map_err(|e| format!("AppImage 直下解包找不到 proot 可执行文件：{proot}（{e}）"))?;
+    if pmd.file_type().is_symlink() || !pmd.is_file() {
+        return Err(format!("AppImage 直下解包 proot 不是普通文件：{proot}"));
+    }
+    let fd = ensure_guest_dir_fd(home, rootfs, dest_guest)?;
+    let dest = PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()));
+    // AppImage 运行时需要可执行位；文件本身位于应用私有 downloads 且已经过 SHA 校验。
+    let mut perm = fs::metadata(archive)
+        .map_err(|e| format!("读取 AppImage 权限失败：{e}"))?
+        .permissions();
+    perm.set_mode(0o755);
+    fs::set_permissions(archive, perm).map_err(|e| format!("设置 AppImage 可执行权限失败：{e}"))?;
+    let plan = crate::prootexec::build_appimage_extract_plan(
+        proot,
+        &rootfs.to_string_lossy(),
+        &home.to_string_lossy(),
+        &guest_archive,
+        dest_guest,
+        300_000,
+    )?;
+    let timeout_ms = plan.timeout_ms;
+    let captured = std::sync::Arc::new(Mutex::new(String::new()));
+    let captured_cb = captured.clone();
+    let output = std::sync::Arc::new(move |chunk: &str| {
+        if let Ok(mut guard) = captured_cb.lock() {
+            if guard.len() < 8192 {
+                guard.push_str(chunk);
+            }
+        }
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::prootexec::spawn_exec(
+        plan,
+        crate::prootexec::ExecControl::new(),
+        output,
+        move |outcome| {
+            let _ = tx.send(outcome);
+        },
+    )?;
+    let outcome = rx
+        .recv_timeout(std::time::Duration::from_millis(timeout_ms + 10_000))
+        .map_err(|_| "AppImage 自解包等待结果超时".to_string())?;
+    if outcome.timed_out || outcome.cancelled || outcome.code != 0 {
+        let tail = captured
+            .lock()
+            .map(|g| g.trim().chars().rev().take(400).collect::<String>().chars().rev().collect::<String>())
+            .unwrap_or_default();
+        return Err(format!(
+            "AppImage 自解包失败（code={}，timedOut={}，cancelled={}）：{}",
+            outcome.code,
+            outcome.timed_out,
+            outcome.cancelled,
+            tail.replace('\r', " ").replace('\n', " ")
+        ));
+    }
+    if !dest.join("squashfs-root").is_dir() {
+        return Err("AppImage 自解包结束但未生成 squashfs-root 目录".to_string());
+    }
+    Ok(format!("appimage 0 0 {}", dest.display()))
+}
+
 /// 直下包校验 SHA256 后解包到 guest 路径（仅允许 /root/... 与系统安装目录）。
+/// 兼容旧调用（tar 直下包无需 proot 路径）；AppImage 需用 `extract_direct_with_proot`。
 pub fn extract_direct(home: &Path, rootfs: &Path, archive: &Path, dest_guest: &str, sha: &str) -> Result<String, String> {
+    extract_direct_with_proot(home, rootfs, archive, dest_guest, sha, "")
+}
+
+/// 直下包入口：普通 tar/tar.gz/tar.zst 走原解包流水线；AppImage 在 guest proot 内自解包。
+pub fn extract_direct_with_proot(
+    home: &Path,
+    rootfs: &Path,
+    archive: &Path,
+    dest_guest: &str,
+    sha: &str,
+    proot_bin: &str,
+) -> Result<String, String> {
     if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("sha256 格式非法".to_string());
+    }
+    if detect_appimage(archive)? {
+        return extract_appimage_direct(home, rootfs, archive, dest_guest, sha, proot_bin);
     }
     #[cfg(unix)]
     let (dest, _keep_fd) = {
@@ -841,8 +999,18 @@ pub fn dispatch(
             let rootfs = b.filter(|s| !s.is_empty()).ok_or("rootfs 为空")?;
             let archive = c.filter(|s| !s.is_empty()).ok_or("archive 为空")?;
             let dest_and_sha = d.ok_or("缺少目标路径与 sha256")?;
-            let (dest, sha) = dest_and_sha.split_once('\n').ok_or("目标路径与 sha256 格式非法")?;
-            extract_direct(Path::new(home), Path::new(rootfs), Path::new(archive), dest.trim(), sha.trim())
+            let mut lines = dest_and_sha.split('\n');
+            let dest = lines.next().ok_or("目标路径与 sha256 格式非法")?;
+            let sha = lines.next().ok_or("目标路径与 sha256 格式非法")?;
+            let proot_bin = lines.next().unwrap_or("");
+            extract_direct_with_proot(
+                Path::new(home),
+                Path::new(rootfs),
+                Path::new(archive),
+                dest.trim(),
+                sha.trim(),
+                proot_bin.trim(),
+            )
         })()),
         _ => None,
     }
@@ -1130,5 +1298,142 @@ mod tests {
             assert!(err.contains("已保留安装记录"), "err={err}");
             assert!(!record_get(&home, "not-dir").unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn appimage_magic_detection_and_host_path_validation() {
+        let home = tmp("appimg").join("home");
+        let dl = home.join(".zhengdao/downloads");
+        fs::create_dir_all(&dl).unwrap();
+        let app = dl.join("hermes-hermes.AppImage");
+        let mut bytes = b"\x7fELF\x02\x01\x01\x00AI\x02".to_vec();
+        bytes.extend_from_slice(b"fake-squashfs-payload");
+        fs::write(&app, &bytes).unwrap();
+        assert!(detect_appimage(&app).unwrap());
+        assert_eq!(
+            validate_appimage_host_path(&home, &app).unwrap(),
+            "/root/.zhengdao/downloads/hermes-hermes.AppImage"
+        );
+        // 非 AppImage 保持原直下归档判定
+        let plain = dl.join("agent.tar");
+        fs::write(&plain, b"not-an-elf-archive").unwrap();
+        assert!(!detect_appimage(&plain).unwrap());
+        let short = dl.join("short.bin");
+        fs::write(&short, b"AI").unwrap();
+        assert!(!detect_appimage(&short).unwrap());
+        // 不在 downloads 内的 AppImage 拒绝
+        let outside = home.join("evil.AppImage");
+        fs::write(&outside, &bytes).unwrap();
+        assert!(validate_appimage_host_path(&home, &outside).is_err());
+        // 非法的 guest 目标目录
+        let sha = "0".repeat(64);
+        let err = extract_direct_with_proot(
+            &home,
+            &home.join("rootfs"),
+            &app,
+            "/root/../etc",
+            &sha,
+            "/bin/true",
+        )
+        .unwrap_err();
+        assert!(err.contains("SHA-256 不匹配") || err.contains("目标安装目录非法"), "{err}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let real = home.join("real.AppImage");
+            fs::write(&real, &bytes).unwrap();
+            let link = dl.join("link.AppImage");
+            symlink(&real, &link).unwrap();
+            let err = validate_appimage_host_path(&home, &link).unwrap_err();
+            assert!(err.contains("符号链接"), "{err}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extract_direct_appimage_sha_checked_before_proot_and_extracts_squashfs_root() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = tmp("appimg_exec");
+        let home = base.join("home");
+        let rootfs = base.join("rootfs");
+        let dl = home.join(".zhengdao/downloads");
+        fs::create_dir_all(&dl).unwrap();
+        fs::create_dir_all(&rootfs).unwrap();
+        let app = dl.join("hermes-hermes.AppImage");
+        let mut bytes = b"\x7fELF\x02\x01\x01\x00AI\x02".to_vec();
+        bytes.extend_from_slice(b"fake-squashfs-payload");
+        fs::write(&app, &bytes).unwrap();
+        let sha = crate::sha256::sha256_file_hex(&app).unwrap();
+        let host_dest = home.join(".zhengdao/agents/hermes");
+        let make_proot = |log: &Path, ok: bool| -> PathBuf {
+            let p = base.join(format!("proot-{}", log.file_name().unwrap().to_string_lossy()));
+            let body = format!(
+                "#!/bin/sh\necho ran > '{}'\nwd=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"-w\" ]; then shift; wd=\"$1\"; fi\n  shift\ndone\nif [ \"{}\" = \"1\" ]; then mkdir -p '{}/squashfs-root' && echo AppRun > '{}/squashfs-root/AppRun'; fi\nexit 0\n",
+                log.display(),
+                if ok { "1" } else { "0" },
+                host_dest.display(),
+                host_dest.display()
+            );
+            fs::write(&p, body).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let ran_ok = base.join("ran-ok");
+        let proot = make_proot(&ran_ok, true);
+        let out = extract_direct_with_proot(
+            &home,
+            &rootfs,
+            &app,
+            "/root/.zhengdao/agents/hermes",
+            &sha,
+            proot.to_str().unwrap(),
+        )
+        .unwrap();
+        assert!(out.starts_with("appimage "), "{out}");
+        assert!(ran_ok.is_file(), "成功路径必须真正调用 proot");
+        assert!(home.join(".zhengdao/agents/hermes/squashfs-root/AppRun").is_file());
+        assert_ne!(fs::metadata(&app).unwrap().permissions().mode() & 0o111, 0, "AppImage 需具备可执行位");
+
+        // SHA 不匹配：必须在校验阶段拒绝，绝不启动 proot
+        let ran_bad = base.join("ran-bad");
+        let proot_bad = make_proot(&ran_bad, true);
+        let err = extract_direct_with_proot(
+            &home,
+            &rootfs,
+            &app,
+            "/root/.zhengdao/agents/hermes",
+            &"0".repeat(64),
+            proot_bad.to_str().unwrap(),
+        )
+        .unwrap_err();
+        assert!(err.contains("SHA-256 不匹配"), "{err}");
+        assert!(!ran_bad.exists(), "未通过 SHA 校验的 AppImage 不得交给 proot 执行");
+
+        // proot 缺失：明确失败
+        let err = extract_direct_with_proot(
+            &home,
+            &rootfs,
+            &app,
+            "/root/.zhengdao/agents/hermes",
+            &sha,
+            "",
+        )
+        .unwrap_err();
+        assert!(err.contains("缺少 proot"), "{err}");
+
+        // proot 成功退出但没有产出 squashfs-root：不能误报成功
+        let ran_empty = base.join("ran-empty");
+        let proot_empty = make_proot(&ran_empty, false);
+        let err = extract_direct_with_proot(
+            &home,
+            &rootfs,
+            &app,
+            "/root/.zhengdao/agents/empty",
+            &sha,
+            proot_empty.to_str().unwrap(),
+        )
+        .unwrap_err();
+        assert!(err.contains("未生成 squashfs-root"), "{err}");
+        let _ = fs::remove_dir_all(&base);
     }
 }

@@ -404,7 +404,180 @@ fn mtime_millis(meta: &fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
-fn validate_pinned(inp: &Input, events: &mut Vec<Event>) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PinnedFailureKind {
+    Missing,
+    WrongType,
+    Unreadable,
+    HashMismatch,
+}
+
+#[derive(Debug, Clone)]
+struct PinnedFailure {
+    kind: PinnedFailureKind,
+    name: String,
+    detail: String,
+    actual_sha: String,
+}
+
+impl PinnedFailure {
+    /// 是否必须阻断本次启动（缺失由产品既有的显式 fallback 通道处理，不静默执行 proot）。
+    fn blocking(&self) -> bool {
+        !matches!(self.kind, PinnedFailureKind::Missing)
+    }
+
+    fn fatal_kind(&self) -> &'static str {
+        match self.kind {
+            PinnedFailureKind::Missing => "proot_missing",
+            PinnedFailureKind::WrongType => "proot_type",
+            PinnedFailureKind::Unreadable => "proot_unreadable",
+            PinnedFailureKind::HashMismatch => "proot_hash",
+        }
+    }
+
+    fn issue_title(&self) -> &'static str {
+        match self.kind {
+            PinnedFailureKind::Missing => "内置 proot 缺失",
+            PinnedFailureKind::WrongType => "内置 proot 类型异常",
+            PinnedFailureKind::Unreadable => "内置 proot 无法读取",
+            PinnedFailureKind::HashMismatch => "内置 proot 校验失败",
+        }
+    }
+
+    fn fatal_message(&self) -> String {
+        format!(
+            "内置 proot 完整性校验失败（{}）：{}",
+            self.fatal_kind(),
+            self.detail
+        )
+    }
+}
+
+enum PinnedCheck {
+    Verified { stamp: Stamp },
+    SkippedByStamp,
+    Failed(PinnedFailure),
+}
+
+fn validate_pinned_entry(dst: &Path, pin: &Pinned, stamp: Option<&Stamp>) -> PinnedCheck {
+    // lstat：符号链接即使指向内容正确的普通文件也不能作为可信 proot 执行。
+    let meta = match fs::symlink_metadata(dst) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return PinnedCheck::Failed(PinnedFailure {
+                kind: PinnedFailureKind::Missing,
+                name: pin.name.clone(),
+                detail: format!(
+                    "{} 不在原生库目录（{}）⇒ proot 起不来 ⇒ 命令退回安卓自带 shell（不再是 Debian）。请用「修复环境」排查或重装 App。",
+                    pin.name,
+                    dst.parent().map(|p| p.display().to_string()).unwrap_or_default()
+                ),
+                actual_sha: String::new(),
+            });
+        }
+        Err(e) => {
+            return PinnedCheck::Failed(PinnedFailure {
+                kind: PinnedFailureKind::Unreadable,
+                name: pin.name.clone(),
+                detail: format!(
+                    "{} 无法读取元数据（{e}），无法确认自研 zd_proot 构建，已拒绝启动 proot。",
+                    pin.name
+                ),
+                actual_sha: String::new(),
+            });
+        }
+    };
+    if meta.file_type().is_symlink() {
+        return PinnedCheck::Failed(PinnedFailure {
+            kind: PinnedFailureKind::WrongType,
+            name: pin.name.clone(),
+            detail: format!(
+                "{} 是符号链接，不是普通文件，已拒绝作为 proot 执行。请重装 App。",
+                pin.name
+            ),
+            actual_sha: String::new(),
+        });
+    }
+    if !meta.is_file() {
+        let kind = if meta.is_dir() { "目录" } else { "非普通文件" };
+        return PinnedCheck::Failed(PinnedFailure {
+            kind: PinnedFailureKind::WrongType,
+            name: pin.name.clone(),
+            detail: format!(
+                "{} 是{kind}而非普通文件，已拒绝作为 proot 执行。请重装 App。",
+                pin.name
+            ),
+            actual_sha: String::new(),
+        });
+    }
+    if let Some(s) = stamp {
+        if !pinned_needs_reverify(
+            meta.len() as i64,
+            mtime_millis(&meta),
+            &pin.sha,
+            Some(s),
+        ) {
+            return PinnedCheck::SkippedByStamp;
+        }
+    }
+    let actual = match sha256::sha256_file_hex(dst) {
+        Ok(v) => v,
+        Err(e) => {
+            return PinnedCheck::Failed(PinnedFailure {
+                kind: PinnedFailureKind::Unreadable,
+                name: pin.name.clone(),
+                detail: format!(
+                    "{} 无法读取或计算 SHA256（{e}），无法确认自研 zd_proot 构建，已拒绝启动 proot。",
+                    pin.name
+                ),
+                actual_sha: String::new(),
+            });
+        }
+    };
+    if !actual.eq_ignore_ascii_case(&pin.sha) {
+        return PinnedCheck::Failed(PinnedFailure {
+            kind: PinnedFailureKind::HashMismatch,
+            name: pin.name.clone(),
+            detail: format!(
+                "{} 的 SHA256 与内置清单不符（actual={}），无法确认为登记过的自研 zd_proot 构建，已拒绝启动 proot。请重装 App。",
+                pin.name,
+                actual.chars().take(12).collect::<String>()
+            ),
+            actual_sha: actual,
+        });
+    }
+    // 校验后再 lstat 一次，确保没有在校验窗口里被替换成链接/目录。
+    let after = match fs::symlink_metadata(dst) {
+        Ok(m) if m.file_type().is_file() && !m.file_type().is_symlink() => m,
+        Ok(_) => {
+            return PinnedCheck::Failed(PinnedFailure {
+                kind: PinnedFailureKind::WrongType,
+                name: pin.name.clone(),
+                detail: format!(
+                    "{} 在校验期间变成非普通文件，已拒绝作为 proot 执行。请重装 App。",
+                    pin.name
+                ),
+                actual_sha: actual,
+            });
+        }
+        Err(e) => {
+            return PinnedCheck::Failed(PinnedFailure {
+                kind: PinnedFailureKind::Unreadable,
+                name: pin.name.clone(),
+                detail: format!(
+                    "{} 校验后无法读取元数据（{e}），已拒绝启动 proot。请重装 App。",
+                    pin.name
+                ),
+                actual_sha: actual,
+            });
+        }
+    };
+    PinnedCheck::Verified {
+        stamp: pinned_stamp_for(after.len() as i64, mtime_millis(&after), &pin.sha),
+    }
+}
+
+fn validate_pinned(inp: &Input, events: &mut Vec<Event>) -> Option<PinnedFailure> {
     let rt_dir = inp.files.join("proot-runtime");
     let stamp_file = rt_dir.join(".pinned-verified");
     let text = fs::read_to_string(&stamp_file).unwrap_or_default();
@@ -424,71 +597,56 @@ fn validate_pinned(inp: &Input, events: &mut Vec<Event>) {
     }
     let mut reverified = 0usize;
     let mut skipped_by_stamp = 0usize;
+    let mut first_blocking: Option<PinnedFailure> = None;
     for pin in &inp.pinned {
         let dst = inp.native_dir.join(&pin.name);
-        if let Ok(meta) = fs::metadata(&dst) {
-            if meta.is_file()
-                && !pinned_needs_reverify(
-                    meta.len() as i64,
-                    mtime_millis(&meta),
-                    &pin.sha,
-                    stamps.get(&pin.name),
-                )
-            {
-                skipped_by_stamp += 1;
-                continue;
+        match validate_pinned_entry(&dst, pin, stamps.get(&pin.name)) {
+            PinnedCheck::SkippedByStamp => skipped_by_stamp += 1,
+            PinnedCheck::Verified { stamp } => {
+                reverified += 1;
+                stamps.insert(pin.name.clone(), stamp);
+                stamps_changed = true;
             }
-        }
-        reverified += 1;
-        let meta = match fs::metadata(&dst) {
-            Ok(m) if m.is_file() => m,
-            _ => {
-                events.push(Event::Log(format!(
-                    "严重: {} 不存在（nativeLibraryDir={}）——APK 损坏或安装异常",
-                    pin.name,
-                    inp.native_dir.display()
-                )));
-                events.push(Event::Report {
-                    id: "proot-asset-sha".to_string(),
-                    title: "内置 proot 缺失".to_string(),
-                    detail: format!(
-                        "{} 不在原生库目录（{}）⇒ proot 起不来 ⇒ 命令退回安卓自带 shell（不再是 Debian）。请用「修复环境」排查或重装 App。",
+            PinnedCheck::Failed(failure) => {
+                if stamps.remove(&pin.name).is_some() {
+                    stamps_changed = true;
+                }
+                match failure.kind {
+                    PinnedFailureKind::Missing => events.push(Event::Log(format!(
+                        "严重: {} 不存在（nativeLibraryDir={}）——APK 损坏或安装异常",
                         pin.name,
                         inp.native_dir.display()
-                    ),
+                    ))),
+                    PinnedFailureKind::WrongType => events.push(Event::Log(format!(
+                        "严重: {} 不是普通文件（{}）——拒绝执行",
+                        pin.name, failure.detail
+                    ))),
+                    PinnedFailureKind::Unreadable => events.push(Event::Log(format!(
+                        "严重: {} 无法读取（{}）——拒绝执行",
+                        pin.name, failure.detail
+                    ))),
+                    PinnedFailureKind::HashMismatch => events.push(Event::Log(format!(
+                        "严重: {} SHA256 不匹配（actual={}）——APK 被篡改或损坏",
+                        pin.name, failure.actual_sha
+                    ))),
+                }
+                events.push(Event::Report {
+                    id: "proot-asset-sha".to_string(),
+                    title: failure.issue_title().to_string(),
+                    detail: failure.detail.clone(),
                     action_label: Some("修复环境".to_string()),
                     action_id: Some("repair-env".to_string()),
                 });
-                continue;
+                if failure.blocking() && first_blocking.is_none() {
+                    first_blocking = Some(failure);
+                }
             }
-        };
-        let actual = sha256::sha256_file_hex(&dst).unwrap_or_default();
-        if !actual.eq_ignore_ascii_case(&pin.sha) {
-            events.push(Event::Log(format!(
-                "严重: {} SHA256 不匹配（actual={}）——APK 被篡改或损坏",
-                pin.name, actual
-            )));
-            let short: String = actual.chars().take(12).collect();
-            events.push(Event::Report {
-                id: "proot-asset-sha".to_string(),
-                title: "内置 proot 校验失败".to_string(),
-                detail: format!(
-                    "{} 的 SHA256 与内置清单不符（actual={}…），无法确认为登记过的自研 zd_proot 构建；proot 起不来 ⇒ 命令退回安卓自带 shell（不再是 Debian）。请重装 App。",
-                    pin.name, short
-                ),
-                action_label: Some("修复环境".to_string()),
-                action_id: Some("repair-env".to_string()),
-            });
-            continue;
         }
-        let after = fs::metadata(&dst).unwrap_or(meta);
-        stamps.insert(
-            pin.name.clone(),
-            pinned_stamp_for(after.len() as i64, mtime_millis(&after), &pin.sha),
-        );
-        stamps_changed = true;
     }
     if stamps_changed {
+        if let Some(parent) = stamp_file.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
         let formatted = pinned_format(&stamps);
         if let Err(e) = fs::write(&stamp_file, formatted) {
             events.push(Event::Log(format!(
@@ -500,6 +658,7 @@ fn validate_pinned(inp: &Input, events: &mut Vec<Event>) {
         "proot 版本固定校验: 跳过重算 {} 项 / 实算 {} 项",
         skipped_by_stamp, reverified
     )));
+    first_blocking
 }
 
 // ═══════════════════════════ 文件小工具 ═══════════════════════════
@@ -710,7 +869,19 @@ fn run_prepare(inp: &Input) -> Outcome {
     let mut events: Vec<Event> = Vec::new();
 
     cleanup_legacy_proot_dir(&inp.files, &mut events);
-    validate_pinned(inp, &mut events);
+    if let Some(failure) = validate_pinned(inp, &mut events) {
+        return Outcome {
+            cmd: String::new(),
+            args: Vec::new(),
+            env: Vec::new(),
+            is_fallback: false,
+            events,
+            fatal: Some(Fatal {
+                kind: failure.fatal_kind(),
+                message: failure.fatal_message(),
+            }),
+        };
+    }
 
     let marker = inp.rootfs.join(".zhengdao-rootfs-ok");
     let proot_is_file = inp.proot_bin.is_file();
@@ -1456,16 +1627,105 @@ mod tests {
     }
 
     #[test]
-    fn prepare_launch_reports_tampered_pinned_but_keeps_plan() {
+    fn prepare_launch_blocks_tampered_pinned_without_plan() {
         let _serial = serial();
         let fx = fixture("tamper", b"ZD-PROOT-TEST-BINARY", true);
         let wrong = "b".repeat(64);
         let payload = payload(&fx, &wrong, Some("0"), false, false);
         let raw = prepare_launch(&payload).unwrap();
+        assert_eq!(test_raw(&raw, "fatal_kind").as_deref(), Some("proot_hash"));
+        assert_eq!(test_value(&raw, "cmd").as_deref(), Some(""));
         assert_eq!(test_raw(&raw, "is_fallback").as_deref(), Some("0"));
+        assert!(test_value(&raw, "fatal").unwrap().contains("SHA256"));
         let issues = test_issues(&raw);
         let hit = issues.iter().any(|fields| fields[0] == "proot-asset-sha");
         assert!(hit, "篡改 pinned 必须报 proot-asset-sha");
+        assert!(!fx.home.join(".profile").exists());
+        assert!(!fx.ws.join(".ignore").exists());
+        assert!(!fx.rootfs.join("etc/profile.d").exists());
+        let stamp = fs::read_to_string(fx.files.join("proot-runtime/.pinned-verified")).unwrap_or_default();
+        assert!(!stamp.contains(&wrong), "失败校验不得写入可信戳记：{stamp}");
+    }
+
+    #[test]
+    fn prepare_launch_blocks_wrong_type_pinned() {
+        let _serial = serial();
+        let fx = fixture("type", b"ZD-PROOT-TEST-BINARY", true);
+        fs::remove_file(&fx.proot).unwrap();
+        fs::create_dir_all(&fx.proot).unwrap();
+        let payload = payload(&fx, &fx.sha, Some("0"), false, false);
+        let raw = prepare_launch(&payload).unwrap();
+        assert_eq!(test_raw(&raw, "fatal_kind").as_deref(), Some("proot_type"));
+        assert_eq!(test_value(&raw, "cmd").as_deref(), Some(""));
+        assert!(test_value(&raw, "fatal").unwrap().contains("普通文件"));
+        let issues = test_issues(&raw);
+        assert!(issues.iter().any(|fields| fields[0] == "proot-asset-sha" && fields[1] == "内置 proot 类型异常"));
+        assert!(!fx.home.join(".profile").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepare_launch_blocks_symlink_pinned_even_if_content_matches() {
+        use std::os::unix::fs::symlink;
+        let _serial = serial();
+        let fx = fixture("symlink", b"ZD-PROOT-TEST-BINARY", true);
+        let real = fx.root.join("real-proot.so");
+        fs::rename(&fx.proot, &real).unwrap();
+        symlink(&real, &fx.proot).unwrap();
+        let payload = payload(&fx, &fx.sha, Some("0"), false, false);
+        let raw = prepare_launch(&payload).unwrap();
+        assert_eq!(test_raw(&raw, "fatal_kind").as_deref(), Some("proot_type"));
+        assert_eq!(test_value(&raw, "cmd").as_deref(), Some(""));
+        assert!(test_value(&raw, "fatal").unwrap().contains("符号链接"));
+        assert!(!fx.home.join(".profile").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepare_launch_blocks_unreadable_pinned() {
+        use std::os::unix::fs::PermissionsExt;
+        let _serial = serial();
+        let fx = fixture("unreadable", b"ZD-PROOT-TEST-BINARY", true);
+        fs::set_permissions(&fx.proot, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&fx.proot).is_ok() {
+            // 以 root 跑测试时 DAC 仍可读；恢复权限后跳过，非 root CI 会执行完整断言。
+            fs::set_permissions(&fx.proot, fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+        let payload = payload(&fx, &fx.sha, Some("0"), false, false);
+        let raw = prepare_launch(&payload).unwrap();
+        fs::set_permissions(&fx.proot, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(test_raw(&raw, "fatal_kind").as_deref(), Some("proot_unreadable"));
+        assert_eq!(test_value(&raw, "cmd").as_deref(), Some(""));
+        assert!(test_value(&raw, "fatal").unwrap().contains("无法读取"));
+        assert!(!fx.home.join(".profile").exists());
+    }
+
+    #[test]
+    fn prepare_launch_stale_stamp_forces_rehash_and_rejects_tamper() {
+        let _serial = serial();
+        let fx = fixture("stamp", b"ZD-PROOT-TEST-BINARY", true);
+        let payload = payload(&fx, &fx.sha, Some("0"), false, false);
+        let raw = prepare_launch(&payload).unwrap();
+        assert_eq!(test_raw(&raw, "fatal_kind"), None);
+        assert_eq!(test_raw(&raw, "is_fallback").as_deref(), Some("0"));
+        // 戳记里的 sha 被篡改（失效）⇒ 必须重新实算，不能信任旧戳
+        let stamp_path = fx.files.join("proot-runtime/.pinned-verified");
+        let stamp = fs::read_to_string(&stamp_path).unwrap();
+        let stale = stamp.replace(&fx.sha, &"c".repeat(64));
+        fs::write(&stamp_path, stale).unwrap();
+        let raw2 = prepare_launch(&payload).unwrap();
+        assert_eq!(test_raw(&raw2, "fatal_kind"), None);
+        assert!(test_values(&raw2, "event.log").iter().any(|l| l.contains("实算 1 项")));
+        // 戳记文件过期（旧 mtime/size）且实际文件被替换成等长恶意字节 ⇒ 必须阻断
+        let evil = b"ZD-PROOT-EVIL-BINARY";
+        assert_eq!(evil.len(), b"ZD-PROOT-TEST-BINARY".len());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&fx.proot, evil).unwrap();
+        set_exec_755(&fx.proot).unwrap();
+        let raw3 = prepare_launch(&payload).unwrap();
+        assert_eq!(test_raw(&raw3, "fatal_kind").as_deref(), Some("proot_hash"));
+        assert_eq!(test_value(&raw3, "cmd").as_deref(), Some(""));
     }
 
     #[test]

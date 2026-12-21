@@ -175,8 +175,22 @@ oldTree={}\nrestoredPrevious={}\noldDeleteFailed={}\ncopyFallback={}\n",
         message: &str,
         why: Option<&str>,
     ) -> String {
-        let _ = install::remove_tree(tmp_dir);
-        self.encode("fail", failed_stage, failure_kind, message, why)
+        // 失败路径的收尾清理：清理失败不能吞掉，并入 why 供上层诊断。
+        let cleanup = match install::remove_tree(tmp_dir) {
+            Ok(()) => None,
+            Err(e) => Some(format!("清理临时目录失败：{e}")),
+        };
+        let merged;
+        let why_eff = match (why, cleanup.as_deref()) {
+            (Some(w), Some(c)) => {
+                merged = format!("{w}；{c}");
+                Some(merged.as_str())
+            }
+            (None, Some(c)) => Some(c),
+            (Some(w), None) => Some(w),
+            (None, None) => None,
+        };
+        self.encode("fail", failed_stage, failure_kind, message, why_eff)
     }
 
     fn fail_preserve_tmp(
@@ -248,13 +262,15 @@ fn apply_delta_locked(req: &Request, rep: &mut Report) -> String {
     }
 
     // ── 3. 清 tmp 并整树克隆 ──
-    let _ = install::remove_tree(tmp);
-    if fs::create_dir_all(tmp).is_err() {
+    if let Err(e) = install::prepare_empty_dir(tmp) {
         return rep.fail(
             tmp,
             "prepare",
-            "prepare",
-            &format!("无法创建临时目录：{}", tmp.display()),
+            "prepare_tmp",
+            &format!(
+                "临时目录清理或创建失败，补丁未应用（旧临时树可能残留，已拒绝克隆和解包）：{}（{e}）",
+                tmp.display()
+            ),
             None,
         );
     }
@@ -608,6 +624,47 @@ mod tests {
         assert_eq!(fs::read(rootfs2.join("keep")).unwrap(), b"keep-me");
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&root2);
+    }
+
+    #[test]
+    fn 临时目录清理失败_拒绝克隆和解包且旧环境完全不变() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = scratch("tmp-clean-fail");
+        let rootfs = root.join("rootfs");
+        write_marker(&rootfs, Some("1111111111111111"));
+        fs::write(rootfs.join("keep"), b"keep-me").unwrap();
+        let marker_before = fs::read_to_string(rootfs.join(install::MARKER_NAME)).unwrap();
+        let patch = root.join("patch.tar");
+        make_patch(
+            &patch,
+            "zhengdao-patch v1\nbase=1111111111111111\nnew=2222222222222222\ndeletes=0\n",
+            &[("newfile", b"new")],
+        );
+        let sha = crate::sha256::sha256_file_hex(&patch).unwrap();
+        let tmp = root.join("rootfs.tmp");
+        fs::create_dir_all(tmp.join("stale")).unwrap();
+        fs::write(tmp.join("stale/leak"), b"stale-tmp").unwrap();
+        let req = request(&rootfs, &tmp, &patch, Some(&sha));
+        install::inject_prepare_tmp_failure_once();
+        let out = apply_delta_locked(&req, &mut Report::default());
+        assert_eq!(field(&out, "status"), "fail");
+        assert_eq!(field(&out, "failedStage"), "prepare");
+        assert_eq!(field(&out, "failureKind"), "prepare_tmp");
+        assert!(hex_field(&out, "message").contains("已拒绝克隆和解包"));
+        assert_eq!(field(&out, "extractOk"), "0");
+        assert_eq!(field(&out, "entries"), "0");
+        assert_eq!(field(&out, "sha256"), "");
+        assert_eq!(field(&out, "oldTree"), "-");
+        assert_eq!(field(&out, "restoredPrevious"), "0");
+        // 旧 rootfs 原样：没有克隆到 tmp、没有解包新文件、没有写新标记、没有换树/备份
+        assert_eq!(fs::read(rootfs.join("keep")).unwrap(), b"keep-me");
+        assert!(!rootfs.join("newfile").exists());
+        assert_eq!(
+            fs::read_to_string(rootfs.join(install::MARKER_NAME)).unwrap(),
+            marker_before
+        );
+        assert!(!root.join(install::OLD_NAME).exists());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

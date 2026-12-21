@@ -193,15 +193,19 @@ lastWrite={}\nlastError={}\n",
     }
 
     fn fail(
-        &self,
+        mut self,
         tmp_dir: &Path,
         failed_stage: &str,
         failure_kind: &str,
         message: &str,
         why: Option<&str>,
     ) -> String {
-        // 盘上不留半截临时树（与旧 Kotlin catch 里的 tmpDir.deleteRecursively 等价）。
-        let _ = install::remove_tree(tmp_dir);
+        // 失败路径的收尾清理：盘上不留半截临时树；清理本身失败也不能吞掉，记入 lastError。
+        if let Err(e) = install::remove_tree(tmp_dir) {
+            if self.last_error.is_none() {
+                self.last_error = Some(format!("失败后清理临时目录失败：{e}"));
+            }
+        }
         self.encode("fail", failed_stage, failure_kind, message, why)
     }
 }
@@ -233,19 +237,18 @@ pub fn install_local(payload: &str) -> Result<String, String> {
     // ── PREPARE：清残局 tmp → 存储预检 → 建临时树 ──
     rep.attempted.push("prepare");
     let t = Instant::now();
-    let _ = install::remove_tree(tmp_dir);
+    if let Err(e) = install::prepare_empty_dir(tmp_dir) {
+        rep.prepare_ms = elapsed_ms(&t);
+        let msg = format!(
+            "临时解包目录清理或创建失败，安装未开始（旧临时树可能残留，已拒绝继续解包）：{}（{e}）",
+            tmp_dir.display()
+        );
+        return Ok(rep.fail(tmp_dir, "prepare", "prepare_tmp", &msg, None));
+    }
     let archive_bytes = fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
     if let Err(msg) = check_free_space(parent, archive_bytes) {
         rep.prepare_ms = elapsed_ms(&t);
         return Ok(rep.fail(tmp_dir, "prepare", "space", &msg, None));
-    }
-    if let Err(_e) = fs::create_dir_all(tmp_dir) {
-        rep.prepare_ms = elapsed_ms(&t);
-        let msg = format!(
-            "无法创建临时解包目录，安装未开始（存储不可写或空间不足）：{}",
-            tmp_dir.display()
-        );
-        return Ok(rep.fail(tmp_dir, "prepare", "prepare", &msg, None));
     }
     rep.prepare_ms = elapsed_ms(&t);
 
@@ -522,6 +525,53 @@ mod tests {
         assert!(!tmp.exists(), "失败后不得留下半截临时树");
         assert!(rootfs.join("existing").is_file());
         assert!(!rootfs.join(install::MARKER_NAME).exists());
+        let _ = fs::remove_dir_all(&fx.root);
+    }
+
+    #[test]
+    fn 临时目录清理失败_拒绝安装且旧环境完全不变() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let fx = fixture("tmp-clean-fail");
+        let rootfs = fx.root.join("rootfs");
+        let tmp = fx.root.join("rootfs.tmp");
+        fs::create_dir_all(rootfs.join("old")).unwrap();
+        fs::write(rootfs.join("old/keep"), b"old-rootfs").unwrap();
+        let marker_before = install::render_marker(
+            Some("debian-13.8"),
+            Some("0123456789abcdef"),
+            None,
+            Some(&"a".repeat(64)),
+        );
+        fs::write(rootfs.join(install::MARKER_NAME), &marker_before).unwrap();
+        fs::create_dir_all(tmp.join("stale")).unwrap();
+        fs::write(tmp.join("stale/leak"), b"stale-tmp").unwrap();
+        let req = Request {
+            rootfs_dir: rootfs.to_string_lossy().to_string(),
+            tmp_dir: tmp.to_string_lossy().to_string(),
+            archive: fx.archive.to_string_lossy().to_string(),
+            archive_sha256: Some(fx.sha.clone()),
+            env: Some("fedcba9876543210".to_string()),
+            reinstall_env: false,
+        };
+        install::inject_prepare_tmp_failure_once();
+        let out = install_local(&payload(&req)).unwrap();
+        assert_eq!(field(&out, "status"), "fail");
+        assert_eq!(field(&out, "failedStage"), "prepare");
+        assert_eq!(field(&out, "failureKind"), "prepare_tmp");
+        assert!(hex_field(&out, "message").contains("已拒绝继续解包"));
+        assert_eq!(field(&out, "attempted"), "prepare");
+        assert_eq!(field(&out, "extractOk"), "0");
+        assert_eq!(field(&out, "entries"), "0");
+        assert_eq!(field(&out, "sha256"), "");
+        assert_eq!(field(&out, "oldTree"), "-");
+        // 旧 rootfs 原样：没有解包新文件、没有换入、没有改 marker、没有产生 old 备份
+        assert_eq!(fs::read(rootfs.join("old/keep")).unwrap(), b"old-rootfs");
+        assert!(!rootfs.join("etc/os-release").exists());
+        assert_eq!(
+            fs::read_to_string(rootfs.join(install::MARKER_NAME)).unwrap(),
+            marker_before
+        );
+        assert!(!fx.root.join("rootfs.old").exists());
         let _ = fs::remove_dir_all(&fx.root);
     }
 
