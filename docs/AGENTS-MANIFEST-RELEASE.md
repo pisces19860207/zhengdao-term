@@ -163,3 +163,4 @@ App 内出厂卡片。发布由负责发新版的 DSH 会话按下列步骤完�
   `bin/hermes` 自身处理入口软链的路径解析；`launchCmd` 保持 `hermes`（走 `/root/.local/bin` PATH）。
 - 清单切换顺序：先发布并验证离线包资产/真机安装卸载，再改签名 `rootfs/agents.json` 为 direct 并重签
   `agents.json.sig`；首包发布前不得先切下载路径。旧 `script` 渠道在 direct 真机验收通过前保留。
+- 首版发布记录（2026-12-22）：Release `hermes-v1.0.8-linux-arm64` 已发布，资产 `hermes-1.0.8-linux-arm64.tar.zst` 604,774,168 B，SHA-256 `6e100bfa82fb0caa4953c74ecbd632bb0ec52236c66b54dac85f289020d44448`（附同名 `.sha256`）；tag 首次构建因 `grep -q` 管道触发 SIGPIPE 在校验步骤失败，修复提交 `1abb790` 后以 `workflow_dispatch` 重跑 run `50855519006` 成功。签名清单 `rootfs/agents.json` 已切 `hermes` 为 `direct` 并重签（提交 `36ba676`，raw 线上字节一致且 `--verify` 通过）；App 出厂兜底切 direct、旧 `AgentInstaller` Hermes 脚本 URL 与专用脚本分支已移除（提交 `82fd723`）。
