@@ -129,3 +129,14 @@ App 内出厂卡片。发布由负责发新版的 DSH 会话按下列步骤完�
   `OPENAI_API_KEY`，gemini/antigravity → `GEMINI_API_KEY`，kimi → `MOONSHOT_API_KEY`）或按
   Agent `authMethods` 提示；设备码/二维码分支使用第一方 `AcpQr.kt`（无第三方依赖），链接过长时
   回退为打开链接文本。
+
+## 4. `direct` 渠道与 Hermes AppImage 直下包
+
+- `direct` 条目必须提供 `https://` 或 `http://` 的 `url` 与小写 64 位 `sha256`；可选
+  `installDir`（必须位于 `/root/` 下，缺省 `/root/.zhengdao/agents/<id>`）以及 `entry`、`files`、`configs`。
+- AppImage 由 Rust `agent.extract` 按 ELF + `AI\x01`/`AI\x02` 魔数识别：下载文件必须位于
+  `/root/.zhengdao/downloads/`（宿主 `<home>/.zhengdao/downloads/`，拒绝符号链接与路径穿越），
+  SHA256 校验通过后才在 guest proot（`libzd_proot.so`）内以目标安装目录为 cwd 执行
+  `<archive> --appimage-extract`，产出 `<installDir>/squashfs-root`。
+- 因此 Hermes AppImage 条目需显式写 `entry`（如 `/root/.zhengdao/agents/hermes/squashfs-root/AppRun` 或实际启动脚本路径）和 `files`（卸载清单：列具体文件/软链，不能只写非空目录，卸载只允许删文件与空目录）；`launchCmd` 按解包后的真实入口填写。
+- 普通 tar/tar.gz/tar.zst 直下包仍走原解包流水线，不受 AppImage 通道影响。
