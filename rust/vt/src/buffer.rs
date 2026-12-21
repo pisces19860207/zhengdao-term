@@ -260,7 +260,18 @@ impl Buffer {
             (cursor.0.min(self.rows - 1), cursor.1.min(self.columns - 1), false)
         };
         let new_cursor_row = if new_rows < self.rows {
-            let drop = self.rows - new_rows;
+            // 只把为了容纳光标/内容而必须离开顶部的行推入回滚。
+            // 提示符在顶行、下方全是空白时，键盘弹出应只裁掉底部空行；
+            // 若盲目把顶部整批行进回滚，反复开关键盘会把同一个提示符反复写入回滚历史。
+            let last_nonblank = self
+                .screen
+                .iter()
+                .rposition(|r| r.cells.iter().any(|c| !c.is_blank()));
+            let used_rows = last_nonblank
+                .map(|i| i + 1)
+                .unwrap_or(0)
+                .max(row + 1);
+            let drop = used_rows.saturating_sub(new_rows);
             for _ in 0..drop {
                 if let Some(r) = self.screen.pop_front() {
                     self.transcript.push_back(r);
@@ -635,23 +646,44 @@ mod tests {
     fn height_only_resize_keeps_scrollback_boundary_and_does_not_duplicate_prompt() {
         let mut b = Buffer::new(5, 4, 10, style::normal());
         write_str(b.screen_row_mut(0), 0, "root#", style::normal());
-        // 键盘弹出：只改行数，顶行（prompt）进入回滚，屏幕余下空行，光标夹到顶行。
+        // 键盘弹出：顶行是当前提示符、下方全是空行；只裁底部空行，不能把提示符推进回滚。
         let c = b.resize(5, 2, style::normal(), (0, 5));
-        assert_eq!(b.screen_text(), vec!["", ""]);
-        assert_eq!(b.transcript_text(), vec!["root#", ""]);
-        assert_eq!(c, CursorAfterResize { row: 0, col: 4, pending_wrap: true });
-        // shell 收到 SIGWINCH 后在当前光标行重画 prompt。
-        write_str(b.screen_row_mut(0), 0, "root#", style::normal());
-        // 键盘收起：只应在底部补空行，不能把回滚里旧 prompt 并回屏幕。
-        let c = b.resize(5, 4, style::normal(), (c.row, 5));
-        assert_eq!(b.screen_text(), vec!["root#", "", "", ""]);
-        assert_eq!(b.transcript_text(), vec!["root#", ""]);
-        assert_eq!(c, CursorAfterResize { row: 0, col: 4, pending_wrap: true });
-        // 再来一轮，可见屏幕仍只有一个 prompt。
-        let c = b.resize(5, 2, style::normal(), (0, 5));
-        write_str(b.screen_row_mut(0), 0, "root#", style::normal());
-        let _ = b.resize(5, 4, style::normal(), (c.row, 5));
-        assert_eq!(b.screen_text(), vec!["root#", "", "", ""]);
+        assert_eq!(b.screen_text(), vec!["root#", ""]);
+        assert_eq!(b.transcript_text(), Vec::<String>::new());
+        assert_eq!(
+            c,
+            CursorAfterResize {
+                row: 0,
+                col: 4,
+                pending_wrap: true
+            }
+        );
+        // shell 收到 SIGWINCH 后在当前光标行重画同一提示符，再反复开关键盘。
+        for _ in 0..5 {
+            write_str(b.screen_row_mut(0), 0, "root#", style::normal());
+            let c = b.resize(5, 4, style::normal(), (0, 5));
+            assert_eq!(b.screen_text(), vec!["root#", "", "", ""]);
+            assert_eq!(b.transcript_text(), Vec::<String>::new());
+            assert_eq!(c.row, 0);
+            let c = b.resize(5, 2, style::normal(), (0, 5));
+            assert_eq!(b.screen_text(), vec!["root#", ""]);
+            assert_eq!(b.transcript_text(), Vec::<String>::new());
+            assert_eq!(c.row, 0);
+        }
+    }
+
+    #[test]
+    fn height_only_shrink_drops_top_only_to_keep_cursor_visible() {
+        // 内容占到第 6 行，光标在第 3 行；缩到 4 行时只把顶部 2 行推进回滚，
+        // 光标下方仍在可见区内的内容不能因盲目裁顶而丢失。
+        let mut b = Buffer::new(4, 8, 10, style::normal());
+        for i in 0..6 {
+            write_str(b.screen_row_mut(i), 0, &format!("R{i}"), style::normal());
+        }
+        let c = b.resize(4, 4, style::normal(), (2, 2));
+        assert_eq!(b.transcript_text(), vec!["R0", "R1"]);
+        assert_eq!(b.screen_text(), vec!["R2", "R3", "R4", "R5"]);
+        assert_eq!(c, CursorAfterResize { row: 0, col: 2, pending_wrap: false });
     }
 
     #[test]
