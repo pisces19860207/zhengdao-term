@@ -476,4 +476,5 @@
 - **更新节奏**：每月维护窗口检查上游稳定 tag，确认兼容后重建并发布新包，递增签名清单条目的 `version`；不做后台自动更新，也不在启动时联网拉取。
 - **清单切换**：现有 `script` 渠道先保留；首个 CLI 离线包发布并通过真机安装/卸载验收后，再把签名 `rootfs/agents.json` 的 `hermes` 条目切为 `channel=direct`（`url` + `sha256` + `entry` + `files`/`configs`），并重签 `agents.json.sig`。
 - **兼容与边界**：继续保留 `docs/HERMES-PATCHES.md` 所记 proot/uv/facts 修复；安装/卸载仍走 `AgentStore` 的 SHA-256 校验、路径安全与按清单删除；不把第三方运行时并进 APK 或 Rust 依赖，Hermes 及依赖的 MIT/第三方声明随工具包保留。
+- **通用化保留**：uv 硬链接 copy 模式、弱网并发/超时默认值、uv 包装器巡检、安装阶段重试不是 Hermes 专属，不随直下包退役；迁移为通用 Agent 环境基线，所有在 guest 内自带 uv/安装器的 Agent 共用，Hermes 只是首个接入方；涉及 Rust/JNI 改名时按 AGENTS.md 走 .so 重编与桥清单门禁。
 - **状态**：已定案入账，未开工；待做项为离线包构建脚本/CI、本仓 Release 发布、签名清单切换与真机安装/更新/回滚/卸载验收。

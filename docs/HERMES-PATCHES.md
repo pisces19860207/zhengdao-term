@@ -4,6 +4,8 @@
 Rust（`rust/core/src/ops.rs` + `rust/core/assets/hermes_env_repair.sh`），Kotlin 只保留 Android
 平台编排与薄桥。真机验收项因本轮设备未连接，待设备可用后按第 7 节复跑并记录。
 
+> **2026-12-21 通用化口径**：uv 硬链接 copy 模式、弱网并发/超时参数、uv 包装器巡检、安装阶段重试并非 Hermes 专属，其他自带 uv/安装器的 Agent 同样会遇到；这些能力**继续保留并迁移为通用 Agent 环境基线**（不随 Hermes 直下包退役）。Hermes 只是首个接入方，`ensureHermesUvWrappers`、`hermes.uv_wrap_script`、`hermes.stage_ladder` 等命名/接口在迁移时保留兼容入口，涉及 Rust/JNI 改名须按 `AGENTS.md` 重编 `.so` 并同步桥清单。仅 Hermes 专属的 gateway/systemd 脚本补丁、自更新锁恢复等，才在直下包路线真机验收通过后评估退役。
+
 | # | 补丁 | 实现位置 | Rust 收口情况 | 结论 |
 | --- | --- | --- | --- | --- |
 | 1 | `SO_PEERCRED` 在 `-0` 下把 peer uid/gid 改写为 0（修 `unsafe_control_peer`，T7） | `rust/proot/src/tracer.rs`（`Action::PeerCred`） | Rust 原生 | 保留；aarch64 CI 夹具 `syscall_matrix.c` 的 `PASS(getsockopt_so_peercred)` + `proot-integration-test.sh` 的 `zd-dirfd --peer`（`peer_uid_gid=0:0`），见 `docs/PROOT-SYSCALL-MATRIX.md` |
