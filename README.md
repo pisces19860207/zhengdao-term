@@ -4,10 +4,10 @@
 
 它从 [证道](https://github.com/pisces19860207/zhengdao) 拆出，是一个独立 App：不依赖抱朴，也不由抱朴接管。
 
-> **当前状态（2026-12-20）**
+> **当前状态（2026-12-21）**
 >
-> - **大改版主线已在 `main`，待下一轮统一发版**：最新公开 Release 仍为 `v0.1.19`。当前 `main` 已落地自研 Rust 会话宿主与原生分屏、管家面板、ACP 原生会话、自研 `zdhttp` 网络层以及一轮依赖/双实现清理。
-> - **自研为主的技术栈**：Kotlin / Compose 负责界面与 Android 平台接入，Rust 负责终端仿真、PTY、会话宿主、proot、能力探测、rootfs、3D、网络与业务核心；经 `rust/zdjni` 的单一 JNI 桥进入 App。生产路径不再保留 Kotlin 备用实现，原生核心不可用时明确失败（fail-closed）。
+> - **`v0.2.0` 大改版**：自研 Rust 会话宿主与原生分屏、管家面板、ACP 原生会话、自研 `zdhttp` 网络层、Rust 运行时收口（全部 rootfs/更新/启动准备进 `runtime_*`）、统一 Compose 设计系统、工作台文档页签均已并入并发布。
+> - **自研为主的技术栈**：Kotlin / Compose 负责界面与 Android 平台接入，Rust 负责终端仿真、PTY、会话宿主、proot、能力探测、rootfs/运行时、3D、网络与业务核心；经 `rust/zdjni` 的单一 JNI 桥进入 App。生产路径不再保留 Kotlin 备用实现，原生核心不可用时明确失败（fail-closed）。
 > - **无第三方终端栈**：终端仿真 `zd_vt`、PTY `zd_pty`、会话宿主 `zd_session`、proot 引擎 `zd_proot` 均为第一方 Rust 实现；旧第三方终端、proot 套件、zstd-jni 及其兼容层均已清零。
 > - **无第三方 HTTP 客户端**：`zdhttp` 是 Rust 自研的 HTTP/1.1 客户端，TLS 使用 `rustls` + `rustls-platform-verifier`（复用 Android 系统证书库）；原 HTTP 依赖与对应的 MPL-2.0 文本已移除。
 > - **当前 UI**：首页、设置、终端、工作台、Agent 安装卡、ACP 原生会话均为 Compose；终端顶栏提供「管家」全屏管理面板，首页提供 5 页签工作台。
@@ -19,7 +19,7 @@
 - **真 PTY**：PTY 与终端仿真核心由自研 Rust 实现，vim / htop 这类全屏 TUI 程序正常运行。
 - **原生分屏与保活**：`rust/session` 的 `zd_session` 直接持有 PTY master、双向 I/O、resize 与子进程组回收；支持一个主 pane + 一个分屏 pane，离开终端页不结束会话（前台服务保活）。App 进程被系统杀掉后会话结束，重进是全新会话。
 - **Compose 终端页**：`ComposeTerminalActivity` + `terminal-core/.../zd/compose/`；渲染、IME、选区、缩放、复制/粘贴、回滚搜索和状态栏适配都是第一方 Compose/Kotlin，仿真与缓冲由 `zd_vt` 提供。
-- **整屏快照**：每帧一次 JNI 调用取回整屏文本、样式和链接，不再逐行跨桥；终端顶栏保留三灯与完整标题。
+- **整屏快照**：每帧一次 JNI 调用取回整屏文本、样式和链接，不再逐行跨桥；终端顶栏保留三灯与完整标题。修复了软键盘弹收导致提示符重复写入回滚区的问题。
 
 ### 内置 Debian 与自研 proot
 
@@ -45,14 +45,14 @@
 
 ### 工作台（首页）
 
-首页「工作台」是通用工具箱，5 个页签：**任务 / 环境 / 文件·服务 / 3D / Agent**。
+首页「工作台」是通用工具箱，5 个页签：**任务 / 环境 / 文件·服务 / 3D / 文档**。
 
 - **3D**：自研 `rust/scene3d` + `wgpu` 离屏渲染；程序化 3D 人体支持写实高模 / 写实 LOD / 经典低模，Loop 细分、XPBD 布料、Cook-Torrance PBR + 程序化 IBL + 阴影 + 皮肤 SSS、角膜反光、hair cards、ACES/FXAA；支持拖动旋转、双指缩放、双击复位、四视图导出和 GLB/glTF 导入加固。验收读数见 [`docs/验收-3D工作台-2026-12-18.md`](docs/验收-3D工作台-2026-12-18.md)。
-- **Agent**：签名清单安装/更新/卸载，以及进入终端 TUI 或 ACP 原生会话的入口。
+- **文档**：`txt` / `md`（仅 UTF-8）分页阅读与编辑；查找/替换、字号与换行设置、页码/字数/行字节状态、最近打开按日期分组与长按删除、未保存关闭确认、记住上次位置、外部修改冲突提示与原子保存；支持直写 sdcard 与 SAF。Rust `textdoc` 常驻文档切片与行索引，Compose 只取当前页；guest 可用 `zd doc list|read|search|replace|open|save|status` 经私有 Unix socket 文档桥操作同一份文档（不监听 TCP 端口）。
 
 ### 自研网络层 `zdhttp`
 
-`rust/core/src/zdhttp/` 是第一方 Rust HTTP/1.1 客户端，不再使用 OkHttp：支持 GET/POST/PUT/DELETE、chunked、gzip/deflate、Range/206/416 续传、multipart、SSE、OAuth PKCE + loopback、HTTP/SOCKS5 代理、系统/DNS-over-HTTPS/DNS-over-TLS 解析、Happy Eyeballs、幂等重试、429 `Retry-After` 与熔断；Hugging Face 下载带镜像回退、ETag 条件请求与 LFS SHA-256 校验。
+`rust/core/src/zdhttp/` 是第一方 Rust HTTP/1.1 客户端，不再使用 OkHttp：支持 GET/POST/PUT/DELETE、chunked、gzip/deflate（多 member 流式解压 + CRC32/ISIZE 完整性校验）、Range/206/416 续传、multipart、SSE、OAuth PKCE + loopback、HTTP/SOCKS5 代理、系统/DNS-over-HTTPS/DNS-over-TLS 解析、Happy Eyeballs、幂等重试、429 `Retry-After` 与熔断；弱网/网络切换带下载看门狗、动态代理/断点续传/动态 DNS 自愈；Hugging Face 下载带镜像回退、ETag 条件请求与 LFS SHA-256 校验。
 
 ## 架构
 
@@ -69,7 +69,7 @@ Compose UI / Android 平台接入（Kotlin）
 | crate | 产物 | 负责 |
 |---|---|---|
 | `rust/zdjni` | `libzd_jni.so` | 统一 JNI 桥 `ZdJni`：参数/数组预算、错误映射、句柄、回调、模块调度；静态编入 core / vt / pty / probe / session / scene3d。桥声明、Rust 出口与文档由单一清单门禁对齐。 |
-| `rust/core` | 静态库（`rlib`） | 第一方业务与系统核心：SHA-256 / Ed25519、rootfs 解包与增量安装、`zdhttp`、`acpsession`/`acpfs`/`acpterm`、`agentstore`、`providerstore`、`software`、`prootexec`、文档/知识库、缓存与环境自愈、`scene3d` 之外的工作台逻辑、日志与存储审计等。 |
+| `rust/core` | 静态库（`rlib`） | 第一方业务与系统核心：SHA-256 / Ed25519、`runtime_*`（环境自愈、启动计划、rootfs 安装/索引/增量/归档）、`zdhttp`、`acpsession`/`acpfs`/`acpterm`、`textdoc`/`docbridge`、`agentstore`、`providerstore`、`software`、`prootexec`、文档/知识库、场景/工作台逻辑、日志与存储审计等。 |
 | `rust/vt` | 静态库（`rlib`） | 终端仿真核心 `zd_vt`：按 ECMA-48、DEC VT100/VT220、xterm ctlseqs、terminfo 与 Unicode 公开数据独立实现；解析、缓冲、真彩色、wcwidth、组合字符等。 |
 | `rust/pty` | 静态库（`rlib`） | 第一方 PTY 核心 `zd_pty`。 |
 | `rust/session` | 静态库（`rlib`） | 第一方会话宿主 `zd_session`：主 pane + 一个分屏 pane 的模型、有上限输出缓冲、PTY spawn/读写/resize/回收/重启。 |
@@ -78,6 +78,7 @@ Compose UI / Android 平台接入（Kotlin）
 | `rust/scene3d` | 静态库（`rlib`） | 3D 核心 `zhengdao_scene3d`：第一方数学、程序化人体、Loop 细分、XPBD 布料、PBR/IBL/SSS、ACES/FXAA、极简 GLB/glTF 2.0 解析；GPU 抽象使用 `wgpu`。 |
 
 - Rust 预编产物只有两个：`native-core/.../libzd_jni.so` 与 `terminal-core/.../libzd_proot.so`；均在仓库内预编、同提交更新源码指纹/大小/SHA-256 并受 CI 校验。
+- **运行时收口（T13）**：环境自愈、启动计划、rootfs 安装/更新计划、增量补丁与归档编排全部由 `rust/core` 的 `runtime_*` 状态机负责；Kotlin 只做 Compose、Android 权限/生命周期与薄 JNI 调用。
 - 第三方 Rust 依赖已大幅收紧：`hex`、`pollster`、`num-bigint` 改为第一方，JNI 绑定第一方实现；保留 `libc`、`sha2`、`tar`、`flate2`、`ruzstd`、`rustls` 系、`wgpu` 等必要底层库。`unsafe` 仅允许在登记的 FFI/syscall 薄边界内并带 `SAFETY` 说明（见 [`docs/UNSAFE-AUDIT.md`](docs/UNSAFE-AUDIT.md)）。
 
 ### Kotlin / Compose 外壳
@@ -107,7 +108,7 @@ Compose UI / Android 平台接入（Kotlin）
 2. 首次打开，在系统设置里授予「所有文件访问」；在 App 内下载 Debian 环境（支持断点续传与增量更新）。
 3. 打开终端后用 `apt install` 按需装包；终端顶栏点「管家」管理进程、软件、Agent 与模型供应商。
 4. 需要 Agent 时进「Agent 安装卡」安装；已安装的 Agent 可从卡片进入终端 TUI，或在 ACP 入口打开原生 ACP 会话。
-5. 首页「工作台」还提供环境、文件/服务、3D 模型与 Agent 工具。
+5. 首页「工作台」还提供环境、文件/服务、3D 模型与文档编辑器。
 
 环境包与签名 Agent 清单都从本仓 Release / `main` 发布：`rootfs/agents.json` 与 `.sig` 在仓库内成对维护，Ed25519 公钥固化在 APK；rootfs 索引同样验签后才生效。主仓 2026-10-28 之前的 rootfs 资产只留给旧版 App 取用，不再更新。
 
@@ -187,4 +188,4 @@ python3 tools/check-proot-matrix.py              # proot syscall 矩阵一致性
 
 ---
 
-**English (short)**: Zhengdao Terminal is a standalone Android app for a Linux terminal and Agent environment. A Debian 13.8 rootfs runs through a first-party Rust proot engine and PTY stack; terminal emulation (`zd_vt`) and the native pane-session host (`zd_session`) are also first-party. The Kotlin/Compose app adds a native management panel (processes, apt software, signed agents, model providers), native ACP sessions over stdio JSON-RPC, a five-tab workbench, and an in-app 3D human workbench rendered by the first-party Rust `scene3d` crate. Network access uses the first-party Rust `zdhttp` HTTP/1.1 client with system-backed TLS. No third-party terminal emulator, terminal multiplexer, or HTTP client remains. Requires Android 16+ on arm64. The terminal is **not a security sandbox** — run only commands you trust. Full details, licensing and build commands are above.
+**English (short)**: Zhengdao Terminal is a standalone Android app for a Linux terminal and Agent environment. A Debian 13.8 rootfs runs through a first-party Rust proot engine and PTY stack; terminal emulation (`zd_vt`) and the native pane-session host (`zd_session`) are also first-party. The Kotlin/Compose app adds a native management panel (processes, apt software, signed agents, model providers), native ACP sessions over stdio JSON-RPC, a five-tab workbench with a UTF-8 document editor, and an in-app 3D human workbench rendered by the first-party Rust `scene3d` crate. Network access uses the first-party Rust `zdhttp` HTTP/1.1 client with system-backed TLS, and rootfs/update/launch state machines are consolidated in Rust. No third-party terminal emulator, terminal multiplexer, or HTTP client remains. Requires Android 16+ on arm64. The terminal is **not a security sandbox** — run only commands you trust. Full details, licensing and build commands are above.

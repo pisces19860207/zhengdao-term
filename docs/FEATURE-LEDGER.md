@@ -59,7 +59,9 @@
 | T11 | **ChatGPT 审查 7 项加固**（3 P1 + 4 P2）：proot syscall 替换失败 fail-closed；HandleTable panic 失效与等待线程隔离；gltf 外部 buffer TOCTOU/预算；JNI 数组/字符串/字节数组总预算；3D 工作台 Bitmap 所有权；PRoot scratch 握手解耦 `/proc` 与 VMA 命名；RootFS 复制/解包文件语义能力矩阵 | ✅ **已修并验证**（2026-12-19） | **P1-01**：`tracer.rs` 新增 `TaskState.fatal` / `apply_skip_result` / `override_ret`，所有 syscall 替换（getuid/getresuid/setuid/fchown/chroot/getcwd/readlink 等）失败置 fatal 且不 resume，事件循环 `kill_fatal_task` 杀整个线程组后正常收尸；新增 `syscall_rewrite_failure_is_fail_closed_not_override` 单测。**P1-02**：`handles.rs` 槽位改 `HandleSlot { valid: AtomicBool, value: Mutex<Option<T>> }`，闭包 panic 持锁置无效并摘除表项、锁外析构再 unwind；`remove/clear` 先置 invalid，等待线程拿旧 Arc 获锁后见失效返回 None；新增等待线程失效与 remove 延后析构测试。**P1-03**：`gltf_min.rs` 引入 `BufSource/PlannedBuffer`、`plan_buffers` + `read_planned_buffers`，预扫描即打开稳定文件句柄（`O_NOFOLLOW`、metadata 校验），单块 >64MiB 或累计 >192MiB 读取前拒绝，读取按同一句柄 `take(limit+1)` 限长并核对“单块上限”；新增 7 测试（替换路径仍读旧句柄、符号链接越界、sparse 超限、累计超限等）。**P2-01**：新增 `zdjni/budgets.rs`（4096 数组元素 / 1MiB 字符串 / 8MiB 数组总量 / 64MiB 字节数组），`read_string_array` 三层预算、新增 `read_byte_array`，`nativeSha256Hex`/`nativeVerifyEd25519` 改用之；4 个预算单测。**P2-02**：`Scene3DWorkbench` 移除三缓冲复用，每帧新分配独立 Bitmap 写后交 Compose，`snapshot` 只读 copy，旧帧由 GC 回收。**P2-03**：`loader.rs` `create_scratch` 命名/maps 失败降级 warn 不再阻断，握手改为 `prctl(ZD_LOADER_MAGIC, scratch_addr)` 传址；`tracer.rs` 删除 `find_scratch`，`ensure_slot` 读 `st.scratch`，握手时校验非 0 且页对齐。真机冷启动发现并修掉一个竞态回归：fork 子进程初始 SIGSTOP/首个 syscall-stop 早于父 `PTRACE_EVENT_FORK` 时 `task_from_proc` 丢 scratch 导致首屏 `cat` 报 `Cannot allocate memory`，新增 `adopt_clone_state`（按 tgid/ppid 继承 scratch、槽位与共享 cwd）并在已有子状态分支补继承，复验首屏横幅与提示符正常、无报错。**P2-04**：`core/extract.rs` + `install.rs` 新增 `SemanticsReport`（软/硬链、权限、时间戳保留/降级、特殊文件计数及 `to_json`），extract 建档回读校验 mode/mtime、Unix 软链失败整包 `BadArchive`、硬链优先 `hard_link` 失败回退 copy 并记账、FIFO/设备跳过计数；install `SwapOutcome` 增加 `used_copy_fallback/copy_semantics`，`copy_tree` 返回语义报告并逐项校验，JNI extract/nativeSwap JSON 输出对应字段；core 新增端到端断言。验证：Linux VM `core` 104/104、`zdjni` 17/17、`scene3d` 32/32；Windows Android release 交叉编译 `zdjni`/`proot` 通过；Gradle 单测 73 套件/623 例/0 失败/0 错误/7 跳过；`assembleRelease` 成功，APK 9237291B 真机 `install -r` 冷启动开终端横幅/提示符正常（4 个 zd_proot，无 FATAL），`ls`/`cat /etc/hostname` 实测正常；`libzd_jni.so` 6952984B `66404447…5cca`、`libzd_proot.so` 685664B `585c5b63…4e1e`，`PROVENANCE.md`/`ProotBinaries.PINNED` 已同步。**未覆盖**：proot aarch64 单测未在 Android 真机执行（仅交叉编译+真机端到端）；P1-01 故障注入仅单测；P2-03 无 `/proc`/无 VMA 命名环境未实测降级；3D 工作台新帧快照未做真机连续渲染/切后台视觉验收；`jni_support`/`core_api` Android-only 单测未在 host 跑 |
 
 | T12 | **proot `--link2symlink` 硬链降级修复**（Hermes `update` 永久报已有更新运行中） | ✅ **已修并真机验证**（2026-12-19） | 根因：Android SELinux 拒绝 `linkat` 后，旧降级把硬链接做成指向源路径的软链并返回成功；Hermes `_publish_exclusive` 先 `os.link(tmp, marker)` 再 `finally: tmp.unlink()`，软链目标被删后留下悬空 marker，后续 update 永远判定已有更新（`started 0s ago`）。修复：`rust/proot/src/tracer.rs` 的 `Action::LinkFallback` 记录翻译后的宿主源路径，普通文件改为 O_EXCL 独立复制并保留权限位（目标已存在按硬链语义 EEXIST），源为符号链接则按原目标重建；新增 2 个单测。验证：Linux VM proot 17+3 测试全过；NDK r27 重建 `libzd_proot.so` 698392B `dc5bafa4…fd72`，`PROVENANCE.md`/`ProotBinaries.PINNED` 已同步；release APK `install -r` 真机冷启动正常；新 proot 下 `ln /tmp/ln_a /tmp/ln_b` 生成普通文件；删除旧悬空 marker 后 `hermes update` 正常进入 Pre-update snapshot / Update channel / Fetching updates，不再报锁。**未覆盖**：更新最终网络拉取完成结果受手机网络影响未单独确认；旧 proot 下递归 `find/grep` 偶发 EXDEV 已排入 §六 P0 第 8 项（CI aarch64 ptrace 覆盖排入 P0 第 9 项） |
-| T13 | **Rust 运行时收口**：ProotLauncher + 环境初始化 + rootfs 全流程进 Rust runtime，Kotlin 只留 Compose UI + Android 薄壳 | 📋 **已入账，未开工**（方案见 §6.10，调研稿 `docs/RUST-RUNTIME-CONSOLIDATION.md`） | 独立技术债，不改 P0–P5 已完成主体与 §6.5 验收欠账；按阶段 0→1→2→3 逐段合入、每段可独立回滚；**零新增第三方依赖/许可证** |
+| T13 | **Rust 运行时收口**：ProotLauncher + 环境初始化 + rootfs 全流程进 Rust runtime，Kotlin 只留 Compose UI + Android 薄壳 | ✅ **已完成（2026-12-21）**（阶段 0–4：`a694ad3`→`5e793ee`，含 `196d7e6`/`26507a2` 等） | 独立技术债，不改 P0–P5 已完成主体与 §6.5 验收欠账；按阶段 0→1→2→3 逐段合入、每段可独立回滚；**零新增第三方依赖/许可证** |
+| T14 | **工作台「文档」页签**：替换原 Agent 页签；`txt` / `md`（UTF-8 only）分页阅读 + 编辑 + 保存到 sdcard，功能稍微齐全（查找替换、字号、状态栏、记住位置等）；并向终端里的 Agent 暴露文档能力 | ✅ **已完成（2026-12-21）**（`a558064`、`c5dc944`、`6e1d693`） | 排在 T13 之后，独立小条目；零新增第三方依赖/许可证；不做编码转换/Markdown 渲染/Office/IDE；终端 Agent 走同 App 内 Unix socket + guest CLI 桥，不监听网络；MCP 只在以后确有需要时加薄适配层 |
+| T15 | **工作台「画板」页签**：替换原「3D」页签；纯 2D 轻量画板，绘制 / 撤销重做 / 导出 PNG 到 sdcard | 📋 **已入账，未开工**（方案见 §6.12） | 3D 工作台保持冻结，仅撤下工作台入口，不删除 `Scene3DWorkbench` / `rust/scene3d` 资产；零新增第三方依赖/许可证；不做 3D / CAD / PS 级功能 |
 
 ## 四、决定了不做
 
@@ -226,7 +228,7 @@
 2. **T1 / T3 / T4 设备欠账**：T1 设备读数与 0.1.5 回退复验；T3 索引验签真机实证（改一字节被拒／删 `.sig` 被拒／正确通过）；T4 残留的 rootfs 包内 `ShaMismatch` 硬失败路径（正常链路会先被缓存命中校验或本地包验签挡下），以及增量补丁 sha256 不符硬失败路径，均未真机实证。
 3. **T2 设置页三处真机复验**：清缓存读数、改字号生效、按下确认重装尚未拍满。
 4. **P4 第 19 / 20 / 21 项真实 ACP Agent 联调**：设备尚未安装真实 codex-acp / AGY 等 Agent；真实 Agent 的 initialize、工具/diff、fs/terminal、权限、模式切换、斜杠命令，以及 OAuth／设备码登录流程端到端真机联调待做（目前仅以 Mock ACP 验收）。
-5. **P2 第 16 项收尾**：新签名 `rootfs/agents.json` 已发布，真机刷新后 4 个出厂 Agent 卡片迁入新清单仍待干活 Agent 验收；Hermes AppImage `--appimage-extract` 直下模式待发布清单落地后补。
+5. **P2 第 16 项收尾**：新签名 `rootfs/agents.json` 已发布（`c63365b`），App 清单刷新触发已修（`6408e10`）；Hermes AppImage `--appimage-extract` 直下解包代码已落地并写入 `docs/AGENTS-MANIFEST-RELEASE.md` §4（`75076f8`/`ba8ebfc`），但已发布的 Hermes 条目仍为 `script` 渠道，切到 `direct` 清单并真机验收待发布侧收尾。
 6. ~~**第 31 项设备遗留与可选后续**~~ **✅ 已关闭（2026-12-20，Android 17 / PGT-AN10 真机清理并复验）**：确认无 `hermes` 进程运行后，清理旧设备 12/19 中断 update 遗留：`/root/.local/state/hermes/gateway-locks/host-update-restart-8a4017c4cabfe15f.json`（pid 19101、expected_sha 364f65…，与当前代码 3158e07 不符）、`/root/.hermes/gateway.lock`（pid 7990 已不存在）与 `/root/.hermes/.hermes-update-in-progress.lock`；`hermes gateway status` 现 rc=0 且无旧 update 未重启 / stale `gateway_state.json` 告警，输出 `Gateway is not running`，Recent gateway health 仅保留自动启动 gateway idle 600s 的正常退出原因；`pgrep -af hermes` 无残留，`hermes --version` 仍为 `git.3158e07 / Python 3.14.9 / OpenAI SDK 2.54.0`。`HermesEnv.writeRepairScript` 尚无 App UI 调用点仍记为可选后续（不挂账、不阻断）；未验证前不删任何 Hermes 补丁。
 7. ~~**Android 系统 TrustManager 端到端矩阵**~~ **✅ 已关闭（2026-12-20，Android 17 / API 37 / PGT-AN10 真机，证据与读数见 §6.9）**：平台 `TrustManagerFactory(PKIX)` 实现为 `com.android.org.conscrypt.TrustManagerImpl`；以受控测试根/中间/叶证书与临时 `app_process` 探针（不入仓）实测：有效链通过并返回 leaf→intermediate→root 3 链；过期、尚未生效分别抛 `CertificateExpiredException` / `CertificateNotYetValidException`（嵌套在 `CertificateException: Chain validation failed` 内）；不受信任 CA、缺中间证书（新进程首次校验）均报 `Trust anchor for certification path not found`；仅 clientAuth EKU 被拒；无 CRL/无装订时系统 TrustManager 不主动检查吊销（已吊销证书仍通过）；显式调用平台 `PKIXRevocationChecker` 并经本地 HTTP 分发点加载 CRL 时，已吊销链抛 `CertificateRevokedException`、未吊销链通过。从设备已安装 APK 直接加载 `CertificateVerifier` 实测：真实 GitHub（Sectigo 3 链）`code=0`；`now` 在叶证书生效前/过期后返回 `code=2`；仅 clientAuth EKU `code=3`；自签测试链 `code=3`（Trust anchor not found）；空链/畸形 DER `code=5`；装订 OCSP 的 good/revoked/错配/过期由前一条设备探针与 JVM 7/7 覆盖。**边界（已写入桥注释）**：Android 17 系统 `X509TrustManagerExtensions.checkServerTrusted` 的 `host` 参数仅用于证书钉扎/按主机策略，不校验主机名（错误域名直接调 Kotlin 桥返回 `code=0`）；完整应用链路由 `rustls-platform-verifier 0.6.2` 在 `code=0` 后调用 `rustls::client::verify_server_name` 拒绝错配。系统 TrustManager 默认不做 CRL/无装订 OCSP 在线吊销检查，本桥只消费装订 OCSP；CRL 由平台 PKIXRevocationChecker 显式验证。
 8. ~~**云手机/真实 Android 设备完整回归记录**~~ **✅ 已关闭（2026-12-20，授权真机 Android 17 / API 37 / PGT-AN10 代替云手机完成，详见 §6.9）**：用与本机 release keystore 同签名的 `app-release.apk`（11,068,576 B，证书 SHA-256 `b93169f2…6ec2`，versionCode 20 / versionName 0.1.19）执行 `adb install -r` 覆盖安装成功，`firstInstallTime` 保持 `2026-12-16 13:02:18`、`lastUpdateTime` 更新为 `2026-12-20 20:36:34`，数据保留；冷启动进入首页，终端页标题 `证道 - Debian 13.8`。设备安装目录内 `libzd_jni.so` 13,306,960 B / `97d34b36…c2d06`、`libzd_proot.so` 700,200 B / `a6f69581…7c8a` 与 `PROVENANCE.md` §4 完全一致，运行中 `.so mmap` 43,520 KB。终端内实测：`echo JNI_OK` → `JNI_OK`；`cat /etc/debian_version` → `13.8`，`PRETTY_NAME="Debian GNU/Linux 13 (trixie)"`，`dpkg --print-architecture` → `arm64`；`uname -a` → `Linux localhost 5.15.194-android13-8-gd1cdcc28f0f7 … aarch64 GNU/Linux`；`tty` → `/dev/pts/0`，`stty size` → `18 49`（PTY 交互正常）；`id` → `uid=0(root)`、`gid=0(root)`；`which python3` → `/usr/bin/python3`。真实 Agent：`hermes --version` → `Hermes Agent vgit.3158e07 (2026.9.24) · stable · local 3158e0779add / Python 3.14.9 / OpenAI SDK 2.54.0`；`hermes chat -q hi` 成功启动真实 TUI（`deepseek-flash · 20 tools · provider: deepseek`），发送 `Reply with only OK` 收到守书人回复 `OK`（19.7s，read 2 skills），退出摘要 `Messages: 7 (2 user, 3 tool calls)`、`Duration: 19m24s`。设备遗留的 Hermes gateway/update 锁已于 2026-12-20 清理，`hermes gateway status` 现无 stale 告警，`Gateway is not running` 为正常停止状态（详见 A6）；真实 ACP Agent（codex-acp/AGY）仍未安装，A4 继续留账。
@@ -323,9 +325,9 @@
 
 **说明**：本轮仅修改 `CertificateVerifier.kt` 的平台语义注释以纠正“主机名由系统 TrustManager 校验”的表述，未改生产逻辑、未改 `versionCode`/`versionName`、未发版；所有临时探针、夹具生成脚本均在仓外临时目录，未引入 Rust/Kotlin 之外的新仓内语言。CI 结果见本轮后续推送记录。
 
-### 6.10 Rust 运行时收口：ProotLauncher + 环境初始化 + rootfs（2026-12-20 入账，未开工）
+### 6.10 Rust 运行时收口：ProotLauncher + 环境初始化 + rootfs（2026-12-20 入账，2026-12-21 已完成）
 
-> 调研稿：`docs/RUST-RUNTIME-CONSOLIDATION.md`。本项为独立技术债（T13），不改变 P0–P5 已完成主体与 §6.5 验收欠账；**零新增第三方依赖/许可证**。
+> 调研稿：`docs/RUST-RUNTIME-CONSOLIDATION.md`。本项为独立技术债（T13），不改变 P0–P5 已完成主体与 §6.5 验收欠账；**零新增第三方依赖/许可证**。**完成记录（2026-12-21）**：阶段 0–4 已并入 main（`a694ad3`、`bf84675`、`155fee9`、`83d727d`、`04082bc`、`196d7e6`、`26507a2`、`5e793ee`）；环境/rootfs/启动状态机现在由 Rust `runtime_*` 负责，Kotlin 只剩 Android 薄壳与 Compose。
 
 **目标**：Rust 负责整套运行时状态机——rootfs 检查/规划 → 缓存或下载 → 验签/验 SHA → 解包/补丁 → 原子替换 → 环境自愈 → 生成 proot 启动计划；Kotlin 只做 Compose UI + Android 薄壳（`Context` 目录、权限、通知、进度、线程生命周期）。UI 不搬（主题/交互留 Compose）；不新增多窗口/常驻 supervisor/新功能。
 
@@ -358,6 +360,66 @@
 
 **粗估**：阶段 0–2 约 3–6 个工作日；阶段 3 约 5–8 个工作日；阶段 4 约 2–3 个工作日；合计约 2–3 周（单人，含测试与真机验收）。
 
+### 6.11 工作台「文档」页签：txt/md 分页编辑器（2026-12-20 入账，2026-12-21 已完成）
+
+> 排期：排在 T13 之后（避免同改 `rust/core` 与 `libzd_jni.so` 冲突）；独立小条目，**零新增第三方依赖/许可证**。
+
+**定位与入口**：
+
+- 工作台 5 个页签中，把「Agent」替换为「文档」；原 Agent 页只剩打开入口，安装/更新/卸载已在「管家」，属于重复入口，不保留。
+- 只做 `txt` / `md` 纯文本（**UTF-8 only**）分页阅读 + 编辑；不做编码转换（GBK/UTF-16 等直接提示不支持）、不做 Markdown 渲染、不做 docx/xlsx、不做 IDE、不引第三方编辑器/码表/Office 库。
+
+**交互 / 功能（稍微齐全）**：
+
+- **文件**：文件列表 + 最近打开；新建 / 打开（sdcard 浏览或 SAF）/ 保存 / 另存为；记住上次打开的文件、页码/光标位置。
+- **分页**：按逻辑行切页，每页约 1500–3000 字（优先在换行处断页，超长行硬切）；上一页/下一页、页码或百分比跳转；字号 `A-`/`A+`、自动换行、深浅色跟随现有 Compose 主题；改字号或旋转后重新分页并尽量停在当前页首行。
+- **编辑**：当前页直接编辑（`BasicTextField` / `TextFieldState`），翻页前提交 IME 与增量 patch；未保存标记；支持查找/替换（跨页查找并定位，替换可单次/全部）；状态栏显示页码/总页数、字数、行/字节、UTF-8；撤销/重做作为可选加分项，不阻塞 v1。
+- **冲突**：保存前比对文件 mtime/大小；若 Agent 或其他 App 已修改同一文件，提示「重新加载 / 覆盖」，不静默覆盖。
+- **大小**：支持 20MB 级别小说（只加载当前页切片，不把整本塞进单个 Compose 输入框）；硬上限建议 50MB（超过提示只读/拒绝）；非法 UTF-8 直接拒绝并提示不支持。
+
+**保存到 sdcard**：
+
+- 已授予「所有文件访问」（现有 `MANAGE_EXTERNAL_STORAGE`）时，直接读写 `/storage/emulated/0/...`（默认 `Download/证道/` 或原路径）；
+- 未授权或通过 SAF 打开/新建的文件，用系统 `OpenDocument` / `CreateDocument` 流式读写，不额外要权限；
+- 保存用「同目录临时文件 + fsync + rename」原子替换；SAF 走流式回写；只接受合法 UTF-8，不自动改编码/换行。
+
+**Rust / Compose 分工**：
+
+- **Rust**：第一方 `TextDocument`（不引新依赖）——读文件与 UTF-8 校验、piece table（或等价分块结构）+ 行索引、按页切片、增量 patch、跨页查找/替换、流式原子保存、mtime/size 冲突信息；20MB 文档常驻 Rust，JNI 只传当前页切片与 diff。
+- **Compose / Kotlin**：文档页签 UI、文件列表/SAF 选择器、当前页 `TextFieldState`、工具栏/状态栏/主题、翻页与输入法同步；不把全文拉进 JVM，不每键跨 JNI 复制整本。
+
+**向同 App 终端 Agent 暴露文档能力（硬要求）**：
+
+- 终端 Agent（Hermes / DSH 等）跑在本 App 的 proot guest 里，与 App **同 UID、同沙箱、同内核**；它本来就能通过共享视图 `/sdcard`、`/workspace` 直接读写 txt/md。真正要暴露的是「文档」页签的 App 能力：打开到页签、按页切片、跨页查找/替换、当前页/保存状态、保存后刷新 UI。
+- **不走网络 MCP**：同 App 同 UID 不需要 TCP 端口、Bearer 令牌那一套。改用 **Unix domain socket（UDS）**：Rust core 用 `std::os::unix::net::UnixListener` 在 App 私有目录监听（宿主 `filesDir/home/.zhengdao/zd.sock`，guest 即 `/root/.zhengdao/zd.sock`，放在私有 ext4/f2fs 上，不放 `/sdcard` FUSE）；目录 0700、socket 0600；**不监听任何 TCP/UDP 端口**，靠 Android 沙箱 + 同 UID 文件权限隔离，**零新增依赖**。
+- **guest 侧入口**：rootfs 提供 `zd` 小命令（**纯 `/bin/sh` 脚本 + rootfs 已安装的 `curl --unix-socket`**，不发任何新包、不新增语言）；通过 UDS 调极简 HTTP/1.1 JSON 接口（Rust 侧手写请求行/头/体解析，仍只用 std；不引 HTTP/序列化库）；Hermes / DSH 直接用自带 shell 跑 `zd doc list/read/search/replace/open/save/status`，不需要 MCP 客户端，也不需要额外协议栈。
+- **MCP 以后再说**：v1 不做 MCP；若将来确有只支持 MCP、又没有 shell 的 Agent，再在同一个 UDS/`zd` 后端上加一个薄适配层（stdio 或本机 HTTP），不另起一套文档引擎，也不默认开网络监听。
+- **shell 执行**：终端 Agent 已经在本 App 的 Debian guest 里，自带 shell 就能用 `python3`/`git`/`apt` 等工具；ACP Agent 已有 ACP `terminal/create` 走同一 guest 执行。因此 v1 不再单独造 `shell.exec` MCP 工具；只有将来出现既无 shell 又只接 MCP 的极简 Agent 时，再按需加一个只落在 Debian guest 内、复用 `ProotExec` 的可选薄工具。
+- **v1 工具集**（`zd` 子命令，与文档页签共用同一 Rust `TextDocument`/文件锁，避免 UI 与 Agent 双写丢更新）：
+  - `zd doc list`：列出允许目录内的 txt/md（路径、大小、mtime）；
+  - `zd doc read`：按路径 + 页/行或字节范围读取 UTF-8 文本，返回页信息、字数、mtime/size，不一次拉整本；
+  - `zd doc search` / `zd doc replace`：跨页查找、替换（单次/全部），返回命中/变更摘要；写盘走同目录临时文件 + fsync + rename 原子保存，并做 mtime/size 冲突检测；
+  - `zd doc open`：在「文档」页签打开/定位到指定文件与页码，方便用户旁观或接手；
+  - `zd doc save` / `zd doc status`：保存或查询未保存改动/版本；非 UTF-8、超限、白名单外路径返回结构化错误而非崩溃。
+- **安全与边界**：UDS 只服务本 App UID 的 guest 进程（校验 `SO_PEERCRED` 同 UID）；路径仅限白名单根（默认 `/storage/emulated/0/Download/证道`、`/workspace`、`/root/.zhengdao` 等允许目录），复用现有 guest/ACP 路径校验拒绝 `..` 与软链逃逸，不暴露任意宿主路径；限制请求大小/并发；App 启动清残 socket、退出/关闭文档桥即删 socket；不提供 Android 宿主 shell。
+- **与终端直写的协同**：Agent 仍可直接编辑共享目录文件；文档页签在重获焦点/保存前比对 mtime/size，发现外部改动提示「重新加载 / 覆盖」，不静默覆盖；`zd` 写入同样更新/失效页签缓存。
+- **验收**：真机 Hermes 用 shell 实测 `zd doc list/read/search/replace/open/save/status`，UI 切页/内容与保存结果一致；`zd` 在 Debian guest 内可用、无任何新增 TCP 监听端口；非本 App UID 无法连接 socket；终端直写触发冲突提示；退出 App 后 socket 清理；零新增依赖/许可证。
+
+**注意点**：
+
+- 替换 Agent 页签前确认原页签仅保留 Agent 打开入口（当前 `AgentToolsTab` 即如此；安装/更新/卸载已在管家）；若发现还有唯一功能，先迁移到文件/服务或管家再删。
+- 跨页编辑按行索引从当前页往后重排，不整本重排；切页/保存前先提交未上屏 IME 内容，防止丢字。
+- 保持 T13 的 Rust 运行时边界：不新增 Kotlin 备用实现；Rust 改动按 `AGENTS.md` §1/§2 重编 `libzd_jni.so` 并同步 `PROVENANCE.md`。
+- **零新增第三方依赖/许可证**：不引 Markdown 渲染库、编辑器库、编码库、Apache POI/LibreOffice 等；只用 Compose 现有组件 + Rust 标准库 + 仓内已有依赖。
+
+**验收**：
+
+- Rust 单测：UTF-8 校验/拒绝、piece table 插删/行索引、分页/重分页、查找替换、20MB 临时文件读写与原子保存、mtime 冲突；
+- JVM/真机（Android 17 PGT-AN10）：Agent→文档页签替换；打开/编辑/保存/另存为 sdcard（直写与 SAF 两条路）；20MB UTF-8 小说翻页流畅、编辑一页保存后重开一致；GBK/非法 UTF-8 提示不支持；外部修改冲突提示；深浅色/字号/重启记住位置；
+- `assembleRelease`、单测、CI 门禁、JNI 描述符与 `.so` 指纹全绿；不破坏工作台其余页签与管家 Agent 功能。
+
+**状态**：已完成并并入 main（`a558064`、`c5dc944`、`6e1d693`）。Rust `textdoc`/`docbridge` + guest `zd doc` CLI 文档桥已落地，Compose 文档页签已替换原工作台 Agent 页签。
+
 **阶段 0 进展（2026-12-20，已完成并提交）**：
 
 - 新增 `fixtures/runtime/`：`launch_plan.golden.json`（8 个启动/回退场景的 `cmd/args/env/isFallback` + 应写路径/条件软链清单）、`rootfs_matrix.golden.json`（更新决策、下载/本地信任门、SHA 候选链、marker、索引解析、补丁元数据、安装 env 信任锚与文件树残局矩阵）、`README.md`。
@@ -365,3 +427,33 @@
 - 新增 Rust host 夹具骨架 `rust/core/tests/runtime_golden.rs`（2 个用例，零新增依赖解析同一份 golden，校验现有 `proot.*`、`marker.render/parse`、`patchinfo.parse`、`rootfs_index.parse` ops）。
 - 验证：Windows 本机 `:app:testDebugUnitTest :terminal-core:testDebugUnitTest` 通过；Linux 云主机 `rust/core` `cargo test --quiet --locked` 通过（233 单测 + 2 golden）；`check-purity-and-deps.py`、`check_jni_signatures.py`、`check-unsafe.py`、`jni_bridge_manifest.py --check` 全绿。
 - 范围说明：本阶段只新增夹具与测试，不改生产代码/行为/依赖/UI/版本号；Rust 生产 `src` 与 `Cargo.toml`/`Cargo.lock` 未变，`libzd_jni.so` 源码指纹不变（下一阶段改 Rust 生产逻辑时按 `AGENTS.md` §1 重编并同步 `PROVENANCE.md`）。下一阶段进入阶段 1：`EnvUpdatePolicy`/`IndexTrust`/`RootfsIndex` schema 等纯策略进 Rust。
+
+### 6.12 工作台「画板」页签：纯 2D 轻量画板（2026-12-20 入账，未开工）
+
+> 排期：独立小条目，可与 T14 分开做；零新增第三方依赖/许可证。用户定：画板只做 2D，3D 不做，也不做 CAD / PS 级功能。
+
+**定位与入口**：
+
+- 工作台页签中的「3D」替换为「画板」；`Scene3DWorkbench` 与 `rust/scene3d` 继续冻结保留，只撤下工作台入口，不在本次删除底层资产。
+- 只做 2D 涂画/草图：不做 3D 建模、不做 CAD（参数化约束/尺寸标注/工程图层/正交透视投影）、不做 PS 级修图（图层混合/蒙版/滤镜/选区变换）。
+
+**v1 功能（够用即可）**：
+
+- **绘制**：画笔、橡皮、调色板（预设色 + 自定义颜色）、笔触粗细滑杆、清空；单指绘制，支持撤销/重做（按笔迹栈限制步数，避免吃内存）。
+- **画布**：白底或透明底可选；画布大小跟随可视区域或固定常用尺寸；旋转/切后台不丢当前画面。
+- **保存**：导出 PNG（含透明通道）到 sdcard；优先直写 `Download/证道/`（已有 `MANAGE_EXTERNAL_STORAGE`），未授权或经 SAF 打开时走 `CreateDocument` 流式回写；可选「另存为」自定义文件名。
+- **形态**：Compose `Canvas` + `PointerInput` 绘制，像素落在 Android `Bitmap`；不把整张超大位图无限放大，按屏幕尺寸或预设画布上限控制内存。
+
+**边界与红线**：
+
+- **零新增第三方依赖/许可证**：只用 Compose/Android 自带 `Canvas`、`Bitmap`、`Path`、`PointerInput`、PNG 编码与既有 SAF，不引画图库/图像处理库。
+- **不碰运行时**：v1 不需要改 Rust/JNI，不重编 `libzd_jni.so`；若以后要持久化笔迹工程，再另议是否进 Rust。
+- 不改工作台其他页签与管家功能；不把 3D 资产带入画板页签。
+
+**验收**：
+
+- 真机（Android 17 PGT-AN10）：3D 页签已替换为画板；连续画线/橡皮/换色/粗细/撤销重做/清空正常，无明显掉帧；
+- 导出 PNG 到 sdcard 后重新打开颜色与内容一致；直写与 SAF 两条路都可用；旋转/切后台再回来画面不丢；
+- 零新增依赖、零新增许可证；`assembleRelease` 与现有单测/门禁全绿。
+
+**状态**：已入账，未开工。
