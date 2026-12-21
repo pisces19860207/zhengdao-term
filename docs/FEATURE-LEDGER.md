@@ -468,3 +468,12 @@
 
 - **版本 / 提交**： .2.1 / ersionCode 22，修复 v0.2.0 的 About / 首页简介仍只描述旧终端核心范围的问题：补全 zd_session、运行时、zdhttp、ACP、管家、签名 Agent 清单、工作台文档与 3D。
 - **发布关系**：0.2.0 已发布 tag/APK 保持不动；本版为新的补丁版本，确保已安装 0.2.0 可通过同签名升级。
+
+### 6.15 Hermes Agent 自维护离线包与月度更新（2026-12-21 定案）
+
+- **来源与版本**：以 `NousResearch/hermes-agent` GitHub 稳定 tag（当前 `v1.0.8`，2026-12-20，MIT）为源，按 aarch64 Debian 13 / PRoot 无头 CLI 构建离线包；不运行官方 `install.sh`，不打包 Electron 桌面与浏览器。
+- **分发与下载链接**：包挂在本仓 GitHub Release（与 rootfs 同一发布通道），资产命名 `hermes-<版本>-linux-arm64.tar.zst` 并附 `.sha256`；App 清单里的下载 URL 使用本仓 Release 链接，不走官方链接/官网安装器。
+- **更新节奏**：每月维护窗口检查上游稳定 tag，确认兼容后重建并发布新包，递增签名清单条目的 `version`；不做后台自动更新，也不在启动时联网拉取。
+- **清单切换**：现有 `script` 渠道先保留；首个 CLI 离线包发布并通过真机安装/卸载验收后，再把签名 `rootfs/agents.json` 的 `hermes` 条目切为 `channel=direct`（`url` + `sha256` + `entry` + `files`/`configs`），并重签 `agents.json.sig`。
+- **兼容与边界**：继续保留 `docs/HERMES-PATCHES.md` 所记 proot/uv/facts 修复；安装/卸载仍走 `AgentStore` 的 SHA-256 校验、路径安全与按清单删除；不把第三方运行时并进 APK 或 Rust 依赖，Hermes 及依赖的 MIT/第三方声明随工具包保留。
+- **状态**：已定案入账，未开工；待做项为离线包构建脚本/CI、本仓 Release 发布、签名清单切换与真机安装/更新/回滚/卸载验收。
