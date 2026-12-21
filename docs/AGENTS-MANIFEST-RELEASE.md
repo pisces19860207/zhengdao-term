@@ -140,3 +140,26 @@ App 内出厂卡片。发布由负责发新版的 DSH 会话按下列步骤完�
   `<archive> --appimage-extract`，产出 `<installDir>/squashfs-root`。
 - 因此 Hermes AppImage 条目需显式写 `entry`（如 `/root/.zhengdao/agents/hermes/squashfs-root/AppRun` 或实际启动脚本路径）和 `files`（卸载清单：列具体文件/软链，不能只写非空目录，卸载只允许删文件与空目录）；`launchCmd` 按解包后的真实入口填写。
 - 普通 tar/tar.gz/tar.zst 直下包仍走原解包流水线，不受 AppImage 通道影响。
+
+### 4.1 Hermes 无头 CLI 离线包（账本 §6.15）
+
+- 构建脚本：`tools/build-hermes-offline.sh <version> <outdir>`；来源为官方稳定版 AppImage 内
+  `resources/agent-payload`（已含 aarch64 Python 3.14.9、venv、Hermes CLI 与工具），不运行
+  `install.sh`，不打包 Electron 桌面壳；构建时剔除 `cua-driver`、`uv-cache` 与 `computer-use` 默认特性。
+- 固定发布口径：GitHub Release tag `hermes-v<version>-linux-arm64`，资产
+  `hermes-<version>-linux-arm64.tar.zst` 与同名 `.sha256`；CI 由 `.github/workflows/hermes-offline.yml`
+  通过推送该 tag 触发，构建后自动 `gh release create/upload`。
+- direct 清单字段（Hermes）：
+  - `channel`: `direct`
+  - `url`: `https://github.com/pisces19860207/zhengdao-term/releases/download/hermes-v<version>-linux-arm64/hermes-<version>-linux-arm64.tar.zst`
+  - `sha256`: 对应 `.sha256` 的 64 位小写值
+  - `installDir`: `/root/.zhengdao/agents/hermes`
+  - `entry`: `/root/.local/bin/hermes`（包外入口；App 解包后自动创建软链到
+    `/root/.zhengdao/agents/hermes/bin/hermes`，Rust `agent.entry.link`）
+  - `files`: `["/root/.local/bin/hermes", "/root/.zhengdao/agents/hermes"]`（卸载时软链按文件删，
+    direct 默认安装根 `/root/.zhengdao/agents/<id>` 由 `AgentStore` 受控递归删除，不跟随软链）
+  - `configs`: `["/root/.hermes"]`
+- 归档根即为安装目录布局（`bin/hermes`、`hermes-agent/`、`venv/`、`tools/`、`pm-runtime/`），
+  `bin/hermes` 自身处理入口软链的路径解析；`launchCmd` 保持 `hermes`（走 `/root/.local/bin` PATH）。
+- 清单切换顺序：先发布并验证离线包资产/真机安装卸载，再改签名 `rootfs/agents.json` 为 direct 并重签
+  `agents.json.sig`；首包发布前不得先切下载路径。旧 `script` 渠道在 direct 真机验收通过前保留。

@@ -1,0 +1,97 @@
+name: Hermes Offline CLI Build
+
+# 构建并发布 Hermes 无头 CLI 离线包（aarch64 Debian 13 / PRoot）。
+# 推送 tag hermes-v<版本>-linux-arm64 自动构建并创建同名 GitHub Release；
+# 也可手动 workflow_dispatch 指定版本（依赖 tools/build-hermes-offline.sh 中已登记的 SHA-256）。
+on:
+  push:
+    tags:
+      - "hermes-v*-linux-arm64"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Hermes 上游版本（例如 1.0.8）"
+        required: true
+        default: "1.0.8"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: hermes-offline-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v6
+
+      - name: 安装构建依赖
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y squashfs-tools zstd curl python3 ca-certificates
+
+      - name: 解析版本与 Release tag
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#hermes-v}"
+            VERSION="${VERSION%-linux-arm64}"
+          else
+            VERSION="${{ inputs.version }}"
+            TAG="hermes-v${VERSION}-linux-arm64"
+          fi
+          test -n "$VERSION"
+          echo "HERMES_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "HERMES_RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "本次构建：version=$VERSION tag=$TAG"
+
+      - name: 构建离线 CLI 包
+        run: |
+          set -euo pipefail
+          bash tools/build-hermes-offline.sh "$HERMES_VERSION" "$PWD/hermes-out"
+
+      - name: 校验产物
+        run: |
+          set -euo pipefail
+          ls -lh hermes-out
+          ASSET="hermes-${HERMES_VERSION}-linux-arm64.tar.zst"
+          test -s "hermes-out/$ASSET"
+          test -s "hermes-out/$ASSET.sha256"
+          ( cd hermes-out && sha256sum -c "$ASSET.sha256" )
+          # 入口脚本与关键运行时必须在归档内，且不含桌面壳/禁止组件。
+          tar --zstd -tf "hermes-out/$ASSET" | grep -qx './bin/hermes'
+          tar --zstd -tf "hermes-out/$ASSET" | grep -qx './tools/python-3.14.9+20261021-linux-arm64/bin/python3'
+          if tar --zstd -tf "hermes-out/$ASSET" | grep -Eq '(^|/)(cua-driver|uv-cache)(/|$)'; then
+            echo "归档内出现禁止分发的 cua-driver / uv-cache" >&2
+            exit 6
+          fi
+
+      - name: 发布 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="$HERMES_RELEASE_TAG"
+          ASSET="hermes-${HERMES_VERSION}-linux-arm64.tar.zst"
+          cat > release-notes.md <<EOF
+          Hermes Agent ${HERMES_VERSION} 无头 CLI 离线包（aarch64，面向 Debian 13 / PRoot）。
+
+          - 来源：NousResearch/hermes-agent 稳定版本 ${HERMES_VERSION} 的 CLI payload
+          - 布局：guest 安装目录 \`/root/.zhengdao/agents/hermes\`，入口 \`/root/.local/bin/hermes\`
+          - 不包含 Electron 桌面、浏览器、Chromium/Playwright、cua-driver 与 uv 缓存
+          - 校验：下载同名 \`.sha256\` 后用 \`sha256sum -c\` 核对
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "hermes-out/$ASSET" "hermes-out/$ASSET.sha256" --clobber
+          else
+            gh release create "$TAG" \
+              "hermes-out/$ASSET" "hermes-out/$ASSET.sha256" \
+              --title "Hermes CLI ${HERMES_VERSION} ($TAG)" \
+              --notes-file release-notes.md
+          fi

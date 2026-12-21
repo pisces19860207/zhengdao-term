@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(unix)]
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 #[cfg(unix)]
@@ -660,6 +660,230 @@ fn delete_guest_path(home: &Path, rootfs: &Path, guest: &str) -> Result<bool, St
 }
 
 #[cfg(unix)]
+fn remove_dir_entries(dir_fd: libc::c_int, depth: u32) -> Result<(), String> {
+    if depth >= 64 {
+        return Err("目录层级过深，已停止递归卸载".to_string());
+    }
+// SAFETY: dir_fd 是已打开的目录 fd；dup 成功才交给 fdopendir 并由 closedir 释放，失败分支立即返回。
+    let dup = unsafe { libc::dup(dir_fd) };
+    if dup < 0 {
+        return Err(format!("复制目录 fd 失败：{}", std::io::Error::last_os_error()));
+    }
+// SAFETY: dup 为有效目录 fd 且由当前函数独占；fdopendir 失败时手动关闭 dup。
+    let dirp = unsafe { libc::fdopendir(dup) };
+    if dirp.is_null() {
+        let e = std::io::Error::last_os_error();
+// SAFETY: fdopendir 失败时仍持有 dup，关闭避免泄漏。
+        unsafe { libc::close(dup) };
+        return Err(format!("遍历目录失败：{e}"));
+    }
+    let mut names: Vec<Vec<u8>> = Vec::new();
+    loop {
+// SAFETY: dirp 由 fdopendir 返回且未关闭；readdir 返回的内部 dirent 在其下次调用前有效，此处立即拷贝名字字节。
+        let ent = unsafe { libc::readdir(dirp) };
+        if ent.is_null() {
+            break;
+        }
+// SAFETY: readdir 返回的 d_name 为 NUL 结尾字符串，仅在本轮读取并拷贝字节。
+        let bytes = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) }.to_bytes();
+        if bytes == b"." || bytes == b".." {
+            continue;
+        }
+        names.push(bytes.to_vec());
+    }
+// SAFETY: dirp 来自 fdopendir，只关闭一次。
+    unsafe { libc::closedir(dirp) };
+    for raw in names {
+        let c = CString::new(raw).map_err(|_| "目录项名称包含 NUL".to_string())?;
+        // SAFETY: libc::stat 为 POD，零初始化后立即由下方 fstatat 填充。
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+// SAFETY: dir_fd 与 c 均有效；以 AT_SYMLINK_NOFOLLOW 仅取 metadata，不跟随软链。
+        let r = unsafe { libc::fstatat(dir_fd, c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
+        if r < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() == Some(libc::ENOENT) {
+                continue;
+            }
+            return Err(format!("读取待卸载目录项失败：{e}"));
+        }
+        let is_dir = (st.st_mode & libc::S_IFMT) == libc::S_IFDIR;
+        let flags = if is_dir {
+// SAFETY: 仅对已确认是真实目录的项打开，使用 O_NOFOLLOW 防止软链替换；错误码立即处理。
+            let fd = unsafe {
+                libc::openat(
+                    dir_fd,
+                    c.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
+            if fd < 0 {
+                let e = std::io::Error::last_os_error();
+                if e.raw_os_error() == Some(libc::ENOENT) {
+                    continue;
+                }
+                return Err(format!("打开待卸载子目录失败：{e}"));
+            }
+// SAFETY: fd 来自 openat 且此处立即转移所有权为 OwnedFd；递归结束后自动关闭。
+            let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+            remove_dir_entries(owned.as_raw_fd(), depth + 1)?;
+            libc::AT_REMOVEDIR
+        } else {
+            0
+        };
+// SAFETY: dir_fd 与 c 有效；目录使用 AT_REMOVEDIR 仅删空目录，其他项不跟随软链直接 unlink。
+        let rr = unsafe { libc::unlinkat(dir_fd, c.as_ptr(), flags) };
+        if rr < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() != Some(libc::ENOENT) {
+                return Err(format!("删除目录项失败：{e}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 受控递归删除：仅供 direct 渠道的默认安装根 `/root/.zhengdao/agents/<id>` 使用；
+/// 不跟随软链，逐层仅删除文件/软链与空目录，路径穿越由父目录逐段 O_NOFOLLOW 保证。
+#[cfg(unix)]
+fn delete_guest_tree(home: &Path, rootfs: &Path, guest: &str) -> Result<bool, String> {
+    let Some((parent, name)) = guest_parent_fd(home, rootfs, guest, false)? else {
+        return Ok(false);
+    };
+    let c = CString::new(name).map_err(|_| "文件名包含 NUL".to_string())?;
+    // SAFETY: libc::stat 为 POD，零初始化后立即由下方 fstatat 填充。
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+// SAFETY: parent 为目录 fd，c 为无 NUL 文件名；AT_SYMLINK_NOFOLLOW 不跟随软链。
+    let r = unsafe { libc::fstatat(parent.as_raw_fd(), c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
+    if r < 0 {
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() == Some(libc::ENOENT) {
+            return Ok(false);
+        }
+        return Err(format!("读取待卸载路径失败：{e}"));
+    }
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+// SAFETY: 已确认目标非目录（文件或软链）；unlinkat 删除自身不跟随软链。
+        let rr = unsafe { libc::unlinkat(parent.as_raw_fd(), c.as_ptr(), 0) };
+        if rr < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() == Some(libc::ENOENT) {
+                return Ok(false);
+            }
+            return Err(format!("删除 {guest} 失败：{e}"));
+        }
+        return Ok(true);
+    }
+// SAFETY: 目标已确认为目录；O_NOFOLLOW 防止竞态被替换为软链。
+    let fd = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() == Some(libc::ENOENT) {
+            return Ok(false);
+        }
+        return Err(format!("打开待卸载目录失败：{e}"));
+    }
+// SAFETY: fd 来自 openat 且立即包装为 OwnedFd，只在递归期间持有目录引用，防止目录被外部替换。
+    let dir = unsafe { OwnedFd::from_raw_fd(fd) };
+    remove_dir_entries(dir.as_raw_fd(), 0)?;
+    drop(dir);
+// SAFETY: parent 与 c 有效；此时目录已清空，AT_REMOVEDIR 仅能删空目录。
+    let rr = unsafe { libc::unlinkat(parent.as_raw_fd(), c.as_ptr(), libc::AT_REMOVEDIR) };
+    if rr == 0 {
+        Ok(true)
+    } else {
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() == Some(libc::ENOENT) {
+            Ok(false)
+        } else {
+            Err(format!("删除目录 {guest} 失败：{e}"))
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn delete_guest_tree(home: &Path, rootfs: &Path, guest: &str) -> Result<bool, String> {
+    let path = resolve_guest_path(home, rootfs, guest)?;
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("读取待卸载路径失败：{e}")),
+    };
+    if meta.is_dir() {
+        fs::remove_dir_all(&path).map_err(|e| format!("删除目录 {guest} 失败：{e}"))?;
+        Ok(true)
+    } else {
+        delete_path(&path)
+    }
+}
+
+/// 为 direct 渠道创建入口软链（如 `/root/.local/bin/hermes` 指向包内 wrapper）。
+/// 只创建/替换软链，拒绝覆盖普通文件或目录；父目录逐段 O_NOFOLLOW 创建。
+#[cfg(unix)]
+fn link_direct_entry(home: &Path, rootfs: &Path, entry: &str, target: &str) -> Result<String, String> {
+    if !valid_guest_path(entry) || !valid_guest_path(target) {
+        return Err(format!("入口路径非法：{entry} -> {target}"));
+    }
+    let Some((parent, name)) = guest_parent_fd(home, rootfs, entry, true)? else {
+        return Err(format!("无法创建入口父目录：{entry}"));
+    };
+    let name_c = CString::new(name).map_err(|_| "入口名称包含 NUL".to_string())?;
+    // SAFETY: libc::stat 为 POD，零初始化后立即由下方 fstatat 填充。
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+// SAFETY: parent 为目录 fd，name_c 为无 NUL 名称；仅查询软链自身 metadata。
+    let r = unsafe { libc::fstatat(parent.as_raw_fd(), name_c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
+    if r == 0 {
+        if (st.st_mode & libc::S_IFMT) != libc::S_IFLNK {
+            return Err(format!("入口已存在且不是软链，请先卸载旧版本：{entry}"));
+        }
+        let mut buf = [0u8; 4096];
+// SAFETY: parent 与 name_c 有效；buf 大小足够，readlinkat 不写 NUL 并返回写入字节数。
+        let n = unsafe {
+            libc::readlinkat(
+                parent.as_raw_fd(),
+                name_c.as_ptr(),
+                buf.as_mut_ptr() as *mut libc::c_char,
+                buf.len(),
+            )
+        };
+        if n >= 0 && &buf[..n as usize] == target.as_bytes() {
+            return Ok(format!("入口已存在：{entry} -> {target}"));
+        }
+// SAFETY: 已确认是软链；unlinkat 仅删软链自身，不触碰目标。
+        let ur = unsafe { libc::unlinkat(parent.as_raw_fd(), name_c.as_ptr(), 0) };
+        if ur < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() != Some(libc::ENOENT) {
+                return Err(format!("替换入口软链失败：{e}"));
+            }
+        }
+    } else {
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() != Some(libc::ENOENT) {
+            return Err(format!("检查入口路径失败：{e}"));
+        }
+    }
+    let target_c = CString::new(target).map_err(|_| "入口目标包含 NUL".to_string())?;
+// SAFETY: parent 为目录 fd，name_c/target_c 均为无 NUL C 字符串；symlinkat 只在父目录内创建软链。
+    let sr = unsafe { libc::symlinkat(target_c.as_ptr(), parent.as_raw_fd(), name_c.as_ptr()) };
+    if sr < 0 {
+        return Err(format!("创建入口软链失败：{}", std::io::Error::last_os_error()));
+    }
+    Ok(format!("入口已创建：{entry} -> {target}"))
+}
+
+#[cfg(not(unix))]
+fn link_direct_entry(home: &Path, rootfs: &Path, entry: &str, _target: &str) -> Result<String, String> {
+    let _ = (home, rootfs, entry);
+    Err("当前平台不支持创建入口软链".to_string())
+}
+
+#[cfg(unix)]
 fn ensure_guest_dir_fd(home: &Path, rootfs: &Path, guest: &str) -> Result<OwnedFd, String> {
     if !valid_guest_path(guest) || guest == "/root" {
         return Err(format!("解包目标路径非法：{guest}"));
@@ -754,11 +978,21 @@ pub fn uninstall(home: &Path, rootfs: &Path, id: &str, clear_config: bool) -> Re
     let rec = parse_record(&raw[s..e]);
     let mut removed = Vec::new();
     let mut failures = Vec::new();
+    let direct_root = format!("/root/.zhengdao/agents/{id}");
+    let direct_channel = rec.channel == "direct";
     let mut delete_one = |guest: &str, kind: &str| {
-        #[cfg(unix)]
-        let result = delete_guest_path(home, rootfs, guest);
-        #[cfg(not(unix))]
-        let result = resolve_guest_path(home, rootfs, guest).and_then(|p| delete_path(&p));
+        let result = if direct_channel && guest == direct_root {
+            delete_guest_tree(home, rootfs, guest)
+        } else {
+            #[cfg(unix)]
+            {
+                delete_guest_path(home, rootfs, guest)
+            }
+            #[cfg(not(unix))]
+            {
+                resolve_guest_path(home, rootfs, guest).and_then(|p| delete_path(&p))
+            }
+        };
         match result {
             Ok(true) => removed.push(format!("{kind}\t{guest}")),
             Ok(false) => {}
@@ -993,6 +1227,13 @@ pub fn dispatch(
             let id = c.filter(|s| !s.is_empty()).ok_or("id 为空")?;
             let clear = matches!(d, Some("1" | "true"));
             uninstall(Path::new(home), Path::new(rootfs), id, clear)
+        })()),
+        "agent.entry.link" => Some((|| {
+            let home = a.filter(|s| !s.is_empty()).ok_or("home 为空")?;
+            let rootfs = b.filter(|s| !s.is_empty()).ok_or("rootfs 为空")?;
+            let entry = c.filter(|s| !s.is_empty()).ok_or("entry 为空")?;
+            let target = d.filter(|s| !s.is_empty()).ok_or("target 为空")?;
+            link_direct_entry(Path::new(home), Path::new(rootfs), entry, target)
         })()),
         "agent.extract" => Some((|| {
             let home = a.filter(|s| !s.is_empty()).ok_or("home 为空")?;
@@ -1434,6 +1675,80 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("未生成 squashfs-root"), "{err}");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn direct_entry_link_and_tree_uninstall_roundtrip() {
+        let base = tmp("direct_link");
+        let home = base.join("home");
+        let rootfs = base.join("rootfs");
+        fs::create_dir_all(home.join(".local/bin")).unwrap();
+        fs::create_dir_all(home.join(".zhengdao/agents/hermes/bin")).unwrap();
+        fs::create_dir_all(home.join(".zhengdao/agents/hermes/share/nested")).unwrap();
+        fs::create_dir_all(&rootfs).unwrap();
+        fs::write(home.join(".zhengdao/agents/hermes/bin/hermes"), b"#!/bin/sh\nexit 0\n").unwrap();
+        fs::write(home.join(".zhengdao/agents/hermes/share/nested/data"), b"x").unwrap();
+
+        let out = link_direct_entry(
+            &home,
+            &rootfs,
+            "/root/.local/bin/hermes",
+            "/root/.zhengdao/agents/hermes/bin/hermes",
+        )
+        .unwrap();
+        assert!(out.contains("入口已创建"), "{out}");
+        let link = home.join(".local/bin/hermes");
+        assert_eq!(
+            fs::read_link(&link).unwrap(),
+            PathBuf::from("/root/.zhengdao/agents/hermes/bin/hermes")
+        );
+        // 幂等
+        link_direct_entry(
+            &home,
+            &rootfs,
+            "/root/.local/bin/hermes",
+            "/root/.zhengdao/agents/hermes/bin/hermes",
+        )
+        .unwrap();
+
+        let payload = "direct\n1.0.8\n/root/.local/bin/hermes\n--files\n/root/.local/bin/hermes\n/root/.zhengdao/agents/hermes\n--configs\n/root/.hermes";
+        record_put(&home, "hermes", payload).unwrap();
+        uninstall(&home, &rootfs, "hermes", false).unwrap();
+        assert!(!link.exists(), "入口软链应被删除");
+        assert!(!home.join(".zhengdao/agents/hermes").exists(), "direct 默认安装根应递归删除");
+        assert!(record_get(&home, "hermes").unwrap_or_default().is_empty());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn direct_entry_link_refuses_regular_file_and_keeps_other_tree() {
+        let base = tmp("direct_link_safe");
+        let home = base.join("home");
+        let rootfs = base.join("rootfs");
+        fs::create_dir_all(home.join(".local/bin")).unwrap();
+        fs::create_dir_all(&rootfs).unwrap();
+        fs::write(home.join(".local/bin/hermes"), b"old-wrapper").unwrap();
+        let err = link_direct_entry(
+            &home,
+            &rootfs,
+            "/root/.local/bin/hermes",
+            "/root/.zhengdao/agents/hermes/bin/hermes",
+        )
+        .unwrap_err();
+        assert!(err.contains("不是软链"), "{err}");
+        assert_eq!(fs::read(home.join(".local/bin/hermes")).unwrap(), b"old-wrapper");
+
+        // 非 direct 或非默认安装根目录不触发递归删除
+        fs::create_dir_all(home.join(".zhengdao/agents/other")).unwrap();
+        fs::write(home.join(".zhengdao/agents/other/keep"), b"keep").unwrap();
+        let payload = "script\n1\n/root/.local/bin/hermes\n--files\n/root/.zhengdao/agents/other\n--configs\n";
+        record_put(&home, "hermes", payload).unwrap();
+        let err = uninstall(&home, &rootfs, "hermes", false).unwrap_err();
+        assert!(err.contains("卸载未完成"), "{err}");
+        assert!(home.join(".zhengdao/agents/other/keep").is_file());
         let _ = fs::remove_dir_all(&base);
     }
 }

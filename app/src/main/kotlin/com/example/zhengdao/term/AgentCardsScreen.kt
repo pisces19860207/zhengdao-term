@@ -225,6 +225,19 @@ internal fun AgentCardsContent() {
                             configs = agent.configs,
                         )
                         if (!AgentStore.put(home, agent.id, rec)) error("写入安装记录失败")
+                        // 离线包布局约定：包根为 installDir，入口在 bin/<name>；若清单 entry 在包外
+                        // （如 /root/.local/bin/hermes），创建符号链接供 PATH 检测与启动共用。
+                        val entry = agent.entry
+                        if (!entry.isNullOrBlank() &&
+                            entry.startsWith("/root/.local/bin/") &&
+                            !entry.startsWith(destGuest.trimEnd('/') + "/")
+                        ) {
+                            val target = destGuest.trimEnd('/') + "/bin/" + entry.substringAfterLast('/')
+                            val linkOut = withContext(Dispatchers.IO) {
+                                AgentStore.linkEntry(home, rootfs, entry, target)
+                            } ?: error("安装文件已解包，但创建入口软链失败（$entry）；可卸载后重试")
+                            mainHandler.post { logText = (logText + linkOut + "\n").takeLast(12_000) }
+                        }
                     }
                     else -> error("未知渠道 ${agent.channel}")
                 }
