@@ -660,7 +660,7 @@ fn ensure_gateway_patched(path: &Path) -> &'static str {
 }
 
 fn hermes_py314_prefix() -> &'static str {
-    "PY314=\"\"; for d in /root/.local/share/uv/python/cpython-3.14-*/bin; do [ -x \"$d/python3.14\" ] && PY314=\"$d\" && break; done; if [ -z \"$PY314\" ]; then uv python install 3.14 >/dev/null 2>&1 || true; for d in /root/.local/share/uv/python/cpython-3.14-*/bin; do [ -x \"$d/python3.14\" ] && PY314=\"$d\" && break; done; fi; if [ -n \"$PY314\" ]; then mkdir -p /root/.hermes/tools/.py314bin; ln -sf \"$PY314/python3.14\" /root/.hermes/tools/.py314bin/python3; export PATH=/root/.hermes/tools/.py314bin:$PATH; fi; "
+    "PY314=\"\"; for d in /root/.local/share/uv/python/cpython-3.14-*/bin; do [ -x \"$d/python3.14\" ] && PY314=\"$d\" && break; done; if [ -z \"$PY314\" ]; then UV_HTTP_TIMEOUT=15 UV_HTTP_CONNECT_TIMEOUT=6 UV_HTTP_RETRIES=6 UV_CONCURRENT_DOWNLOADS=4 uv python install 3.14 >/dev/null 2>&1 || true; for d in /root/.local/share/uv/python/cpython-3.14-*/bin; do [ -x \"$d/python3.14\" ] && PY314=\"$d\" && break; done; fi; if [ -n \"$PY314\" ]; then mkdir -p /root/.hermes/tools/.py314bin; ln -sf \"$PY314/python3.14\" /root/.hermes/tools/.py314bin/python3; export PATH=/root/.hermes/tools/.py314bin:$PATH; fi; "
 }
 
 fn hermes_stage_ladder(script: &str, wrap: &str) -> String {
@@ -724,6 +724,12 @@ pub(crate) fn proot_startup_script(kind: &str, arg: Option<&str>) -> Result<Stri
 pub const HERMES_UV_WRAPPER_SCRIPT: &str = r#"#!/bin/sh
 # zhengdao: proot 无硬链接；hermes pm 会剥 UV_* 环境变量，只能在这里注入
 export UV_LINK_MODE=copy
+# 手机弱网/切网：uv 默认并发 50 路下载 + 单次读超时 30s + 仅 3 次重试，
+# 在移动网络下容易打满带宽或一条卡死连接拖住整个更新；这里限并发、缩短假死检测并加重试。
+export UV_CONCURRENT_DOWNLOADS="${UV_CONCURRENT_DOWNLOADS:-4}"
+export UV_HTTP_TIMEOUT="${UV_HTTP_TIMEOUT:-15}"
+export UV_HTTP_CONNECT_TIMEOUT="${UV_HTTP_CONNECT_TIMEOUT:-6}"
+export UV_HTTP_RETRIES="${UV_HTTP_RETRIES:-6}"
 export TMPDIR="${TMPDIR:-/root/tmp}"
 R="$(dirname "$0")/uv.real"
 if [ ! -x "$R" ]; then
@@ -1159,6 +1165,11 @@ pub(crate) fn ensure_hermes_uv_wrappers(home: &Path, script: &str) -> Result<boo
             fs::rename(&uv, &real).map_err(|e| e.to_string())?;
         }
         if !uv.is_file() || is_elf(&uv) {
+            fs::write(&uv, script).map_err(|e| e.to_string())?;
+            let _ = set_mode(&uv, 0o755);
+            changed = true;
+        } else if fs::read_to_string(&uv).ok().as_deref() != Some(script) {
+            // 旧版 shim 也要升级（例如新增 uv 弱网超时/重试/并发参数），否则老设备永远停在旧配置。
             fs::write(&uv, script).map_err(|e| e.to_string())?;
             let _ = set_mode(&uv, 0o755);
             changed = true;
@@ -2308,12 +2319,21 @@ mod tests {
         let p = hermes_py314_prefix();
         assert!(p.starts_with("PY314=\"\"; for d in /root/.local/share/uv/python/cpython-3.14-*/bin; do "));
         assert!(p.contains("ln -sf \"$PY314/python3.14\" /root/.hermes/tools/.py314bin/python3;"));
+        assert!(p.contains("UV_HTTP_TIMEOUT=15 UV_HTTP_CONNECT_TIMEOUT=6 UV_HTTP_RETRIES=6 UV_CONCURRENT_DOWNLOADS=4"));
         assert!(p.ends_with("fi; "));
         let s = hermes_stage_ladder("/root/s.sh", "/root/wrap.sh");
         assert!(s.contains("__zd_wrap() { bash \"/root/wrap.sh\"; }; "));
         assert!(s.contains("bash \"/root/s.sh\" --stage \"$s\" --non-interactive --no-gateway-service; rc=$?; "));
         assert!(s.contains("for s in prerequisites repository venv python-deps config products complete; do "));
         assert!(s.ends_with("done; "));
+        for key in [
+            "UV_CONCURRENT_DOWNLOADS=\"${UV_CONCURRENT_DOWNLOADS:-4}\"",
+            "UV_HTTP_TIMEOUT=\"${UV_HTTP_TIMEOUT:-15}\"",
+            "UV_HTTP_CONNECT_TIMEOUT=\"${UV_HTTP_CONNECT_TIMEOUT:-6}\"",
+            "UV_HTTP_RETRIES=\"${UV_HTTP_RETRIES:-6}\"",
+        ] {
+            assert!(HERMES_UV_WRAPPER_SCRIPT.contains(key), "wrapper missing {key}");
+        }
         let u = hermes_uv_wrap_script("SHIM-BODY");
         assert!(u.starts_with("#!/bin/sh\n"));
         assert!(u.contains("tr -d ' \\n')"));
@@ -2401,6 +2421,13 @@ mod tests {
         let wrapper = fs::read_to_string(dir.join("uv")).unwrap();
         assert!(wrapper.starts_with("#!/bin/sh"));
         assert!(!ensure_hermes_uv_wrappers(&home, wrapper.as_str()).unwrap(), "已包装后应幂等");
+        // 旧 shim 内容变更（如新增 UV 弱网参数）应被升级覆盖，同时不动 uv.real。
+        assert!(ensure_hermes_uv_wrappers(&home, "#!/bin/sh\n# new weak-net shim\nexec uv.real \"$@\"\n").unwrap());
+        assert_eq!(
+            fs::read_to_string(dir.join("uv")).unwrap(),
+            "#!/bin/sh\n# new weak-net shim\nexec uv.real \"$@\"\n"
+        );
+        assert!(dir.join("uv.real").is_file());
         let _ = fs::remove_dir_all(&home);
     }
 

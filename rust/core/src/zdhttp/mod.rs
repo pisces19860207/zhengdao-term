@@ -15,7 +15,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
@@ -32,8 +32,17 @@ pub const RETRY_BASE_DELAY_MS: u64 = 800;
 pub const RETRY_MAX_DELAY_MS: u64 = 8_000;
 pub const CONNECT_TIMEOUT_MS: u64 = 20_000;
 pub const READ_TIMEOUT_MS: u64 = 60_000;
-pub const DOWNLOAD_READ_TIMEOUT_MS: u64 = 25_000;
+/// 下载连接建立上限：移动网络抖动时不能在一个不可达地址上干等 20s。
+pub const DOWNLOAD_CONNECT_TIMEOUT_MS: u64 = 10_000;
+/// 下载无数据停顿上限：超过即保留进度重建连接，避免弱网/旧连接假死拖 25s 以上。
+pub const DOWNLOAD_READ_TIMEOUT_MS: u64 = 10_000;
+/// 下载响应头等待上限：覆盖 connect 后又卡在响应头的情况。
+pub const DOWNLOAD_HEADER_TIMEOUT_MS: u64 = 10_000;
+/// 小文件单次请求的停顿上限（总预算仍由调用方 timeout_ms 决定）。
+pub const FETCH_STALL_TIMEOUT_MS: u64 = 10_000;
 pub const SPEED_MIN_BYTES_PER_SEC: u64 = 192 * 1024;
+/// 单源/镜像分片慢速回收阈值（每片），只重建连接续传，不放弃源。
+pub const SLOW_RECYCLE_MIN_BPS: u64 = 16 * 1024;
 pub const SPEED_GRACE_MS: u64 = 15_000;
 pub const SEGMENT_MIN_BYTES: u64 = 16 * 1024 * 1024;
 pub const SEGMENT_PARTS: usize = 4;
@@ -306,6 +315,13 @@ impl Conn {
         sock.set_read_timeout(Some(read))?;
         sock.set_write_timeout(Some(write))?;
         Ok(())
+    }
+
+    fn try_clone_tcp(&self) -> io::Result<TcpStream> {
+        match self {
+            Conn::Plain(s) => s.try_clone(),
+            Conn::Tls(s) => s.sock.try_clone(),
+        }
     }
 }
 
@@ -1068,6 +1084,12 @@ pub struct HttpResponse {
 impl HttpResponse {
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(&name.to_ascii_lowercase()).map(String::as_str)
+    }
+
+    /// 给外部看门狗用的底层 socket 副本：切网/取消/分片失败时 `shutdown` 它，
+    /// 可让阻塞在 `read` 上的下载线程立刻醒来，而不是干等读超时。
+    fn interrupt_handle(&self) -> Option<TcpStream> {
+        self.reader.as_ref()?.get_ref().try_clone_tcp().ok()
     }
 
     /// 保留重复响应头（例如多条 Set-Cookie、多个 WWW-Authenticate）。
@@ -2069,10 +2091,12 @@ fn fetch_bytes_once(
     proxy: Option<&Proxy>,
     read_timeout: Duration,
 ) -> Result<Vec<u8>, String> {
+    let stall_timeout = read_timeout.min(Duration::from_millis(FETCH_STALL_TIMEOUT_MS));
+    let connect_timeout = read_timeout.min(Duration::from_millis(CONNECT_TIMEOUT_MS));
     let opts = RequestOpts {
         proxy,
-        connect_timeout: Duration::from_millis(CONNECT_TIMEOUT_MS),
-        read_timeout,
+        connect_timeout,
+        read_timeout: stall_timeout,
         range: None,
         cancel_token: None,
         method: "GET",
@@ -2081,7 +2105,7 @@ fn fetch_bytes_once(
         follow_redirects: true,
         bypass_dns: false,
         identity_encoding: true,
-        header_timeout: read_timeout,
+        header_timeout: stall_timeout,
         total_timeout: Some(read_timeout),
     };
     let mut resp = request_open(url, &opts)?;
@@ -2286,7 +2310,7 @@ impl Default for DownloadCfg {
         Self {
             proxy: None,
             cancel_token: None,
-            connect_timeout_ms: CONNECT_TIMEOUT_MS,
+            connect_timeout_ms: DOWNLOAD_CONNECT_TIMEOUT_MS,
             read_timeout_ms: DOWNLOAD_READ_TIMEOUT_MS,
             attempts_per_url: MAX_ATTEMPTS_PER_URL,
             base_delay_ms: RETRY_BASE_DELAY_MS,
@@ -2319,7 +2343,7 @@ fn dl_request_opts_with<'a>(
         follow_redirects: true,
         bypass_dns: false,
         identity_encoding: true,
-        header_timeout: Duration::from_secs(60),
+        header_timeout: Duration::from_millis(DOWNLOAD_HEADER_TIMEOUT_MS.min(cfg.read_timeout_ms)),
         total_timeout: None,
     }
 }
@@ -2362,6 +2386,79 @@ fn should_abort_speed(
     }
     let bps = transferred.saturating_mul(1000) / elapsed_ms.max(1);
     bps < min_bps
+}
+
+/// 下载尝试期间登记活跃 socket 的副本；切网、取消或分片失败时统一 `shutdown`，
+/// 让阻塞中的 `read` 立即返回。只登记本轮尝试的连接，不会误伤池中其他请求。
+struct NetInterrupts {
+    sockets: Mutex<Vec<TcpStream>>,
+}
+
+impl NetInterrupts {
+    fn new() -> Self {
+        Self { sockets: Mutex::new(Vec::new()) }
+    }
+
+    fn register(&self, resp: &HttpResponse) {
+        if let Some(sock) = resp.interrupt_handle() {
+            if let Ok(mut guard) = self.sockets.lock() {
+                guard.push(sock);
+            }
+        }
+    }
+
+    fn fire_all(&self) {
+        if let Ok(guard) = self.sockets.lock() {
+            for sock in guard.iter() {
+                let _ = sock.shutdown(Shutdown::Both);
+            }
+        }
+    }
+}
+
+/// 约 40ms 轮询一次网络代际 / 取消 / 分片停止标志，变化即唤醒本轮所有阻塞读。
+struct NetWatch {
+    done: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl NetWatch {
+    fn spawn(
+        baseline_gen: u64,
+        cancel_token: Option<String>,
+        stop: Option<Arc<AtomicBool>>,
+        interrupts: Arc<NetInterrupts>,
+    ) -> Self {
+        let done = Arc::new(AtomicBool::new(false));
+        let done_bg = done.clone();
+        let handle = thread::spawn(move || {
+            while !done_bg.load(Ordering::Acquire) {
+                let gen_changed = netstate::generation() != baseline_gen;
+                let cancelled = cancel_token
+                    .as_deref()
+                    .map(|t| check_cancel(Some(t)).is_err())
+                    .unwrap_or(false);
+                let stopped = stop
+                    .as_ref()
+                    .map(|s| s.load(Ordering::SeqCst))
+                    .unwrap_or(false);
+                if gen_changed || cancelled || stopped {
+                    interrupts.fire_all();
+                }
+                thread::sleep(Duration::from_millis(40));
+            }
+        });
+        Self { done, handle: Some(handle) }
+    }
+}
+
+impl Drop for NetWatch {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 /// 单个源的短标签，用于失败摘要（不带查询串，避免把签名 URL 写进运行日志）。
@@ -2532,6 +2629,9 @@ fn download_segment_once(
     proxy: Option<&Proxy>,
     has_fallback: bool,
     seg_min_bps: u64,
+    attempt_gen: u64,
+    interrupts: &Arc<NetInterrupts>,
+    stop: &Arc<AtomicBool>,
 ) -> Result<(), DlErr> {
     let seg_path = segment_file(part, idx);
     let expected_len = end - start;
@@ -2551,9 +2651,11 @@ fn download_segment_once(
     let to = end - 1;
     let clean = without_conditional_headers(&cfg.extra_headers);
     let opts = dl_request_opts_with(cfg, proxy, Some((from, to)), &clean);
-    let net_gen = netstate::generation();
+    let net_gen = attempt_gen;
     let mut resp = request_open(url, &opts).map_err(|e| {
-        if netstate::generation() != net_gen {
+        if stop.load(Ordering::SeqCst) {
+            DlErr::new(DlErrKind::Io, format!("分片 {} 已停止", idx + 1))
+        } else if netstate::generation() != net_gen {
             DlErr::new(
                 DlErrKind::NetworkChanged,
                 format!("分片 {}：网络已切换，重建连接续传", idx + 1),
@@ -2584,6 +2686,7 @@ fn download_segment_once(
             format!("分片 {} 未获 206（HTTP {}）", idx + 1, resp.status),
         ));
     }
+    interrupts.register(&resp);
     let mut out = OpenOptions::new()
         .create(true)
         .append(true)
@@ -2594,6 +2697,10 @@ fn download_segment_once(
     let mut win_bytes = 0u64;
     let mut buf = [0u8; 64 * 1024];
     loop {
+        if stop.load(Ordering::SeqCst) {
+            let _ = out.flush();
+            return Err(DlErr::new(DlErrKind::Io, format!("分片 {} 已停止", idx + 1)));
+        }
         check_cancel(cfg.cancel_token.as_deref())
             .map_err(|m| DlErr::new(DlErrKind::Cancelled, m))?;
         if netstate::generation() != net_gen {
@@ -2605,29 +2712,28 @@ fn download_segment_once(
         }
         let n = match resp.read_body(&mut buf) {
             Ok(n) => n,
-            Err(e) if is_timeout_io(&e) => {
+            Err(e) => {
                 let _ = out.flush();
+                if stop.load(Ordering::SeqCst) {
+                    return Err(DlErr::new(DlErrKind::Io, format!("分片 {} 已停止", idx + 1)));
+                }
+                if let Err(m) = check_cancel(cfg.cancel_token.as_deref()) {
+                    return Err(DlErr::new(DlErrKind::Cancelled, m));
+                }
                 if netstate::generation() != net_gen {
                     return Err(DlErr::new(
                         DlErrKind::NetworkChanged,
                         format!("分片 {}：网络已切换，重建连接续传", idx + 1),
                     ));
                 }
-                return Err(DlErr::new(
-                    DlErrKind::Timeout,
-                    format!(
-                        "分片 {} 读取超时（已存 {}KB，保留续传）",
-                        idx + 1,
-                        written / 1024
-                    ),
-                ));
-            }
-            Err(e) => {
-                let _ = out.flush();
-                if netstate::generation() != net_gen {
+                if is_timeout_io(&e) {
                     return Err(DlErr::new(
-                        DlErrKind::NetworkChanged,
-                        format!("分片 {}：网络已切换，重建连接续传", idx + 1),
+                        DlErrKind::Timeout,
+                        format!(
+                            "分片 {} 读取超时（已存 {}KB，保留续传）",
+                            idx + 1,
+                            written / 1024
+                        ),
                     ));
                 }
                 return Err(DlErr::new(
@@ -2651,23 +2757,23 @@ fn download_segment_once(
         let win_elapsed_ms = win_start.elapsed().as_millis() as u64;
         let grace_ms = cfg.speed_grace_ms.max(1);
         if win_elapsed_ms >= grace_ms {
-            if should_abort_speed(
-                win_elapsed_ms,
-                win_bytes,
-                has_fallback,
-                seg_min_bps,
-                grace_ms,
-            ) {
+            let abort_min_bps = if has_fallback {
+                seg_min_bps
+            } else {
+                seg_min_bps.min(SLOW_RECYCLE_MIN_BPS)
+            };
+            if should_abort_speed(win_elapsed_ms, win_bytes, true, abort_min_bps, grace_ms) {
                 let _ = out.flush();
                 return Err(DlErr::new(
                     DlErrKind::SlowTransfer,
                     format!(
-                        "分片 {} 近 {}s 只收到 {}KB（低于分片阈值 {}KB/s），保留已下 {}KB 换源续传",
+                        "分片 {} 近 {}s 只收到 {}KB（低于阈值 {}KB/s），保留已下 {}KB {}续传",
                         idx + 1,
                         win_elapsed_ms / 1000,
                         win_bytes / 1024,
-                        seg_min_bps / 1024,
-                        written / 1024
+                        abort_min_bps / 1024,
+                        written / 1024,
+                        if has_fallback { "换源" } else { "重建连接" }
                     ),
                 ));
             }
@@ -2676,6 +2782,18 @@ fn download_segment_once(
         }
     }
     let _ = out.flush();
+    if stop.load(Ordering::SeqCst) {
+        return Err(DlErr::new(DlErrKind::Io, format!("分片 {} 已停止", idx + 1)));
+    }
+    if let Err(m) = check_cancel(cfg.cancel_token.as_deref()) {
+        return Err(DlErr::new(DlErrKind::Cancelled, m));
+    }
+    if netstate::generation() != net_gen {
+        return Err(DlErr::new(
+            DlErrKind::NetworkChanged,
+            format!("分片 {}：网络已切换，重建连接续传", idx + 1),
+        ));
+    }
     if written != expected_len {
         return Err(DlErr::new(
             DlErrKind::Io,
@@ -2723,6 +2841,14 @@ fn download_segmented(
     let next_idx = Arc::new(AtomicUsize::new(0));
     let stop = Arc::new(AtomicBool::new(false));
     let first_err: Arc<Mutex<Option<DlErr>>> = Arc::new(Mutex::new(None));
+    let attempt_gen = netstate::generation();
+    let interrupts = Arc::new(NetInterrupts::new());
+    let watch = NetWatch::spawn(
+        attempt_gen,
+        cfg.cancel_token.clone(),
+        Some(stop.clone()),
+        interrupts.clone(),
+    );
     let mut handles = Vec::new();
     for worker in 0..worker_count {
         let url = url.to_string();
@@ -2733,10 +2859,25 @@ fn download_segmented(
         let stop = Arc::clone(&stop);
         let first_err = Arc::clone(&first_err);
         let ranges = ranges.clone();
+        let interrupts = interrupts.clone();
         let handle = thread::Builder::new()
             .name(format!("zd-http-seg-w{worker}"))
             .spawn(move || loop {
                 if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                if netstate::generation() != attempt_gen {
+                    let mut guard = match first_err.lock() {
+                        Ok(g) => g,
+                        Err(p) => p.into_inner(),
+                    };
+                    if guard.is_none() {
+                        *guard = Some(DlErr::new(
+                            DlErrKind::NetworkChanged,
+                            "网络已切换，重建连接续传",
+                        ));
+                    }
+                    stop.store(true, Ordering::SeqCst);
                     break;
                 }
                 let idx = next_idx.fetch_add(1, Ordering::SeqCst);
@@ -2754,12 +2895,25 @@ fn download_segmented(
                     proxy.as_ref(),
                     has_fallback,
                     seg_min_bps,
+                    attempt_gen,
+                    &interrupts,
+                    &stop,
                 ) {
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
                     let mut guard = match first_err.lock() {
                         Ok(g) => g,
                         Err(p) => p.into_inner(),
                     };
-                    if guard.is_none() {
+                    let replace = match guard.as_ref() {
+                        None => true,
+                        Some(old) => {
+                            old.kind != DlErrKind::NetworkChanged
+                                && e.kind == DlErrKind::NetworkChanged
+                        }
+                    };
+                    if replace {
                         *guard = Some(e);
                     }
                     stop.store(true, Ordering::SeqCst);
@@ -2772,6 +2926,7 @@ fn download_segmented(
     for handle in handles {
         let _ = handle.join();
     }
+    drop(watch);
     let err = match first_err.lock() {
         Ok(mut g) => g.take(),
         Err(p) => p.into_inner().take(),
@@ -2883,6 +3038,14 @@ fn download_single(
     if !(200..300).contains(&resp.status) {
         return Err(classify_http_status(resp.status, resp.header("retry-after")));
     }
+    let interrupts = Arc::new(NetInterrupts::new());
+    let _watch = NetWatch::spawn(
+        net_gen,
+        cfg.cancel_token.clone(),
+        None,
+        interrupts.clone(),
+    );
+    interrupts.register(&resp);
     let resumed = resume_from > 0 && resp.status == 206;
     let content_length = resp
         .header("content-length")
@@ -2930,22 +3093,26 @@ fn download_single(
         }
         let n = match resp.read_body(&mut buf) {
             Ok(n) => n,
-            Err(e) if is_timeout_io(&e) => {
+            Err(e) => {
+                let _ = out.flush();
+                if let Err(m) = check_cancel(cfg.cancel_token.as_deref()) {
+                    return Err(DlErr::new(DlErrKind::Cancelled, m));
+                }
                 if netstate::generation() != net_gen {
-                    let _ = out.flush();
                     return Err(DlErr::new(
                         DlErrKind::NetworkChanged,
                         "网络已切换，重建连接续传",
                     ));
                 }
-                return Err(DlErr::new(DlErrKind::Timeout, format!("读取超时，换源：{e}")))
-            }
-            Err(e) => {
-                if netstate::generation() != net_gen {
-                    let _ = out.flush();
+                if is_timeout_io(&e) {
+                    let kb = done.saturating_sub(start_bytes) / 1024;
                     return Err(DlErr::new(
-                        DlErrKind::NetworkChanged,
-                        "网络已切换，重建连接续传",
+                        DlErrKind::Timeout,
+                        format!(
+                            "读取超时（{}s 无数据，已收到 {}KB，残件保留待续传）：{e}",
+                            cfg.read_timeout_ms / 1000,
+                            kb
+                        ),
                     ));
                 }
                 return Err(DlErr::new(DlErrKind::Io, format!("读取响应失败: {e}")));
@@ -2983,6 +3150,15 @@ fn download_single(
     }
     let _ = out.flush();
     drop(out);
+    if let Err(m) = check_cancel(cfg.cancel_token.as_deref()) {
+        return Err(DlErr::new(DlErrKind::Cancelled, m));
+    }
+    if netstate::generation() != net_gen {
+        return Err(DlErr::new(
+            DlErrKind::NetworkChanged,
+            "网络已切换，重建连接续传",
+        ));
+    }
     if total > 0 && done < total {
         return Err(DlErr::new(
             DlErrKind::Io,
@@ -3185,6 +3361,8 @@ pub fn download(
                 Err(e) => {
                     let after = progress_bytes(dest, cfg.segment_parts);
                     let progressed = after > before;
+                    // 失败/中断的连接可能已回到池里成为半死连接，下次重试前先清掉，避免复用后再次卡满一个读超时。
+                    release_idle_resources();
                     if matches!(e.kind, DlErrKind::Cancelled) {
                         cleanup_all(dest, cfg.segment_parts, true);
                         return Err(e);
@@ -3209,14 +3387,16 @@ pub fn download(
                     source_last = Some(e.clone());
                     last = Some(e.clone());
                     if progressed {
-                        // 有落盘进度就重置连续失败计数：弱网下 25s 超时/中断后继续续传，而不是放弃整包。
+                        // 有落盘进度就重置连续失败计数：弱网下读超时/中断后继续续传，而不是放弃整包。
                         consecutive_no_progress = 0;
                         thread::sleep(Duration::from_millis(150));
                     } else {
                         consecutive_no_progress += 1;
                     }
                     match e.kind {
-                        DlErrKind::SlowTransfer => break,
+                        // 有备源且主源慢：换源；无备源的分片慢速：重建连接续传，不算源失败。
+                        DlErrKind::SlowTransfer if has_fallback => break,
+                        DlErrKind::SlowTransfer => {}
                         DlErrKind::Unauthorized | DlErrKind::Forbidden => break,
                         DlErrKind::RateLimited => {
                             if consecutive_no_progress < cfg.attempts_per_url.max(1) {
@@ -3789,6 +3969,198 @@ mod tests {
         assert_eq!(hb.load(Ordering::SeqCst), 1, "切网后应用新代理续传");
         assert_eq!(b_resumed.load(Ordering::SeqCst), 1, "新代理必须携带 Range 续传而非从头下载");
         assert!(!part_path(&dest).exists(), "完成后清理 .part");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn network_change_interrupts_stalled_download_promptly() {
+        let _guard = netstate::NETSTATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _reset = NetStateReset;
+        netstate::reset_for_test();
+        let dir = temp_dir("stall-switch");
+        let dest = dir.join("file.bin");
+        let data: Vec<u8> = (0..200_000u32).map(|i| (i % 233) as u8).collect();
+        let data_s = Arc::new(data.clone());
+        let sent = Arc::new(AtomicBool::new(false));
+        let sent2 = sent.clone();
+        let formal = Arc::new(AtomicUsize::new(0));
+        let formal2 = formal.clone();
+        // 首连接：发 60KB 后故意不关连接、不再发数据（模拟弱网假死）；
+        // 切网被看门狗 shutdown 后，第二次连接应从 Range 断点续传剩余字节。
+        let (base, _hits) = spawn_server(move |req, stream, _| {
+            if req.contains("Range: bytes=0-0") {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                return;
+            }
+            let data = data_s.clone();
+            if formal2.fetch_add(1, Ordering::SeqCst) == 0 {
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    data.len()
+                );
+                stream.write_all(head.as_bytes()).unwrap();
+                stream.write_all(&data[..60_000]).unwrap();
+                let _ = stream.flush();
+                sent2.store(true, Ordering::SeqCst);
+                // 保持连接但不发更多数据，等看门狗在切网时打断；无看门狗则要等 30s 读超时。
+                thread::sleep(Duration::from_secs(5));
+                return;
+            }
+            let start = req
+                .lines()
+                .find_map(|l| {
+                    l.strip_prefix("Range: bytes=").map(|r| {
+                        r.split('-').next().unwrap().parse::<usize>().unwrap_or(0)
+                    })
+                })
+                .unwrap_or(0);
+            let slice = &data[start..];
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                start,
+                data.len() - 1,
+                data.len(),
+                slice.len()
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(slice).unwrap();
+        });
+        let mut cfg = DownloadCfg::default();
+                cfg.attempts_per_url = 1;
+        cfg.read_timeout_ms = 30_000;
+        cfg.base_delay_ms = 1;
+        cfg.max_delay_ms = 2;
+        let base2 = base.clone();
+        let dest2 = dest.clone();
+        let cfg2 = cfg.clone();
+        let sha = crate::sha256::sha256_hex(&data);
+        let sha2 = sha.clone();
+        let handle = thread::spawn(move || {
+            download(
+                &[format!("{base2}/file.bin")],
+                &dest2,
+                Some(&sha2),
+                &cfg2,
+            )
+        });
+        let wait_deadline = Instant::now() + Duration::from_secs(3);
+        while !sent.load(Ordering::SeqCst) && Instant::now() < wait_deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(sent.load(Ordering::SeqCst), "首连接未发出半截数据");
+        thread::sleep(Duration::from_millis(120));
+        let switched_at = Instant::now();
+        let changed = netstate::update(
+            true,
+            "wifi:new",
+            "wifi|vpn=0|metered=0|validated=1",
+            "proxy=\ndns=192.168.50.1\n",
+        );
+        assert!(changed.changed);
+        let got = handle.join().unwrap().unwrap();
+        let elapsed = switched_at.elapsed();
+        assert_eq!(got, sha);
+        assert_eq!(fs::read(&dest).unwrap(), data);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "切网后应立刻打断阻塞读，实际耗时 {:?}",
+            elapsed
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn segment_failure_wakes_stalled_workers_promptly() {
+        let _guard = netstate::NETSTATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _reset = NetStateReset;
+        netstate::reset_for_test();
+        let dir = temp_dir("seg-wake");
+        let dest = dir.join("file.bin");
+        let data: Vec<u8> = (0..400_000u32).map(|i| (i % 197) as u8).collect();
+        let data_s = Arc::new(data.clone());
+        let total = data.len();
+        let seg_failed_once = Arc::new(AtomicBool::new(false));
+        let seg_failed_once2 = seg_failed_once.clone();
+        let hung = Arc::new([AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)]);
+        let hung2 = hung.clone();
+        // 首轮：分片 0 立刻返回 200（失败），分片 1-3 各发 1KB 后挂住不发不关；
+        // 分片 0 失败后看门狗应 shutdown 其它分片 socket，让 join 立刻返回并重连续传。
+        let (base, _hits) = spawn_server(move |req, stream, _| {
+            if req.contains("Range: bytes=0-0") {
+                let head = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/{total}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(head.as_bytes());
+                return;
+            }
+            let Some(range) = req.lines().find_map(|l| l.strip_prefix("Range: bytes=")) else {
+                let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                return;
+            };
+            let mut parts = range.split('-');
+            let start = parts.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+            let end = parts.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(total - 1).min(total - 1);
+            let data = data_s.clone();
+            let seg_size = total / 4;
+            let base_idx = start / seg_size;
+            let at_segment_start = start % seg_size == 0 && base_idx < 4;
+            if at_segment_start && base_idx == 0 && !seg_failed_once2.swap(true, Ordering::SeqCst) {
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                return;
+            }
+            let is_first_for_seg = at_segment_start
+                && base_idx > 0
+                && base_idx < 4
+                && !hung2[base_idx].swap(true, Ordering::SeqCst);
+            if is_first_for_seg {
+                let slice_len = end - start + 1;
+                let head = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {slice_len}\r\nConnection: close\r\n\r\n"
+                );
+                stream.write_all(head.as_bytes()).unwrap();
+                stream.write_all(&data[start..start + 1024]).unwrap();
+                let _ = stream.flush();
+                thread::sleep(Duration::from_secs(5));
+                return;
+            }
+            let slice = &data[start..=end];
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                slice.len()
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(slice).unwrap();
+        });
+        let mut cfg = DownloadCfg::default();
+                cfg.attempts_per_url = 3;
+        cfg.read_timeout_ms = 30_000;
+        cfg.base_delay_ms = 1;
+        cfg.max_delay_ms = 2;
+        cfg.segment_min_bytes = 100_000;
+        cfg.segment_parts = 4;
+        let started = Instant::now();
+        let sha = crate::sha256::sha256_hex(&data);
+        let got = download(
+            &[format!("{base}/file.bin")],
+            &dest,
+            Some(&sha),
+            &cfg,
+        )
+        .unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(got, sha);
+        assert_eq!(fs::read(&dest).unwrap(), data);
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "分片失败后其它分片应立即被唤醒，实际耗时 {:?}",
+            elapsed
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
