@@ -9,8 +9,10 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -75,19 +77,25 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
 private const val DOC_PREFS = "zd_doc_prefs"
 private const val MAX_SAF_BYTES = 50L * 1024L * 1024L
-private const val MAX_RECENT = 10
+private const val MAX_RECENT = 50
 
 private data class RecentDoc(
     val hostPath: String,
     val safUri: String,
     val name: String,
     val page: Int,
-)
+    val openedAt: Long = 0L,
+) {
+    fun sameFile(other: RecentDoc): Boolean =
+        if (safUri.isNotEmpty()) safUri == other.safUri
+        else other.safUri.isEmpty() && hostPath == other.hostPath
+}
 
 private data class EditorSnapshot(
     val docId: String?,
@@ -110,7 +118,7 @@ private fun loadRecent(prefs: SharedPreferences): List<RecentDoc> {
             val host = o.optString("host", "")
             val saf = o.optString("safUri", "")
             if (host.isEmpty() && saf.isEmpty()) return@mapNotNull null
-            RecentDoc(host, saf, o.optString("name", "文档"), o.optInt("page", 0))
+            RecentDoc(host, saf, o.optString("name", "文档"), o.optInt("page", 0), o.optLong("openedAt", 0L))
         }
     }.getOrDefault(emptyList())
 }
@@ -123,7 +131,8 @@ private fun saveRecent(prefs: SharedPreferences, list: List<RecentDoc>) {
                 .put("host", r.hostPath)
                 .put("safUri", r.safUri)
                 .put("name", r.name)
-                .put("page", r.page),
+                .put("page", r.page)
+                .put("openedAt", r.openedAt),
         )
     }
     prefs.edit().putString("recent", arr.toString()).apply()
@@ -137,6 +146,36 @@ private fun formatBytes(n: Long): String = when {
 
 private fun formatTime(ms: Long): String =
     if (ms <= 0L) "" else SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date(ms))
+
+private fun startOfDay(ms: Long): Long {
+    val cal = Calendar.getInstance()
+    cal.timeInMillis = if (ms > 0L) ms else 0L
+    cal.set(Calendar.HOUR_OF_DAY, 0)
+    cal.set(Calendar.MINUTE, 0)
+    cal.set(Calendar.SECOND, 0)
+    cal.set(Calendar.MILLISECOND, 0)
+    return cal.timeInMillis
+}
+
+private fun recentDayLabel(openedAt: Long): String {
+    if (openedAt <= 0L) return "更早"
+    val day = startOfDay(openedAt)
+    val todayCal = Calendar.getInstance().apply { timeInMillis = System.currentTimeMillis(); set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }
+    val today = todayCal.timeInMillis
+    val yesterdayCal = todayCal.clone() as Calendar
+    yesterdayCal.add(Calendar.DAY_OF_YEAR, -1)
+    val yesterday = yesterdayCal.timeInMillis
+    return when (day) {
+        today -> "今天"
+        yesterday -> "昨天"
+        else -> {
+            val nowCal = Calendar.getInstance()
+            val sameYear = Calendar.getInstance().apply { timeInMillis = day }.get(Calendar.YEAR) == nowCal.get(Calendar.YEAR)
+            if (sameYear) SimpleDateFormat("M月d日 EEEE", Locale.CHINA).format(Date(day))
+            else SimpleDateFormat("yyyy年M月d日 EEEE", Locale.CHINA).format(Date(day))
+        }
+    }
+}
 
 /** UTF-8 字节偏移（Rust 给出）转成 Compose 文本的 UTF-16 下标。 */
 private fun byteToCharIndex(text: String, byteOffset: Int): Int {
@@ -210,10 +249,8 @@ fun DocTab() {
             .putInt("last_cursor", editor.selection.start.coerceAtLeast(0))
             .apply()
         if (hostPath.isNotEmpty() || !safUri.isNullOrEmpty()) {
-            val entry = RecentDoc(if (safUri != null) "" else hostPath, safUri ?: "", docName, pageIndex)
-            val merged = listOf(entry) + recent.filter {
-                if (safUri != null) it.safUri != safUri else (it.safUri.isEmpty() && it.hostPath != hostPath)
-            }
+            val entry = RecentDoc(if (safUri != null) "" else hostPath, safUri ?: "", docName, pageIndex, System.currentTimeMillis())
+            val merged = listOf(entry) + recent.filter { !it.sameFile(entry) }
             recent = merged.take(MAX_RECENT)
             saveRecent(prefs, recent)
         }
@@ -1077,6 +1114,24 @@ fun DocTab() {
                         }
                     }
                 },
+                onDeleteRecent = { r ->
+                    recent = recent.filterNot { it.sameFile(r) }
+                    saveRecent(prefs, recent)
+                    // 如果删掉的是上次自动恢复的文档，也清掉 last_*，避免下次启动又自动打开它。
+                    val lastSaf = prefs.getString("last_saf_uri", "").orEmpty()
+                    val lastHost = prefs.getString("last_host", "").orEmpty()
+                    val wasLast = if (r.safUri.isNotEmpty()) lastSaf == r.safUri
+                        else lastSaf.isEmpty() && lastHost == r.hostPath
+                    if (wasLast) {
+                        prefs.edit()
+                            .remove("last_host")
+                            .remove("last_saf_uri")
+                            .remove("last_name")
+                            .remove("last_page")
+                            .remove("last_cursor")
+                            .apply()
+                    }
+                },
                 onOpenFiles = {
                     if (busy) return@DocHome
                     scope.launch {
@@ -1526,13 +1581,32 @@ private fun DocButton(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DocHome(
     recent: List<RecentDoc>,
     onOpenRecent: (RecentDoc) -> Unit,
+    onDeleteRecent: (RecentDoc) -> Unit,
     onOpenFiles: () -> Unit,
     onNew: () -> Unit,
 ) {
+    var pendingDelete by remember { mutableStateOf<RecentDoc?>(null) }
+    pendingDelete?.let { doomed ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("删除最近打开记录") },
+            text = { Text("从最近打开列表中移除「${doomed.name}」？不会删除磁盘上的文件。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteRecent(doomed)
+                    pendingDelete = null
+                }) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("取消") }
+            },
+        )
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1568,27 +1642,39 @@ private fun DocHome(
             }
         }
         if (recent.isNotEmpty()) {
-            Text("最近打开", style = MaterialTheme.typography.titleSmall)
-            recent.forEach { r ->
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenRecent(r) },
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+            Text("最近打开（长按删除）", style = MaterialTheme.typography.titleSmall)
+            val grouped = recent.groupBy { recentDayLabel(it.openedAt) }
+            grouped.forEach { (dayLabel, items) ->
+                Text(
+                    dayLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                items.forEach { r ->
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .combinedClickable(
+                                onClick = { onOpenRecent(r) },
+                                onLongClick = { pendingDelete = r },
+                            ),
                     ) {
-                        Text(r.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            (if (r.safUri.isNotEmpty()) "SAF" else r.hostPath) + " · 第 ${r.page + 1} 页",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(r.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                (if (r.safUri.isNotEmpty()) "SAF" else r.hostPath) + " · 第 ${r.page + 1} 页" +
+                                    if (r.openedAt > 0L) " · " + formatTime(r.openedAt) else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
