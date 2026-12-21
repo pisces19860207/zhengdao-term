@@ -923,6 +923,40 @@ struct BodyDecoder {
     pos: usize,
     stream_end: bool,
     gzip_header_done: bool,
+    gzip_deflate_done: bool,
+    gzip_crc: u32,
+    gzip_isize: u32,
+}
+
+const fn crc32_table() -> [u32; 256] {
+    let mut table = [0u32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        let mut c = i as u32;
+        let mut j = 0usize;
+        while j < 8 {
+            c = if c & 1 != 0 {
+                (c >> 1) ^ 0xEDB8_8320
+            } else {
+                c >> 1
+            };
+            j += 1;
+        }
+        table[i] = c;
+        i += 1;
+    }
+    table
+}
+
+static CRC32_TABLE: [u32; 256] = crc32_table();
+
+/// 标准 IEEE 802.3 CRC32（gzip/RFC 1952 使用）。`crc` 初始为 0，可分段累加。
+fn crc32_update(crc: u32, data: &[u8]) -> u32 {
+    let mut c = !crc;
+    for &b in data {
+        c = CRC32_TABLE[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8);
+    }
+    !c
 }
 
 impl BodyDecoder {
@@ -937,7 +971,7 @@ impl BodyDecoder {
             "deflate" => EncodingKind::Deflate,
             other => return Err(format!("不支持的 Content-Encoding：{other}")),
         };
-        // 未启用 flate2 的 any_zlib 特性时没有 new_gzip：gzip 头部自行剥离后按 raw DEFLATE 解压。
+        // 未启用 flate2 的 any_zlib 特性时没有 new_gzip：自行解析 gzip 头/尾并按 raw DEFLATE 解压。
         let dec = match kind {
             EncodingKind::Gzip => flate2::Decompress::new(false),
             EncodingKind::Deflate => flate2::Decompress::new(true),
@@ -950,6 +984,9 @@ impl BodyDecoder {
             pos: 0,
             stream_end: false,
             gzip_header_done: kind != EncodingKind::Gzip,
+            gzip_deflate_done: false,
+            gzip_crc: 0,
+            gzip_isize: 0,
         }))
     }
 
@@ -957,13 +994,19 @@ impl BodyDecoder {
         self.pos < self.pending.len()
     }
 
-    fn strip_gzip_header(&mut self) -> io::Result<()> {
+    /// 当前停滞是因为 gzip 头/尾尚未收齐，继续读底层字节即可，不是解压器卡死。
+    fn waiting_for_gzip_frame(&self) -> bool {
+        self.kind == EncodingKind::Gzip && (!self.gzip_header_done || self.gzip_deflate_done)
+    }
+
+    /// 解析 gzip 头（RFC 1952）：完整返回 true，字节不足返回 false，非法则报错。
+    fn strip_gzip_header(&mut self) -> io::Result<bool> {
         if self.gzip_header_done {
-            return Ok(());
+            return Ok(true);
         }
         let p = &self.pending[self.pos..];
         if p.len() < 10 {
-            return Ok(());
+            return Ok(false);
         }
         if p[0] != 0x1f || p[1] != 0x8b || p[2] != 8 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "gzip 头非法"));
@@ -973,39 +1016,76 @@ impl BodyDecoder {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "gzip 保留标志位非零"));
         }
         let mut off = 10usize;
-        if flg & 0x02 != 0 {
+        // FEXTRA: 2 字节 XLEN + XLEN 字节扩展字段
+        if flg & 0x04 != 0 {
             if p.len() < off + 2 {
-                return Ok(());
+                return Ok(false);
             }
             let xlen = u16::from_le_bytes([p[off], p[off + 1]]) as usize;
-            off += 2 + xlen;
+            off += 2;
+            if p.len() < off + xlen {
+                return Ok(false);
+            }
+            off += xlen;
         }
-        if flg & 0x04 != 0 {
-            match p[off.min(p.len())..].iter().position(|b| *b == 0) {
-                Some(i) => off += i + 1,
-                None => return Ok(()),
+        // FNAME / FCOMMENT: NUL 结尾字符串
+        for bit in [0x08u8, 0x10u8] {
+            if flg & bit != 0 {
+                match p[off.min(p.len())..].iter().position(|b| *b == 0) {
+                    Some(i) => off += i + 1,
+                    None => return Ok(false),
+                }
             }
         }
-        if flg & 0x08 != 0 {
-            match p[off.min(p.len())..].iter().position(|b| *b == 0) {
-                Some(i) => off += i + 1,
-                None => return Ok(()),
+        // FHCRC: 头部（不含本字段）CRC32 的低 16 位
+        if flg & 0x02 != 0 {
+            if p.len() < off + 2 {
+                return Ok(false);
             }
-        }
-        if flg & 0x10 != 0 {
-            match p[off.min(p.len())..].iter().position(|b| *b == 0) {
-                Some(i) => off += i + 1,
-                None => return Ok(()),
+            let want = u16::from_le_bytes([p[off], p[off + 1]]);
+            let got = (crc32_update(0, &p[..off]) & 0xFFFF) as u16;
+            if want != got {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "gzip 头 CRC16 校验失败"));
             }
-        }
-        if flg & 0x01 != 0 {
             off += 2;
         }
-        if p.len() < off {
+        self.pos += off;
+        self.pending.drain(..self.pos);
+        self.pos = 0;
+        self.gzip_header_done = true;
+        self.gzip_crc = 0;
+        self.gzip_isize = 0;
+        Ok(true)
+    }
+
+    /// 校验并消费 gzip 8 字节尾部（CRC32 + ISIZE）。字节不足保持等待，校验失败报错。
+    fn try_finish_gzip_trailer(&mut self) -> io::Result<()> {
+        let avail = &self.pending[self.pos..];
+        if avail.len() < 8 {
             return Ok(());
         }
-        self.pos += off;
-        self.gzip_header_done = true;
+        let want_crc = u32::from_le_bytes([avail[0], avail[1], avail[2], avail[3]]);
+        let want_isize = u32::from_le_bytes([avail[4], avail[5], avail[6], avail[7]]);
+        if want_crc != self.gzip_crc {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "gzip CRC32 校验失败（期望 {want_crc:08x}，实际 {:08x}）",
+                    self.gzip_crc
+                ),
+            ));
+        }
+        if want_isize != self.gzip_isize {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "gzip ISIZE 校验失败（期望 {want_isize}，实际 {}）",
+                    self.gzip_isize
+                ),
+            ));
+        }
+        self.pos += 8;
+        self.stream_end = true;
         Ok(())
     }
 
@@ -1021,9 +1101,12 @@ impl BodyDecoder {
         if self.stream_end {
             return Ok(0);
         }
-        if self.kind == EncodingKind::Gzip && !self.gzip_header_done {
-            self.strip_gzip_header()?;
-            if !self.gzip_header_done {
+        if self.kind == EncodingKind::Gzip {
+            if !self.gzip_header_done && !self.strip_gzip_header()? {
+                return Ok(0);
+            }
+            if self.gzip_deflate_done {
+                self.try_finish_gzip_trailer()?;
                 return Ok(0);
             }
         }
@@ -1037,7 +1120,17 @@ impl BodyDecoder {
             let consumed = (self.dec.total_in() - before_in) as usize;
             let produced = (self.dec.total_out() - before_out) as usize;
             self.pos += consumed;
+            if self.kind == EncodingKind::Gzip && produced > 0 {
+                self.gzip_crc = crc32_update(self.gzip_crc, &out[..produced]);
+                self.gzip_isize = self.gzip_isize.wrapping_add(produced as u32);
+            }
             if status == flate2::Status::StreamEnd {
+                if self.kind == EncodingKind::Gzip {
+                    self.gzip_deflate_done = true;
+                    // 尾部可能已随当前分块到达；校验失败立即报错，不完整则等待后续字节。
+                    self.try_finish_gzip_trailer()?;
+                    return Ok(produced);
+                }
                 self.stream_end = true;
                 return Ok(produced);
             }
@@ -1047,9 +1140,8 @@ impl BodyDecoder {
             if consumed == 0 && self.pos >= self.pending.len() {
                 return Ok(0);
             }
-            if consumed == 0 && produced == 0 && self.pos < self.pending.len() {
-                // 输出缓冲区太小或压缩流需要更多输出空间；让调用方先消费已产出的数据。
-                return Ok(0);
+            if consumed == 0 {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "压缩响应解压停滞"));
             }
         }
     }
@@ -1113,6 +1205,38 @@ impl HttpResponse {
                 pool_put(&self.pool_key, reader);
             }
         }
+    }
+
+    /// 解压流已到尾部时，确认 HTTP 报文本身也读到了结束位置再回收连接；
+    /// 否则 chunked 的终止块等分帧字节会残留在连接里，污染后续复用。
+    fn finish_decoded(&mut self) -> io::Result<()> {
+        let mut discarded = 0u64;
+        while !self.raw_done {
+            let mut scratch = [0u8; 4096];
+            match self.raw_read(&mut scratch) {
+                Ok(0) => break,
+                Ok(n) => {
+                    discarded += n as u64;
+                    if discarded > 64 * 1024 {
+                        // 解压流之后还有大量多余数据：不冒险复用连接，直接丢弃。
+                        self.finished = true;
+                        self.raw_done = true;
+                        self.mode = BodyMode::Done;
+                        self.reader.take();
+                        return Ok(());
+                    }
+                }
+                Err(e) => {
+                    self.finished = true;
+                    self.raw_done = true;
+                    self.mode = BodyMode::Done;
+                    self.reader.take();
+                    return Err(e);
+                }
+            }
+        }
+        self.finish();
+        Ok(())
     }
 
     fn raw_read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -1186,24 +1310,27 @@ impl HttpResponse {
         }
         let mut tmp = [0u8; 16 * 1024];
         loop {
+            let mut decoded_done = false;
             {
                 let dec = self.decoder.as_mut().expect("decoder");
                 if dec.stream_end {
-                    self.finish();
-                    return Ok(0);
+                    decoded_done = true;
+                } else {
+                    // 先尝试从解压器内部/待处理输入继续产出（底层报文可能已读完，finished 已置位）。
+                    let n = dec.pump(&[], buf)?;
+                    if n > 0 {
+                        return Ok(n);
+                    }
+                    if dec.stream_end {
+                        decoded_done = true;
+                    } else if dec.has_pending() && !dec.waiting_for_gzip_frame() {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, "压缩响应解压停滞"));
+                    }
                 }
-                // 先尝试从解压器内部/待处理输入继续产出（底层报文可能已读完，finished 已置位）。
-                let n = dec.pump(&[], buf)?;
-                if n > 0 {
-                    return Ok(n);
-                }
-                if dec.stream_end {
-                    self.finish();
-                    return Ok(0);
-                }
-                if dec.has_pending() {
-                    return Err(io::Error::new(io::ErrorKind::InvalidData, "压缩响应解压停滞"));
-                }
+            }
+            if decoded_done {
+                self.finish_decoded()?;
+                return Ok(0);
             }
             if self.raw_done {
                 self.finished = true;
@@ -1213,10 +1340,22 @@ impl HttpResponse {
             if raw_n == 0 {
                 continue;
             }
-            let dec = self.decoder.as_mut().expect("decoder");
-            let n = dec.pump(&tmp[..raw_n], buf)?;
-            if n > 0 {
-                return Ok(n);
+            let mut decoded_done = false;
+            {
+                let dec = self.decoder.as_mut().expect("decoder");
+                let n = dec.pump(&tmp[..raw_n], buf)?;
+                if n > 0 {
+                    return Ok(n);
+                }
+                if dec.stream_end {
+                    decoded_done = true;
+                } else if dec.has_pending() && !dec.waiting_for_gzip_frame() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "压缩响应解压停滞"));
+                }
+            }
+            if decoded_done {
+                self.finish_decoded()?;
+                return Ok(0);
             }
         }
     }
@@ -4683,6 +4822,146 @@ mod tests {
         }
         let err = send(&HttpRequest::get(&format!("{base}/br")), &SendOptions::new()).unwrap_err();
         assert!(err.contains("不支持"), "err={err}");
+    }
+
+    fn gzip_with_optional_header(plain: &[u8]) -> (Vec<u8>, usize) {
+        use flate2::write::DeflateEncoder;
+        use flate2::Compression;
+        let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(plain).unwrap();
+        let deflated = enc.finish().unwrap();
+        // FTEXT | FHCRC | FEXTRA | FNAME | FCOMMENT 全部启用，验证可选头字段边界。
+        let mut hdr = vec![0x1f, 0x8b, 8, 0x01 | 0x02 | 0x04 | 0x08 | 0x10, 0, 0, 0, 0, 0, 3];
+        let extra = b"ZD-EXTRA-FIELD";
+        hdr.extend_from_slice(&(extra.len() as u16).to_le_bytes());
+        hdr.extend_from_slice(extra);
+        hdr.extend_from_slice(b"sample.txt\0");
+        hdr.extend_from_slice(b"gzip split header test\0");
+        let hcrc = (crc32_update(0, &hdr) & 0xFFFF) as u16;
+        hdr.extend_from_slice(&hcrc.to_le_bytes());
+        let header_len = hdr.len();
+        let mut out = hdr;
+        out.extend_from_slice(&deflated);
+        out.extend_from_slice(&crc32_update(0, plain).to_le_bytes());
+        out.extend_from_slice(&(plain.len() as u32).to_le_bytes());
+        (out, header_len)
+    }
+
+    fn decode_gzip_chunks(gz: &[u8], chunk: usize, out_cap: usize) -> io::Result<(Vec<u8>, bool)> {
+        let mut headers = HashMap::new();
+        headers.insert("content-encoding".to_string(), "gzip".to_string());
+        let mut dec = BodyDecoder::from_headers(&headers)
+            .map_err(|m| io::Error::new(io::ErrorKind::InvalidData, m))?
+            .unwrap();
+        let mut got = Vec::new();
+        let mut out = vec![0u8; out_cap];
+        for part in gz.chunks(chunk) {
+            let n = dec.pump(part, &mut out)?;
+            got.extend_from_slice(&out[..n]);
+            loop {
+                let n = dec.pump(&[], &mut out)?;
+                if n == 0 {
+                    break;
+                }
+                got.extend_from_slice(&out[..n]);
+            }
+        }
+        Ok((got, dec.stream_end))
+    }
+
+    #[test]
+    fn crc32_matches_standard_vector_across_chunks() {
+        assert_eq!(crc32_update(0, b""), 0);
+        assert_eq!(crc32_update(0, b"123456789"), 0xCBF4_3926);
+        let partial = crc32_update(0, b"1234");
+        assert_eq!(crc32_update(partial, b"56789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn gzip_header_and_trailer_split_at_every_byte_decode_and_validate() {
+        let plain: Vec<u8> = (0..1500u32)
+            .flat_map(|i| format!("line-{i:04}-中文数据\n").into_bytes())
+            .collect();
+        let (gz, header_len) = gzip_with_optional_header(&plain);
+        for chunk in [1usize, 2, 3, 5, 13] {
+            let (got, ended) = decode_gzip_chunks(&gz, chunk, 11).unwrap();
+            assert_eq!(got, plain, "chunk={chunk}");
+            assert!(ended, "chunk={chunk} 应消费完 gzip trailer");
+        }
+        // 损坏 gzip 尾部的 CRC32 / ISIZE，以及可选头里的 FHCRC。
+        let trailer = gz.len() - 8;
+        let mut bad_crc = gz.clone();
+        bad_crc[trailer] ^= 0x01;
+        let err = decode_gzip_chunks(&bad_crc, 1, 64).unwrap_err();
+        assert!(err.to_string().contains("CRC32"), "err={err}");
+        let mut bad_isize = gz.clone();
+        bad_isize[trailer + 4] ^= 0x01;
+        let err = decode_gzip_chunks(&bad_isize, 1, 64).unwrap_err();
+        assert!(err.to_string().contains("ISIZE"), "err={err}");
+        let mut bad_hcrc = gz.clone();
+        bad_hcrc[header_len - 1] ^= 0x01;
+        let err = decode_gzip_chunks(&bad_hcrc, 1, 64).unwrap_err();
+        assert!(err.to_string().contains("CRC16"), "err={err}");
+    }
+
+    #[test]
+    fn gzip_http_split_packets_decode_and_bad_trailer_fails() {
+        let plain: Vec<u8> = (0..2048u32).map(|i| (i % 211) as u8).collect();
+        let (gz, _) = gzip_with_optional_header(&plain);
+        let good = gz.clone();
+        let bad_crc_body = {
+            let mut b = gz.clone();
+            let t = b.len() - 8;
+            b[t] ^= 0x01;
+            b
+        };
+        let truncated_body = gz[..gz.len() - 4].to_vec();
+        let (base, _) = spawn_server(move |req, stream, _| {
+            let (path, body, trickle) = if req.starts_with("GET /split ") {
+                ("split", &good, true)
+            } else if req.starts_with("GET /badcrc ") {
+                ("badcrc", &bad_crc_body, false)
+            } else {
+                ("truncated", &truncated_body, false)
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            if trickle {
+                // 逐字节写入，强制 gzip 头/尾跨多次 read 到达。
+                for b in body {
+                    stream.write_all(&[*b]).unwrap();
+                    stream.flush().unwrap();
+                    thread::sleep(Duration::from_millis(1));
+                }
+            } else {
+                stream.write_all(body).unwrap();
+            }
+            let _ = path;
+        });
+        let read_all = |path: &str| -> (Vec<u8>, Option<io::Error>) {
+            let mut resp = send(&HttpRequest::get(&format!("{base}{path}")), &SendOptions::new()).unwrap();
+            let mut got = Vec::new();
+            let mut b = [0u8; 13];
+            loop {
+                match resp.read_body(&mut b) {
+                    Ok(0) => return (got, None),
+                    Ok(n) => got.extend_from_slice(&b[..n]),
+                    Err(e) => return (got, Some(e)),
+                }
+            }
+        };
+        let (got, err) = read_all("/split");
+        assert!(err.is_none(), "分片 gzip 头尾误报: {err:?}");
+        assert_eq!(got, plain);
+        let (_, err) = read_all("/badcrc");
+        let err = err.expect("损坏 CRC32 必须报错");
+        assert!(err.to_string().contains("CRC32"), "err={err}");
+        let (_, err) = read_all("/truncated");
+        let err = err.expect("截断 trailer 必须报错");
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof, "err={err}");
     }
 
     #[test]
