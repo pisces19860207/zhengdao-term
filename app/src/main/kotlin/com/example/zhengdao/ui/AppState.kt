@@ -279,10 +279,14 @@ object AppState {
                 // 官方登录/Key 是两套并存的体系，UI 上不混写（设计文档 §10/§2）
                 desc = "本项目通道的多技能 AI 助手",
                 launchCmd = "hermes",
-                installCmd = "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
-                channel = "script",
+                installCmd = null,
+                channel = "direct",
+                version = "1.0.8",
+                url = "https://github.com/pisces19860207/zhengdao-term/releases/download/hermes-v1.0.8-linux-arm64/hermes-1.0.8-linux-arm64.tar.zst",
+                sha256 = "6e100bfa82fb0caa4953c74ecbd632bb0ec52236c66b54dac85f289020d44448",
+                installDir = "/root/.zhengdao/agents/hermes",
                 entry = "/root/.local/bin/hermes",
-                files = listOf("/root/.local/bin/hermes"),
+                files = listOf("/root/.local/bin/hermes", "/root/.zhengdao/agents/hermes"),
                 configs = listOf("/root/.hermes"),
                 installed = rootfsInstalled && firstExisting(
                     ctx, listOf("home/.local/bin/hermes", "rootfs/usr/local/bin/hermes")
