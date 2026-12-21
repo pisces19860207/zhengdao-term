@@ -742,7 +742,24 @@ fn remove_dir_entries(dir_fd: libc::c_int, depth: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// 受控递归删除：仅供 direct 渠道的默认安装根 `/root/.zhengdao/agents/<id>` 使用；
+/// `clear_config=true` 时只允许递归清理每个 Agent 自己的配置目录：
+/// `/root/<name>` 或 `/root/.config/<name>`，并排除共享目录本身。
+fn config_dir_recursive_allowed(guest: &str) -> bool {
+    if !guest.starts_with("/root/") {
+        return false;
+    }
+    let parts: Vec<&str> = guest.split('/').filter(|s| !s.is_empty()).collect();
+    let own_shape = parts.len() == 2 || (parts.len() == 3 && parts[1] == ".config");
+    if !own_shape {
+        return false;
+    }
+    !matches!(
+        parts[1],
+        ".local" | ".zhengdao" | ".config" | ".cache" | ".ssh" | ".gnupg"
+    )
+}
+
+/// 受控递归删除：仅供 direct 渠道的默认安装根 `/root/.zhengdao/agents/<id>` 与清单登记的配置目录使用；
 /// 不跟随软链，逐层仅删除文件/软链与空目录，路径穿越由父目录逐段 O_NOFOLLOW 保证。
 #[cfg(unix)]
 fn delete_guest_tree(home: &Path, rootfs: &Path, guest: &str) -> Result<bool, String> {
@@ -981,7 +998,9 @@ pub fn uninstall(home: &Path, rootfs: &Path, id: &str, clear_config: bool) -> Re
     let direct_root = format!("/root/.zhengdao/agents/{id}");
     let direct_channel = rec.channel == "direct";
     let mut delete_one = |guest: &str, kind: &str| {
-        let result = if direct_channel && guest == direct_root {
+        let result = if (direct_channel && guest == direct_root)
+            || (kind == "config" && config_dir_recursive_allowed(guest))
+        {
             delete_guest_tree(home, rootfs, guest)
         } else {
             #[cfg(unix)]
@@ -1719,6 +1738,46 @@ mod tests {
         assert!(!link.exists(), "入口软链应被删除");
         assert!(!home.join(".zhengdao/agents/hermes").exists(), "direct 默认安装根应递归删除");
         assert!(record_get(&home, "hermes").unwrap_or_default().is_empty());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn direct_uninstall_clear_config_removes_nested_config_and_keeps_shared_dirs() {
+        use std::os::unix::fs::symlink;
+        let base = tmp("direct_clear_config");
+        let home = base.join("home");
+        let rootfs = base.join("rootfs");
+        let outside = base.join("outside");
+        fs::create_dir_all(home.join(".local/bin")).unwrap();
+        fs::create_dir_all(home.join(".zhengdao/agents/hermes/bin")).unwrap();
+        fs::create_dir_all(home.join(".hermes/sessions/deep")).unwrap();
+        fs::create_dir_all(home.join(".local/share/other")).unwrap();
+        fs::create_dir_all(&rootfs).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(home.join(".zhengdao/agents/hermes/bin/hermes"), b"x").unwrap();
+        fs::write(home.join(".hermes/config.yaml"), b"cfg").unwrap();
+        fs::write(home.join(".hermes/sessions/deep/log"), b"log").unwrap();
+        fs::write(outside.join("secret"), b"s").unwrap();
+        symlink(&outside, home.join(".hermes/escape")).unwrap();
+        link_direct_entry(
+            &home,
+            &rootfs,
+            "/root/.local/bin/hermes",
+            "/root/.zhengdao/agents/hermes/bin/hermes",
+        )
+        .unwrap();
+        let payload = "direct\n1.0.8\n/root/.local/bin/hermes\n--files\n/root/.local/bin/hermes\n/root/.zhengdao/agents/hermes\n--configs\n/root/.hermes";
+        record_put(&home, "hermes", payload).unwrap();
+        uninstall(&home, &rootfs, "hermes", true).unwrap();
+        assert!(!home.join(".hermes").exists(), "配置目录应递归清理");
+        assert!(outside.join("secret").is_file(), "不得跟随配置目录内软链删除外部文件");
+        assert!(record_get(&home, "hermes").unwrap_or_default().is_empty());
+        // 共享目录本身不允许被当作配置目录递归清空。
+        record_put(&home, "shared", "direct\n1\nx\n--files\n--configs\n/root/.local").unwrap();
+        assert!(uninstall(&home, &rootfs, "shared", true).is_err());
+        assert!(home.join(".local/share/other").is_dir(), "共享目录内容必须保留");
+        assert!(!record_get(&home, "shared").unwrap_or_default().is_empty());
         let _ = fs::remove_dir_all(&base);
     }
 

@@ -73,7 +73,7 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 | 文件 | 模块/来源 | 字节 | SHA256（小写） |
 |---|---|---|---|
 | `terminal-core/.../libzd_proot.so` | `rust/proot` | 700200 | `a6f69581aa896a13a8db495d2f2e3d7789e834f1d3b54ec2d536319c21047c8a` |
-| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d` + `rust/session`） | 13946544 | `fa0a8f9de65f09c976415d7a5aae284b85642f8ea4ee49b1c678b68ae3547d7f` |
+| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d` + `rust/session`） | 13950080 | `d3f1f16ff6e1f389071da672e91f586d0b1dedb187cc7c837ba3cd3266809fb1` |
 
 > **P3/P4（2026-12-17）**：原 Termux proot 四件套（GPL-2.0/LGPL-3.0/BSD-3）与 `libzstd-jni` 已整体删除。
 > `rust/core` 的 zstd 解码改为纯 Rust `ruzstd`（不再有 zstd crate / 静态 C libzstd）；
@@ -228,3 +228,5 @@ git 历史留在主仓；原 `zd/terminal` 下的上游改写已于 2026-12-18 �
 32. **v0.2.1 About 文案补丁（2026-12-21）**：ersionCode 22 / ersionName  .2.1。0.2.0 发布后同步 About 与首页简介，补全会话宿主、rootfs 运行时、zdhttp、ACP、管家、签名 Agent 清单、文档工作台与 3D 能力；不改原生二进制（libzd_jni.so 13,942,600 B / 28056aa…9f83、libzd_proot.so 700,200 B / 6f69581…7c8a），0.2.0 tag 与 Release 不移动、不覆盖。
 
 33. **Hermes 离线 CLI 包入口软链与构建流水线（2026-12-21，未发版）**：ust/core/src/agentstore.rs 新增 gent.entry.link（direct 包入口软链创建/替换，父目录逐段 O_NOFOLLOW，拒绝覆盖普通文件/目录）与 direct 默认安装根受控递归卸载 delete_guest_tree（仅 /root/.zhengdao/agents/[id]，不跟随软链，逐项删除文件/软链/空目录）；新增 	ools/build-hermes-offline.sh（从官方 Hermes v1.0.8 AppImage 提取 esources/agent-payload，剔除 cua-driver/uv-cache/computer-use，生成 hermes-1.0.8-linux-arm64.tar.zst + .sha256）与 .github/workflows/hermes-offline.yml（tag hermes-v*-linux-arm64 构建并发布本仓 Release）。Linux 云主机 ust/core 全量测试 315 passed / 0 failed / 3 ignored；libzd_jni.so 重编为 13,946,544 B / `fa0a8f9de65f09c976415d7a5aae284b85642f8ea4ee49b1c678b68ae3547d7f`（4 个 PT_LOAD 均 0x4000 对齐；ersionCode/ersionName 未改，未发版）。
+
+34. **Hermes 配置目录卸载修复（2026-12-21，未发版）**：`rust/core/src/agentstore.rs` 的 `uninstall` 在 `clear_config=true` 时此前对配置目录只做空目录 `rmdir`，非空 `/root/.hermes` 必然失败并保留安装记录；新增 `config_dir_recursive_allowed`，仅允许对 `/root/<name>` 或 `/root/.config/<name>` 且排除 `.local`/`.zhengdao`/`.config`/`.cache`/`.ssh`/`.gnupg` 等共享目录的配置项执行受控递归删除（仍走逐段 O_NOFOLLOW、不跟随软链的 `delete_guest_tree`），系统路径与共享目录继续只做 rmdir。新增单测覆盖嵌套配置清理、配置内软链不越界与共享目录拒绝递归。Linux 云主机 `rust/core` 316 passed / 0 failed / 3 ignored；`libzd_jni.so` 重编为 13,950,080 B / `d3f1f16ff6e1f389071da672e91f586d0b1dedb187cc7c837ba3cd3266809fb1`（4 个 PT_LOAD 均 0x4000 对齐；`versionCode`/`versionName` 未改，未发版）。
