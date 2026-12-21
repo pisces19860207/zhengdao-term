@@ -52,6 +52,9 @@ pub mod software;
 pub mod storageaudit;
 pub mod tmpmanager;
 pub mod workbench;
+pub mod textdoc;
+pub mod docbridge;
+pub mod docpeer;
 
 #[cfg(test)]
 #[path = "tests.rs"]

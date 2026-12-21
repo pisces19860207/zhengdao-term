@@ -1050,6 +1050,14 @@ fn run_prepare(inp: &Input) -> Outcome {
             Ok(false) => {}
             Err(e) => events.push(Event::Log(format!("写入 zzclean 失败：{e}"))),
         }
+        let want_zd = ops::zd_cli_script();
+        match write_executable(&bin_dir.join("zd"), &want_zd) {
+            Ok(true) => events.push(Event::Log(
+                "文档桥命令已就绪：/usr/local/bin/zd".to_string(),
+            )),
+            Ok(false) => {}
+            Err(e) => events.push(Event::Log(format!("写入 zd 失败：{e}"))),
+        }
     }
 
     if can_profile_dir {
@@ -1573,6 +1581,9 @@ mod tests {
         let zzclean = fx.rootfs.join("usr/local/bin/zzclean");
         assert_eq!(fs::read_to_string(&zzclean).unwrap(), ops::cache_zzclean_script());
         assert!(gitaccel::is_executable(&zzclean));
+        let zd = fx.rootfs.join("usr/local/bin/zd");
+        assert_eq!(fs::read_to_string(&zd).unwrap(), ops::zd_cli_script());
+        assert!(gitaccel::is_executable(&zd));
         assert_eq!(
             fs::read_to_string(fx.home.join(".profile")).unwrap(),
             "# skel profile\n"

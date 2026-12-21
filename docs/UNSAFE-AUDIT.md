@@ -28,6 +28,7 @@ GPU/JNI 资源；**低**＝固定 ABI 探测与只读 syscall。
 | `rust/core/src/agentstore.rs` | 15 | 高 | Agent 卸载/解包目录 fd `openat`/`fstatat`/`unlinkat`/`mkdirat`；只操作 home/rootfs fd 下经 O_NOFOLLOW 校验的路径，拒绝软链与共享系统目录 | 2026-12-20 审查整改新增，已逐处加 `// SAFETY:`，并发与软链逃逸回归 |
 | `rust/core/src/tmpmanager.rs` | 26 | 高 | `openat/fstatat/fstat/unlinkat/unlinkat(AT_REMOVEDIR)/fchmod/fdopendir/readdir/close/utimensat`；只对已 `O_NOFOLLOW|O_DIRECTORY` 打开的 dirfd 操作，路径用 CString（拒 NUL），权限固定 0700/1777，拒绝软链 | 已复核：目录句柄 RAII 关闭，`readdir` 仅在 dirp 有效期间解引用，errno 经线程局部读取；11 项 Rust 单测覆盖软链拒绝/权限/陈旧清理/配额 |
 | `rust/core/src/android_jni.rs` | 2 | 低 | 仅做 `jni::JNIEnv::from_raw`/`JObject::from_raw` 指针桥接，把 zdjni 第一方 JNI 句柄转给 `rustls-platform-verifier::android::init_with_env`；不取得对象所有权、不保存引用 | 已复核：调用方为 `nativeHttpInit`，保证 env 属于当前附着线程、context 为调用帧内有效引用；失败返回错误，不跨 FFI 保留 |
+| `rust/core/src/docpeer.rs` | 1 | 低 | `getsockopt(SO_PEERCRED)` 查询本地 UDS 对端 UID；fd 来自当前 `UnixStream`，栈上 `ucred` 零初始化并按返回长度校验，失败返回 errno 不读未初始化内存 | 2026-12-21 T14 新增：只供文档桥校验 guest 与本 App 同 UID，不保留任何内核凭据 |
 | `rust/proot/src/scratch.rs` | 1 | 低 | `sysconf(_SC_PAGESIZE)` 只读查询 | 通过；失败返回固定 4096 |
 | `rust/pty/src/pty.rs` | 19 | 中 | `openpty`/`ioctl(TIOCSWINSZ/TCSETS/TIOCSCTTY)`/`read/write/close`/`waitpid`；fd 来自本模块创建并受 `OwnedFd` 管理 | 已复核：fd 生命周期由 RAII 持有，`waitpid` 校验 pid；JNI 层只暴露 fd 整数且句柄可关闭 |
 | `rust/pty/src/bin/zd_pty_selftest.rs` | 3 | 低 | PTY 自测二进制中的 `isatty`/`tcgetattr` 调用 | 通过（仅测试工具） |

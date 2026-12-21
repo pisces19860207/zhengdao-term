@@ -77,6 +77,9 @@ pub fn dispatch(
     if let Some(r) = crate::acpsession::dispatch(op, a, b, c, d) {
         return r;
     }
+    if let Some(r) = crate::docbridge::dispatch(op, a, b) {
+        return r;
+    }
     if let Some(r) = crate::agents::dispatch(op, a, b, c, d) {
         return r;
     }
@@ -699,6 +702,11 @@ fn hermes_stage_ladder(script: &str, wrap: &str) -> String {
 }
 
 pub const HERMES_ENV_REPAIR_SCRIPT: &str = include_str!("../assets/hermes_env_repair.sh");
+pub const ZD_CLI_SCRIPT: &str = include_str!("../assets/zd_cli.sh");
+
+pub fn zd_cli_script() -> String {
+    ZD_CLI_SCRIPT.to_string()
+}
 
 pub(crate) fn proot_startup_script(kind: &str, arg: Option<&str>) -> Result<String, String> {
     match kind {

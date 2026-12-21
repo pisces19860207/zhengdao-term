@@ -35,6 +35,7 @@ ALLOWED_PREFIXES = (
     "rust/core/src/android_jni.rs",  # jni 0.21 指针桥接（仅平台证书验证器初始化）
     "rust/scene3d/src/renderer.rs",  # wgpu 外部句柄/GPU 资源 FFI
     "rust/core/src/tmpmanager.rs",   # /tmp openat/fstatat/unlinkat 目录句柄
+    "rust/core/src/docpeer.rs",      # 文档桥 UDS SO_PEERCRED 对端 UID 查询
     "rust/core/src/acpfs.rs",        # ACP 文件能力 openat/fstatat/readlinkat/mkdirat/renameat 目录句柄
     "rust/core/src/agentstore.rs",   # Agent 卸载 openat/fstatat/unlinkat 目录句柄
     "rust/core/src/prootexec.rs",    # proot 子进程 spawn/kill/wait syscall

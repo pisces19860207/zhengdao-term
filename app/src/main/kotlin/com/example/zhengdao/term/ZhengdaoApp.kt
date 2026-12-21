@@ -3,6 +3,7 @@ package com.example.zhengdao.term
 
 import android.app.Application
 import com.example.zhengdao.rust.CoreNative
+import com.example.zhengdao.terminal.DocBridge
 import com.example.zhengdao.terminal.NetworkMonitor
 import com.example.zhengdao.ui.AgentManifest
 
@@ -17,6 +18,8 @@ class ZhengdaoApp : Application() {
         CoreNative.httpInit(this)
         // 默认网络变化（Wi-Fi/蜂窝/VPN/代理/DNS）监听：先同步抓一份当前快照，再注册系统回调。
         NetworkMonitor.start(this)
+        // T14 文档桥：清残 socket 并在 filesDir/home/.zhengdao/zd.sock 监听 guest `zd`。
+        runCatching { DocBridge.start(this) }
         // 启动时按 TTL 刷新签名 Agent 清单；验签通过才写缓存，失败沿旧缓存/出厂版。
         AgentManifest.refresh(this)
     }
