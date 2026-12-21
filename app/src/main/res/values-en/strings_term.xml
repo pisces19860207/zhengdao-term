@@ -131,9 +131,9 @@
     <string name="term_settings_mirror_error">Save failed: %1$s</string>
 
     <string name="term_settings_section_about">About</string>
-    <string name="term_settings_about_summary">Zhengdao Terminal is a Linux terminal and Agent environment on Android. A self-developed Rust core handles terminal emulation, PTY, the proot engine, rootfs extraction/installation and incremental updates; Kotlin / Compose provides the UI and Android integration.</string>
+    <string name="term_settings_about_summary">Zhengdao Terminal is a Linux terminal and Agent workspace on Android. A self-developed Rust core handles terminal emulation, PTY, the session host, the proot engine, rootfs runtime, the first-party zdhttp network stack and Agent protocols; Kotlin / Compose provides the UI and Android integration. It includes a butler panel, native ACP sessions, a signed Agent manifest, a document workbench and 3D.</string>
     <string name="term_settings_about_core">Core</string>
-    <string name="term_settings_about_core_value">Rust terminal core · Kotlin / Compose UI</string>
+    <string name="term_settings_about_core_value">Self-developed Rust core · Kotlin / Compose UI</string>
     <string name="term_settings_about_version">Version</string>
     <string name="term_settings_about_app_id">Application ID</string>
     <string name="term_settings_about_license">Third-party components, licenses and provenance are listed in the bundled THIRD-PARTY-LICENSES.md and the repository PROVENANCE.md.</string>

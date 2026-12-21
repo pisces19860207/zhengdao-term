@@ -6,7 +6,7 @@
 
 > **当前状态（2026-12-21）**
 >
-> - **`v0.2.0` 大改版**：自研 Rust 会话宿主与原生分屏、管家面板、ACP 原生会话、自研 `zdhttp` 网络层、Rust 运行时收口（全部 rootfs/更新/启动准备进 `runtime_*`）、统一 Compose 设计系统、工作台文档页签均已并入并发布。
+> - **`v0.2.1` 补丁版**：`v0.2.0` 大改版的能力全部保留——自研 Rust 会话宿主与原生分屏、管家面板、ACP 原生会话、自研 `zdhttp` 网络层、Rust 运行时收口（全部 rootfs/更新/启动准备进 `runtime_*`）、统一 Compose 设计系统、工作台文档页签均已并入并发布；本补丁同步 About 文案，明确新能力范围。
 > - **自研为主的技术栈**：Kotlin / Compose 负责界面与 Android 平台接入，Rust 负责终端仿真、PTY、会话宿主、proot、能力探测、rootfs/运行时、3D、网络与业务核心；经 `rust/zdjni` 的单一 JNI 桥进入 App。生产路径不再保留 Kotlin 备用实现，原生核心不可用时明确失败（fail-closed）。
 > - **无第三方终端栈**：终端仿真 `zd_vt`、PTY `zd_pty`、会话宿主 `zd_session`、proot 引擎 `zd_proot` 均为第一方 Rust 实现；旧第三方终端、proot 套件、zstd-jni 及其兼容层均已清零。
 > - **无第三方 HTTP 客户端**：`zdhttp` 是 Rust 自研的 HTTP/1.1 客户端，TLS 使用 `rustls` + `rustls-platform-verifier`（复用 Android 系统证书库）；原 HTTP 依赖与对应的 MPL-2.0 文本已移除。

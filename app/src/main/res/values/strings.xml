@@ -8,8 +8,8 @@
 
     <!-- 壳页 -->
     <string name="about_version">版本 %1$s</string>
-    <string name="about_scope">手机上的 Linux 终端与 Agent 环境：自研 Rust 核心，Kotlin / Compose 界面</string>
-    <string name="about_pending">Rust 核心：终端仿真 / PTY / proot 引擎 / 环境解包落盘</string>
+    <string name="about_scope">手机上的 Linux 终端、Agent 与文档工作环境：自研 Rust 核心 · Kotlin / Compose 界面</string>
+    <string name="about_pending">Rust 核心：终端仿真 / PTY / 会话宿主 / proot / rootfs / ACP / zdhttp / 3D</string>
     <string name="about_license">第一方代码保留所有权利 · 第三方组件各按其许可证</string>
     <string name="about_license_link">LICENSE</string>
     <string name="about_repo_label">仓库</string>

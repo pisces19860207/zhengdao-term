@@ -4,8 +4,8 @@
     <string name="app_name">Zhengdao Terminal</string>
 
     <string name="about_version">Version %1$s</string>
-    <string name="about_scope">A Linux terminal and Agent environment on your phone: self-developed Rust core, Kotlin / Compose UI</string>
-    <string name="about_pending">Rust core: terminal emulation / PTY / proot engine / rootfs extraction</string>
+    <string name="about_scope">A Linux terminal, Agent and document workspace on your phone: self-developed Rust core · Kotlin / Compose UI</string>
+    <string name="about_pending">Rust core: terminal emulation / PTY / session host / proot / rootfs / ACP / zdhttp / 3D</string>
     <string name="about_license">First-party code: all rights reserved · third-party components keep their own licenses</string>
     <string name="about_license_link">LICENSE</string>
     <string name="about_repo_label">Repository</string>

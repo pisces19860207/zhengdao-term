@@ -127,9 +127,9 @@
     <string name="term_settings_mirror_error">保存失败：%1$s</string>
 
     <string name="term_settings_section_about">关于</string>
-    <string name="term_settings_about_summary">证道终端：手机上的 Linux 终端与 Agent 环境。自研 Rust 核心负责终端仿真、PTY、proot 引擎、环境解包/落盘与增量更新，Kotlin / Compose 负责界面与系统接入。</string>
+    <string name="term_settings_about_summary">证道终端：手机上的 Linux 终端与 Agent 工作环境。自研 Rust 核心负责终端仿真、PTY、会话宿主、proot 引擎、rootfs 运行时、自研 zdhttp 网络与 Agent 协议，Kotlin / Compose 负责界面与系统接入；内置管家面板、ACP 原生会话、签名 Agent 清单、工作台文档与 3D。</string>
     <string name="term_settings_about_core">核心</string>
-    <string name="term_settings_about_core_value">Rust 终端核心 · Kotlin / Compose 界面</string>
+    <string name="term_settings_about_core_value">自研 Rust 核心 · Kotlin / Compose 界面</string>
     <string name="term_settings_about_version">版本</string>
     <string name="term_settings_about_app_id">应用 ID</string>
     <string name="term_settings_about_license">第三方组件、许可证与来源见随包 THIRD-PARTY-LICENSES.md 及仓库 PROVENANCE.md。</string>

@@ -464,3 +464,7 @@
 - **校验**：APK 11,507,940 B，SHA-256  03a0d64bb5bb8760a990befd748473cfdc8fab44c322926f7bf00e1fb1e7a3c；签名证书 SHA-256 93169f211c6b3d9fdae36b2c614c23bef28eae3582e4d8bca0657c27ac86ec2；libzd_jni.so 13,942,600 B / 28056aa…9f83，libzd_proot.so 700,200 B / 6f69581…7c8a（与 PROVENANCE / ProotBinaries.PINNED 一致）。
 - **测试 / CI**：本地 Gradle :app:testDebugUnitTest 19 套件 / 140 例 / 0 失败（1 跳过）、:terminal-core:testDebugUnitTest 51 套件 / 388 例 / 0 失败（78 跳过，Windows native 相关按 TestAssume 跳过）；CI run 50792940315（a461f7）uild + proot-integration-arm64 均 success。
 - **真机**：PGT-AN10 覆盖安装成功，确认 ersionCode 21 / ersionName 0.2.0，新首页显示「版本 0.2.0」。
+### 6.14 v0.2.1 About 文案补丁（2026-12-21）
+
+- **版本 / 提交**： .2.1 / ersionCode 22，修复 v0.2.0 的 About / 首页简介仍只描述旧终端核心范围的问题：补全 zd_session、运行时、zdhttp、ACP、管家、签名 Agent 清单、工作台文档与 3D。
+- **发布关系**：0.2.0 已发布 tag/APK 保持不动；本版为新的补丁版本，确保已安装 0.2.0 可通过同签名升级。
