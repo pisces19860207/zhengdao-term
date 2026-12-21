@@ -73,6 +73,19 @@ object AgentStore {
         )
 
     /**
+     * direct 渠道入口软链：把 guest `entry`（如 /root/.local/bin/hermes）指向包内 wrapper。
+     * 只创建/替换软链，拒绝覆盖普通文件；路径安全与 O_NOFOLLOW 遍历在 Rust 侧。
+     */
+    fun linkEntry(home: File, rootfs: File, entryGuest: String, targetGuest: String): String? =
+        CoreNative.op(
+            "agent.entry.link",
+            homeDir(home),
+            rootfs.absolutePath,
+            entryGuest,
+            targetGuest,
+        )
+
+    /**
      * 校验 sha256 并把直下归档解包到 guest 路径（/root/... 或系统目录）。
      * tar/tar.gz/tar.zst 直接解包；AppImage 需传 [prootBin]，由 Rust 在 guest proot 内执行 --appimage-extract。
      * 成功返回汇报文本。
