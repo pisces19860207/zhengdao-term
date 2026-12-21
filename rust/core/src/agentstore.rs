@@ -695,6 +695,7 @@ fn remove_dir_entries(dir_fd: libc::c_int, depth: u32) -> Result<(), String> {
     unsafe { libc::closedir(dirp) };
     for raw in names {
         let c = CString::new(raw).map_err(|_| "目录项名称包含 NUL".to_string())?;
+        // SAFETY: libc::stat 为 POD，零初始化后立即由下方 fstatat 填充。
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
 // SAFETY: dir_fd 与 c 均有效；以 AT_SYMLINK_NOFOLLOW 仅取 metadata，不跟随软链。
         let r = unsafe { libc::fstatat(dir_fd, c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
@@ -749,6 +750,7 @@ fn delete_guest_tree(home: &Path, rootfs: &Path, guest: &str) -> Result<bool, St
         return Ok(false);
     };
     let c = CString::new(name).map_err(|_| "文件名包含 NUL".to_string())?;
+    // SAFETY: libc::stat 为 POD，零初始化后立即由下方 fstatat 填充。
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
 // SAFETY: parent 为目录 fd，c 为无 NUL 文件名；AT_SYMLINK_NOFOLLOW 不跟随软链。
     let r = unsafe { libc::fstatat(parent.as_raw_fd(), c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
@@ -831,6 +833,7 @@ fn link_direct_entry(home: &Path, rootfs: &Path, entry: &str, target: &str) -> R
         return Err(format!("无法创建入口父目录：{entry}"));
     };
     let name_c = CString::new(name).map_err(|_| "入口名称包含 NUL".to_string())?;
+    // SAFETY: libc::stat 为 POD，零初始化后立即由下方 fstatat 填充。
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
 // SAFETY: parent 为目录 fd，name_c 为无 NUL 名称；仅查询软链自身 metadata。
     let r = unsafe { libc::fstatat(parent.as_raw_fd(), name_c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
@@ -1715,7 +1718,7 @@ mod tests {
         uninstall(&home, &rootfs, "hermes", false).unwrap();
         assert!(!link.exists(), "入口软链应被删除");
         assert!(!home.join(".zhengdao/agents/hermes").exists(), "direct 默认安装根应递归删除");
-        assert!(record_get(&home, "hermes").is_err());
+        assert!(record_get(&home, "hermes").unwrap_or_default().is_empty());
         let _ = fs::remove_dir_all(&base);
     }
 

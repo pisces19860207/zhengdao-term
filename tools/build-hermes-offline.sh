@@ -70,7 +70,7 @@ PY
 fi
 [ -n "$OFFSET" ] || { echo "无法定位 AppImage 内 squashfs 偏移" >&2; exit 4; }
 echo "提取 resources/agent-payload（squashfs 偏移 $OFFSET）"
-mkdir -p "$WORK/appimage"
+# unsquashfs 要求目标目录不存在（由它自行创建）
 unsquashfs -no-xattrs -o "$OFFSET" -d "$WORK/appimage" "$APPIMAGE" resources/agent-payload >/dev/null
 
 PAYLOAD="$WORK/appimage/resources/agent-payload"
