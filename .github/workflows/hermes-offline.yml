@@ -65,12 +65,17 @@ jobs:
           test -s "hermes-out/$ASSET.sha256"
           ( cd hermes-out && sha256sum -c "$ASSET.sha256" )
           # 入口脚本与关键运行时必须在归档内，且不含桌面壳/禁止组件。
-          tar --zstd -tf "hermes-out/$ASSET" | grep -qx './bin/hermes'
-          tar --zstd -tf "hermes-out/$ASSET" | grep -qx './tools/python-3.14.9+20261021-linux-arm64/bin/python3'
-          if tar --zstd -tf "hermes-out/$ASSET" | grep -Eq '(^|/)(cua-driver|uv-cache)(/|$)'; then
+          # 先落成普通文件再 grep，避免 grep -q 提前退出让 tar 收到 SIGPIPE（pipefail 下误判失败）。
+          LISTING="$(mktemp)"
+          tar --zstd -tf "hermes-out/$ASSET" > "$LISTING"
+          test -s "$LISTING"
+          grep -qx './bin/hermes' "$LISTING"
+          grep -qx './tools/python-3.14.9+20261021-linux-arm64/bin/python3' "$LISTING"
+          if grep -Eq '(^|/)(cua-driver|uv-cache)(/|$)' "$LISTING"; then
             echo "归档内出现禁止分发的 cua-driver / uv-cache" >&2
             exit 6
           fi
+          rm -f "$LISTING"
 
       - name: 发布 GitHub Release
         env:
