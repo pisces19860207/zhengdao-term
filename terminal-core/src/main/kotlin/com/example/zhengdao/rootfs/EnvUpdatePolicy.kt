@@ -61,7 +61,7 @@ object EnvUpdatePolicy {
         rootfsDir: File,
         indexUrl: String = RootfsIndexFetcher.URL,
     ): UpdatePlan {
-        val proxy = CoreNative.systemProxy()
+        val proxy = CoreNative.DYNAMIC_PROXY
         val raw = CoreNative.op(
             "runtime.rootfs_check_update",
             rootfsDir.absolutePath,

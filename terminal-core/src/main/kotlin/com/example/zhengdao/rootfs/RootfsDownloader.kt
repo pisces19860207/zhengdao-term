@@ -102,7 +102,7 @@ object RootfsDownloader {
             RootfsRuntimeCodec.hex(dest.absolutePath),
             RootfsRuntimeCodec.hex(urls.joinToString("\n")),
             RootfsRuntimeCodec.optHex(shaUrls.takeIf { it.isNotEmpty() }?.joinToString("\n")),
-            RootfsRuntimeCodec.optHex(CoreNative.systemProxy()),
+            RootfsRuntimeCodec.optHex(CoreNative.DYNAMIC_PROXY),
             RootfsRuntimeCodec.hex(token),
         ).joinToString("\n")
         // T13 阶段 3d：多源/镜像/续传/分片/退避/慢速换源/取消/SHA 校验全部在 Rust
@@ -152,7 +152,7 @@ object RootfsDownloader {
         val bytes = CoreNative.httpFetch(
             url,
             MAX_SMALL_FILE_BYTES,
-            CoreNative.systemProxy(),
+            CoreNative.DYNAMIC_PROXY,
             SMALL_FILE_TIMEOUT_MS,
         )
         if (bytes == null) Log.w(TAG, "抓取字节失败：$url")

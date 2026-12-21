@@ -173,7 +173,7 @@ object RootfsIndexFetcher {
      * Rust 不可用或响应损坏时 fail-closed 返回 [FetchResult.Unreachable]（绝不退回 Kotlin 抓取/验签策略）。
      */
     fun fetch(indexUrl: String = URL): FetchResult {
-        val proxy = CoreNative.systemProxy()
+        val proxy = CoreNative.DYNAMIC_PROXY
         val raw = CoreNative.op("runtime.rootfs_fetch_index", indexUrl, proxy)
         val decoded = raw?.let { RootfsRuntimeCodec.decodeFetchResponse(it) }
         if (decoded == null) {

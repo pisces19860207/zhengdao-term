@@ -390,6 +390,13 @@ object CoreNative {
             }
     }
 
+    /**
+     * 跟随当前系统网络的动态代理哨兵（与 Rust `zdhttp::netstate::DYNAMIC_PROXY` 一致）。
+     * Rust 每次连接尝试都会读取 `NetworkMonitor` 推来的最新快照：Wi-Fi 代理开关、切到蜂窝
+     * 清空代理、VPN 开关都无需调用方快照，也不会复用旧网络上的连接。
+     */
+    const val DYNAMIC_PROXY: String = "@system"
+
     /** 小文件 GET（≤4MiB 流式上限）；Rust 不可用 / 非 2xx / 超限 / 网络失败返回 null（fail-closed）。 */
     fun httpFetch(url: String, maxBytes: Int, proxy: String?, timeoutMs: Int): ByteArray? {
         if (!rustAvailable) return null
@@ -401,7 +408,7 @@ object CoreNative {
         urls: List<String>,
         dest: String,
         expectedSha: String?,
-        proxy: String? = systemProxy(),
+        proxy: String? = DYNAMIC_PROXY,
         token: String? = null,
     ): HttpDownloadResult {
         if (!rustAvailable) {
@@ -436,7 +443,10 @@ object CoreNative {
         runCatching { nativeHttpCancel(token) }
     }
 
-    /** 系统 HTTP 代理（Wi-Fi/移动网络代理）；VPN 由系统 TUN 透明接管，无需显式代理。 */
+    /**
+     * 系统 HTTP 代理（Wi-Fi/移动网络代理）；VPN 由系统 TUN 透明接管，无需显式代理。
+     * 仅用于 NetworkMonitor 启动时的初始快照/诊断展示；请求本身用 [DYNAMIC_PROXY] 跟随网络变化。
+     */
     fun systemProxy(): String? = runCatching {
         var result: String? = null
         val proxies = java.net.ProxySelector.getDefault()

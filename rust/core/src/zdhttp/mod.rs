@@ -194,8 +194,31 @@ pub(crate) struct Proxy {
     pub(crate) port: u16,
 }
 
+/// 请求是否使用"跟随当前系统代理"哨兵。
+pub(crate) fn proxy_is_dynamic(raw: Option<&str>) -> bool {
+    raw.map(str::trim) == Some(netstate::DYNAMIC_PROXY)
+}
+
+/// 解析请求代理：`@system` 实时读取最近网络快照，其余按显式代理处理。
+pub(crate) fn parse_proxy_for_request(raw: Option<&str>) -> Result<Option<Proxy>, String> {
+    let resolved = if proxy_is_dynamic(raw) {
+        netstate::current_proxy()
+    } else {
+        raw.map(str::to_string)
+    };
+    parse_proxy(resolved.as_deref())
+}
+
+/// 清掉会随默认网络变化的进程级缓存（连接池 / DNS / 熔断器）。
+pub(crate) fn reset_network_caches() {
+    release_idle_resources();
+    global_breaker().reset();
+    dns::clear_cache();
+}
+
 fn parse_proxy(raw: Option<&str>) -> Result<Option<Proxy>, String> {
-    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+    let raw = raw.map(str::trim).filter(|s| !s.is_empty());
+    let Some(raw) = raw else {
         return Ok(None);
     };
     let lower = raw.to_ascii_lowercase();
@@ -1828,7 +1851,7 @@ impl SendOptions {
 }
 
 pub fn send(req: &HttpRequest, opts: &SendOptions) -> Result<HttpResponse, String> {
-    let proxy = parse_proxy(opts.proxy.as_deref())?;
+    let proxy = parse_proxy_for_request(opts.proxy.as_deref())?;
     let ro = RequestOpts {
         proxy: proxy.as_ref(),
         connect_timeout: Duration::from_millis(if opts.connect_timeout_ms == 0 { CONNECT_TIMEOUT_MS } else { opts.connect_timeout_ms }),
@@ -1849,7 +1872,7 @@ pub fn send(req: &HttpRequest, opts: &SendOptions) -> Result<HttpResponse, Strin
 
 /// 带退避+jitter+熔断的请求：只重放幂等方法；POST/PATCH 等非幂等请求绝不自动重放。
 pub fn send_with_retry(req: &HttpRequest, opts: &SendOptions, policy: &RetryPolicy) -> Result<HttpResponse, String> {
-    let proxy = parse_proxy(opts.proxy.as_deref())?;
+    let proxy = parse_proxy_for_request(opts.proxy.as_deref())?;
     let parsed = Url::parse(&req.url)?;
     let key = origin_key(&parsed);
     let idem = is_idempotent_method(&req.method);
@@ -1936,6 +1959,7 @@ pub fn circuit_reset_for_test() {
 
 pub mod dns;
 pub mod hf;
+pub mod netstate;
 pub mod multipart;
 pub mod oauth;
 pub mod sse;
@@ -2022,16 +2046,31 @@ fn check_cancel(token: Option<&str>) -> Result<(), String> {
 
 // ───────────────────────────── 小文件抓取 ─────────────────────────────
 
-pub fn fetch_bytes(
+/// 无取消令牌的短等待：切网瞬间离线时给系统几秒选网，而不是马上把失败甩给调用方。
+fn wait_for_online(timeout: Duration) -> Result<(), String> {
+    if netstate::is_online() {
+        return Ok(());
+    }
+    let began = Instant::now();
+    loop {
+        if netstate::is_online() {
+            return Ok(());
+        }
+        if began.elapsed() >= timeout {
+            return Err("当前无可用网络（等待网络恢复超时）".into());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn fetch_bytes_once(
     url: &str,
     max_bytes: usize,
-    proxy: Option<&str>,
-    timeout_ms: u64,
+    proxy: Option<&Proxy>,
+    read_timeout: Duration,
 ) -> Result<Vec<u8>, String> {
-    let proxy = parse_proxy(proxy)?;
-    let read_timeout = Duration::from_millis(if timeout_ms == 0 { READ_TIMEOUT_MS } else { timeout_ms });
     let opts = RequestOpts {
-        proxy: proxy.as_ref(),
+        proxy,
         connect_timeout: Duration::from_millis(CONNECT_TIMEOUT_MS),
         read_timeout,
         range: None,
@@ -2077,6 +2116,48 @@ pub fn fetch_bytes(
     Ok(out)
 }
 
+/// 抓取小文件。`proxy = Some("@system")` 表示跟随系统代理：
+/// 每次尝试都实时解析最新代理，网络代际变化时立即换新连接重试（避免把切网失败误判为源不可达）。
+pub fn fetch_bytes(
+    url: &str,
+    max_bytes: usize,
+    proxy: Option<&str>,
+    timeout_ms: u64,
+) -> Result<Vec<u8>, String> {
+    let dynamic = proxy_is_dynamic(proxy);
+    let read_timeout = Duration::from_millis(if timeout_ms == 0 { READ_TIMEOUT_MS } else { timeout_ms });
+    let mut attempt = 0usize;
+    let mut network_retries = 0usize;
+    loop {
+        attempt += 1;
+        if dynamic {
+            wait_for_online(Duration::from_millis(8_000))?;
+        }
+        let baseline = netstate::generation();
+        let resolved = parse_proxy_for_request(proxy)?;
+        let result = fetch_bytes_once(url, max_bytes, resolved.as_ref(), read_timeout);
+        let gen_changed = netstate::generation() != baseline;
+        match result {
+            Ok(bytes) => return Ok(bytes),
+            Err(err) => {
+                let retry_after_switch = gen_changed && network_retries < 2;
+                if gen_changed {
+                    network_retries += 1;
+                }
+                // HTTP 状态/响应超限是确定性错误，切网或动态代理都不应重试。
+                let deterministic = err.starts_with("HTTP ") || err.contains("过大") || err.contains("超过上限");
+                let retry_dynamic = dynamic && attempt < 3 && !deterministic;
+                if !(retry_after_switch || retry_dynamic) {
+                    return Err(err);
+                }
+                if !gen_changed {
+                    thread::sleep(Duration::from_millis(150));
+                }
+            }
+        }
+    }
+}
+
 // ───────────────────────────── 下载 ─────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2089,6 +2170,8 @@ pub enum DlErrKind {
     Forbidden,
     RateLimited,
     Io,
+    /// 传输途中默认网络代际变化（Wi-Fi/蜂窝/VPN 切换）：保留已落盘进度，立即用新代理/DNS 重连。
+    NetworkChanged,
     Cancelled,
     Failed,
 }
@@ -2118,6 +2201,7 @@ impl DlErr {
             DlErrKind::Forbidden => "forbidden",
             DlErrKind::RateLimited => "rate_limited",
             DlErrKind::Io => "io",
+            DlErrKind::NetworkChanged => "network_changed",
             DlErrKind::Cancelled => "cancelled",
             DlErrKind::Failed => "failed",
         }
@@ -2396,7 +2480,7 @@ fn rename_part_to_dest(part: &Path, dest: &Path) -> Result<(), DlErr> {
 }
 
 fn probe_range(url: &str, cfg: &DownloadCfg) -> Option<u64> {
-    let proxy = match parse_proxy(cfg.proxy.as_deref()) {
+    let proxy = match parse_proxy_for_request(cfg.proxy.as_deref()) {
         Ok(p) => p,
         Err(_) => return None,
     };
@@ -2467,7 +2551,23 @@ fn download_segment_once(
     let to = end - 1;
     let clean = without_conditional_headers(&cfg.extra_headers);
     let opts = dl_request_opts_with(cfg, proxy, Some((from, to)), &clean);
-    let mut resp = request_open(url, &opts).map_err(classify_transport_err)?;
+    let net_gen = netstate::generation();
+    let mut resp = request_open(url, &opts).map_err(|e| {
+        if netstate::generation() != net_gen {
+            DlErr::new(
+                DlErrKind::NetworkChanged,
+                format!("分片 {}：网络已切换，重建连接续传", idx + 1),
+            )
+        } else {
+            classify_transport_err(e)
+        }
+    })?;
+    if netstate::generation() != net_gen {
+        return Err(DlErr::new(
+            DlErrKind::NetworkChanged,
+            format!("分片 {}：网络已切换，重建连接续传", idx + 1),
+        ));
+    }
     if resp.status == 416 {
         let _ = fs::remove_file(&seg_path);
         return Err(DlErr::new(
@@ -2496,10 +2596,23 @@ fn download_segment_once(
     loop {
         check_cancel(cfg.cancel_token.as_deref())
             .map_err(|m| DlErr::new(DlErrKind::Cancelled, m))?;
+        if netstate::generation() != net_gen {
+            let _ = out.flush();
+            return Err(DlErr::new(
+                DlErrKind::NetworkChanged,
+                format!("分片 {}：网络已切换，重建连接续传", idx + 1),
+            ));
+        }
         let n = match resp.read_body(&mut buf) {
             Ok(n) => n,
             Err(e) if is_timeout_io(&e) => {
                 let _ = out.flush();
+                if netstate::generation() != net_gen {
+                    return Err(DlErr::new(
+                        DlErrKind::NetworkChanged,
+                        format!("分片 {}：网络已切换，重建连接续传", idx + 1),
+                    ));
+                }
                 return Err(DlErr::new(
                     DlErrKind::Timeout,
                     format!(
@@ -2511,6 +2624,12 @@ fn download_segment_once(
             }
             Err(e) => {
                 let _ = out.flush();
+                if netstate::generation() != net_gen {
+                    return Err(DlErr::new(
+                        DlErrKind::NetworkChanged,
+                        format!("分片 {}：网络已切换，重建连接续传", idx + 1),
+                    ));
+                }
                 return Err(DlErr::new(
                     DlErrKind::Io,
                     format!(
@@ -2723,7 +2842,18 @@ fn download_single(
         },
         headers_ref,
     );
-    let mut resp = request_open(url, &opts).map_err(classify_transport_err)?;
+    let net_gen = netstate::generation();
+    let map_open_err = |e: String| {
+        if netstate::generation() != net_gen {
+            DlErr::new(DlErrKind::NetworkChanged, "网络已切换，重建连接续传")
+        } else {
+            classify_transport_err(e)
+        }
+    };
+    let mut resp = request_open(url, &opts).map_err(map_open_err)?;
+    if netstate::generation() != net_gen {
+        return Err(DlErr::new(DlErrKind::NetworkChanged, "网络已切换，重建连接续传"));
+    }
     if resp.status == 304 && !dest.is_file() {
         // 本地没有可复用的文件，304 不可用：去掉条件请求头重新拉取一次。
         drop(resp);
@@ -2738,7 +2868,10 @@ fn download_single(
             },
             &clean2,
         );
-        resp = request_open(url, &opts2).map_err(classify_transport_err)?;
+        resp = request_open(url, &opts2).map_err(map_open_err)?;
+        if netstate::generation() != net_gen {
+            return Err(DlErr::new(DlErrKind::NetworkChanged, "网络已切换，重建连接续传"));
+        }
     }
     if resp.status == 416 {
         let _ = fs::remove_file(&part);
@@ -2788,12 +2921,35 @@ fn download_single(
     let mut buf = [0u8; 64 * 1024];
     loop {
         check_cancel(cfg.cancel_token.as_deref()).map_err(|m| DlErr::new(DlErrKind::Cancelled, m))?;
+        if netstate::generation() != net_gen {
+            let _ = out.flush();
+            return Err(DlErr::new(
+                DlErrKind::NetworkChanged,
+                "网络已切换，重建连接续传",
+            ));
+        }
         let n = match resp.read_body(&mut buf) {
             Ok(n) => n,
             Err(e) if is_timeout_io(&e) => {
+                if netstate::generation() != net_gen {
+                    let _ = out.flush();
+                    return Err(DlErr::new(
+                        DlErrKind::NetworkChanged,
+                        "网络已切换，重建连接续传",
+                    ));
+                }
                 return Err(DlErr::new(DlErrKind::Timeout, format!("读取超时，换源：{e}")))
             }
-            Err(e) => return Err(DlErr::new(DlErrKind::Io, format!("读取响应失败: {e}"))),
+            Err(e) => {
+                if netstate::generation() != net_gen {
+                    let _ = out.flush();
+                    return Err(DlErr::new(
+                        DlErrKind::NetworkChanged,
+                        "网络已切换，重建连接续传",
+                    ));
+                }
+                return Err(DlErr::new(DlErrKind::Io, format!("读取响应失败: {e}")));
+            }
         };
         if n == 0 {
             break;
@@ -2844,7 +3000,7 @@ fn download_one(
     workers: usize,
     cfg: &DownloadCfg,
 ) -> Result<(), DlErr> {
-    let proxy = parse_proxy(cfg.proxy.as_deref()).map_err(|m| DlErr::new(DlErrKind::Io, m))?;
+    let proxy = parse_proxy_for_request(cfg.proxy.as_deref()).map_err(|m| DlErr::new(DlErrKind::Io, m))?;
     if let Some(parent) = dest.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -2902,6 +3058,52 @@ fn download_one(
     download_single(url, dest, has_fallback, cfg, proxy.as_ref())
 }
 
+/// 下载期间断网/切换：最多等 30s 让系统选出新默认网络；有取消令牌时 100ms 内响应取消。
+fn wait_until_online(token: Option<&str>, max_wait: Duration) -> Result<(), DlErr> {
+    if netstate::is_online() {
+        return Ok(());
+    }
+    let began = Instant::now();
+    loop {
+        if let Err(e) = check_cancel(token) {
+            return Err(DlErr::new(DlErrKind::Cancelled, e));
+        }
+        if netstate::is_online() {
+            return Ok(());
+        }
+        if began.elapsed() >= max_wait {
+            return Err(DlErr::new(
+                DlErrKind::Io,
+                "当前无可用网络（等待网络恢复超时）",
+            ));
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// 可被取消或切网唤醒的退避等待；返回 true 表示期间网络代际变化（应立即用新代理重试）。
+fn sleep_until_or_network_change(
+    ms: u64,
+    baseline_gen: u64,
+    token: Option<&str>,
+) -> Result<bool, DlErr> {
+    let deadline = Instant::now() + Duration::from_millis(ms);
+    loop {
+        if let Err(e) = check_cancel(token) {
+            return Err(DlErr::new(DlErrKind::Cancelled, e));
+        }
+        if netstate::generation() != baseline_gen {
+            return Ok(true);
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Ok(false);
+        }
+        let remain = deadline.saturating_duration_since(now);
+        thread::sleep(remain.min(Duration::from_millis(80)));
+    }
+}
+
 /// 单源连续无进展重试上限；只要某次尝试有字节落盘就重置连续计数（大文件弱网续传）。
 const MAX_ATTEMPTS_PER_SOURCE_HARD: usize = 300;
 
@@ -2919,6 +3121,7 @@ pub fn download(
         .filter(|s| !s.is_empty());
     let mut last: Option<DlErr> = None;
     let mut summaries: Vec<String> = Vec::new();
+    let mut offline_abort = false;
     for (index, url) in urls.iter().enumerate() {
         let has_fallback = index + 1 < urls.len();
         // 主源（通常为 GitHub 直链）可分片并发；镜像源只开 1 路串行续传，避免被镜像并发限流/挂起。
@@ -2926,6 +3129,7 @@ pub fn download(
         let label = source_label(url);
         let mut consecutive_no_progress = 0usize;
         let mut total_attempts = 0usize;
+        let mut network_resets = 0usize;
         let mut source_last: Option<DlErr> = None;
         while total_attempts < MAX_ATTEMPTS_PER_SOURCE_HARD {
             if consecutive_no_progress >= cfg.attempts_per_url.max(1) {
@@ -2934,13 +3138,30 @@ pub fn download(
             if total_attempts > 0 && consecutive_no_progress > 0 {
                 let wait = backoff_delay_ms(cfg, consecutive_no_progress - 1);
                 if wait > 0 {
-                    thread::sleep(Duration::from_millis(wait));
+                    // 切网会唤醒退避：不让 8s 退避吃掉网络刚恢复的窗口。
+                    sleep_until_or_network_change(wait, netstate::generation(), cfg.cancel_token.as_deref())
+                        .map_err(|e| {
+                            cleanup_all(dest, cfg.segment_parts, true);
+                            e
+                        })?;
                 }
             }
             if let Err(e) = check_cancel(cfg.cancel_token.as_deref()) {
                 cleanup_all(dest, cfg.segment_parts, true);
                 return Err(DlErr::new(DlErrKind::Cancelled, e));
             }
+            if let Err(e) = wait_until_online(cfg.cancel_token.as_deref(), Duration::from_secs(30)) {
+                if matches!(e.kind, DlErrKind::Cancelled) {
+                    cleanup_all(dest, cfg.segment_parts, true);
+                } else {
+                    // 等网超时：所有源都在同一张离线网络上，不必逐个源再等一遍。
+                    offline_abort = true;
+                    source_last = Some(e.clone());
+                    last = Some(e);
+                }
+                break;
+            }
+            let attempt_gen = netstate::generation();
             total_attempts += 1;
             let before = progress_bytes(dest, cfg.segment_parts);
             match download_one(url, dest, has_fallback, workers, cfg) {
@@ -2964,12 +3185,29 @@ pub fn download(
                 Err(e) => {
                     let after = progress_bytes(dest, cfg.segment_parts);
                     let progressed = after > before;
-                    source_last = Some(e.clone());
-                    last = Some(e.clone());
                     if matches!(e.kind, DlErrKind::Cancelled) {
                         cleanup_all(dest, cfg.segment_parts, true);
                         return Err(e);
                     }
+                    let gen_changed = netstate::generation() != attempt_gen;
+                    if matches!(e.kind, DlErrKind::NetworkChanged) || gen_changed {
+                        // 切网不是源故障：不计失败、不换源，保留已落盘字节，立即用新代理/DNS 续传。
+                        network_resets += 1;
+                        if network_resets <= 30 {
+                            if progressed {
+                                consecutive_no_progress = 0;
+                            }
+                            let retry_err = DlErr::new(
+                                DlErrKind::NetworkChanged,
+                                format!("网络已切换，重建连接续传（{}）", label),
+                            );
+                            source_last = Some(retry_err.clone());
+                            last = Some(retry_err);
+                            continue;
+                        }
+                    }
+                    source_last = Some(e.clone());
+                    last = Some(e.clone());
                     if progressed {
                         // 有落盘进度就重置连续失败计数：弱网下 25s 超时/中断后继续续传，而不是放弃整包。
                         consecutive_no_progress = 0;
@@ -2984,7 +3222,12 @@ pub fn download(
                             if consecutive_no_progress < cfg.attempts_per_url.max(1) {
                                 let wait = e.retry_after_ms.unwrap_or(1_000).min(60_000);
                                 if wait > 0 {
-                                    thread::sleep(Duration::from_millis(wait));
+                                    // 429 等待期间也可被切网/取消提前唤醒，随后立即重试。
+                                    sleep_until_or_network_change(wait, netstate::generation(), cfg.cancel_token.as_deref())
+                                        .map_err(|err| {
+                                            cleanup_all(dest, cfg.segment_parts, true);
+                                            err
+                                        })?;
                                 }
                                 continue;
                             }
@@ -3001,6 +3244,9 @@ pub fn download(
             .map(|e| e.message)
             .unwrap_or_else(|| "未尝试".to_string());
         summaries.push(format!("{label} 尝试{total_attempts}次：{tail}"));
+        if offline_abort {
+            break;
+        }
     }
     if cfg.retain_part_on_failure {
         // 保留 .part / 分片 / .total，供下次断点续传（只清理未完成的目标文件）。
@@ -3088,6 +3334,17 @@ pub fn dispatch(
     d: Option<&str>,
 ) -> Option<Result<String, String>> {
     match op {
+        "net.update" => {
+            let online = a.map(|s| s.trim() == "1").unwrap_or(true);
+            let outcome = netstate::update(
+                online,
+                b.unwrap_or(""),
+                c.unwrap_or(""),
+                d.unwrap_or(""),
+            );
+            Some(Ok(netstate::outcome_to_line(&outcome)))
+        }
+        "net.snapshot" => Some(Ok(netstate::snapshot_json())),
         "http.release_idle" => {
             release_idle_resources();
             Some(Ok("1".to_string()))
@@ -3266,6 +3523,9 @@ mod tests {
 
     #[test]
     fn keep_alive_reuses_connection_and_release_clears() {
+        let _net_guard = netstate::NETSTATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let (base, hits) = spawn_server(|_req, stream, _| {
             stream
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok")
@@ -3316,6 +3576,220 @@ mod tests {
         let body = fetch_bytes("http://example.test/path", 64, Some(&proxy), 5000).unwrap();
         assert_eq!(body, b"proxy");
         assert_eq!(proxy_hits.load(Ordering::SeqCst), 1);
+    }
+
+    struct NetStateReset;
+    impl Drop for NetStateReset {
+        fn drop(&mut self) {
+            netstate::reset_for_test();
+        }
+    }
+
+    #[test]
+    fn netstate_dedups_callbacks_and_tracks_proxy_dns_vpn() {
+        let _guard = netstate::NETSTATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _reset = NetStateReset;
+        netstate::reset_for_test();
+        let g0 = netstate::generation();
+        let first = netstate::update(
+            true,
+            "wifi:10",
+            "wifi|vpn=0|metered=0|validated=1",
+            "proxy=10.0.0.1:8080\ndns=192.168.1.1\ndns=127.0.0.1\ndns=192.168.1.1\n",
+        );
+        assert!(first.changed);
+        assert_eq!(first.generation, g0 + 1);
+        assert_eq!(first.proxy.as_deref(), Some("10.0.0.1:8080"));
+        assert_eq!(first.dns_servers, vec!["192.168.1.1"], "DNS 去重并过滤回环");
+        assert!(!first.vpn && !first.metered && first.validated);
+        // 同一语义快照（例如仅信号强度变化）不得重复代际/清连接池。
+        let dup = netstate::update(
+            true,
+            "wifi:10",
+            "wifi|vpn=0|metered=0|validated=1",
+            "proxy=10.0.0.1:8080\ndns=192.168.1.1\n",
+        );
+        assert!(!dup.changed);
+        assert_eq!(dup.generation, first.generation);
+        // 切到蜂窝：代理清空、DNS/传输/VPN 更新、代际 +1。
+        let cell = netstate::update(
+            true,
+            "cell:20",
+            "cellular|vpn=0|metered=1|validated=1",
+            "proxy=\ndns=10.1.2.3\n",
+        );
+        assert!(cell.changed);
+        assert_eq!(cell.generation, first.generation + 1);
+        assert!(cell.proxy.is_none());
+        assert_eq!(cell.dns_servers, vec!["10.1.2.3"]);
+        assert!(cell.metered);
+        // VPN 开启：即使 key 不变也要触发（transport/vpn 变化）。
+        let vpn = netstate::update(true, "cell:20", "cellular|vpn=1|metered=1|validated=1", "proxy=\ndns=10.1.2.3\n");
+        assert!(vpn.changed && vpn.vpn);
+        // 离线/恢复
+        let off = netstate::update(false, "", "none|vpn=0|metered=1|validated=0", "proxy=\ndns=\n");
+        assert!(off.changed && !off.online && !netstate::is_online());
+        let back = dispatch(
+            "net.update",
+            Some("1"),
+            Some("wifi:30"),
+            Some("wifi|vpn=0|metered=0|validated=1"),
+            Some("proxy=\ndns=192.168.1.1\n"),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(back.contains("changed=1"), "back={back}");
+        assert!(netstate::is_online());
+        let snap = dispatch("net.snapshot", None, None, None, None).unwrap().unwrap();
+        assert!(snap.contains("\"dns\":[\"192.168.1.1\"]"), "snap={snap}");
+    }
+
+    #[test]
+    fn dynamic_proxy_follows_latest_system_proxy() {
+        let _guard = netstate::NETSTATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _reset = NetStateReset;
+        netstate::reset_for_test();
+        let (pa, ha) = spawn_server(|req, stream, _| {
+            assert!(req.starts_with("GET http://example.test/path "), "req={req}");
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\nA")
+                .unwrap();
+        });
+        let (pb, hb) = spawn_server(|req, stream, _| {
+            assert!(req.starts_with("GET http://example.test/path "), "req={req}");
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\nB")
+                .unwrap();
+        });
+        let a = pa.trim_start_matches("http://");
+        let b = pb.trim_start_matches("http://");
+        assert!(netstate::update(
+            true,
+            "wifi:1",
+            "wifi|vpn=0|metered=0|validated=1",
+            &format!("proxy={a}\ndns=192.168.1.1\n"),
+        )
+        .changed);
+        let body = fetch_bytes("http://example.test/path", 16, Some(netstate::DYNAMIC_PROXY), 5000).unwrap();
+        assert_eq!(body, b"A");
+        assert_eq!(ha.load(Ordering::SeqCst), 1);
+        // 切网后系统代理变为 B；哨兵请求必须重新解析并使用 B（旧连接池已清）。
+        assert!(netstate::update(
+            true,
+            "wifi:2",
+            "wifi|vpn=0|metered=0|validated=1",
+            &format!("proxy={b}\ndns=192.168.2.1\n"),
+        )
+        .changed);
+        let body = fetch_bytes("http://example.test/path", 16, Some(netstate::DYNAMIC_PROXY), 5000).unwrap();
+        assert_eq!(body, b"B");
+        assert_eq!(hb.load(Ordering::SeqCst), 1);
+        assert_eq!(ha.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn download_keeps_progress_and_retries_after_network_switch() {
+        let _guard = netstate::NETSTATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _reset = NetStateReset;
+        netstate::reset_for_test();
+        let dir = temp_dir("net-switch");
+        let dest = dir.join("file.bin");
+        let data: Vec<u8> = (0..240_000u32).map(|i| (i % 239) as u8).collect();
+        let total = data.len();
+        let data_b = Arc::new(data.clone());
+        // 新网络上的代理 B：按 Range 返回剩余字节（206）。
+        let b_resumed = Arc::new(AtomicUsize::new(0));
+        let b_resumed2 = b_resumed.clone();
+        let (pb, hb) = spawn_server(move |req, stream, _| {
+            let start = req
+                .lines()
+                .find_map(|l| l.strip_prefix("Range: bytes=").map(|r| {
+                    r.split('-').next().unwrap().parse::<usize>().unwrap_or(0)
+                }))
+                .unwrap_or(0);
+            if start > 0 {
+                b_resumed2.fetch_add(1, Ordering::SeqCst);
+            }
+            let slice = &data_b[start..];
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                start,
+                data_b.len() - 1,
+                data_b.len(),
+                slice.len()
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(slice).unwrap();
+        });
+        let b = pb.trim_start_matches("http://").to_string();
+        let data_a = Arc::new(data.clone());
+        let a_first = Arc::new(AtomicUsize::new(0));
+        let a_first2 = a_first.clone();
+        // 旧网络代理 A：探针请求正常拒绝分片（200 空体），正式下载发 60KB 后模拟"网络切换"并断开，
+        // 不把失败算作源故障。
+        let (pa, ha) = spawn_server(move |req, stream, _| {
+            let data = data_a.clone();
+            if req.contains("Range: bytes=0-0") {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                return;
+            }
+            if a_first2.fetch_add(1, Ordering::SeqCst) == 0 {
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    data.len()
+                );
+                stream.write_all(head.as_bytes()).unwrap();
+                stream.write_all(&data[..60_000]).unwrap();
+                let _ = stream.flush();
+                // 给客户端时间把已收到的 60KB 落盘，确保切网后真的走断点续传。
+                thread::sleep(Duration::from_millis(150));
+                // 切到"蜂窝"：系统代理清空/变更 -> Rust 清池并把代际 +1
+                let _ = netstate::update(
+                    true,
+                    "cell:99",
+                    "cellular|vpn=0|metered=1|validated=1",
+                    &format!("proxy={b}\ndns=10.0.0.53\n"),
+                );
+            }
+        });
+        let a = pa.trim_start_matches("http://");
+        assert!(netstate::update(
+            true,
+            "wifi:99",
+            "wifi|vpn=0|metered=0|validated=1",
+            &format!("proxy={a}\ndns=192.168.99.1\n"),
+        )
+        .changed);
+        let mut cfg = DownloadCfg::default();
+        cfg.proxy = Some(netstate::DYNAMIC_PROXY.to_string());
+        cfg.attempts_per_url = 1;
+        cfg.read_timeout_ms = 3_000;
+        cfg.base_delay_ms = 1;
+        cfg.max_delay_ms = 2;
+        let sha = crate::sha256::sha256_hex(&data);
+        let got = download(
+            &["http://example.test/file.bin".to_string()],
+            &dest,
+            Some(&sha),
+            &cfg,
+        )
+        .unwrap();
+        assert_eq!(got, sha);
+        assert_eq!(fs::read(&dest).unwrap(), data);
+        assert!(ha.load(Ordering::SeqCst) >= 2, "探针+首段都走旧代理，且切网后没有放弃该源");
+        assert_eq!(a_first.load(Ordering::SeqCst), 1, "旧代理只应发一次正式下载");
+        assert_eq!(hb.load(Ordering::SeqCst), 1, "切网后应用新代理续传");
+        assert_eq!(b_resumed.load(Ordering::SeqCst), 1, "新代理必须携带 Range 续传而非从头下载");
+        assert!(!part_path(&dest).exists(), "完成后清理 .part");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

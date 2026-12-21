@@ -135,8 +135,7 @@ object AgentManifest {
         Thread {
             var applied = false
             try {
-                val proxy = CoreNative.systemProxy()
-                val body = CoreNative.op("agents.fetch_verified", PUBLIC_KEY_B64, proxy ?: "")
+                val body = CoreNative.op("agents.fetch_verified", PUBLIC_KEY_B64, CoreNative.DYNAMIC_PROXY)
                     ?: throw IllegalStateException("Rust agents.fetch_verified 不可用（libzd_jni.so 加载失败）")
                 // Rust 已在验签通过后完成 parse_manifest 校验；这里再按数据模型解析一次
                 parse(body)

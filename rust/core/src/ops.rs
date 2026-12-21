@@ -856,7 +856,62 @@ fn hermes_uv_wrap_script(shim: &str) -> String {
 
 // ═══════════════════════════ 环境自愈 ═══════════════════════════
 
-const RESOLV_CONF: &str = "options timeout:1 attempts:3 rotate\nnameserver 223.5.5.5\nnameserver 119.29.29.29\nnameserver 1.1.1.1\nnameserver 8.8.8.8\n";
+const RESOLV_MARKER: &str = "# zhengdao-dns-v2";
+const RESOLV_OPTIONS: &str = "options timeout:1 attempts:3 rotate\n";
+const RESOLV_STATIC_DNS: [&str; 4] = ["223.5.5.5", "119.29.29.29", "1.1.1.1", "8.8.8.8"];
+/// 旧版固定写入的完整内容：升级后识别并补上托管标记，才能跟随 Wi-Fi/蜂窝/VPN 的 DNS 变化。
+const RESOLV_CONF_LEGACY: &str = "options timeout:1 attempts:3 rotate\nnameserver 223.5.5.5\nnameserver 119.29.29.29\nnameserver 1.1.1.1\nnameserver 8.8.8.8\n";
+const RESOLV_MAX_SERVERS: usize = 3;
+
+/// 生成 resolv.conf：当前网络/VPN 下发的 DNS 优先（去掉回环/链路本地等 guest 不可用地址），
+/// 不足 3 个时用公共 DNS 兜底；没有动态 DNS 时保持旧的四个公共 DNS。
+///
+/// glibc/musl/Go 通常只读取前 3 个 nameserver，所以动态场景严格控制在 3 个以内，
+/// 而不是把网络 DNS 和 4 个兜底全堆进去导致后面的兜底永远不生效。
+fn render_resolv(network_dns: &[String]) -> String {
+    let mut servers: Vec<String> = Vec::new();
+    for raw in network_dns {
+        let s = raw.trim();
+        let Ok(ip) = s.parse::<std::net::IpAddr>() else {
+            continue;
+        };
+        let link_local = match ip {
+            std::net::IpAddr::V4(v4) => v4.is_link_local(),
+            std::net::IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) == 0xfe80,
+        };
+        if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || link_local {
+            continue;
+        }
+        let canonical = ip.to_string();
+        if !servers.contains(&canonical) {
+            servers.push(canonical);
+        }
+        if servers.len() >= RESOLV_MAX_SERVERS {
+            break;
+        }
+    }
+    if servers.is_empty() {
+        servers.extend(RESOLV_STATIC_DNS.iter().map(|s| s.to_string()));
+    } else {
+        for fb in RESOLV_STATIC_DNS {
+            if servers.len() >= RESOLV_MAX_SERVERS {
+                break;
+            }
+            if !servers.iter().any(|s| s == fb) {
+                servers.push(fb.to_string());
+            }
+        }
+    }
+    let mut out = String::from(RESOLV_MARKER);
+    out.push('\n');
+    out.push_str(RESOLV_OPTIONS);
+    for s in servers {
+        out.push_str("nameserver ");
+        out.push_str(&s);
+        out.push('\n');
+    }
+    out
+}
 const HOSTS_BASE: &str = "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n";
 const HOSTS_PINS: [&str; 4] = [
     "0.0.0.0 statsig.anthropic.com",
@@ -960,7 +1015,12 @@ fn is_writable(path: &Path) -> bool {
     fs::metadata(path).map(|m| !m.permissions().readonly()).unwrap_or(false)
 }
 
-pub(crate) fn ensure_dns_files(resolv: &Path, hosts: &Path) -> Result<bool, String> {
+/// 按给定网络 DNS 写入/刷新 resolv.conf 与 hosts（幂等）。
+pub(crate) fn ensure_dns_files_with(
+    resolv: &Path,
+    hosts: &Path,
+    network_dns: &[String],
+) -> Result<bool, String> {
     let mut changed = false;
     let exists = resolv.is_file();
     let resolv_text = if exists {
@@ -968,8 +1028,18 @@ pub(crate) fn ensure_dns_files(resolv: &Path, hosts: &Path) -> Result<bool, Stri
     } else {
         String::new()
     };
-    let stale = exists
-        && (!resolv_text.contains("223.5.5.5") || !resolv_text.contains("options timeout"));
+    let desired = render_resolv(network_dns);
+    let stale = if exists {
+        if resolv_text == desired {
+            false
+        } else if resolv_text.starts_with(RESOLV_MARKER) || resolv_text == RESOLV_CONF_LEGACY {
+            true
+        } else {
+            !resolv_text.contains("223.5.5.5") || !resolv_text.contains("options timeout")
+        }
+    } else {
+        false
+    };
     if !exists || fs::metadata(resolv).map(|m| m.len()).unwrap_or(0) == 0 || stale {
         if let Some(p) = resolv.parent() {
             fs::create_dir_all(p).map_err(|e| e.to_string())?;
@@ -978,7 +1048,7 @@ pub(crate) fn ensure_dns_files(resolv: &Path, hosts: &Path) -> Result<bool, Stri
         if locked {
             set_mode(resolv, 0o644)?;
         }
-        let write_res = fs::write(resolv, RESOLV_CONF).map_err(|e| e.to_string());
+        let write_res = fs::write(resolv, &desired).map_err(|e| e.to_string());
         if locked {
             let _ = set_mode(resolv, 0o444);
         }
@@ -993,6 +1063,12 @@ pub(crate) fn ensure_dns_files(resolv: &Path, hosts: &Path) -> Result<bool, Stri
         changed = true;
     }
     Ok(changed)
+}
+
+/// 使用 Rust 网络快照里的当前网络 DNS 刷新 guest 配置。
+pub(crate) fn ensure_dns_files(resolv: &Path, hosts: &Path) -> Result<bool, String> {
+    let network_dns = crate::zdhttp::netstate::dns_servers();
+    ensure_dns_files_with(resolv, hosts, &network_dns)
 }
 
 pub(crate) fn ensure_timezone(rootfs: &Path) -> Result<bool, String> {
@@ -2259,17 +2335,55 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
         let resolv = base.join("etc/resolv.conf");
         let hosts = base.join("etc/hosts");
-        let first = ensure_dns_files(&resolv, &hosts).unwrap();
+        let first = ensure_dns_files_with(&resolv, &hosts, &[]).unwrap();
         assert!(first, "首次应写入");
         let text = fs::read_to_string(&resolv).unwrap();
         assert!(text.contains("223.5.5.5") && text.contains("options timeout"));
-        let second = ensure_dns_files(&resolv, &hosts).unwrap();
+        assert!(text.starts_with(RESOLV_MARKER), "应带托管标记");
+        let second = ensure_dns_files_with(&resolv, &hosts, &[]).unwrap();
         assert!(!second, "第二次不应重复改写");
+        // 当前网络/VPN 下发 DNS：优先写网络 DNS，再用公共 DNS 补足 3 个（glibc/Go 只看前 3 个）
+        let vpn = vec!["10.8.0.1".to_string(), "10.8.0.2".to_string()];
+        let third = ensure_dns_files_with(&resolv, &hosts, &vpn).unwrap();
+        assert!(third, "DNS 变化应重写");
+        let text3 = fs::read_to_string(&resolv).unwrap();
+        let ns: Vec<&str> = text3
+            .lines()
+            .filter_map(|l| l.strip_prefix("nameserver "))
+            .collect();
+        assert_eq!(ns, vec!["10.8.0.1", "10.8.0.2", "223.5.5.5"]);
+        // 回环/未指定地址不能写进 guest resolv.conf
+        let mixed = vec![
+            "127.0.0.1".to_string(),
+            "::1".to_string(),
+            "192.168.1.1".to_string(),
+            "not-an-ip".to_string(),
+        ];
+        assert!(ensure_dns_files_with(&resolv, &hosts, &mixed).unwrap());
+        let text4 = fs::read_to_string(&resolv).unwrap();
+        assert!(text4.contains("nameserver 192.168.1.1"));
+        assert!(!text4.contains("127.0.0.1"));
+        assert!(!ensure_dns_files_with(&resolv, &hosts, &mixed).unwrap(), "同 DNS 再刷应幂等");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(fs::metadata(&resolv).unwrap().permissions().mode() & 0o222, 0);
         }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn legacy_resolv_is_upgraded_to_managed_format() {
+        let base = std::env::temp_dir().join(format!("zd-ops-dns-legacy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let resolv = base.join("etc/resolv.conf");
+        let hosts = base.join("etc/hosts");
+        fs::create_dir_all(resolv.parent().unwrap()).unwrap();
+        fs::write(&resolv, RESOLV_CONF_LEGACY).unwrap();
+        assert!(ensure_dns_files_with(&resolv, &hosts, &[]).unwrap());
+        let text = fs::read_to_string(&resolv).unwrap();
+        assert!(text.starts_with(RESOLV_MARKER));
+        assert!(!ensure_dns_files_with(&resolv, &hosts, &[]).unwrap());
         let _ = fs::remove_dir_all(&base);
     }
 

@@ -46,6 +46,25 @@ object EnvSelfHeal {
         }
     }
 
+    /**
+     * 网络切换时刷新 guest DNS（Rust `env.ensure_dns` 读取最新网络快照）：
+     * 当前网络/VPN 下发的 DNS 优先，公共 DNS 兜底，保持 3 个以内适配 glibc/Go 解析器。
+     * 与 [ensureDnsFiles] 不同：不弹 Issue，失败只留日志，等待下一次网络变化或进入终端时再自愈。
+     */
+    fun syncNetworkDns(resolv: File, hosts: File): Boolean {
+        return try {
+            val out = CoreNative.op("env.ensure_dns", resolv.absolutePath, hosts.absolutePath)
+                ?: throw IllegalStateException("Rust env.ensure_dns 不可用")
+            val changed = out == "1"
+            if (changed) RunLog.log("guest DNS 已随当前网络更新（Rust：resolv.conf）")
+            changed
+        } catch (t: Throwable) {
+            Log.w(TAG, "网络切换后刷新 DNS 失败: ${t.message}")
+            RunLog.log("网络切换后刷新 guest DNS 失败：${t.message}")
+            false
+        }
+    }
+
     /** 时区同步（Asia/Shanghai）；已是目标值时跳过（幂等）。 */
     fun ensureTimezone(rootfsDir: File): Boolean {
         return try {
