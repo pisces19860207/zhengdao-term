@@ -97,7 +97,7 @@ fun WorkbenchScreen(
     onSchemeChange: (TerminalPrefs.Scheme) -> Unit = {},
 ) {
     var tab by remember { mutableStateOf(0) }
-    val tabs = listOf("任务", "环境", "文件/服务", "3D", "文档")
+    val tabs = listOf("任务", "环境", "文件/服务", "3D", "Agent")
 
     Column(
         modifier = Modifier
@@ -148,7 +148,7 @@ fun WorkbenchScreen(
             1 -> EnvironmentTab(onOpenSettings = onOpenSettings, onSchemeChange = onSchemeChange)
             2 -> FilesAndServicesTab()
             3 -> Scene3DWorkbench()
-            else -> DocTab()
+            else -> AgentToolsTab()
         }
     }
 }
