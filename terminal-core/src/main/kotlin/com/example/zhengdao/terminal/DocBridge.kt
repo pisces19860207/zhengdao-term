@@ -9,6 +9,7 @@ import com.example.zhengdao.rust.CoreNative
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 
 /**
  * T14 文档页签的 Kotlin 薄桥。
@@ -96,10 +97,28 @@ object DocBridge {
     fun stagingDir(context: Context): File =
         File(context.cacheDir, "zd-doc").apply { runCatching { mkdirs() } }
 
-    fun stagingFile(context: Context, displayName: String): File {
+    /**
+     * SAF 暂存文件名：由文档身份（通常是 SAF URI）哈希唯一化，再拼上安全的显示名。
+     * 仅按显示名命名会让两个不同 URI 的同名文档共用同一暂存路径，
+     * 既可能互相覆盖，也会让 Rust 按宿主路径复用错误的 DocState。
+     */
+    fun stagingFileName(identity: String, displayName: String): String {
         val safe = sanitizeDocName(displayName)
-        return File(stagingDir(context), safe)
+        return "${identityHash(identity)}-$safe"
     }
+
+    fun identityHash(identity: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(identity.toByteArray(Charsets.UTF_8))
+        return digest.take(12).joinToString("") { "%02x".format(it) }
+    }
+
+    fun stagingFile(context: Context, identity: String, displayName: String): File {
+        return File(stagingDir(context), stagingFileName(identity, displayName))
+    }
+
+    fun safBackupFile(context: Context, identity: String): File =
+        File(stagingDir(context), "backup-${identityHash(identity)}.bin")
 
     fun sanitizeDocName(raw: String): String {
         val base = raw.substringAfterLast('/').substringAfterLast('\\').trim()
@@ -116,5 +135,43 @@ object DocBridge {
     fun isValidDocName(name: String): Boolean {
         val lower = name.lowercase()
         return lower.endsWith(".txt") || lower.endsWith(".md")
+    }
+
+    /** SAF 内容快照：字节数与内容 SHA-256，用于识别同大小内容修改。 */
+    data class SafSnapshot(val bytes: Long, val sha256: String)
+
+    /** SAF 写回失败后的可证实状态，不能把“状态未知”说成“原文件未变”。 */
+    enum class SafWriteOutcome {
+        OK,
+        FAILED_UNCHANGED,
+        FAILED_RESTORED,
+        FAILED_UNKNOWN,
+    }
+
+    /**
+     * 写回失败后的判定：先看当前 SAF 是否已等于新内容（其实写入完整），
+     * 再看是否仍等于写前快照（确认未变），最后看备份恢复是否校验成功。
+     */
+    fun classifyWriteFailure(
+        newSha: String?,
+        currentSha: String?,
+        originalSha: String?,
+        restoredVerified: Boolean,
+    ): SafWriteOutcome = when {
+        newSha != null && currentSha != null && newSha == currentSha -> SafWriteOutcome.OK
+        originalSha != null && currentSha != null && currentSha == originalSha -> SafWriteOutcome.FAILED_UNCHANGED
+        restoredVerified -> SafWriteOutcome.FAILED_RESTORED
+        else -> SafWriteOutcome.FAILED_UNKNOWN
+    }
+
+    fun safWriteFailureMessage(outcome: SafWriteOutcome, backupPath: String = ""): String = when (outcome) {
+        SafWriteOutcome.OK -> "已写回 SAF"
+        SafWriteOutcome.FAILED_UNCHANGED -> "写回 SAF 失败，已确认原文件未改变"
+        SafWriteOutcome.FAILED_RESTORED -> "写回 SAF 失败，已从私有备份恢复原文件"
+        SafWriteOutcome.FAILED_UNKNOWN -> if (backupPath.isNotEmpty()) {
+            "写回 SAF 失败，原文件状态未知；已保留写前备份：$backupPath"
+        } else {
+            "写回 SAF 失败，原文件状态未知且无法取得写前备份"
+        }
     }
 }

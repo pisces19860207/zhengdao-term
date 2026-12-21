@@ -1171,7 +1171,7 @@ mod unix_bridge {
                             let conn_cfg = cfg_thread.clone();
                             let active2 = active.clone();
                             let _ = stream.set_nonblocking(false);
-                            let _ = std::thread::Builder::new()
+                            let spawned = std::thread::Builder::new()
                                 .name("zd-doc-conn".to_string())
                                 .spawn(move || {
                                     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1179,6 +1179,11 @@ mod unix_bridge {
                                     }));
                                     active2.fetch_sub(1, Ordering::SeqCst);
                                 });
+                            if spawned.is_err() {
+                                // 线程创建失败时闭包（连同 stream）已被丢弃，必须补回 active 计数，
+                                // 否则极端资源不足会永久占满 MAX_UDS_CONNECTIONS。
+                                active.fetch_sub(1, Ordering::SeqCst);
+                            }
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(40));

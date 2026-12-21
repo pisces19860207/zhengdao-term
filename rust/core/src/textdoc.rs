@@ -16,6 +16,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::json::json_escape;
 
 pub const MAX_DOC_BYTES: usize = 50 * 1024 * 1024;
+const LINE_BLOCK_BYTES: usize = 4096;
+const COMPACT_MIN_DEAD_BYTES: usize = 256 * 1024;
 pub const PAGE_TARGET_CHARS: usize = 2000;
 pub const PAGE_MAX_CHARS: usize = 3000;
 pub const MAX_SEARCH_MATCHES: usize = 500;
@@ -84,6 +86,23 @@ pub fn read_doc_file(path: &Path) -> Result<(String, Fingerprint), String> {
 }
 
 // ── Piece table ───────────────────────────────────────────────────────────
+
+fn checked_new_len(old_len: usize, removed: usize, added: usize) -> Result<usize, String> {
+    if removed > old_len {
+        return Err("编辑范围越界".to_string());
+    }
+    let new_len = (old_len - removed)
+        .checked_add(added)
+        .ok_or_else(|| "文档大小计算溢出".to_string())?;
+    if new_len > MAX_DOC_BYTES {
+        return Err(format!(
+            "修改后文档将超过 {} MB 上限（预计 {} 字节），已拒绝本次修改",
+            MAX_DOC_BYTES / (1024 * 1024),
+            new_len
+        ));
+    }
+    Ok(new_len)
+}
 
 #[derive(Clone, Copy, Debug)]
 struct Piece {
@@ -203,6 +222,73 @@ impl TextBuf {
         out
     }
 
+    /// 统计字节区间 [start, end) 内的换行数；块边界可能落在多字节字符中间，因此按字节扫描。
+    fn count_newlines(&self, start: usize, end: usize) -> usize {
+        let start = start.min(self.len);
+        let end = end.min(self.len);
+        if start >= end {
+            return 0;
+        }
+        let mut cum = 0usize;
+        let mut count = 0usize;
+        for p in &self.pieces {
+            let pe = cum + p.len;
+            if pe <= start {
+                cum = pe;
+                continue;
+            }
+            if cum >= end {
+                break;
+            }
+            let ls = start.saturating_sub(cum);
+            let le = (end - cum).min(p.len);
+            if le > ls {
+                let src = if p.add { &self.added } else { &self.original };
+                let bytes = &src.as_bytes()[p.start + ls..p.start + le];
+                count += bytes.iter().filter(|&&b| b == b'\n').count();
+            }
+            cum = pe;
+        }
+        count
+    }
+
+    /// 在 [start, end) 内找第 need 个换行，返回换行后一字节的绝对偏移。
+    fn find_nth_newline_after(&self, start: usize, end: usize, need: usize) -> Option<usize> {
+        if need == 0 {
+            return Some(start.min(self.len));
+        }
+        let start = start.min(self.len);
+        let end = end.min(self.len);
+        let mut cum = 0usize;
+        let mut left = need;
+        for p in &self.pieces {
+            let pe = cum + p.len;
+            if pe <= start {
+                cum = pe;
+                continue;
+            }
+            if cum >= end {
+                break;
+            }
+            let ls = start.saturating_sub(cum);
+            let le = (end - cum).min(p.len);
+            if le > ls {
+                let src = if p.add { &self.added } else { &self.original };
+                let bytes = &src.as_bytes()[p.start + ls..p.start + le];
+                for (i, &b) in bytes.iter().enumerate() {
+                    if b == b'\n' {
+                        left -= 1;
+                        if left == 0 {
+                            return Some(cum + ls + i + 1);
+                        }
+                    }
+                }
+            }
+            cum = pe;
+        }
+        None
+    }
+
     fn split_at(&mut self, pos: usize) {
         if pos == 0 || pos >= self.len {
             return;
@@ -279,6 +365,7 @@ impl TextBuf {
         if start == end && replacement.is_empty() {
             return Ok(());
         }
+        let new_len = checked_new_len(self.len, end - start, replacement.len())?;
         let removed_chars = self.slice(start, end)?.chars().count();
         let added_chars = replacement.chars().count();
         self.split_at(start);
@@ -312,23 +399,155 @@ impl TextBuf {
                 self.pieces.remove(i);
             }
         }
-        self.len = self.len - (end - start) + replacement.len();
+        self.len = new_len;
         self.chars = self.chars - removed_chars + added_chars;
+        self.maybe_compact();
         Ok(())
     }
 
-    fn compute_line_starts(&self) -> Vec<usize> {
-        let mut starts = vec![0usize];
+    /// 追加式 `added` 的陈旧字节达到阈值后，整理回单一 original 片段，避免历史编辑无限累积。
+    fn maybe_compact(&mut self) {
+        if self.added.is_empty() {
+            return;
+        }
+        let live: usize = self
+            .pieces
+            .iter()
+            .filter(|p| p.add)
+            .map(|p| p.len)
+            .sum();
+        let dead = self.added.len().saturating_sub(live);
+        if dead >= COMPACT_MIN_DEAD_BYTES && dead >= live / 4 {
+            self.compact();
+        }
+    }
+
+    fn compact(&mut self) {
+        let text = self.to_string_all();
+        let len = text.len();
+        let chars = self.chars;
+        self.original = text;
+        self.added = String::new();
+        self.pieces = if len == 0 {
+            Vec::new()
+        } else {
+            vec![Piece {
+                add: false,
+                start: 0,
+                len,
+            }]
+        };
+        self.len = len;
+        self.chars = chars;
+    }
+
+    /// 一次性原位完成多段替换：不复制全文，`replacement` 只在追加区存一份。
+    fn replace_many(
+        &mut self,
+        matches: &[(usize, usize)],
+        replacement: &str,
+        new_len: usize,
+        removed_chars: usize,
+        added_chars: usize,
+    ) {
+        let old_pieces = std::mem::take(&mut self.pieces);
+        let add_start = self.added.len();
+        if !replacement.is_empty() {
+            self.added.push_str(replacement);
+        }
+        let mut pieces: Vec<Piece> = Vec::with_capacity(old_pieces.len() + matches.len() * 2 + 1);
+        {
+            let mut push_range = |from: usize, to: usize, out: &mut Vec<Piece>| {
+                if from >= to {
+                    return;
+                }
+                let mut cum = 0usize;
+                for p in &old_pieces {
+                    let ps = cum;
+                    let pe = cum + p.len;
+                    cum = pe;
+                    if pe <= from || ps >= to {
+                        continue;
+                    }
+                    let ls = from.saturating_sub(ps);
+                    let le = (to - ps).min(p.len);
+                    if le <= ls {
+                        continue;
+                    }
+                    let np = Piece {
+                        add: p.add,
+                        start: p.start + ls,
+                        len: le - ls,
+                    };
+                    if let Some(last) = out.last_mut() {
+                        if last.add == np.add && last.start + last.len == np.start {
+                            last.len += np.len;
+                            continue;
+                        }
+                    }
+                    out.push(np);
+                }
+            };
+            let mut cursor = 0usize;
+            for &(start, end) in matches {
+                push_range(cursor, start.min(self.len), &mut pieces);
+                if !replacement.is_empty() {
+                    pieces.push(Piece {
+                        add: true,
+                        start: add_start,
+                        len: replacement.len(),
+                    });
+                }
+                cursor = end.min(self.len);
+            }
+            push_range(cursor, self.len, &mut pieces);
+        }
+        self.pieces = pieces;
+        self.len = new_len;
+        self.chars = self.chars - removed_chars + added_chars;
+        self.maybe_compact();
+    }
+
+    fn compute_lines(&self) -> LineIndex {
+        let total = self.len();
+        let nblocks = if total == 0 {
+            0
+        } else {
+            (total + LINE_BLOCK_BYTES - 1) / LINE_BLOCK_BYTES
+        };
+        let mut counts = vec![0usize; nblocks];
         let mut pos = 0usize;
         self.for_each_chunk(|chunk| {
-            for (off, b) in chunk.bytes().enumerate() {
-                if b == b'\n' {
-                    starts.push(pos + off + 1);
+            let bytes = chunk.as_bytes();
+            let mut i = 0usize;
+            while i < bytes.len() {
+                let abs = pos + i;
+                let b = abs / LINE_BLOCK_BYTES;
+                let take = (bytes.len() - i).min(LINE_BLOCK_BYTES - (abs % LINE_BLOCK_BYTES));
+                let mut cnt = 0usize;
+                for &x in &bytes[i..i + take] {
+                    if x == b'\n' {
+                        cnt += 1;
+                    }
                 }
+                if b < counts.len() {
+                    counts[b] += cnt;
+                }
+                i += take;
             }
-            pos += chunk.len();
+            pos += bytes.len();
         });
-        starts
+        let mut blocks = Vec::with_capacity(nblocks + 1);
+        blocks.push(0usize);
+        let mut acc = 0usize;
+        for c in counts {
+            acc += c;
+            blocks.push(acc);
+        }
+        LineIndex {
+            blocks,
+            total_lines: acc + 1,
+        }
     }
 
     fn compute_pages(&self) -> Vec<(usize, usize)> {
@@ -373,6 +592,79 @@ impl TextBuf {
     }
 }
 
+// ── Line index (block-compressed) ─────────────────────────────────────────
+//
+// 不再为每个换行保存一个 usize（近 50MB 全换行文件会放大到约 400MB）。
+// 每 4096 字节块只保存“块之前累计换行数”，块内按需扫描，50MB 文件索引约 100KB。
+
+#[derive(Clone)]
+struct LineIndex {
+    /// blocks[b] = 字节区间 [0, b * LINE_BLOCK_BYTES) 内的换行数；最后一项是全文换行总数。
+    blocks: Vec<usize>,
+    total_lines: usize,
+}
+
+impl Default for LineIndex {
+    fn default() -> Self {
+        Self {
+            blocks: vec![0],
+            total_lines: 1,
+        }
+    }
+}
+
+impl LineIndex {
+    fn total_lines(&self) -> usize {
+        self.total_lines
+    }
+
+    /// byte 之前（不含 byte 本身）的换行数，即 byte 所在的 0-based 行号。
+    fn line_of_byte(&self, buf: &TextBuf, byte: usize) -> usize {
+        let len = buf.len();
+        let byte = byte.min(len);
+        if byte == 0 {
+            return 0;
+        }
+        let b = ((byte - 1) / LINE_BLOCK_BYTES).min(self.blocks.len().saturating_sub(1));
+        let block_start = b * LINE_BLOCK_BYTES;
+        let mut lines = self.blocks.get(b).copied().unwrap_or(0);
+        if byte > block_start {
+            lines += buf.count_newlines(block_start, byte);
+        }
+        lines.min(self.total_lines.saturating_sub(1))
+    }
+
+    /// 第 line_idx 行（0-based）的起始字节偏移；超出范围返回全文长度。
+    fn line_start_byte(&self, buf: &TextBuf, line_idx: usize) -> usize {
+        let len = buf.len();
+        if line_idx == 0 {
+            return 0;
+        }
+        if line_idx >= self.total_lines {
+            return len;
+        }
+        let k = line_idx; // 需要越过 k 个换行
+        let b = self
+            .blocks
+            .partition_point(|&c| c < k)
+            .saturating_sub(1);
+        let block_start = b * LINE_BLOCK_BYTES;
+        if block_start >= len {
+            return len;
+        }
+        let block_end = (block_start + LINE_BLOCK_BYTES).min(len);
+        let need = k.saturating_sub(self.blocks.get(b).copied().unwrap_or(0));
+        if need == 0 {
+            return block_start;
+        }
+        if let Some(pos) = buf.find_nth_newline_after(block_start, block_end, need) {
+            pos
+        } else {
+            len
+        }
+    }
+}
+
 // ── Document state ────────────────────────────────────────────────────────
 
 pub struct DocState {
@@ -383,7 +675,7 @@ pub struct DocState {
     pub rev: u64,
     pub dirty: bool,
     pub baseline: Option<Fingerprint>,
-    line_starts: Vec<usize>,
+    lines: LineIndex,
     lines_dirty: bool,
     pages: Vec<(usize, usize)>,
     pages_dirty: bool,
@@ -400,7 +692,7 @@ impl DocState {
             rev: 1,
             dirty: false,
             baseline,
-            line_starts: vec![0],
+            lines: LineIndex::default(),
             lines_dirty: true,
             pages: vec![(0, 0)],
             pages_dirty: true,
@@ -417,7 +709,7 @@ impl DocState {
 
     fn ensure_lines(&mut self) {
         if self.lines_dirty {
-            self.line_starts = self.buf.compute_line_starts();
+            self.lines = self.buf.compute_lines();
             self.lines_dirty = false;
         }
     }
@@ -431,7 +723,7 @@ impl DocState {
 
     pub fn total_lines(&mut self) -> usize {
         self.ensure_lines();
-        self.line_starts.len()
+        self.lines.total_lines()
     }
 
     pub fn total_pages(&mut self) -> usize {
@@ -446,8 +738,7 @@ impl DocState {
 
     fn line_of_byte(&mut self, byte: usize) -> usize {
         self.ensure_lines();
-        let idx = self.line_starts.partition_point(|&s| s <= byte);
-        idx.saturating_sub(1)
+        self.lines.line_of_byte(&self.buf, byte)
     }
 
     fn page_for_byte(&mut self, byte: usize) -> usize {
@@ -460,7 +751,7 @@ impl DocState {
     fn line_col(&mut self, byte: usize) -> (usize, usize) {
         let line = self.line_of_byte(byte);
         self.ensure_lines();
-        let start = self.line_starts.get(line).copied().unwrap_or(0);
+        let start = self.lines.line_start_byte(&self.buf, line);
         let col = self
             .buf
             .slice(start.min(self.buf.len()), byte.min(self.buf.len()))
@@ -586,15 +877,15 @@ impl DocState {
 
     pub fn line_range(&mut self, line_1based: usize, count: usize) -> Result<String, String> {
         self.ensure_lines();
-        let total_lines = self.line_starts.len();
+        let total_lines = self.lines.total_lines();
         let line_idx = line_1based
             .saturating_sub(1)
             .min(total_lines.saturating_sub(1));
         let count = count.clamp(1, 500);
         let end_idx = (line_idx + count).min(total_lines);
-        let start_byte = self.line_starts[line_idx];
+        let start_byte = self.lines.line_start_byte(&self.buf, line_idx);
         let end_byte = if end_idx < total_lines {
-            self.line_starts[end_idx]
+            self.lines.line_start_byte(&self.buf, end_idx)
         } else {
             self.buf.len()
         };
@@ -787,18 +1078,28 @@ impl DocState {
                 if self.dirty { "true" } else { "false" }
             ));
         }
-        let old = self.buf.to_string_all();
-        let mut out = String::with_capacity(old.len());
-        let mut last = 0usize;
-        let mut replaced = 0usize;
-        for (start, end) in &matches {
-            out.push_str(&old[last..*start]);
-            out.push_str(replacement);
-            last = *end;
-            replaced += 1;
+        let mut removed_total = 0usize;
+        let mut removed_chars = 0usize;
+        for &(start, end) in &matches {
+            removed_total = removed_total
+                .checked_add(end - start)
+                .ok_or_else(|| "替换范围计算溢出".to_string())?;
+            removed_chars = removed_chars
+                .checked_add(self.buf.slice(start, end)?.chars().count())
+                .ok_or_else(|| "替换字符数计算溢出".to_string())?;
         }
-        out.push_str(&old[last..]);
-        self.buf = TextBuf::from_string(out);
+        let added_total = matches
+            .len()
+            .checked_mul(replacement.len())
+            .ok_or_else(|| "替换后大小计算溢出".to_string())?;
+        let new_len = checked_new_len(self.buf.len(), removed_total, added_total)?;
+        let added_chars = matches
+            .len()
+            .checked_mul(replacement.chars().count())
+            .ok_or_else(|| "替换后字符数计算溢出".to_string())?;
+        self.buf
+            .replace_many(&matches, replacement, new_len, removed_chars, added_chars);
+        let replaced = matches.len();
         self.rev = self.rev.saturating_add(1);
         self.dirty = true;
         self.invalidate_layout();
@@ -1202,6 +1503,84 @@ mod tests {
         let out = d.byte_range(0, 2).unwrap();
         assert!(out.contains("\"text\":\"l1\""), "{out}");
         assert!(d.byte_range(0, 300 * 1024).is_err());
+    }
+
+    #[test]
+    fn edit_size_limit_is_checked_before_mutation() {
+        assert!(checked_new_len(10, 0, usize::MAX).is_err());
+        let err = checked_new_len(MAX_DOC_BYTES - 1, 0, 2).unwrap_err();
+        assert!(err.contains("上限"), "{err}");
+        // 边界：刚好 50MB 允许，超 1 字节拒绝。
+        assert_eq!(checked_new_len(MAX_DOC_BYTES - 1, 0, 1).unwrap(), MAX_DOC_BYTES);
+        let mut d = DocState::new(
+            "big".into(),
+            None,
+            "a".repeat(MAX_DOC_BYTES),
+            None,
+        );
+        let err = d.apply_patch(1, 0, 0, "b").unwrap_err();
+        assert!(err.contains("上限"), "{err}");
+        assert_eq!(d.total_bytes(), MAX_DOC_BYTES);
+        assert_eq!(d.rev, 1);
+        assert!(!d.dirty);
+        let err = d.apply_patch(1, 0, MAX_DOC_BYTES + 1, "a").unwrap_err();
+        assert_eq!(err, "编辑范围越界");
+    }
+
+    #[test]
+    fn repeated_edits_compact_added_buffer() {
+        let mut d = doc("abc");
+        let repl = "x".repeat(100);
+        for _ in 0..6000 {
+            let rev = d.rev;
+            let len = d.total_bytes();
+            d.apply_patch(rev, 0, len, &repl).unwrap();
+        }
+        assert_eq!(d.total_chars(), 100);
+        assert_eq!(d.buf.to_string_all(), repl);
+        assert!(
+            d.buf.added.len() <= 256 * 1024 + 4096,
+            "追加缓冲区未压缩整理：{} 字节",
+            d.buf.added.len()
+        );
+    }
+
+    #[test]
+    fn line_index_is_block_compressed_and_stays_correct() {
+        let text = "a\n".repeat(20_000);
+        let mut d = doc(&text);
+        assert_eq!(d.total_lines(), 20_001);
+        assert_eq!(d.lines.blocks.len(), (text.len() + LINE_BLOCK_BYTES - 1) / LINE_BLOCK_BYTES + 1);
+        assert!(d.lines.blocks.len() < 20, "{}", d.lines.blocks.len());
+        assert_eq!(d.line_of_byte(0), 0);
+        assert_eq!(d.line_of_byte(1), 0);
+        assert_eq!(d.line_of_byte(2), 1);
+        assert_eq!(d.line_of_byte(text.len()), 20_000);
+        assert_eq!(d.lines.line_start_byte(&d.buf, 0), 0);
+        assert_eq!(d.lines.line_start_byte(&d.buf, 1), 2);
+        assert_eq!(d.lines.line_start_byte(&d.buf, 5000), 10_000);
+        assert_eq!(d.lines.line_start_byte(&d.buf, 20_000), text.len());
+        let lr = d.line_range(10_001, 3).unwrap();
+        assert!(lr.contains("\"startLine\":10001"), "{lr}");
+        assert!(lr.contains("\"endLine\":10003"), "{lr}");
+        assert!(lr.contains("a\\na\\na"), "{lr}");
+        // 跨块边界后编辑，行索引仍随 patch 失效重建。
+        d.apply_patch(d.rev, 0, 2, "").unwrap();
+        assert_eq!(d.total_lines(), 20_000);
+        assert_eq!(d.line_of_byte(0), 0);
+
+        // 块边界落在多字节 UTF-8 字符内部时，行号与按行读取仍必须正确。
+        let mut utf8 = String::new();
+        utf8.push_str(&"中".repeat(2000)); // 6000 字节，4096 块边界落在“中”中间
+        utf8.push('\n');
+        utf8.push_str("第二行\n第三行\n");
+        let mut u = doc(&utf8);
+        assert_eq!(u.total_lines(), 4);
+        assert_eq!(u.line_of_byte(6000), 0);
+        assert_eq!(u.line_of_byte(6001), 1);
+        let lr2 = u.line_range(2, 2).unwrap();
+        assert!(lr2.contains("第二行\\n第三行"), "{lr2}");
+        assert!(lr2.contains("\"startByte\":6001"), "{lr2}");
     }
 
     #[test]

@@ -76,6 +76,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -107,6 +108,10 @@ private data class EditorSnapshot(
 )
 
 private data class SafMeta(val name: String, val size: Long)
+
+private data class SafCopyResult(val bytes: Long, val sha256: String)
+
+private fun ByteArray.toHexString(): String = joinToString("") { "%02x".format(it) }
 
 private fun loadRecent(prefs: SharedPreferences): List<RecentDoc> {
     val raw = prefs.getString("recent", "").orEmpty()
@@ -211,6 +216,9 @@ fun DocTab() {
     var hostPath by remember { mutableStateOf("") }
     var safUri by remember { mutableStateOf<String?>(null) }
     var safSize by remember { mutableLongStateOf(-1L) }
+    var safFingerprint by remember { mutableStateOf<DocBridge.SafSnapshot?>(null) }
+    var showCloseDialog by remember { mutableStateOf(false) }
+    var closeAfterSave by remember { mutableStateOf(false) }
     var pageInput by remember { mutableStateOf("1") }
     var fontSp by remember { mutableFloatStateOf(prefs.getFloat("font_size", 15f).coerceIn(10f, 34f)) }
 
@@ -319,10 +327,11 @@ fun DocTab() {
         }
     }.getOrNull()
 
-    fun copyUriToFile(uri: Uri, dest: File): Long {
+    fun copyUriToFile(uri: Uri, dest: File): SafCopyResult {
         dest.parentFile?.let { runCatching { it.mkdirs() } }
         val input = context.contentResolver.openInputStream(uri) ?: error("无法打开输入流")
         var total = 0L
+        val md = MessageDigest.getInstance("SHA-256")
         input.use { ins ->
             dest.outputStream().use { out ->
                 val buf = ByteArray(64 * 1024)
@@ -331,13 +340,45 @@ fun DocTab() {
                     if (n < 0) break
                     total += n
                     if (total > MAX_SAF_BYTES) error("文件超过 50MB 上限，已拒绝")
+                    md.update(buf, 0, n)
                     out.write(buf, 0, n)
                 }
                 out.flush()
             }
         }
-        return total
+        return SafCopyResult(total, md.digest().toHexString())
     }
+
+    /** 只读流式指纹：不把内容落到私有文件，用于写回前后确认 SAF 当前内容。 */
+    fun fingerprintUri(uri: Uri): DocBridge.SafSnapshot? = runCatching {
+        val input = context.contentResolver.openInputStream(uri) ?: error("无法打开输入流")
+        val md = MessageDigest.getInstance("SHA-256")
+        var total = 0L
+        input.use { ins ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = ins.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > MAX_SAF_BYTES * 4) error("SAF 内容过大，无法可靠计算指纹")
+                md.update(buf, 0, n)
+            }
+        }
+        DocBridge.SafSnapshot(total, md.digest().toHexString())
+    }.getOrNull()
+
+    fun sha256OfFile(file: File): String? = runCatching {
+        val md = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { ins ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = ins.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        md.digest().toHexString()
+    }.getOrNull()
 
     fun writeStagingToSaf(uri: Uri, staging: File): Boolean = runCatching {
         val out = context.contentResolver.openOutputStream(uri, "wt") ?: error("无法打开输出流")
@@ -353,6 +394,32 @@ fun DocTab() {
             }
         }
     }.isSuccess
+
+    /**
+     * 写回 SAF 并在失败时尝试恢复：先按内容指纹判断“其实写完整/确认没改/已从备份恢复”，
+     * 三者都无法证实时返回 FAILED_UNKNOWN，绝不能谎称原文件未变。
+     */
+    suspend fun writeStagingToSafChecked(
+        uri: Uri,
+        staging: File,
+        backup: File,
+        preWrite: DocBridge.SafSnapshot?,
+    ): DocBridge.SafWriteOutcome {
+        val newSha = withContext(Dispatchers.IO) { sha256OfFile(staging) }
+        val wrote = withContext(Dispatchers.IO) { writeStagingToSaf(uri, staging) }
+        if (wrote) return DocBridge.SafWriteOutcome.OK
+        return withContext(Dispatchers.IO) {
+            val originalSha = preWrite?.sha256
+            val currentSha = fingerprintUri(uri)?.sha256
+            var outcome = DocBridge.classifyWriteFailure(newSha, currentSha, originalSha, false)
+            if (outcome == DocBridge.SafWriteOutcome.FAILED_UNKNOWN && preWrite != null && backup.isFile) {
+                val restored = writeStagingToSaf(uri, backup)
+                val verified = restored && fingerprintUri(uri)?.sha256 == originalSha
+                outcome = DocBridge.classifyWriteFailure(newSha, currentSha, originalSha, verified)
+            }
+            outcome
+        }
+    }
 
     suspend fun commitPage(): Boolean {
         val id = docId ?: return true
@@ -385,6 +452,7 @@ fun DocTab() {
         newSafUri: String?,
         displayName: String,
         cursorAt: Int = 0,
+        newSafFp: DocBridge.SafSnapshot? = null,
     ): Boolean {
         if (path.isEmpty() || !File(path).isFile) {
             message = "文件不存在：$path"
@@ -402,8 +470,9 @@ fun DocTab() {
         }
         docId = newId
         safUri = newSafUri
+        safFingerprint = if (newSafUri != null) newSafFp else null
         safSize = if (newSafUri != null) {
-            querySafMeta(Uri.parse(newSafUri))?.size ?: -1L
+            newSafFp?.bytes ?: querySafMeta(Uri.parse(newSafUri))?.size ?: -1L
         } else {
             -1L
         }
@@ -420,15 +489,27 @@ fun DocTab() {
             message = "只支持 .txt / .md 文档"
             return false
         }
-        val staging = DocBridge.stagingFile(context, name.ifEmpty { "文档.txt" })
+        if (docId != null && (localDirty || dirtyRust) && !commitPage()) return false
+        val staging = DocBridge.stagingFile(context, uri.toString(), name.ifEmpty { "文档.txt" })
         return try {
-            val bytes = withContext(Dispatchers.IO) { copyUriToFile(uri, staging) }
-            if (bytes > MAX_SAF_BYTES) {
+            val copied = withContext(Dispatchers.IO) { copyUriToFile(uri, staging) }
+            if (copied.bytes > MAX_SAF_BYTES) {
                 message = "文件超过 50MB 上限，已拒绝"
                 return false
             }
-            if (docId != null && localDirty && !commitPage()) return false
-            openHostPath(staging.absolutePath, page, uri.toString(), name.ifEmpty { staging.name }, cursorAt)
+            val old = docId
+            if (old != null) {
+                withContext(Dispatchers.IO) { DocBridge.call("doc.close", old) }
+                docId = null
+            }
+            openHostPath(
+                staging.absolutePath,
+                page,
+                uri.toString(),
+                name.ifEmpty { staging.name },
+                cursorAt,
+                DocBridge.SafSnapshot(copied.bytes, copied.sha256),
+            )
         } catch (t: Throwable) {
             message = "读取 SAF 文档失败：${t.message ?: t.javaClass.simpleName}"
             false
@@ -473,12 +554,18 @@ fun DocTab() {
         }
     }
 
-    suspend fun closeIfCleanThenOpen(path: String, page: Int, newSafUri: String?, name: String): Boolean {
+    suspend fun closeIfCleanThenOpen(
+        path: String,
+        page: Int,
+        newSafUri: String?,
+        name: String,
+        newSafFp: DocBridge.SafSnapshot? = null,
+    ): Boolean {
         if (localDirty || dirtyRust) {
             message = "当前文档有未保存修改，请先保存后再切换文件"
             return false
         }
-        val ok = openHostPath(path, page, newSafUri, name)
+        val ok = openHostPath(path, page, newSafUri, name, newSafFp = newSafFp)
         if (ok) {
             showFiles = false
             matches = emptyList()
@@ -523,29 +610,67 @@ fun DocTab() {
         val uriStr = safUri ?: return false
         if (!commitPage()) return false
         val uri = Uri.parse(uriStr)
+        val backup = DocBridge.safBackupFile(context, uriStr)
+        // 写前快照：既用于内容指纹冲突检测，也作为写入中途失败时的恢复源。
+        val preWrite = withContext(Dispatchers.IO) {
+            runCatching { copyUriToFile(uri, backup) }.getOrNull()?.let {
+                DocBridge.SafSnapshot(it.bytes, it.sha256)
+            }
+        }
         if (!force) {
-            val cur = querySafMeta(uri)
-            if (cur != null && safSize >= 0L && cur.size >= 0L && cur.size != safSize) {
+            val known = safFingerprint
+            if (preWrite == null) {
+                backup.delete()
                 conflictKind = "saf"
-                conflictMsg = "SAF 文档已被外部应用修改（大小从 $safSize 变为 ${cur.size}），请选择重新加载或覆盖写回。"
+                conflictMsg = "无法读取当前 SAF 文档内容，无法确认是否被外部应用修改；请选择重新加载或覆盖写回。"
                 showConflict = true
                 return false
             }
+            if (known == null) {
+                backup.delete()
+                conflictKind = "saf"
+                conflictMsg = "缺少打开时的内容指纹，无法可靠判断 SAF 文档是否被外部修改；请选择重新加载或覆盖写回。"
+                showConflict = true
+                return false
+            }
+            if (known.bytes != preWrite.bytes || known.sha256 != preWrite.sha256) {
+                backup.delete()
+                conflictKind = "saf"
+                conflictMsg = "SAF 文档内容已被外部应用修改（内容指纹不一致，大小 ${known.bytes} → ${preWrite.bytes}），请选择重新加载或覆盖写回。"
+                showConflict = true
+                return false
+            }
+        } else if (preWrite == null) {
+            backup.delete()
         }
         // 先把当前文档内容原子落到私有暂存文件，再把暂存文件流式写回 SAF。
         val staged = withContext(Dispatchers.IO) { DocBridge.call("doc.save", id, "1") }
         if (!staged.optBoolean("ok") || staged.optString("status", "") != "saved") {
+            backup.delete()
             message = staged.optString("error", "暂存保存失败")
             return false
         }
         applyMeta(staged)
         val staging = File(hostPath)
-        val wrote = withContext(Dispatchers.IO) { writeStagingToSaf(uri, staging) }
-        if (!wrote) {
-            message = "写回 SAF 失败，原文件可能保持不变"
+        val outcome = writeStagingToSafChecked(uri, staging, backup, preWrite)
+        if (outcome != DocBridge.SafWriteOutcome.OK) {
+            dirtyRust = true
+            val keepBackup = outcome == DocBridge.SafWriteOutcome.FAILED_UNKNOWN && backup.isFile
+            if (!keepBackup) backup.delete()
+            message = DocBridge.safWriteFailureMessage(
+                outcome,
+                if (keepBackup) backup.absolutePath else "",
+            )
             return false
         }
-        safSize = querySafMeta(uri)?.size ?: -1L
+        backup.delete()
+        val after = withContext(Dispatchers.IO) { fingerprintUri(uri) }
+            ?: DocBridge.SafSnapshot(
+                staging.length(),
+                withContext(Dispatchers.IO) { sha256OfFile(staging) } ?: "",
+            )
+        safFingerprint = after
+        safSize = after.bytes
         dirtyRust = false
         persistPosition()
         message = "已流式保存回 SAF：$docName"
@@ -577,6 +702,7 @@ fun DocTab() {
         }
         safUri = null
         safSize = -1L
+        safFingerprint = null
         applyMeta(res)
         docName = target.name
         persistPosition()
@@ -597,6 +723,14 @@ fun DocTab() {
             DocBridge.stagingDir(context),
             "saf-${System.currentTimeMillis()}-${DocBridge.sanitizeDocName(displayName)}",
         )
+        val uriStr = uri.toString()
+        val backup = DocBridge.safBackupFile(context, uriStr)
+        val preWrite = withContext(Dispatchers.IO) {
+            runCatching { copyUriToFile(uri, backup) }.getOrNull()?.let {
+                DocBridge.SafSnapshot(it.bytes, it.sha256)
+            }
+        }
+        if (preWrite == null) backup.delete()
         val res = withContext(Dispatchers.IO) {
             DocBridge.call(
                 "doc.save_as",
@@ -605,16 +739,29 @@ fun DocTab() {
             )
         }
         if (!res.optBoolean("ok") || res.optString("status", "") != "saved") {
+            backup.delete()
             message = res.optString("error", "另存为失败")
             return false
         }
-        val wrote = withContext(Dispatchers.IO) { writeStagingToSaf(uri, staging) }
-        if (!wrote) {
-            message = "写回 SAF 失败"
+        val outcome = writeStagingToSafChecked(uri, staging, backup, preWrite)
+        if (outcome != DocBridge.SafWriteOutcome.OK) {
+            val keepBackup = outcome == DocBridge.SafWriteOutcome.FAILED_UNKNOWN && backup.isFile
+            if (!keepBackup) backup.delete()
+            message = DocBridge.safWriteFailureMessage(
+                outcome,
+                if (keepBackup) backup.absolutePath else "",
+            )
             return false
         }
-        safUri = uri.toString()
-        safSize = querySafMeta(uri)?.size ?: -1L
+        backup.delete()
+        val after = withContext(Dispatchers.IO) { fingerprintUri(uri) }
+            ?: DocBridge.SafSnapshot(
+                staging.length(),
+                withContext(Dispatchers.IO) { sha256OfFile(staging) } ?: "",
+            )
+        safUri = uriStr
+        safFingerprint = after
+        safSize = after.bytes
         applyMeta(res)
         hostPath = staging.absolutePath
         docName = displayName
@@ -622,6 +769,22 @@ fun DocTab() {
         persistPosition()
         message = "已另存为：$displayName"
         return true
+    }
+
+    suspend fun doCloseDocument() {
+        val id = docId ?: return
+        withContext(Dispatchers.IO) { DocBridge.call("doc.close", id) }
+        docId = null
+        safUri = null
+        safSize = -1L
+        safFingerprint = null
+        hostPath = ""
+        docName = "未命名"
+        baseText = ""
+        editor = TextFieldValue("")
+        localDirty = false
+        dirtyRust = false
+        message = "已关闭文档"
     }
 
     suspend fun jumpToMatch(index: Int) {
@@ -754,7 +917,9 @@ fun DocTab() {
                 return false
             }
             try {
-                copyUriToFile(uri, staging)
+                val copied = withContext(Dispatchers.IO) { copyUriToFile(uri, staging) }
+                safFingerprint = DocBridge.SafSnapshot(copied.bytes, copied.sha256)
+                safSize = copied.bytes
             } catch (t: Throwable) {
                 message = "重新读取 SAF 失败：${t.message ?: t.javaClass.simpleName}"
                 return false
@@ -767,7 +932,7 @@ fun DocTab() {
         }
         applyPageJson(p, resetEditor = true)
         if (safUriStr != null) {
-            safSize = querySafMeta(Uri.parse(safUriStr))?.size ?: -1L
+            safSize = safFingerprint?.bytes ?: querySafMeta(Uri.parse(safUriStr))?.size ?: -1L
         }
         message = "已重新加载磁盘内容"
         return true
@@ -859,13 +1024,33 @@ fun DocTab() {
                             Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                         )
                     }
-                    val staging = DocBridge.stagingFile(context, name)
-                    val bytes = withContext(Dispatchers.IO) { copyUriToFile(uri, staging) }
-                    if (bytes > MAX_SAF_BYTES) {
+                    if (localDirty || dirtyRust) {
+                        message = "当前文档有未保存修改，请先保存后再切换文件"
+                        return@launch
+                    }
+                    val staging = DocBridge.stagingFile(context, uri.toString(), name)
+                    val copied = withContext(Dispatchers.IO) { copyUriToFile(uri, staging) }
+                    if (copied.bytes > MAX_SAF_BYTES) {
                         message = "文件超过 50MB 上限，已拒绝"
                         return@launch
                     }
-                    if (closeIfCleanThenOpen(staging.absolutePath, 0, uri.toString(), name)) {
+                    // 同名/同 URI 重开也先关旧会话，避免 Rust 注册表返回旧内存内容。
+                    val old = docId
+                    if (old != null) {
+                        withContext(Dispatchers.IO) { DocBridge.call("doc.close", old) }
+                        docId = null
+                    }
+                    if (openHostPath(
+                            staging.absolutePath,
+                            0,
+                            uri.toString(),
+                            name,
+                            newSafFp = DocBridge.SafSnapshot(copied.bytes, copied.sha256),
+                        )
+                    ) {
+                        showFiles = false
+                        matches = emptyList()
+                        matchIdx = -1
                         message = "已打开 SAF 文档：$name"
                     }
                 } catch (t: Throwable) {
@@ -887,7 +1072,12 @@ fun DocTab() {
                             Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                         )
                     }
-                    saveAsToSafUri(uri)
+                    val ok = saveAsToSafUri(uri)
+                    val shouldClose = ok && closeAfterSave
+                    closeAfterSave = false
+                    if (shouldClose) {
+                        doCloseDocument()
+                    }
                 } catch (t: Throwable) {
                     message = "保存 SAF 失败：${t.message ?: t.javaClass.simpleName}"
                 } finally {
@@ -1005,6 +1195,7 @@ fun DocTab() {
                         docId = newId
                         safUri = null
                         safSize = -1L
+                        safFingerprint = null
                         hostPath = ""
                         docName = "未命名"
                         matches = emptyList()
@@ -1045,11 +1236,15 @@ fun DocTab() {
                             ZhengdaoDirs.storageGranted(context) -> {
                                 if (!saveNewDirectDefault()) {
                                     if (message.contains("共享目录不可用")) {
+                                        closeAfterSave = false
                                         createLauncher.launch("未命名.txt")
                                     }
                                 }
                             }
-                            else -> createLauncher.launch("未命名.txt")
+                            else -> {
+                                closeAfterSave = false
+                                createLauncher.launch("未命名.txt")
+                            }
                         }
                     } finally {
                         busy = false
@@ -1058,29 +1253,23 @@ fun DocTab() {
             })
             DocButton("另存为", enabled = docId != null && !busy, onClick = {
                 if (busy) return@DocButton
+                closeAfterSave = false
                 createLauncher.launch(if (hostPath.isNotEmpty()) docName else "未命名.txt")
             })
             if (docId != null) {
                 DocButton("关闭", enabled = !busy, onClick = {
                     if (busy) return@DocButton
                     scope.launch {
-                        if (localDirty && !commitPage()) return@launch
-                        val id = docId ?: return@launch
-                        busy = true
-                        try {
-                            withContext(Dispatchers.IO) { DocBridge.call("doc.close", id) }
-                            docId = null
-                            safUri = null
-                            hostPath = ""
-                            docName = "未命名"
-                            baseText = ""
-                            editor = TextFieldValue("")
-                            localDirty = false
-                            dirtyRust = false
-                            message = "已关闭文档"
-                        } finally {
-                            busy = false
-                        }
+                        if (localDirty || dirtyRust) {
+                        showCloseDialog = true
+                        return@launch
+                    }
+                    busy = true
+                    try {
+                        doCloseDocument()
+                    } finally {
+                        busy = false
+                    }
                     }
                 })
             }
@@ -1153,6 +1342,8 @@ fun DocTab() {
                             if (res.optBoolean("ok")) {
                                 docId = res.optString("docId", "")
                                 safUri = null
+                                safSize = -1L
+                                safFingerprint = null
                                 hostPath = ""
                                 docName = "未命名"
                                 applyPageJson(res, resetEditor = true)
@@ -1512,6 +1703,57 @@ fun DocTab() {
                 }
             }
         }
+    }
+
+    if (showCloseDialog) {
+        AlertDialog(
+            onDismissRequest = { showCloseDialog = false },
+            title = { Text("关闭文档") },
+            text = { Text("当前文档还有未保存修改，请选择保存、放弃或取消。放弃会丢弃尚未写入文件的修改。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (busy) return@TextButton
+                    showCloseDialog = false
+                    scope.launch {
+                        busy = true
+                        try {
+                            val ok = when {
+                                safUri != null -> saveSaf(false)
+                                hostPath.isNotEmpty() -> saveDirect(false)
+                                ZhengdaoDirs.storageGranted(context) -> saveNewDirectDefault()
+                                else -> {
+                                    closeAfterSave = true
+                                    createLauncher.launch("未命名.txt")
+                                    false
+                                }
+                            }
+                            if (ok && !localDirty && !dirtyRust) {
+                                doCloseDocument()
+                            }
+                        } finally {
+                            busy = false
+                        }
+                    }
+                }) { Text("保存") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        if (busy) return@TextButton
+                        showCloseDialog = false
+                        scope.launch {
+                            busy = true
+                            try {
+                                doCloseDocument()
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    }) { Text("放弃") }
+                    TextButton(onClick = { showCloseDialog = false }) { Text("取消") }
+                }
+            },
+        )
     }
 
     if (showConflict) {

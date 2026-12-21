@@ -924,6 +924,8 @@ struct BodyDecoder {
     stream_end: bool,
     gzip_header_done: bool,
     gzip_deflate_done: bool,
+    /// 已校验并消费完一个 gzip member 的尾部，等待判断是否还有后续 member。
+    gzip_between_members: bool,
     gzip_crc: u32,
     gzip_isize: u32,
 }
@@ -985,6 +987,7 @@ impl BodyDecoder {
             stream_end: false,
             gzip_header_done: kind != EncodingKind::Gzip,
             gzip_deflate_done: false,
+            gzip_between_members: false,
             gzip_crc: 0,
             gzip_isize: 0,
         }))
@@ -996,7 +999,16 @@ impl BodyDecoder {
 
     /// 当前停滞是因为 gzip 头/尾尚未收齐，继续读底层字节即可，不是解压器卡死。
     fn waiting_for_gzip_frame(&self) -> bool {
-        self.kind == EncodingKind::Gzip && (!self.gzip_header_done || self.gzip_deflate_done)
+        self.kind == EncodingKind::Gzip
+            && (!self.gzip_header_done || self.gzip_deflate_done || self.gzip_between_members)
+    }
+
+    /// gzip 已在一个 member 的边界上且没有待处理字节；底层报文读完时这才是完整结束。
+    fn at_gzip_member_boundary(&self) -> bool {
+        self.kind == EncodingKind::Gzip
+            && self.gzip_between_members
+            && !self.has_pending()
+            && !self.stream_end
     }
 
     /// 解析 gzip 头（RFC 1952）：完整返回 true，字节不足返回 false，非法则报错。
@@ -1058,11 +1070,12 @@ impl BodyDecoder {
         Ok(true)
     }
 
-    /// 校验并消费 gzip 8 字节尾部（CRC32 + ISIZE）。字节不足保持等待，校验失败报错。
-    fn try_finish_gzip_trailer(&mut self) -> io::Result<()> {
+    /// 校验并消费当前 gzip member 的 8 字节尾部（CRC32 + ISIZE）。
+    /// 字节不足返回 false 保持等待；校验失败报错；成功后重置为“等待下一个 member”。
+    fn try_finish_gzip_trailer(&mut self) -> io::Result<bool> {
         let avail = &self.pending[self.pos..];
         if avail.len() < 8 {
-            return Ok(());
+            return Ok(false);
         }
         let want_crc = u32::from_le_bytes([avail[0], avail[1], avail[2], avail[3]]);
         let want_isize = u32::from_le_bytes([avail[4], avail[5], avail[6], avail[7]]);
@@ -1085,8 +1098,14 @@ impl BodyDecoder {
             ));
         }
         self.pos += 8;
-        self.stream_end = true;
-        Ok(())
+        // RFC 1952 允许连续多个 member：重置解压器与校验状态，继续解析后续 member。
+        self.dec = flate2::Decompress::new(false);
+        self.gzip_header_done = false;
+        self.gzip_deflate_done = false;
+        self.gzip_between_members = true;
+        self.gzip_crc = 0;
+        self.gzip_isize = 0;
+        Ok(true)
     }
 
     /// 把压缩数据喂给解压器；返回本次产出的明文字节数（0 可能表示需要更多输入）。
@@ -1101,16 +1120,31 @@ impl BodyDecoder {
         if self.stream_end {
             return Ok(0);
         }
-        if self.kind == EncodingKind::Gzip {
-            if !self.gzip_header_done && !self.strip_gzip_header()? {
-                return Ok(0);
-            }
-            if self.gzip_deflate_done {
-                self.try_finish_gzip_trailer()?;
-                return Ok(0);
-            }
-        }
         loop {
+            if self.kind == EncodingKind::Gzip {
+                loop {
+                    if self.gzip_deflate_done {
+                        // 尾部未收齐就等后续字节；收齐后解压器已重置，继续准备下一个 member。
+                        if !self.try_finish_gzip_trailer()? {
+                            return Ok(0);
+                        }
+                        continue;
+                    }
+                    if self.gzip_header_done {
+                        break;
+                    }
+                    if self.gzip_between_members {
+                        if self.pos >= self.pending.len() {
+                            return Ok(0);
+                        }
+                        self.gzip_between_members = false;
+                    }
+                    if !self.strip_gzip_header()? {
+                        return Ok(0);
+                    }
+                    break;
+                }
+            }
             let before_in = self.dec.total_in();
             let before_out = self.dec.total_out();
             let status = self
@@ -1127,9 +1161,14 @@ impl BodyDecoder {
             if status == flate2::Status::StreamEnd {
                 if self.kind == EncodingKind::Gzip {
                     self.gzip_deflate_done = true;
-                    // 尾部可能已随当前分块到达；校验失败立即报错，不完整则等待后续字节。
-                    self.try_finish_gzip_trailer()?;
-                    return Ok(produced);
+                    let trailer_done = self.try_finish_gzip_trailer()?;
+                    if produced > 0 {
+                        return Ok(produced);
+                    }
+                    if !trailer_done {
+                        return Ok(0);
+                    }
+                    continue;
                 }
                 self.stream_end = true;
                 return Ok(produced);
@@ -1333,6 +1372,19 @@ impl HttpResponse {
                 return Ok(0);
             }
             if self.raw_done {
+                // 底层 HTTP 报文已结束；gzip 若正好位于 member 边界则是完整结束，否则是截断。
+                let boundary = self
+                    .decoder
+                    .as_ref()
+                    .map(|d| d.at_gzip_member_boundary())
+                    .unwrap_or(false);
+                if boundary {
+                    if let Some(d) = self.decoder.as_mut() {
+                        d.stream_end = true;
+                    }
+                    self.finish_decoded()?;
+                    return Ok(0);
+                }
                 self.finished = true;
                 return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "压缩响应提前结束"));
             }
@@ -4866,7 +4918,8 @@ mod tests {
                 got.extend_from_slice(&out[..n]);
             }
         }
-        Ok((got, dec.stream_end))
+        let ended = dec.stream_end || dec.at_gzip_member_boundary();
+        Ok((got, ended))
     }
 
     #[test]
@@ -4902,6 +4955,55 @@ mod tests {
         bad_hcrc[header_len - 1] ^= 0x01;
         let err = decode_gzip_chunks(&bad_hcrc, 1, 64).unwrap_err();
         assert!(err.to_string().contains("CRC16"), "err={err}");
+    }
+
+    #[test]
+    fn gzip_multi_member_decodes_all_and_rejects_trailing_garbage() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        let part1 = b"first member: hello\n".repeat(300);
+        let part2 = "第二个 member：中文内容\n".repeat(400).into_bytes();
+        let mut gz1 = GzEncoder::new(Vec::new(), Compression::default());
+        gz1.write_all(&part1).unwrap();
+        let gz1 = gz1.finish().unwrap();
+        let mut gz2 = GzEncoder::new(Vec::new(), Compression::default());
+        gz2.write_all(&part2).unwrap();
+        let gz2 = gz2.finish().unwrap();
+        let mut both = gz1.clone();
+        both.extend_from_slice(&gz2);
+        let mut expected = part1.clone();
+        expected.extend_from_slice(&part2);
+        for chunk in [1usize, 2, 5, 17, 257] {
+            let (got, ended) = decode_gzip_chunks(&both, chunk, 23).unwrap();
+            assert_eq!(got, expected, "chunk={chunk}");
+            assert!(ended, "chunk={chunk} 多 member 应全部解码到边界");
+        }
+        let mut trailing = both.clone();
+        trailing.extend_from_slice(b"NOT-A-GZIP-MEMBER");
+        let err = decode_gzip_chunks(&trailing, 7, 64).unwrap_err();
+        assert!(err.to_string().contains("gzip 头非法"), "err={err}");
+
+        let body = both.clone();
+        let (base, _) = spawn_server(move |_req, stream, _| {
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            for c in body.chunks(11) {
+                stream.write_all(c).unwrap();
+                stream.flush().unwrap();
+            }
+        });
+        let mut resp = send(&HttpRequest::get(&format!("{base}/multi")), &SendOptions::new()).unwrap();
+        let mut got = Vec::new();
+        let mut b = [0u8; 37];
+        loop {
+            let n = resp.read_body(&mut b).unwrap();
+            if n == 0 { break; }
+            got.extend_from_slice(&b[..n]);
+        }
+        assert_eq!(got, expected);
     }
 
     #[test]
