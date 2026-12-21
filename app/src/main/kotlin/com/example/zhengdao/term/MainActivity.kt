@@ -46,6 +46,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -117,8 +118,9 @@ class MainActivity : ComponentActivity() {
                 controller.isAppearanceLightNavigationBars = light
             }
             TermTheme(scheme, systemDark) {
-                var showSettings by remember { mutableStateOf(false) }
-                var showWorkbench by remember { mutableStateOf(false) }
+                // 语言切换会触发系统重建 Activity：用 rememberSaveable 保住当前所在那一屏。
+                var showSettings by rememberSaveable { mutableStateOf(false) }
+                var showWorkbench by rememberSaveable { mutableStateOf(false) }
                 // 返回键先给设置页 / 工作台（同一 Activity 里的一屏），再谈退出。
                 if (showSettings) BackHandler { showSettings = false }
                 if (showWorkbench) BackHandler { showWorkbench = false }

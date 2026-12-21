@@ -1,7 +1,10 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 package com.example.zhengdao.term
 
+import android.app.LocaleManager
+import android.content.Context
 import android.content.Intent
+import android.os.LocaleList
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -29,6 +33,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -44,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -90,6 +96,7 @@ internal fun TermSettingsScreen(
     val systemDark = isSystemInDarkTheme()
     var schemeId by remember { mutableStateOf(TerminalPrefs.scheme(context).id) }
     var spacingId by remember { mutableStateOf(TerminalPrefs.spacing(context).id) }
+    var languageTag by remember { mutableStateOf(readAppLanguageTag(context)) }
     var env by remember { mutableStateOf<TermSettingsActions.EnvSnapshot?>(null) }
     var cacheBytes by remember { mutableLongStateOf(-1L) }
     var envBusy by remember { mutableStateOf(false) }
@@ -228,6 +235,36 @@ internal fun TermSettingsScreen(
                     )
                 }
                 Hint(stringResource(R.string.term_settings_font_hint))
+            }
+
+            // ── 界面语言 ──────────────────────────────────────────────────
+            ZdCard {
+                ZdSectionHeader(title = stringResource(R.string.term_settings_section_language))
+                LanguageOptionRow(
+                    label = stringResource(R.string.term_settings_language_system),
+                    selected = languageTag == APP_LANGUAGE_FOLLOW_SYSTEM,
+                    onClick = {
+                        applyAppLanguage(context, APP_LANGUAGE_FOLLOW_SYSTEM)
+                        languageTag = APP_LANGUAGE_FOLLOW_SYSTEM
+                    },
+                )
+                LanguageOptionRow(
+                    label = stringResource(R.string.term_settings_language_zh),
+                    selected = languageTag == APP_LANGUAGE_ZH_CN,
+                    onClick = {
+                        applyAppLanguage(context, APP_LANGUAGE_ZH_CN)
+                        languageTag = APP_LANGUAGE_ZH_CN
+                    },
+                )
+                LanguageOptionRow(
+                    label = stringResource(R.string.term_settings_language_en),
+                    selected = languageTag == APP_LANGUAGE_EN,
+                    onClick = {
+                        applyAppLanguage(context, APP_LANGUAGE_EN)
+                        languageTag = APP_LANGUAGE_EN
+                    },
+                )
+                Hint(stringResource(R.string.term_settings_language_hint))
             }
 
             // ── 重装 / 修复环境 ──────────────────────────────────────────
@@ -735,6 +772,55 @@ private fun Hint(text: String) {
 @Composable
 private fun InfoRow(label: String, value: String, monospace: Boolean = false) {
     ZdInfoRow(label = label, value = value, monospace = monospace)
+}
+
+/** 空串 = 跟随系统；其余为 localeConfig 中声明的语言标签。 */
+private const val APP_LANGUAGE_FOLLOW_SYSTEM = ""
+private const val APP_LANGUAGE_ZH_CN = "zh-CN"
+private const val APP_LANGUAGE_EN = "en"
+
+private fun readAppLanguageTag(context: Context): String {
+    val locales = context.getSystemService(LocaleManager::class.java)?.applicationLocales
+        ?: return APP_LANGUAGE_FOLLOW_SYSTEM
+    if (locales.isEmpty) return APP_LANGUAGE_FOLLOW_SYSTEM
+    val tag = locales[0].toLanguageTag()
+    return when {
+        tag.startsWith("en") -> APP_LANGUAGE_EN
+        tag.startsWith("zh") -> APP_LANGUAGE_ZH_CN
+        else -> tag
+    }
+}
+
+private fun applyAppLanguage(context: Context, tag: String) {
+    val manager = context.getSystemService(LocaleManager::class.java) ?: return
+    manager.applicationLocales = if (tag == APP_LANGUAGE_FOLLOW_SYSTEM) {
+        LocaleList.getEmptyLocaleList()
+    } else {
+        LocaleList.forLanguageTags(tag)
+    }
+}
+
+@Composable
+private fun LanguageOptionRow(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectable(selected = selected, onClick = onClick, role = Role.RadioButton)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = null)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
 }
 
 private fun themeLabelRes(scheme: TerminalPrefs.Scheme): Int = when (scheme) {

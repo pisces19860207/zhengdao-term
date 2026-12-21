@@ -77,6 +77,12 @@
     <string name="term_settings_line_height_compact">紧凑</string>
     <string name="term_settings_font_hint">改完回到终端页即生效（重新打开终端，不用重启 App）。</string>
 
+    <string name="term_settings_section_language">界面语言</string>
+    <string name="term_settings_language_system">跟随系统</string>
+    <string name="term_settings_language_zh">简体中文</string>
+    <string name="term_settings_language_en">English</string>
+    <string name="term_settings_language_hint">切换后立即生效，无需重启；系统设置里的单应用语言也会同步。</string>
+
     <string name="term_settings_section_env">重装 / 修复环境</string>
     <string name="term_settings_env_version">版本</string>
     <string name="term_settings_env_fingerprint">环境指纹</string>

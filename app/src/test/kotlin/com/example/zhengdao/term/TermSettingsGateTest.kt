@@ -103,6 +103,21 @@ class TermSettingsGateTest {
         )
     }
 
+    @Test
+    fun `单应用语言声明与设置页语言切换都在`() {
+        val manifest = read("src/main/AndroidManifest.xml")
+        assertTrue(
+            "清单必须声明 android:localeConfig，否则系统「应用语言」里看不到本 App",
+            manifest.contains("android:localeConfig=\"@xml/locales_config\""),
+        )
+        val config = read("src/main/res/xml/locales_config.xml")
+        assertTrue("locales_config 必须声明简体中文 zh-CN", config.contains("<locale android:name=\"zh-CN\""))
+        assertTrue("locales_config 必须声明英文 en", config.contains("<locale android:name=\"en\""))
+        val screen = read("src/main/kotlin/com/example/zhengdao/term/TermSettingsScreen.kt")
+        assertTrue("设置页语言切换走平台 LocaleManager（不引第三方库）", screen.contains("LocaleManager::class.java"))
+        assertTrue("设置页必须真的写入 applicationLocales", screen.contains("applicationLocales ="))
+    }
+
     // ── 负例④：文案必须走 strings ────────────────────────────────────────
 
     @Test

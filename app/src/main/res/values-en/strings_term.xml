@@ -81,6 +81,12 @@
     <string name="term_settings_line_height_compact">Compact</string>
     <string name="term_settings_font_hint">Takes effect when you return to the terminal (reopen it; no app restart needed).</string>
 
+    <string name="term_settings_section_language">Interface language</string>
+    <string name="term_settings_language_system">Follow system</string>
+    <string name="term_settings_language_zh">简体中文</string>
+    <string name="term_settings_language_en">English</string>
+    <string name="term_settings_language_hint">Takes effect immediately; no restart needed. The per-app language setting in System Settings stays in sync.</string>
+
     <string name="term_settings_section_env">Reinstall / repair environment</string>
     <string name="term_settings_env_version">Version</string>
     <string name="term_settings_env_fingerprint">Environment fingerprint</string>
