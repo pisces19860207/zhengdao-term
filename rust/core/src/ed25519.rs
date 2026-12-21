@@ -585,8 +585,8 @@ mod tests {
     fn 真实agents清单_验签通过且篡改失败() {
         let pub_key = h2b("2d6ec9b555c68991ab141165f31d709723c1b417b3eed34d5b3cf8021488e784");
         let sig = h2b(
-            "2b99e5d5fd92d188654f173873c1ecf3f63dd2636caf9b1b4b57264d3d622d67\
-             d65dfa7577ad0edf645a7acd2be0be7da5da3c96ecfa68ba785067a8cc149a06",
+            "2a8b266f79ff4d335821ad213b81874eb4ad0e486a35dce278fb61132e2a18b1\
+             98c1fc1e5e6d9f4869254b80115fa1f1e7ce2d369dd93ff19e16ef9861e08103",
         );
         let msg = include_bytes!("../../../rootfs/agents.json");
         assert!(verify(&pub_key, &sig, msg));
