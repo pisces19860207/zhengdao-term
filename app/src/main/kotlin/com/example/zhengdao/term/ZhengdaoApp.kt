@@ -3,6 +3,7 @@ package com.example.zhengdao.term
 
 import android.app.Application
 import com.example.zhengdao.rust.CoreNative
+import com.example.zhengdao.ui.AgentManifest
 
 /**
  * 进程级初始化（P5 第 24 项）：在任何 HTTPS 请求前把 Application Context 交给
@@ -13,5 +14,7 @@ class ZhengdaoApp : Application() {
     override fun onCreate() {
         super.onCreate()
         CoreNative.httpInit(this)
+        // 启动时按 TTL 刷新签名 Agent 清单；验签通过才写缓存，失败沿旧缓存/出厂版。
+        AgentManifest.refresh(this)
     }
 }

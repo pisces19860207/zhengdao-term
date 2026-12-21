@@ -49,6 +49,7 @@ import com.example.zhengdao.terminal.ProotBinaries
 import com.example.zhengdao.terminal.ProotExec
 import com.example.zhengdao.terminal.SoftwareNative
 import com.example.zhengdao.ui.AgentInstaller
+import com.example.zhengdao.ui.AgentManifest
 import com.example.zhengdao.ui.AgentRepository
 import com.example.zhengdao.ui.AppState
 import kotlinx.coroutines.Dispatchers
@@ -141,6 +142,13 @@ internal fun AgentCardsContent() {
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val home = remember { AgentRepository.homeDir(context) }
     val rootfs = remember { AgentRepository.rootfsDir(context) }
+
+    // 进入 Agent 卡片页时按 TTL 再核对一次签名清单；成功写缓存后重算卡片。
+    LaunchedEffect(Unit) {
+        AgentManifest.refresh(context) { applied ->
+            if (applied) mainHandler.post { tick++ }
+        }
+    }
 
     fun launchTerminal(agentId: String?, autocmd: String?) {
         val intent = Intent(context, ComposeTerminalActivity::class.java).apply {
