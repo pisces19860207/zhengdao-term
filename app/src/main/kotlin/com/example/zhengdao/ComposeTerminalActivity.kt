@@ -50,6 +50,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.text.BasicTextField
@@ -332,7 +333,11 @@ class ComposeTerminalActivity : ComponentActivity() {
             val scheme = appScheme.value
             val systemDark = isSystemInDarkTheme()
             LaunchedEffect(scheme, systemDark) { applyTerminalAppearance() }
-            MaterialTheme(colorScheme = AppThemes.colorScheme(scheme, systemDark)) {
+            MaterialTheme(
+                colorScheme = AppThemes.colorScheme(scheme, systemDark),
+                typography = AppThemes.typography(),
+                shapes = AppThemes.shapes(),
+            ) {
                 ComposeTerminalScreen(
                     state = state,
                     canvasBg = canvasBg.intValue,
@@ -1389,28 +1394,26 @@ private fun ComposeTerminalScreen(
             .fillMaxSize()
             .background(colors.background)
             .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.ime))
-            .padding(4.dp),
+            .padding(6.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(colors.background),
         ) {
-            // ── 顶栏：红黄绿三灯 + 居中标题 + 管家/复制（原复制位改管家，复制挪到最右） ──
+            // ── 顶栏：红黄绿三灯 + 居中标题 + 管家/复制胶囊（2026-12-21 改版：加大触控区、统一圆角） ──
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
-                    .background(colors.background)
-                    .padding(horizontal = 10.dp),
+                    .height(52.dp)
+                    .background(colors.surface)
+                    .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TrafficDot(Color(0xFFFF5F57), onClick = onClose) { showTrafficHelp = true }
-                Spacer(Modifier.width(2.dp))
                 TrafficDot(Color(0xFFFFBC2E), onClick = onCloseSplit) { showTrafficHelp = true }
-                Spacer(Modifier.width(2.dp))
                 TrafficDot(Color(0xFF28C840), onClick = onSplit) { showTrafficHelp = true }
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(4.dp))
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -1419,44 +1422,29 @@ private fun ComposeTerminalScreen(
                 ) {
                     Text(
                         text = title,
-                        color = colors.onBackground,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
+                        color = colors.onSurface,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                // 原复制位置改为「管家」开关；复制挪到最右（原粘贴位置），长按仍看复制历史。
-                Text(
-                    text = stringResource(R.string.manager_text),
-                    color = if (managerOpen) colors.onBackground else colors.primary,
-                    fontSize = 13.sp,
-                    fontWeight = if (managerOpen) FontWeight.Bold else FontWeight.Normal,
-                    maxLines = 1,
-                    modifier = Modifier
-                        .width(38.dp)
-                        .clickable { managerOpen = !managerOpen }
-                        .padding(vertical = 12.dp),
-                    textAlign = TextAlign.Center,
+                TerminalBarAction(
+                    label = stringResource(R.string.manager_text),
+                    active = managerOpen,
+                    onClick = { managerOpen = !managerOpen },
                 )
-                Text(
-                    text = stringResource(R.string.copy_text),
-                    color = colors.primary,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    modifier = Modifier
-                        .width(32.dp)
-                        .combinedClickable(
-                            onClick = onCopy,
-                            onLongClick = {
-                                historyItems = TerminalCopyHistory.list(context)
-                                showHistory = true
-                            },
-                        )
-                        .padding(vertical = 12.dp),
-                    textAlign = TextAlign.Center,
+                Spacer(Modifier.width(4.dp))
+                TerminalBarAction(
+                    label = stringResource(R.string.copy_text),
+                    active = false,
+                    onClick = onCopy,
+                    onLongClick = {
+                        historyItems = TerminalCopyHistory.list(context)
+                        showHistory = true
+                    },
                 )
             }
 
@@ -1469,28 +1457,33 @@ private fun ComposeTerminalScreen(
 
             // ── 状态横幅（安装/网络提示，默认没有内容时不占位） ──
             if (bannerText != null) {
-                Row(
+                Surface(
+                    color = colors.secondaryContainer,
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(colors.surfaceVariant)
-                        .clickable { onDismissBanner() }
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                        .clickable { onDismissBanner() },
                 ) {
-                    Text(
-                        text = bannerText,
-                        color = colors.tertiary,
-                        fontSize = 12.sp,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Image(
-                        painter = painterResource(R.drawable.ic_banner_dismiss),
-                        contentDescription = null,
-                        modifier = Modifier.size(12.dp),
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = bannerText,
+                            color = colors.onSecondaryContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "×",
+                            color = colors.onSecondaryContainer,
+                            fontSize = 15.sp,
+                        )
+                    }
                 }
             }
 
@@ -1543,119 +1536,150 @@ private fun ComposeTerminalScreen(
                 if (!showSearch) {
                     Box(
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(4.dp)
-                            .size(28.dp)
-                            .background(colors.surfaceVariant, CircleShape)
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                            .size(38.dp)
+                            .background(colors.surface, CircleShape)
+                            .border(1.dp, colors.outlineVariant, CircleShape)
                             .clickable { showSearch = true },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("查", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                        Text("查", color = colors.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
                 }
                 if (showSearch) {
-                    Column(
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.surface,
+                        tonalElevation = 4.dp,
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
-                            .background(colors.surface)
-                            .padding(8.dp),
+                            .padding(4.dp),
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .background(colors.surfaceVariant, RoundedCornerShape(4.dp))
-                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                if (searchQuery.isEmpty()) {
-                                    Text("搜索回滚内容…", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = colors.surfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)) {
+                                        if (searchQuery.isEmpty()) {
+                                            Text("搜索回滚内容…", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                                        }
+                                        BasicTextField(
+                                            value = searchQuery,
+                                            onValueChange = { searchQuery = it; searchDone = false },
+                                            singleLine = true,
+                                            textStyle = TextStyle(color = colors.onSurface, fontSize = 13.sp),
+                                            cursorBrush = SolidColor(colors.primary),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
                                 }
-                                BasicTextField(
-                                    value = searchQuery,
-                                    onValueChange = { searchQuery = it; searchDone = false },
-                                    singleLine = true,
-                                    textStyle = TextStyle(color = colors.onSurface, fontSize = 13.sp),
-                                    cursorBrush = SolidColor(colors.primary),
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                            Text(
-                                text = "搜索",
-                                color = colors.onSurface,
-                                fontSize = 13.sp,
-                                modifier = Modifier
-                                    .clickable {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = colors.primary,
+                                    modifier = Modifier.clickable {
                                         val hits = TerminalScrollbackSearch.search(state.transcriptText(), searchQuery, 51)
                                         searchTruncated = hits.size > 50
                                         searchHits = hits.take(5)
                                         searchDone = true
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                            )
-                            Text(
-                                text = "历史",
-                                color = colors.primary,
-                                fontSize = 12.sp,
-                                modifier = Modifier
-                                    .clickable {
+                                    },
+                                ) {
+                                    Text(
+                                        text = "搜索",
+                                        color = colors.onPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = colors.surfaceVariant,
+                                    modifier = Modifier.clickable {
                                         historyItems = TerminalCopyHistory.list(context)
                                         showHistory = true
-                                    }
-                                    .padding(horizontal = 6.dp, vertical = 8.dp),
-                            )
-                            Text(
-                                text = "关闭",
-                                color = colors.onSurfaceVariant,
-                                fontSize = 12.sp,
-                                modifier = Modifier
-                                    .clickable {
-                                        showSearch = false
-                                        searchHits = emptyList()
-                                    }
-                                    .padding(start = 6.dp, top = 8.dp, bottom = 8.dp),
-                            )
-                        }
-                        if (searchDone && searchHits.isEmpty() && searchQuery.isNotBlank()) {
-                            Spacer(Modifier.height(6.dp))
-                            Text("没有找到匹配的行", color = colors.onSurfaceVariant, fontSize = 11.sp)
-                        }
-                        if (searchHits.isNotEmpty()) {
-                            Spacer(Modifier.height(6.dp))
-                            searchHits.forEach { hit ->
+                                    },
+                                ) {
+                                    Text(
+                                        text = "历史",
+                                        color = colors.onSurfaceVariant,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+                                    )
+                                }
                                 Text(
-                                    text = "${hit.lineNo}: ${hit.text.trim()}",
-                                    color = colors.onSurface,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    text = "关闭",
+                                    color = colors.onSurfaceVariant,
+                                    fontSize = 12.sp,
                                     modifier = Modifier
-                                        .fillMaxWidth()
                                         .clickable {
-                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                            cm.setPrimaryClip(ClipData.newPlainText("zhengdao-term", hit.text))
-                                            TerminalCopyHistory.add(context, hit.text)
-                                            Toast.makeText(context, "已复制第 ${hit.lineNo} 行", Toast.LENGTH_SHORT).show()
                                             showSearch = false
+                                            searchHits = emptyList()
                                         }
-                                        .padding(vertical = 5.dp),
+                                        .padding(horizontal = 4.dp, vertical = 9.dp),
                                 )
                             }
-                            if (searchTruncated) {
-                                Text("只显示前 5 条命中（最多扫描 50 条）", color = colors.onSurfaceVariant, fontSize = 10.sp)
+                            if (searchDone && searchHits.isEmpty() && searchQuery.isNotBlank()) {
+                                Text("没有找到匹配的行", color = colors.onSurfaceVariant, fontSize = 11.sp)
+                            }
+                            if (searchHits.isNotEmpty()) {
+                                searchHits.forEach { hit ->
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = colors.surfaceVariant,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = "${hit.lineNo}: ${hit.text.trim()}",
+                                            color = colors.onSurface,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                    cm.setPrimaryClip(ClipData.newPlainText("zhengdao-term", hit.text))
+                                                    TerminalCopyHistory.add(context, hit.text)
+                                                    Toast.makeText(context, "已复制第 ${hit.lineNo} 行", Toast.LENGTH_SHORT).show()
+                                                    showSearch = false
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 7.dp),
+                                        )
+                                    }
+                                }
+                                if (searchTruncated) {
+                                    Text("只显示前 5 条命中（最多扫描 50 条）", color = colors.onSurfaceVariant, fontSize = 10.sp)
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // ── 快捷键条：浅色两排（ESC/TAB/CTRL/SHIFT/^C + 方向/PGUP/PGDN/HOME/END/|/-///DEL） ──
+            // ── 快捷键条：两排圆角按键，触控高度 48dp；选中态用主色容器，^C 用错误色容器 ──
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.surfaceVariant)
-                    .padding(vertical = 4.dp),
+                    .background(colors.surface),
             ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(colors.outlineVariant),
+                )
+                Column(modifier = Modifier.padding(vertical = 5.dp)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1759,6 +1783,7 @@ private fun ComposeTerminalScreen(
                         fontSize = 9.sp,
                     ) { state.sendKeyBarInput("\u001b[3~") }
                 }
+                }
             }
         }
         // 全屏管理面板覆盖顶栏以下的整个终端区域（保留顶栏的「管家」按钮可再次点击收起）。
@@ -1766,12 +1791,48 @@ private fun ComposeTerminalScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = 49.dp)
+                    .padding(top = 53.dp)
                     .background(colors.background),
             ) {
                 TerminalManagerPanel(onClose = { managerOpen = false })
             }
         }
+    }
+}
+
+/** 顶栏文字胶囊：与圆点同一行，但触控面积和视觉边界更明确。 */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TerminalBarAction(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(10.dp)
+    val bg = if (active) colors.primaryContainer else colors.surfaceVariant
+    val fg = if (active) colors.onPrimaryContainer else colors.onSurface
+    val click = if (onLongClick != null) {
+        Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    } else {
+        Modifier.clickable(onClick = onClick)
+    }
+    Box(
+        modifier = Modifier
+            .height(40.dp)
+            .background(bg, shape)
+            .then(click)
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = fg,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+        )
     }
 }
 
@@ -1784,13 +1845,13 @@ private fun TrafficDot(
 ) {
     Box(
         modifier = Modifier
-            .size(30.dp)
+            .size(32.dp)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
-                .size(11.dp)
+                .size(10.dp)
                 .background(color, CircleShape),
         )
     }
@@ -1808,22 +1869,27 @@ private fun ComposeKey(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(if (danger) 6.dp else 8.dp)
+    val shape = RoundedCornerShape(10.dp)
     val bg = when {
-        danger -> colors.error
-        else -> if (pressed) colors.surfaceVariant else colors.surface
+        danger -> colors.errorContainer
+        active -> colors.primaryContainer
+        pressed -> colors.primaryContainer
+        else -> colors.surfaceVariant
     }
-    val borderColor = if (danger) null else colors.outlineVariant
+    val borderColor = when {
+        danger -> colors.error.copy(alpha = 0.35f)
+        active -> colors.primary
+        else -> colors.outlineVariant
+    }
+    val fg = when {
+        danger -> colors.onErrorContainer
+        active -> colors.onPrimaryContainer
+        else -> colors.onSurface
+    }
     Box(
         modifier = modifier
-            .height(48.dp)
-            .then(
-                if (borderColor != null) {
-                    Modifier.border(0.5.dp, borderColor, shape)
-                } else {
-                    Modifier
-                }
-            )
+            .height(44.dp)
+            .border(if (active) 1.dp else 0.7.dp, borderColor, shape)
             .background(bg, shape)
             .clickable(
                 interactionSource = interaction,
@@ -1835,13 +1901,9 @@ private fun ComposeKey(
     ) {
         Text(
             text = label,
-            color = when {
-                danger -> colors.onError
-                active -> colors.primary
-                else -> colors.onSurface
-            },
+            color = fg,
             fontSize = if (danger) 12.sp else fontSize,
-            fontWeight = if (danger) FontWeight.Bold else FontWeight.Normal,
+            fontWeight = if (danger || active) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
         )
     }

@@ -17,6 +17,9 @@
     <string name="entry_action_install">Open terminal and install</string>
     <string name="entry_action_open">Open terminal</string>
     <string name="entry_hint">Download and install run inside the terminal page, with visible progress; leaving mid-way does not restart from zero (resumable).</string>
+    <string name="entry_status_done">Done</string>
+    <string name="entry_status_todo">To do</string>
+    <string name="entry_status_ready">Ready</string>
 
     <!-- Agent cards -->
     <string name="entry_action_agents">Agent cards</string>

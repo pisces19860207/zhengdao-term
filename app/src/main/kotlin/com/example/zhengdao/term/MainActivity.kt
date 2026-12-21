@@ -4,27 +4,35 @@ package com.example.zhengdao.term
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.util.Log
 import android.provider.Settings
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.systemBars
-import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -45,6 +53,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -114,30 +123,34 @@ class MainActivity : ComponentActivity() {
                 if (showSettings) BackHandler { showSettings = false }
                 if (showWorkbench) BackHandler { showWorkbench = false }
                 Surface(
-                    Modifier
-                        .fillMaxSize()
-                        .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.ime)),
+                    Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    when {
-                        showSettings -> TermSettingsScreen(
-                            onBack = { showSettings = false },
-                            onSchemeChange = { scheme = it },
-                        )
-                        showWorkbench -> WorkbenchScreen(
-                            onBack = { showWorkbench = false },
-                            onOpenSettings = {
-                                showWorkbench = false
-                                showSettings = true
-                            },
-                            onSchemeChange = { scheme = it },
-                        )
-                        else -> EntryScreen(
-                            onGrant = ::openAllFilesAccessSettings,
-                            onOpenTerminal = { startActivity(Intent(this, com.example.zhengdao.ComposeTerminalActivity::class.java)) },
-                            onOpenSettings = { showSettings = true },
-                            onOpenWorkbench = { showWorkbench = true },
-                        )
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.ime)),
+                    ) {
+                        when {
+                            showSettings -> TermSettingsScreen(
+                                onBack = { showSettings = false },
+                                onSchemeChange = { scheme = it },
+                            )
+                            showWorkbench -> WorkbenchScreen(
+                                onBack = { showWorkbench = false },
+                                onOpenSettings = {
+                                    showWorkbench = false
+                                    showSettings = true
+                                },
+                                onSchemeChange = { scheme = it },
+                            )
+                            else -> EntryScreen(
+                                onGrant = ::openAllFilesAccessSettings,
+                                onOpenTerminal = { startActivity(Intent(context, com.example.zhengdao.ComposeTerminalActivity::class.java)) },
+                                onOpenSettings = { showSettings = true },
+                                onOpenWorkbench = { showWorkbench = true },
+                            )
+                        }
                     }
                 }
             }
@@ -156,7 +169,7 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * 入口页：图标 + 名称 + 版本 + 三步清单 + 一个主按钮。
+ * 入口页（2026-12-21 UI/UX 改版）：品牌区 + 三步进度卡 + 主操作按钮 + 次级入口 + 关于卡。
  *
  * 状态在 `ON_RESUME` 时重算 —— 用户从系统设置页授权回来、或从终端页装完环境回来，
  * 页面要立刻反映"这一步已经过了"，而不是要杀进程重进。
@@ -168,7 +181,7 @@ private fun EntryScreen(
     onOpenSettings: () -> Unit,
     onOpenWorkbench: () -> Unit,
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     // remember 是必须的（lint: UnrememberedMutableState）：没有它，每次重组都会新建状态、
     // 把 ON_RESUME 里刷出来的授权结果冲掉。
     var granted by remember { mutableStateOf(EnvironmentScope.hasAllFilesAccess(context)) }
@@ -193,53 +206,112 @@ private fun EntryScreen(
         onDispose { owner.lifecycle.removeObserver(obs) }
     }
 
+    val currentStep = when {
+        !granted -> 1
+        !installed -> 2
+        else -> 3
+    }
+    val stepDone = stringResource(R.string.entry_status_done)
+    val stepTodo = stringResource(R.string.entry_status_todo)
+    val stepReady = stringResource(R.string.entry_status_ready)
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 32.dp, vertical = 24.dp),
+            .padding(horizontal = 24.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
     ) {
-        Image(
-            painter = painterResource(R.drawable.ic_launcher_foreground),
-            contentDescription = null,
-            modifier = Modifier.size(112.dp),
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onOpenSettings) {
+                Text(
+                    text = stringResource(R.string.term_settings_entry),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            tonalElevation = 2.dp,
+        ) {
+            Image(
+                painter = painterResource(R.drawable.ic_launcher_foreground),
+                contentDescription = null,
+                modifier = Modifier
+                    .size(96.dp)
+                    .padding(12.dp),
+            )
+        }
+        Spacer(Modifier.height(16.dp))
         Text(
             text = stringResource(R.string.app_name),
             style = MaterialTheme.typography.headlineMedium,
             color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.padding(top = 12.dp),
         )
-        Text(
-            text = stringResource(R.string.about_version, BuildConfig.VERSION_NAME),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(top = 4.dp),
-        )
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 36.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+        Spacer(Modifier.height(6.dp))
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
         ) {
-            StepRow(1, stringResource(R.string.entry_step_grant), granted)
-            StepRow(2, stringResource(R.string.entry_step_install), installed)
-            StepRow(3, stringResource(R.string.entry_step_open), installed)
+            Text(
+                text = stringResource(R.string.about_version, BuildConfig.VERSION_NAME),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+            )
+        }
+
+        Spacer(Modifier.height(28.dp))
+        ZdCard {
+            StepRow(
+                index = 1,
+                label = stringResource(R.string.entry_step_grant),
+                done = granted,
+                active = currentStep == 1,
+                doneText = stepDone,
+                todoText = stepTodo,
+            )
+            StepRow(
+                index = 2,
+                label = stringResource(R.string.entry_step_install),
+                done = installed,
+                active = currentStep == 2,
+                doneText = stepDone,
+                todoText = stepTodo,
+            )
+            StepRow(
+                index = 3,
+                label = stringResource(R.string.entry_step_open),
+                done = false,
+                active = currentStep == 3,
+                doneText = stepDone,
+                todoText = if (installed) stepReady else stepTodo,
+            )
         }
 
         Button(
             onClick = if (granted) onOpenTerminal else onGrant,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 32.dp),
+                .padding(top = 20.dp)
+                .height(54.dp),
+            shape = RoundedCornerShape(16.dp),
         ) {
             Text(
                 text = if (!granted) stringResource(R.string.entry_action_grant)
                 else if (!installed) stringResource(R.string.entry_action_install)
                 else stringResource(R.string.entry_action_open),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
             )
         }
 
@@ -247,9 +319,15 @@ private fun EntryScreen(
             onClick = onOpenWorkbench,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 12.dp),
+                .padding(top = 10.dp)
+                .height(50.dp),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
-            Text(stringResource(R.string.entry_action_workbench))
+            Text(
+                text = stringResource(R.string.entry_action_workbench),
+                style = MaterialTheme.typography.labelLarge,
+            )
         }
 
         Text(
@@ -257,49 +335,91 @@ private fun EntryScreen(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 16.dp),
+            modifier = Modifier.padding(top = 14.dp, start = 6.dp, end = 6.dp),
         )
 
-        Text(
-            text = stringResource(R.string.about_scope),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 40.dp),
-        )
-        Text(
-            text = stringResource(R.string.about_repo_label) + " · " + stringResource(R.string.about_repo),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.primary,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 6.dp),
-        )
-        TextButton(
-            onClick = onOpenSettings,
-            modifier = Modifier.padding(top = 8.dp),
-        ) {
+        Spacer(Modifier.height(22.dp))
+        ZdCard(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
             Text(
-                text = stringResource(R.string.term_settings_entry),
-                style = MaterialTheme.typography.bodyMedium,
+                text = stringResource(R.string.about_scope),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Start,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = stringResource(R.string.about_repo_label) + " · " + stringResource(R.string.about_repo),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = stringResource(R.string.about_license),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
+        Spacer(Modifier.height(16.dp))
     }
 }
 
-/** 一行"第几步 / 做什么 / 过了没"。 */
+/** 一行「第几步 / 做什么 / 完成状态」。圆点 + 文案 + 状态胶囊，比裸文字清单更直观。 */
 @Composable
-private fun StepRow(index: Int, label: String, done: Boolean) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text = if (done) "✓" else "$index.",
-            style = MaterialTheme.typography.bodyLarge,
-            color = if (done) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(end = 12.dp),
-        )
+private fun StepRow(
+    index: Int,
+    label: String,
+    done: Boolean,
+    active: Boolean,
+    doneText: String,
+    todoText: String,
+) {
+    val c = MaterialTheme.colorScheme
+    val dotBg = when {
+        done -> c.tertiaryContainer
+        active -> c.primaryContainer
+        else -> c.surfaceVariant
+    }
+    val dotFg = when {
+        done -> c.onTertiaryContainer
+        active -> c.onPrimaryContainer
+        else -> c.onSurfaceVariant
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .background(dotBg, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = if (done) "✓" else "$index",
+                style = MaterialTheme.typography.labelLarge,
+                color = dotFg,
+            )
+        }
+        Spacer(Modifier.width(12.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
-            color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
+            color = if (active || done) c.onSurface else c.onSurfaceVariant,
+            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+            modifier = Modifier
+                .weight(1f)
+                .padding(top = 4.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        ZdStatusPill(
+            text = if (done) doneText else todoText,
+            tone = when {
+                done -> ZdTone.OK
+                active -> ZdTone.INFO
+                else -> ZdTone.NEUTRAL
+            },
+            modifier = Modifier.padding(top = 3.dp),
         )
     }
 }
@@ -316,6 +436,8 @@ private fun TermTheme(
 ) {
     MaterialTheme(
         colorScheme = AppThemes.colorScheme(scheme, systemDark),
+        typography = AppThemes.typography(),
+        shapes = AppThemes.shapes(),
         content = content,
     )
 }

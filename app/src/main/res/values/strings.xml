@@ -21,6 +21,9 @@
     <string name="entry_action_install">打开终端并安装环境</string>
     <string name="entry_action_open">打开终端</string>
     <string name="entry_hint">装环境与下载都在终端页里进行，进度可见；中途退出不会白下（支持断点续传）。</string>
+    <string name="entry_status_done">已完成</string>
+    <string name="entry_status_todo">待完成</string>
+    <string name="entry_status_ready">就绪</string>
 
     <!-- Agent 安装卡 -->
     <string name="entry_action_agents">Agent 安装卡</string>

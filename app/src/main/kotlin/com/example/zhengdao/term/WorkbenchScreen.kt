@@ -10,8 +10,10 @@ import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,13 +23,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -40,11 +47,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,12 +80,15 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 通用工作台：面向所有用户的工具箱，不绑定某个 Agent。
+ * 通用工作台（2026-12-21 UI/UX 改版）：面向所有用户的工具箱，不绑定某个 Agent。
  * - 任务：会话保活开关 + 电池优化白名单 + 本应用 UID 进程列表（Rust `proc.snapshot`）
  * - 环境：环境快照/自检 + 配置快照导出/导入（设置、字号、配色、镜像覆盖）
  * - 文件/服务：应用私有区文件浏览（对应 guest `/root`）与 SAF 导入导出 + 本机监听端口
  * - 3D：Rust wgpu 离屏渲染，程序化人体换装/体型调节与 GLB 模型查看（`/root/3d/` 供 Agent 写入）
  * - Agent：Agent 安装卡（安装/启动）、剪贴板落盘到 `/root/import/` 供任意工具读取
+ *
+ * 视觉：固定顶栏 + 可横向滚动的胶囊页签（5 个页签在窄屏不再互相挤扁）+ 卡片化内容；
+ * 逻辑/采集/权限判断保持原样，只改布局与样式。
  */
 @Composable
 fun WorkbenchScreen(
@@ -83,76 +96,59 @@ fun WorkbenchScreen(
     onOpenSettings: () -> Unit,
     onSchemeChange: (TerminalPrefs.Scheme) -> Unit = {},
 ) {
-    val context = LocalContext.current
     var tab by remember { mutableStateOf(0) }
-    val tabs = listOf("任务", "环境", "文件/服务", "3D", "Agent")
+    val tabs = listOf("任务", "环境", "文件/服务", "3D", "文档")
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
+        ZdTopBar(
+            title = "工作台",
+            onBack = onBack,
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "← 返回",
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = 14.sp,
-                modifier = Modifier
-                    .clickable(onClick = onBack)
-                    .padding(8.dp),
-            )
-            Text(
-                text = "工作台",
-                color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = 8.dp),
-            )
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp),
+                .horizontalScroll(rememberScrollState())
+                .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             tabs.forEachIndexed { index, label ->
                 val selected = tab == index
-                Box(
+                Surface(
                     modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 2.dp)
-                        .background(
-                            if (selected) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceVariant,
-                            RoundedCornerShape(6.dp),
-                        )
-                        .clickable { tab = index }
-                        .padding(vertical = 9.dp),
-                    contentAlignment = Alignment.Center,
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { tab = index },
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (selected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (selected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.outlineVariant,
+                    ),
+                    tonalElevation = if (selected) 0.dp else 1.dp,
                 ) {
                     Text(
                         text = label,
-                        color = if (selected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 13.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) MaterialTheme.colorScheme.onPrimary
+                        else MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                     )
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
         when (tab) {
             0 -> TaskCenterTab()
             1 -> EnvironmentTab(onOpenSettings = onOpenSettings, onSchemeChange = onSchemeChange)
             2 -> FilesAndServicesTab()
             3 -> Scene3DWorkbench()
-            else -> AgentToolsTab()
+            else -> DocTab()
         }
     }
 }
@@ -199,61 +195,71 @@ private fun TaskCenterTab() {
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        SectionTitle("会话与后台保活")
-        InfoLine(
-            "前台保活服务",
-            if (running) "运行中" + if (keepAlive) "（保活开）" else "（保活已暂停）" else "未运行",
-        )
-        InfoLine("终端会话", if (sessionAlive) "存活（PID ${SessionManager.session?.pid ?: "?"}）" else "当前没有活动会话")
-        InfoLine("电池优化白名单", if (batteryWhite) "已加入" else "未加入（后台可能被系统限制）")
-        Text(
-            text = "进程列表已收口到终端顶栏「管家」面板；这里只保留会话保活与电池白名单。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 11.sp,
-            modifier = Modifier.padding(top = 8.dp),
-        )
+        ZdCard {
+            ZdSectionHeader(
+                title = "会话与后台保活",
+                subtitle = "终端在前台或后台运行时的保活状态",
+            )
+            InfoLine(
+                "前台保活服务",
+                if (running) "运行中" + if (keepAlive) "（保活开）" else "（保活已暂停）" else "未运行",
+            )
+            InfoLine("终端会话", if (sessionAlive) "存活（PID ${SessionManager.session?.pid ?: "?"}）" else "当前没有活动会话")
+            InfoLine("电池优化白名单", if (batteryWhite) "已加入" else "未加入（后台可能被系统限制）")
+            Text(
+                text = "进程列表已收口到终端顶栏「管家」面板；这里只保留会话保活与电池白名单。",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedButton(
-                onClick = {
-                    if (running) {
-                        runCatching {
-                            context.startService(
-                                Intent(context, SessionService::class.java)
-                                    .setAction(SessionService.ACTION_TOGGLE_KEEPALIVE),
+        ZdCard(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        if (running) {
+                            runCatching {
+                                context.startService(
+                                    Intent(context, SessionService::class.java)
+                                        .setAction(SessionService.ACTION_TOGGLE_KEEPALIVE),
+                                )
+                            }
+                            Toast.makeText(context, "已切换保活开关", Toast.LENGTH_SHORT).show()
+                            refresh()
+                        } else {
+                            Toast.makeText(context, "会话服务还没启动：先打开一次终端", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) { Text(if (!running) "先打开终端" else if (keepAlive) "暂停保活" else "恢复保活", fontSize = 13.sp, maxLines = 1) }
+                OutlinedButton(
+                    onClick = {
+                        val intent = if (batteryWhite) {
+                            Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        } else {
+                            Intent(
+                                android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:${context.packageName}"),
                             )
                         }
-                        Toast.makeText(context, "已切换保活开关", Toast.LENGTH_SHORT).show()
-                        refresh()
-                    } else {
-                        Toast.makeText(context, "会话服务还没启动：先打开一次终端", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                modifier = Modifier.weight(1f),
-            ) { Text(if (!running) "先打开终端" else if (keepAlive) "暂停保活" else "恢复保活", fontSize = 13.sp) }
-            OutlinedButton(
-                onClick = {
-                    val intent = if (batteryWhite) {
-                        Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                    } else {
-                        Intent(
-                            android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                            Uri.parse("package:${context.packageName}"),
-                        )
-                    }
-                    runCatching { context.startActivity(intent) }
-                        .onFailure { Toast.makeText(context, "无法打开系统电池优化设置", Toast.LENGTH_SHORT).show() }
-                },
-                modifier = Modifier.weight(1f),
-            ) { Text(if (batteryWhite) "电池优化设置" else "加入白名单", fontSize = 13.sp) }
+                        runCatching { context.startActivity(intent) }
+                            .onFailure { Toast.makeText(context, "无法打开系统电池优化设置", Toast.LENGTH_SHORT).show() }
+                    },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) { Text(if (batteryWhite) "电池优化设置" else "加入白名单", fontSize = 13.sp, maxLines = 1) }
+            }
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(12.dp))
     }
 }
 
@@ -372,88 +378,127 @@ private fun EnvironmentTab(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        SectionTitle("环境体检")
-        InfoLine("发行版", snapshot.distro ?: "未安装")
-        InfoLine("环境", snapshot.env ?: "—")
-        InfoLine("rootfs 占用", formatMb(snapshot.rootfsBytes / 1024))
-        InfoLine("可清理缓存", formatMb(clearable / 1024))
-        Spacer(Modifier.height(6.dp))
-        checks.forEach { line ->
-            Text(
-                text = line,
-                color = if (line.startsWith("✗")) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.onBackground,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(vertical = 2.dp),
+        ZdCard {
+            ZdSectionHeader(
+                title = "环境体检",
+                subtitle = "发行版、proot 引擎与权限状态一眼看清",
             )
+            InfoLine("发行版", snapshot.distro ?: "未安装")
+            InfoLine("环境", snapshot.env ?: "—")
+            InfoLine("rootfs 占用", formatMb(snapshot.rootfsBytes / 1024))
+            InfoLine("可清理缓存", formatMb(clearable / 1024))
+            Spacer(Modifier.height(2.dp))
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    checks.forEach { line ->
+                        val fail = line.startsWith("✗")
+                        val warn = line.startsWith("!")
+                        Text(
+                            text = line,
+                            color = when {
+                                fail -> MaterialTheme.colorScheme.error
+                                warn -> MaterialTheme.colorScheme.tertiary
+                                else -> MaterialTheme.colorScheme.onSurface
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
         }
 
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 10.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            OutlinedButton(onClick = { refresh() }, modifier = Modifier.weight(1f)) {
-                Text("刷新自检", fontSize = 13.sp)
-            }
             OutlinedButton(
+                onClick = { refresh() },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) { Text("刷新自检", fontSize = 13.sp, maxLines = 1) }
+            Button(
                 onClick = onOpenSettings,
                 modifier = Modifier.weight(1f),
-            ) { Text("环境维护与更新", fontSize = 13.sp) }
+                shape = RoundedCornerShape(12.dp),
+            ) { Text("环境维护与更新", fontSize = 13.sp, maxLines = 1) }
         }
 
-        SectionTitle("配置快照")
-        Text(
-            text = "导出/恢复终端字号、行距、配色与镜像覆盖。只保存设置，不包含 rootfs 与个人文件。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 11.sp,
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedButton(
-                onClick = {
-                    scope.launch {
-                        val file = withContext(Dispatchers.IO) {
-                            val json = JSONObject().apply {
-                                put("version", 1)
-                                put("createdAt", System.currentTimeMillis())
-                                put("terminalSizeDp", TerminalPrefs.sizeDp(context))
-                                put("terminalSpacing", TerminalPrefs.spacing(context).id)
-                                put("terminalScheme", TerminalPrefs.scheme(context).id)
-                                val (apt, pip) = TermSettingsActions.mirrorOverride(context)
-                                put("aptMirror", apt)
-                                put("pipIndex", pip)
-                            }
-                            val f = File(context.cacheDir, "zhengdao-config-snapshot.json")
-                            f.writeText(json.toString(2))
-                            f
-                        }
-                        pendingExportFile = file
-                        exportLauncher.launch("zhengdao-snapshot.json")
-                    }
-                },
-                modifier = Modifier.weight(1f),
-            ) { Text("导出快照", fontSize = 13.sp) }
-            OutlinedButton(
-                onClick = { importLauncher.launch(arrayOf("*/*")) },
-                modifier = Modifier.weight(1f),
-            ) { Text("导入快照", fontSize = 13.sp) }
-        }
-        resultText?.let {
-            Text(
-                text = it,
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(top = 8.dp),
+        ZdCard {
+            ZdSectionHeader(
+                title = "配置快照",
+                subtitle = "导出/恢复终端字号、行距、配色与镜像覆盖。只保存设置，不包含 rootfs 与个人文件。",
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            val file = withContext(Dispatchers.IO) {
+                                val json = JSONObject().apply {
+                                    put("version", 1)
+                                    put("createdAt", System.currentTimeMillis())
+                                    put("terminalSizeDp", TerminalPrefs.sizeDp(context))
+                                    put("terminalSpacing", TerminalPrefs.spacing(context).id)
+                                    put("terminalScheme", TerminalPrefs.scheme(context).id)
+                                    val (apt, pip) = TermSettingsActions.mirrorOverride(context)
+                                    put("aptMirror", apt)
+                                    put("pipIndex", pip)
+                                }
+                                val f = File(context.cacheDir, "zhengdao-config-snapshot.json")
+                                f.writeText(json.toString(2))
+                                f
+                            }
+                            pendingExportFile = file
+                            exportLauncher.launch("zhengdao-snapshot.json")
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) { Text("导出快照", fontSize = 13.sp, maxLines = 1) }
+                OutlinedButton(
+                    onClick = { importLauncher.launch(arrayOf("*/*")) },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) { Text("导入快照", fontSize = 13.sp, maxLines = 1) }
+            }
+            resultText?.let {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(7.dp)
+                            .background(
+                                if (it.contains("失败")) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.tertiary,
+                                CircleShape,
+                            ),
+                    )
+                    Text(
+                        text = it,
+                        color = if (it.contains("失败")) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(12.dp))
     }
 }
 
@@ -552,160 +597,198 @@ private fun FilesAndServicesTab() {
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        SectionTitle("文件（App 私有区，对应终端里的 /root）")
-        Text(
-            text = "当前路径：/root" + currentDir.absolutePath.removePrefix(baseDir.absolutePath).replace('\\', '/'),
-            color = MaterialTheme.colorScheme.primary,
-            fontSize = 12.sp,
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedButton(
-                onClick = {
-                    val parent = currentDir.parentFile
-                    if (parent != null && isInsideBase(parent)) {
-                        currentDir = parent
-                    }
-                },
-                enabled = currentDir.canonicalPath != baseDir.canonicalPath,
-                modifier = Modifier.weight(1f),
-            ) { Text("上级", fontSize = 13.sp) }
-            OutlinedButton(
-                onClick = { importLauncher.launch(arrayOf("*/*")) },
-                modifier = Modifier.weight(1f),
-            ) { Text("导入文件", fontSize = 13.sp) }
-        }
-        notice?.let {
-            Text(
-                text = it,
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(top = 6.dp),
+        ZdCard {
+            ZdSectionHeader(
+                title = "文件",
+                subtitle = "App 私有区，对应终端里的 /root",
             )
-        }
-        if (entries.isEmpty()) {
-            Text(
-                text = "这个目录还是空的",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(top = 10.dp),
-            )
-        }
-        entries.take(80).forEach { f ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        if (f.isDirectory) {
-                            if (isInsideBase(f)) {
-                                currentDir = f
-                            } else {
-                                notice = "该目录指向 /root 之外，已阻止进入"
-                            }
-                        } else if (isInsideBase(f)) {
-                            pendingExport = f
-                            exportLauncher.launch(f.name)
-                        } else {
-                            notice = "该文件指向 /root 之外，已阻止导出"
-                        }
-                    }
-                    .padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    text = if (f.isDirectory) "📁 ${f.name}/" else "📄 ${f.name}",
-                    color = MaterialTheme.colorScheme.onBackground,
-                    fontSize = 13.sp,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
+                    text = "当前路径：/root" + currentDir.absolutePath.removePrefix(baseDir.absolutePath).replace('\\', '/'),
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                 )
-                if (!f.isDirectory) {
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val parent = currentDir.parentFile
+                        if (parent != null && isInsideBase(parent)) {
+                            currentDir = parent
+                        }
+                    },
+                    enabled = currentDir.canonicalPath != baseDir.canonicalPath,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) { Text("上级", fontSize = 13.sp) }
+                OutlinedButton(
+                    onClick = { importLauncher.launch(arrayOf("*/*")) },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) { Text("导入文件", fontSize = 13.sp) }
+            }
+            notice?.let {
+                Text(
+                    text = it,
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (entries.isEmpty()) {
+                Text(
+                    text = "这个目录还是空的",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+            }
+            entries.take(80).forEach { f ->
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            if (f.isDirectory) {
+                                if (isInsideBase(f)) {
+                                    currentDir = f
+                                } else {
+                                    notice = "该目录指向 /root 之外，已阻止进入"
+                                }
+                            } else if (isInsideBase(f)) {
+                                pendingExport = f
+                                exportLauncher.launch(f.name)
+                            } else {
+                                notice = "该文件指向 /root 之外，已阻止导出"
+                            }
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (f.isDirectory) "📁 ${f.name}/" else "📄 ${f.name}",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!f.isDirectory) {
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = formatBytes(f.length()),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+                }
+            }
+            Text(
+                text = "点目录进入，点文件导出到系统「下载」或其他 App。",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+
+        ZdCard {
+            ZdSectionHeader(
+                title = "本机监听端口（127.0.0.1）",
+                subtitle = if (ports.isEmpty()) "当前没有检测到监听端口（在终端里起个服务再回来看）"
+                else "共 ${ports.size} 个：点击复制地址，或输入端口用浏览器打开",
+            )
+            ports.take(24).forEach { p ->
+                val url = "http://127.0.0.1:$p"
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("url", url))
+                            Toast.makeText(context, "已复制 $url", Toast.LENGTH_SHORT).show()
+                        },
+                ) {
                     Text(
-                        text = formatBytes(f.length()),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 11.sp,
+                        text = url,
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                     )
                 }
             }
-        }
-        Text(
-            text = "点目录进入，点文件导出到系统「下载」或其他 App。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 11.sp,
-            modifier = Modifier.padding(top = 4.dp),
-        )
-
-        SectionTitle("本机监听端口（127.0.0.1）")
-        Text(
-            text = if (ports.isEmpty()) "当前没有检测到监听端口（在终端里起个服务再回来看）"
-            else "共 ${ports.size} 个：点击复制地址，或输入端口用浏览器打开",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 11.sp,
-        )
-        ports.take(24).forEach { p ->
-            val url = "http://127.0.0.1:$p"
-            Text(
-                text = url,
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = 13.sp,
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(android.content.ClipData.newPlainText("url", url))
-                        Toast.makeText(context, "已复制 $url", Toast.LENGTH_SHORT).show()
-                    }
-                    .padding(vertical = 6.dp),
-            )
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(4.dp))
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    .padding(top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (portText.isEmpty()) {
-                    Text("输入端口号，如 8080", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                }
-                BasicTextField(
-                    value = portText,
-                    onValueChange = { portText = it.filter(Char::isDigit).take(5) },
-                    singleLine = true,
-                    textStyle = TextStyle(color = MaterialTheme.colorScheme.onBackground, fontSize = 13.sp),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            OutlinedButton(
-                onClick = {
-                    val port = portText.toIntOrNull()
-                    if (port == null || port !in 1..65535) {
-                        Toast.makeText(context, "端口号要在 1~65535 之间", Toast.LENGTH_SHORT).show()
-                    } else {
-                        val url = "http://127.0.0.1:$port"
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                        }.onFailure {
-                            Toast.makeText(context, "没有可用的浏览器打开 $url", Toast.LENGTH_SHORT).show()
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 11.dp)) {
+                        if (portText.isEmpty()) {
+                            Text(
+                                "输入端口号，如 8080",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 12.sp,
+                            )
                         }
+                        BasicTextField(
+                            value = portText,
+                            onValueChange = { portText = it.filter(Char::isDigit).take(5) },
+                            singleLine = true,
+                            textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
-                },
-                modifier = Modifier.padding(start = 8.dp),
-            ) { Text("打开", fontSize = 13.sp) }
+                }
+                Button(
+                    onClick = {
+                        val port = portText.toIntOrNull()
+                        if (port == null || port !in 1..65535) {
+                            Toast.makeText(context, "端口号要在 1~65535 之间", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val url = "http://127.0.0.1:$port"
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }.onFailure {
+                                Toast.makeText(context, "没有可用的浏览器打开 $url", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.padding(start = 8.dp),
+                ) { Text("打开", fontSize = 13.sp) }
+            }
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(12.dp))
     }
 }
 
@@ -727,87 +810,82 @@ private fun AgentToolsTab() {
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        SectionTitle("Agent（只保留打开入口）")
-        agents.forEach { agent ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = agent.name,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    if (agent.desc.isNotBlank()) {
-                        Text(
-                            text = agent.desc,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 11.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+        ZdCard {
+            ZdSectionHeader(
+                title = "Agent（只保留打开入口）",
+                subtitle = "安装、更新与卸载已收口到终端「管家」面板；工作台这里只保留打开入口。",
+            )
+            agents.forEach { agent ->
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = agent.name.trim().take(1).uppercase(Locale.ROOT).ifBlank { "A" },
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = agent.name,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (agent.desc.isNotBlank()) {
+                                Text(
+                                    text = agent.desc,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                val intent = Intent(context, ComposeTerminalActivity::class.java).apply {
+                                    putExtra("agent_id", agent.id)
+                                    if (!agent.launchCmd.isNullOrBlank()) putExtra("autocmd", agent.launchCmd)
+                                }
+                                context.startActivity(intent)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                        ) { Text("打开", fontSize = 13.sp) }
                     }
                 }
-                TextButton(
-                    onClick = {
-                        val intent = Intent(context, ComposeTerminalActivity::class.java).apply {
-                            putExtra("agent_id", agent.id)
-                            if (!agent.launchCmd.isNullOrBlank()) putExtra("autocmd", agent.launchCmd)
-                        }
-                        context.startActivity(intent)
-                    },
-                ) { Text("打开", fontSize = 13.sp) }
             }
         }
-        Text(
-            text = "安装、更新与卸载已收口到终端「管家」面板；工作台这里只保留打开入口。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 11.sp,
-            modifier = Modifier.padding(top = 6.dp),
-        )
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(12.dp))
     }
 }
 
 // ───────────────────────────── 通用小件 ─────────────────────────────
 
 @Composable
-private fun SectionTitle(text: String) {
-    Text(
-        text = text,
-        color = MaterialTheme.colorScheme.onBackground,
-        fontSize = 15.sp,
-        fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(top = 14.dp, bottom = 6.dp),
-    )
-}
-
-@Composable
 private fun InfoLine(label: String, value: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 12.sp,
-            modifier = Modifier.widthIn(min = 108.dp),
-        )
-        Text(
-            text = value,
-            color = MaterialTheme.colorScheme.onBackground,
-            fontSize = 13.sp,
-            modifier = Modifier.weight(1f),
-        )
-    }
+    ZdInfoRow(label = label, value = value, labelWidth = 112.dp)
 }
 
 private fun formatMb(kb: Long): String =

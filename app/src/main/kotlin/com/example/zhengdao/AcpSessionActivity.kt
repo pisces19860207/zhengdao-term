@@ -144,6 +144,8 @@ private fun AcpSessionTheme(content: @Composable () -> Unit) {
     val context = LocalContext.current
     MaterialTheme(
         colorScheme = AppThemes.colorScheme(TerminalPrefs.scheme(context), isSystemInDarkTheme()),
+        typography = AppThemes.typography(),
+        shapes = AppThemes.shapes(),
         content = {
             Surface(
                 modifier = Modifier.fillMaxSize(),
