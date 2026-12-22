@@ -58,6 +58,25 @@ class SkinModelTest {
     }
 
     @Test
+    fun `apple preset is readable and system preset stays sixth`() {
+        val apple = Skins.builtIn("apple")!!
+        assertTrue("苹果必须是内置预设", apple.builtIn)
+        assertFalse("苹果采用浅色壳 + 黑色终端", apple.dark)
+        assertEquals(Skins.ID_APPLE, apple.id)
+        assertEquals(0xFFF5F5F7.toInt(), apple.shell.background)
+        assertEquals(0xFF0071E3.toInt(), apple.shell.primary)
+        assertEquals(0xFF000000.toInt(), apple.terminal.background)
+        assertEquals(ReadabilityLevel.EXCELLENT, SkinReadabilityCheck.evaluate(apple).level)
+
+        assertEquals(
+            "内置皮肤顺序必须为 经典/琥珀/复古绿/日光/苹果/跟随系统",
+            listOf("classic", "amber", "green", "daylight", "apple", "system"),
+            Skins.builtIns.map { it.id },
+        )
+        assertEquals("跟随系统必须排第六个", Skins.ID_SYSTEM, Skins.builtIns[5].id)
+    }
+
+    @Test
     fun `daylight is a high contrast sunlight skin`() {
         val report = SkinReadabilityCheck.evaluate(Skins.daylight)
         assertEquals(ReadabilityLevel.EXCELLENT, report.level)

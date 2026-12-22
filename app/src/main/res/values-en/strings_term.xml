@@ -77,6 +77,7 @@
     <string name="term_settings_theme_green">Green</string>
     <string name="term_settings_theme_system">System</string>
     <string name="term_settings_theme_daylight">Daylight</string>
+    <string name="term_settings_theme_apple">Apple</string>
     <string name="term_settings_theme_selected">Current</string>
     <string name="term_settings_theme_sunlight">Sunlight mode</string>
     <string name="term_settings_theme_sunlight_desc">High contrast, near-black text, stronger cursor and selection; terminal text is at least 14 and line height at least 1.15.</string>

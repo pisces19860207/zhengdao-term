@@ -73,6 +73,7 @@
     <string name="term_settings_theme_green">复古绿</string>
     <string name="term_settings_theme_system">跟随系统</string>
     <string name="term_settings_theme_daylight">日光</string>
+    <string name="term_settings_theme_apple">苹果</string>
     <string name="term_settings_theme_selected">当前</string>
     <string name="term_settings_theme_sunlight">阳光模式</string>
     <string name="term_settings_theme_sunlight_desc">高对比、近黑文字、加强光标与选区；终端最小字号 14、行距不低于 1.15。</string>

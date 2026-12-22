@@ -74,6 +74,7 @@ internal fun builtInSkinNameRes(id: String): Int? = when (id) {
     Skins.ID_GREEN -> R.string.term_settings_theme_green
     Skins.ID_SYSTEM -> R.string.term_settings_theme_system
     Skins.ID_DAYLIGHT -> R.string.term_settings_theme_daylight
+    Skins.ID_APPLE -> R.string.term_settings_theme_apple
     else -> null
 }
 
