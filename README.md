@@ -6,7 +6,7 @@
 
 > **当前状态（2026-12-22）**
 >
-> - **`v0.2.3` 补丁版**：新增全盘皮肤主题系统与主题工坊（JSON 导入导出、精细 ANSI 0–15 调色、透明纹理、跟随系统/阳光模式）；文件与服务、文档页签改用 App 内 SD 卡文件管理（SAF 仅作补充）；统一紧凑 UI 与按钮收口；修复 Node/npm 初始栈 argv、`/dev/shm`、缓存 bind 与 Git 低速阈值。`v0.2.2` 的语言设置、Hermes direct 离线包、专有许可与 CLA 继续保持。
+> - **`v0.2.4` 补丁版**：主题工坊新增终端背景图与遮罩；加入「苹果」预设主题、五套暖彩 ANSI 色板；运行时加固 PRoot guest 身份（hostname `zhengdao`、合成 `/proc/meminfo`、`uname`/`sethostname`、`zdcap`、inotify）、VT grapheme 与作业控制/PTY 回收；修复 busybox `/bin/sh` 的 shebang 解释器 `argv[0]`；并入 rootfs 开箱工具链脚本与约 300 MB 下载口径。`v0.2.3` 的皮肤主题、App 内 SD 卡文件管理、紧凑 UI 全部保留。
 > - **自研为主的技术栈**：Kotlin / Compose 负责界面与 Android 平台接入，Rust 负责终端仿真、PTY、会话宿主、proot、能力探测、rootfs/运行时、网络与业务核心（`rust/scene3d` 冻结保留）；经 `rust/zdjni` 的单一 JNI 桥进入 App。生产路径不再保留 Kotlin 备用实现，原生核心不可用时明确失败（fail-closed）。
 > - **无第三方终端栈**：终端仿真 `zd_vt`、PTY `zd_pty`、会话宿主 `zd_session`、proot 引擎 `zd_proot` 均为第一方 Rust 实现；旧第三方终端、proot 套件、zstd-jni 及其兼容层均已清零。
 > - **无第三方 HTTP 客户端**：`zdhttp` 是 Rust 自研的 HTTP/1.1 客户端，TLS 使用 `rustls` + `rustls-platform-verifier`（复用 Android 系统证书库）；原 HTTP 依赖与对应的 MPL-2.0 文本已移除。
@@ -23,15 +23,16 @@
 
 ### 皮肤与主题
 
-- **全盘皮肤**：首页、设置、终端、管家、工作台、ACP 会话统一应用同一皮肤，支持经典、琥珀、复古绿、跟随系统、日光等内置皮肤与自定义皮肤；「跟随系统」浅色终端固定为纯黑，阳光模式提供高对比与最小字号/行距保护。
-- **主题工坊**：外观实时预览、可读性检查与一键修正；整体 / 壳面 / 终端三组调色，壳面色板与终端 ANSI 0–15 精细调色，背景透明纹理（点阵 / 网格 / 斜纹 / 纸纹）；复制后编辑、保存、删除，支持 JSON 导出/导入（颜色、ANSI 完整度、纹理与大小校验）。
+- **全盘皮肤**：首页、设置、终端、管家、工作台、ACP 会话统一应用同一皮肤，内置预设顺序为经典、琥珀、复古绿、日光、苹果、跟随系统，并支持自定义皮肤；「跟随系统」浅色终端固定为纯黑，阳光模式提供高对比与最小字号/行距保护。经典/琥珀/复古绿/日光/跟随系统使用五套暖彩 ANSI 色板，「苹果」使用 Terminal.app 原版色板。
+- **主题工坊**：外观实时预览、可读性检查与一键修正；整体 / 壳面 / 终端三组调色，壳面色板与终端 ANSI 0–15 精细调色，背景透明纹理（点阵 / 网格 / 斜纹 / 纸纹）；终端页签可设置照片背景图与 0–90% 遮罩（图片压缩存 App 私有目录，随自定义皮肤保存，不进皮肤 JSON）；复制后编辑、保存、删除，支持 JSON 导出/导入（颜色、ANSI 完整度、纹理与大小校验）。
 
 ### 内置 Debian 与自研 proot
 
 - **Debian 13.8**：运行时环境来自本仓 Release [`rootfs-13.8-2026.12.19`](https://github.com/pisces19860207/zhengdao-term/releases/tag/rootfs-13.8-2026.12.19)（签名索引已发布）；首次下载约 300 MB，之后可离线使用、`apt` 可安装软件。
 - **签名索引与增量更新**：`schema 2` 的 rootfs 索引由 Ed25519 签名；App 按 `env` 比对版本，命中基线走 `RootfsDelta` 增量补丁（13.7→13.8 已发布），失败自动回退全量；下载支持断点续传、镜像与分片。
 - **免 root**：干净的 `zd_proot`（ptrace 系统调用翻译、用户态 ELF loader、路径/bind 映射、伪 root、`--link2symlink`）把 rootfs 映射进本进程视图；仅依赖系统 libc，无第三方 proot 二进制。
-- **兼容修复**：按 Hermes 实测修复 `/dev/shm`、缓存 bind 与 Git 低速阈值；修正初始栈 argv/env 排列，避免 Node/npm/npx 在 libuv `process.title` 下溢时崩溃。
+- **兼容修复**：按 Hermes 实测修复 `/dev/shm`、缓存 bind 与 Git 低速阈值；修正初始栈 argv/env 排列，避免 Node/npm/npx 在 libuv `process.title` 下溢时崩溃；保留 shebang 解释器 `argv[0]` 以兼容 busybox `/bin/sh`。
+- **运行时保真度**：客户机 hostname 固定 `zhengdao`，按宿主内存 1/12 夹取 512MiB–1GiB 合成 `/proc/meminfo`；实现 `uname`/`sethostname`/`setdomainname`、`zdcap` 能力探测与 inotify 别名事件；PTY leader 退出后同组后台回收、`Ctrl+C`/`jobs` 作业控制回归与 200 轮 soak；VT 将 ZWJ、肤色修饰符、区域指示符与键帽保留为单格 grapheme。
 
 ### 管家面板（终端顶栏）
 
@@ -194,4 +195,4 @@ python3 tools/check-proot-matrix.py              # proot syscall 矩阵一致性
 
 ---
 
-**English (short)**: Zhengdao Terminal is a standalone Android app for a Linux terminal and Agent environment. A Debian 13.8 rootfs runs through a first-party Rust proot engine and PTY stack; terminal emulation (`zd_vt`) and the native pane-session host (`zd_session`) are also first-party. The Kotlin/Compose app adds a native management panel (processes, apt software, signed agents, model providers), native ACP sessions over stdio JSON-RPC, and a four-tab workbench with a UTF-8 document editor, in-app SD-card file management, and a full-app skin studio with JSON import/export, transparent textures and fine ANSI palette tuning (the former 3D tab entry is removed while the `scene3d` crate stays frozen in the repository). Network access uses the first-party Rust `zdhttp` HTTP/1.1 client with system-backed TLS, and rootfs/update/launch state machines are consolidated in Rust. No third-party terminal emulator, terminal multiplexer, or HTTP client remains. Requires Android 16+ on arm64. The terminal is **not a security sandbox** — run only commands you trust. Full details, licensing and build commands are above.
+**English (short)**: Zhengdao Terminal is a standalone Android app for a Linux terminal and Agent environment. A Debian 13.8 rootfs runs through a first-party Rust proot engine and PTY stack; terminal emulation (`zd_vt`) and the native pane-session host (`zd_session`) are also first-party. The Kotlin/Compose app adds a native management panel (processes, apt software, signed agents, model providers), native ACP sessions over stdio JSON-RPC, and a four-tab workbench with a UTF-8 document editor, in-app SD-card file management, and a full-app skin studio with terminal background photos/scrim, Apple and warm ANSI presets, JSON import/export, transparent textures and fine ANSI palette tuning (the former 3D tab entry is removed while the `scene3d` crate stays frozen in the repository). Network access uses the first-party Rust `zdhttp` HTTP/1.1 client with system-backed TLS, and rootfs/update/launch state machines are consolidated in Rust. No third-party terminal emulator, terminal multiplexer, or HTTP client remains. Requires Android 16+ on arm64. The terminal is **not a security sandbox** — run only commands you trust. Full details, licensing and build commands are above.
