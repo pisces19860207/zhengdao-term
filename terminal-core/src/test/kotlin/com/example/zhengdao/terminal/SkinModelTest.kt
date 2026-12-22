@@ -66,7 +66,14 @@ class SkinModelTest {
         assertEquals(0xFFF5F5F7.toInt(), apple.shell.background)
         assertEquals(0xFF0071E3.toInt(), apple.shell.primary)
         assertEquals(0xFF000000.toInt(), apple.terminal.background)
-        assertEquals(ReadabilityLevel.EXCELLENT, SkinReadabilityCheck.evaluate(apple).level)
+        assertEquals(0xFFFFFFFF.toInt(), apple.terminal.foreground)
+        // Terminal.app 原版色板：红/蓝在黑底上天然偏暗，因此可读性为「良」而非「优」。
+        assertEquals(0xFFC23621.toInt(), apple.terminal.ansi[1])
+        assertEquals(0xFF492EE1.toInt(), apple.terminal.ansi[4])
+        val report = SkinReadabilityCheck.evaluate(apple)
+        assertEquals(ReadabilityLevel.GOOD, report.level)
+        assertTrue(report.bodyMin >= 7.0)
+        assertTrue(report.terminalForeground >= 15.0)
 
         assertEquals(
             "内置皮肤顺序必须为 经典/琥珀/复古绿/日光/苹果/跟随系统",

@@ -8,7 +8,7 @@ import com.example.zhengdao.zd.terminal.TerminalColorScheme
  *
  * 经典 #F8FAFC 与跟随系统暗色 #1C1B18 的口径保持不变；另加一套「日光」高对比皮肤。
  * 「苹果」取 Safari/macOS 浅色壳（#F5F5F7 / #FFFFFF / #1D1D1F / #0071E3）配 macOS Terminal
- * 黑底与 Apple HIG 深色系 ANSI 色；蓝/紫适当提亮以满足黑底 4.5:1 可读性门槛。
+ * Pro 黑底与 Terminal.app 原版 16 色 ANSI 色板（默认蓝/红在黑底上偏暗，可读性评级为「良」）。
  * 「跟随系统」浅色壳为白底、终端画布固定纯黑（白字），并紧随系统深浅切换；该预设只读。
  * 琥珀 / 复古绿 / 跟随系统浅色沿用原 xterm 16 色，只是显式写进皮肤模型，便于统一预览与编辑。
  */
@@ -25,24 +25,27 @@ object Skins {
     private val classic16: List<Int> = CLASSIC_ANSI.toList()
     private val mocha16: List<Int> = CATPPUCCIN_MOCHA_ANSI.toList()
 
-    /** Apple HIG 深色系 ANSI：保留苹果色相，蓝/紫/青提亮以保证黑底 4.5:1 可读性。 */
+    /**
+     * macOS Terminal.app 原版 16 色 ANSI 色板（背景 #000000、前景 #FFFFFF）。
+     * 色值与 Wikipedia ANSI escape code 的 Terminal.app 列一致，不做提亮/改写。
+     */
     private val apple16: List<Int> = listOf(
-        0xFF3A3A3C.toInt(), //  0 black           · systemGray4 dark
-        0xFFFF453A.toInt(), //  1 red             · systemRed dark
-        0xFF30D158.toInt(), //  2 green           · systemGreen dark
-        0xFFFFD60A.toInt(), //  3 yellow          · systemYellow dark
-        0xFF4DA3FF.toInt(), //  4 blue            · 提亮 systemBlue
-        0xFFDA8FFF.toInt(), //  5 magenta         · 提亮 systemPurple
-        0xFF63D2DF.toInt(), //  6 cyan            · 提亮 systemTeal
-        0xFFE5E5EA.toInt(), //  7 white           · systemGray6 dark
-        0xFF8E8E93.toInt(), //  8 bright black    · systemGray
-        0xFFFF6961.toInt(), //  9 bright red      · 提亮 systemRed
-        0xFF4CD964.toInt(), // 10 bright green    · 提亮 systemGreen
-        0xFFFFE620.toInt(), // 11 bright yellow   · 提亮 systemYellow
-        0xFF70B7FF.toInt(), // 12 bright blue     · 提亮 systemBlue
-        0xFFE5A3FF.toInt(), // 13 bright magenta  · 提亮 systemPurple
-        0xFF8BE0EA.toInt(), // 14 bright cyan     · 提亮 systemTeal
-        0xFFFFFFFF.toInt(), // 15 bright white    · pure white
+        0xFF0C0C0C.toInt(), //  0 black           · (12, 12, 12)
+        0xFFC23621.toInt(), //  1 red             · (194, 54, 33)
+        0xFF25BC24.toInt(), //  2 green           · (37, 188, 36)
+        0xFFADAD27.toInt(), //  3 yellow          · (173, 173, 39)
+        0xFF492EE1.toInt(), //  4 blue            · (73, 46, 225)
+        0xFFD338D3.toInt(), //  5 magenta         · (211, 56, 211)
+        0xFF33BBC8.toInt(), //  6 cyan            · (51, 187, 200)
+        0xFFCBCCCD.toInt(), //  7 white           · (203, 204, 205)
+        0xFF818383.toInt(), //  8 bright black    · (129, 131, 131)
+        0xFFFC391F.toInt(), //  9 bright red      · (252, 57, 31)
+        0xFF31E722.toInt(), // 10 bright green    · (49, 231, 34)
+        0xFFEAEC23.toInt(), // 11 bright yellow   · (234, 236, 35)
+        0xFF5833FF.toInt(), // 12 bright blue     · (88, 51, 255)
+        0xFFF935F8.toInt(), // 13 bright magenta  · (249, 53, 248)
+        0xFF14F0F0.toInt(), // 14 bright cyan     · (20, 240, 240)
+        0xFFE9EBEB.toInt(), // 15 bright white    · (233, 235, 235)
     )
 
     private val classicShell = ShellTokens(
@@ -301,7 +304,7 @@ object Skins {
         shell = appleShell,
         terminal = TerminalTokens(
             background = 0xFF000000.toInt(),
-            foreground = 0xFFF5F5F7.toInt(),
+            foreground = 0xFFFFFFFF.toInt(),
             cursor = 0xFFFFFFFF.toInt(),
             selection = 0xFF3A3A3C.toInt(),
             ansi = apple16,

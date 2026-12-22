@@ -534,6 +534,6 @@
 ### 6.21 增加苹果预设主题并把跟随系统排到第六（2026-12-22）
 
 - **提交**：`72ddce0 feat(skin): 增加苹果预设主题并调整内置顺序`（5 个文件，零新增依赖，无 Rust/`.so` 变化，未改版本号/未打 tag）。
-- **样式**：新增内置预设「苹果 / Apple」（id `apple`）：壳面取 Safari/macOS 浅色口径（背景 `#F5F5F7`、表面 `#FFFFFF`、文字 `#1D1D1F`、主色 `#0071E3`、次级灰 `#6E6E73`），终端取 macOS Terminal 黑底（`#000000` + `#F5F5F7` 文字、白色光标、`#3A3A3C` 选区）配 Apple HIG 深色系 ANSI 色（蓝/紫/青适当提亮以保证黑底 4.5:1 可读性），可读性评级 EXCELLENT。
+- **样式**：新增内置预设「苹果 / Apple」（id `apple`）：壳面取 Safari/macOS 浅色口径（背景 `#F5F5F7`、表面 `#FFFFFF`、文字 `#1D1D1F`、主色 `#0071E3`、次级灰 `#6E6E73`），终端取 macOS Terminal Pro 黑底（`#000000` + `#FFFFFF` 文字、白色光标、`#3A3A3C` 选区）配 Terminal.app 原版 16 色 ANSI 色板（`#C23621` 红、`#25BC24` 绿、`#ADAD27` 黄、`#492EE1` 蓝、`#D338D3` 品红、`#33BBC8` 青及对应高亮色，不做提亮改写）；因原版蓝/红在黑底上对比度低于 4.5:1，可读性评级为 GOOD（良），其余正文与终端前景仍 ≥15:1。
 - **顺序**：内置预设固定为 经典 / 琥珀 / 复古绿 / 日光 / 苹果 / 跟随系统，设置页两列布局中「跟随系统」位于第六格；中英文资源与 `builtInSkinNameRes` 同步，内置皮肤只读且可复制编辑。
-- **验证**：本地 `:terminal-core:testDebugUnitTest :app:testDebugUnitTest` 通过（新增苹果可读性与第六位顺序回归）；`:app:assembleRelease` 签名构建成功；PGT-AN10 覆盖安装实测主题卡片顺序、选中苹果后的设置壳与终端黑底配色，验收后已恢复「跟随系统」。CI run `51078340433`（`72ddce0`）的 `build`（job `157716590314`）与 `proot-integration-arm64`（job `157716589610`）均 success；仅 `build` 有 1 条既有 Node.js 20 deprecation warning，无失败 annotation。
+- **验证**：本地 `:terminal-core:testDebugUnitTest :app:testDebugUnitTest` 通过（新增苹果可读性与第六位顺序回归）；`:app:assembleRelease` 签名构建成功；PGT-AN10 覆盖安装实测主题卡片顺序、选中苹果后的设置壳与终端黑底配色（提示符红色 `#C23621`、`ls --color=always /` 目录品红 `#D338D3`、链接青色），验收后已恢复「跟随系统」。CI run `51078340433`（`72ddce0`）的 `build`（job `157716590314`）与 `proot-integration-arm64`（job `157716589610`）均 success；仅 `build` 有 1 条既有 Node.js 20 deprecation warning，无失败 annotation。
