@@ -506,3 +506,11 @@
 - **设置页**：主题预览卡缩小；创建副本/恢复默认、导入/导出、编辑/删除改为两列紧凑按钮；阳光模式与行高按钮降低高度；界面语言由 3 行单选改为 3 个并排选项（中英文均验证不截断）；「关于」卡片移到「运行日志」之前，真机两次短滑动即可看到。
 - **工作台与关联页**：页签胶囊、任务/环境卡片、文件列表行高和操作按钮收紧；文件「操作」弹窗的打开/重命名/删除/导出等均为明确按钮；入口页按钮与留白同步收紧；文档最近打开列表新增可见「删除」按钮（不再只依赖长按）。
 - **验证**：本地 `:terminal-core:testDebugUnitTest :app:testDebugUnitTest` BUILD SUCCESSFUL（含设置页门禁）；`:app:assembleRelease` 签名构建成功并覆盖安装 PGT-AN10，实测入口页、设置页中文/英文与语言切换、工作台文件页及「删除」操作弹窗；CI（`39ec55a`）`build`（job `157620640358`）与 `proot-integration-arm64`（job `157620640930`）均 success，仅既有 `actions/upload-artifact@v5` Node.js 20 deprecation warning。未改版本号、未打 tag、未发版。
+### 6.19 v0.2.3 皮肤主题与文件管理发版记录（2026-12-22）
+
+- **版本 / 提交**：`0.2.3` / `versionCode 24`，提交 `a803d5e`（`release: v0.2.3`），tag `v0.2.3`；GitHub Release 已发布。
+- **内容**：全盘皮肤主题系统与主题工坊（实时预览、可读性护栏、JSON 导入导出、精细 ANSI 0–15、透明纹理、跟随系统/阳光模式）；App 内 SD 卡文件管理（文件/服务与文档页签，SAF 补充入口）；统一紧凑 UI；proot 初始栈 argv、/dev/shm、缓存 bind 与 Git 低速阈值修复。
+- **校验**：APK 11,648,933 B / SHA-256 `0a2d87207b270aff4c8506babcc384f8e21fe994319d401e415d6b59a2b4c874`；签名证书 SHA-256 `b93169f211c6b3d9fdae36b2c614c23bef28eae3582e4d8bca0657c27ac86ec2`；`libzd_jni.so` 13,925,800 B / `a6c7eaa2572fd6349ca716346f59c1facfe1d355b6f7d4e496182de73b8e3d03`，`libzd_proot.so` 701,264 B / `5755d0c6ef9093a49f0001df9ce94c7d43b1f3bf7b5588c389e4861a13e81ef7`。
+- **测试 / CI**：干净 worktree 本地 `:app:testDebugUnitTest` 20 套件 / 149 例 / 0 失败（1 跳过）、`:terminal-core:testDebugUnitTest` 52 套件 / 400 例 / 0 失败（78 跳过，Windows native 相关 TestAssume）；CI run `51053572212`（`a803d5e`）`build` + `proot-integration-arm64` 均 success。
+- **真机**：PGT-AN10 覆盖安装成功，确认 `versionCode 24` / `versionName 0.2.3`。
+- **发布后主线**：`5418a46` 为 tag 之后推送的 rootfs 开箱工具链/文案准备提交，不包含在本版 APK；其 CI run `51054353744` 亦 success。
