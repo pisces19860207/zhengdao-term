@@ -5,11 +5,21 @@
 //! 仍由真机验收覆盖，这里固化可在 CI/Linux 复现的资源不泄漏基线。
 #![cfg(unix)]
 
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use zd_session::buffer::TakeResult;
 use zd_session::host::{LaunchSpec, SessionHost};
 use zd_session::PaneId;
+
+/// 多个用例都要读全进程的 `/proc/self/fd`、`Threads:`、`VmRSS:`；测试二进制默认并行跑，
+/// 会互相把对方当时打开的 PTY/fd 算进自己的基线（CI 曾出现 `before=8 after=10` 假泄漏）。
+/// 进程级读数串行化：同一时刻只允许一个用例做 spawn/退出计量。
+static PROC_SNAPSHOT_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_proc_snapshot() -> MutexGuard<'static, ()> {
+    PROC_SNAPSHOT_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 fn test_spec(script: &str) -> LaunchSpec {
     LaunchSpec {
@@ -73,6 +83,7 @@ fn one_round(script: &str) {
 
 #[test]
 fn repeated_spawn_exit_does_not_leak_fds_or_threads() {
+    let _serial = lock_proc_snapshot();
     // 预热：把测试框架首次分配的 fd、线程栈缓存排除在基线之外。
     one_round("printf warm; exit 0");
 
@@ -102,6 +113,7 @@ fn repeated_spawn_exit_does_not_leak_fds_or_threads() {
 
 #[test]
 fn large_output_and_split_close_cycles_stay_responsive() {
+    let _serial = lock_proc_snapshot();
     // 2000 行 × 约 100B，远超 4KiB 输出队列容量；读线程必须持续搬走、队列丢最旧但
     // 保留最新尾部（SOAK-END），且子进程不能因 PTY 写满而卡死。
     let chunk_script = "i=0; while [ $i -lt 2000 ]; do printf '%0100d\\n' \"$i\"; i=$((i+1)); done; printf 'SOAK-END\\n'; exit 0";
@@ -142,6 +154,7 @@ fn large_output_and_split_close_cycles_stay_responsive() {
 #[test]
 #[ignore]
 fn soak_sustained_spawn_exit_fd_thread_rss_stable() {
+    let _serial = lock_proc_snapshot();
     one_round("printf warm; exit 0");
     let fd_before = proc_fd_count();
     let threads_before = proc_status_value("Threads:");
