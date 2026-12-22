@@ -484,3 +484,10 @@
 - **文档与门禁**：同步 `THIRD-PARTY-LICENSES.md`、`licenses/README.md`、`README.md`、`PROVENANCE.md`、中英文文案与 `TermSettingsGateTest`，并加强许可证门禁。
 - **验收**：提交 `18e191d`；本地 `:app:testDebugUnitTest`、`:app:assembleDebug`、`tools/check-purity-and-deps.py` 通过；APK 解包 `assets/licenses/LICENSE.txt` 与根 `LICENSE` 字节一致（SHA-256 `7eae2292b99468f4…`）；CI run `50964839228` 的 `build` 与 `proot-integration-arm64` 均 success。
 - **补充审计**：`docs/PROOT-CODE-INDEPENDENCE-AUDIT.md`（提交 `0c5b525`）记录第一方 Rust proot 源码独立性核查。
+### 6.17 v0.2.2 小改版发版记录（2026-12-22）
+
+- **版本 / 提交**：`0.2.2` / `versionCode 23`，提交 `f2d04c8`（`release: v0.2.2`），tag `v0.2.2`；GitHub Release 已发布。
+- **内容**：单应用语言设置与中英文切换；Hermes 切为 `hermes-v1.0.8-linux-arm64` 离线 CLI 的签名 `direct` 清单与 APK 内嵌 direct 兜底；第一方专有许可收紧、随 APK 打包 `LICENSE` 并新增 `CLA.md`；工作台撤下 3D 页签、保留四页签；README/PROVENANCE 同步，并修复 PROVENANCE 历史条目转义字符损坏。
+- **校验**：APK 11,484,269 B / SHA-256 `5d4784b3865ca7be838241c5c8979d8e238bf40453cffdb9e8bd74dd8d30b451`；签名证书 SHA-256 `b93169f211c6b3d9fdae36b2c614c23bef28eae3582e4d8bca0657c27ac86ec2`；`libzd_jni.so` 13,950,080 B / `affe693f…d9901`，`libzd_proot.so` 700,200 B / `a6f69581…7c8a`。
+- **测试 / CI**：本地 `:app:testDebugUnitTest` 19 套件 / 142 例 / 0 失败（1 跳过）、`:terminal-core:testDebugUnitTest` 51 套件 / 388 例 / 0 失败（78 跳过，Windows native 相关 TestAssume）；CI run `50974720313`（`f2d04c8`）`build` + `proot-integration-arm64` 均 success。
+- **真机**：PGT-AN10 覆盖安装成功，确认 `versionCode 23` / `versionName 0.2.2`，首页显示「版本 0.2.2」。
