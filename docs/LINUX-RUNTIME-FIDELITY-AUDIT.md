@@ -267,11 +267,13 @@
 
 | 路径 | 文件系统语义 | `flock` | 硬链接 | 建议 |
 |---|---|---|---|---|
-| `/root`（App 私有 `filesDir/home`） | ext4/f2fs | 可用 | 可用（同文件系统） | 仓库、缓存、uv/npm/pip 工作目录、锁文件 |
-| `/workspace`、`/sdcard`（共享存储） | Android MediaProvider FUSE | 不可用（返回 `ENOSYS`） | 不支持，`--link2symlink` 回退为独立复制（跨盘/被拒时） | 只做交换区；不建仓库/锁/数据库 |
-| rootfs `/tmp`、`/run` | rootfs 私有盘普通目录 | 可用 | 可用 | 受 `tmpmanager` 配额/7 天清理；非 tmpfs，勿假设掉电即清 |
-| `/dev/shm` | rootfs 私有盘普通目录 bind | 可用 | 可用 | 支撑 `shm_open`/Python `SharedMemory`；非 tmpfs |
-| `/opt/zhengdao`（Download/证道） | 共享存储 FUSE | 不可用 | 不支持 | 只读分发/导出；安装写入需回退复制 |
+| `/root`（App 私有 `filesDir/home`） | ext4/f2fs | 可用 | 实测回退为独立复制（inode 不共享） | 仓库、缓存、uv/npm/pip 工作目录、锁文件 |
+| `/workspace`、`/sdcard`（共享存储） | Android MediaProvider FUSE | 不可用（返回 `ENOSYS`） | 回退为独立复制（inode 不共享） | 只做交换区；不建仓库/锁/数据库 |
+| rootfs `/tmp`、`/run` | rootfs 私有盘普通目录 | 可用 | 实测回退为独立复制（inode 不共享） | 受 `tmpmanager` 配额/7 天清理；非 tmpfs，勿假设掉电即清 |
+| `/dev/shm` | rootfs 私有盘普通目录 bind | 可用 | 实测回退为独立复制（inode 不共享） | 支撑 `shm_open`/Python `SharedMemory`；非 tmpfs |
+| `/opt/zhengdao`（Download/证道） | 共享存储 FUSE | 不可用 | 回退为独立复制（inode 不共享） | 只读分发/导出；安装写入需回退复制 |
+
+- **真机实测校正（2026-12-22，PGT-AN10 / Android 17）**：`flock` 仅私有路径（`/root`、`/tmp`、`/dev/shm`）可用，`/workspace` 返回 `Function not implemented`（`ENOSYS`）。硬链接在 `/root`、`/tmp`、`/dev/shm`、`/workspace` 四处实测均为不同 inode、`nlink=1`（例：`/root/za` inode `3531276` vs `/root/zb` inode `3530706`）；原因是 App 启动始终带 `--link2symlink`，`rust/proot/src/tracer.rs` 的 `NR_LINKAT` 对普通文件统一走 `LinkFallback` 独立复制，叠加 Android SELinux 拒绝宿主 `linkat`，并非只有共享存储才回退。因此**不要承诺任何路径的硬链接 inode 语义**（`uv`/npm/pip 等需按 copy 模式处理）；`LinkFallback` 保留临时文件 + 不覆盖发布语义，但编辑副本不会反映到另一副本。仓库、缓存、锁文件仍放 `/root`（依赖 `flock`、`fsync`、rename，不依赖硬链）。
 
 - **SELinux / Android 新版本沙箱硬边界**：无 user namespace / PID namespace，guest 与 App 同 UID 同内核；`/proc`、`/sys` 除白名单精确 bind 外直通；`/dev` 为直通视图、非 root 不能创建设备节点；`ptrace` attach/嵌套（`gdb`/`strace`）不可用；无真 root/capabilities；Android 12+ phantom process killer、Doze、强行停止与生命周期杀进程只能真机长跑验收，不承诺 App 永不被杀。
 
@@ -281,6 +283,8 @@
 - VT：多码点 grapheme（ZWJ 家庭/国旗/肤色/键帽）单格与折行、孤立 ZWJ/行首肤色修饰丢弃、120×40 随机 grapheme fuzz（不 panic + 每行 cell 宽度和与 styles 长度恒等列宽）、2048 列宽屏回滚按 `MAX_TRANSCRIPT_CELLS = 256Ki` 单元格预算收紧（`DEFAULT_TRANSCRIPT_ROWS` 等行数上限仍作入口钳制）。
 - `tools/proot-integration-test.sh`：`[5b/7]` 增加 `zdcap` 身份/proc 预算断言；`syscall_matrix.c` 增加 `uname`/`sethostname`/`setdomainname`/`/proc/meminfo` 与 inotify 别名事件断言；CI `proot-integration-arm64` 继续跑完整脚本。
 
-### 9.5 仍待真机/CI 确认（不掩盖）
+### 9.5 真机验收记录与剩余边界（2026-12-22）
 
-- 本轮改动触及 Rust/PROOT，需按仓库纪律用 NDK r27 重建 `libzd_jni.so` 与 `libzd_proot.so` 并同步 `PROVENANCE.md §4` / `ProotBinaries.PINNED`，随后真机验证 `uname -n`、`/etc/hostname`、`/proc/meminfo`、`zdcap` 与 Hermes/DSH 启动参数；真机双开 RSS/LMK 与 `Ctrl+Z`/全屏 TUI 仍为设备验收项。
+- **已执行验收**：本轮改动已用 NDK r27 重建 `libzd_jni.so` / `libzd_proot.so` 并同步 `PROVENANCE.md §4` 与 `ProotBinaries.PINNED`；CI run `51074877254` 的 `build`、`proot-integration-arm64` 均 success。PGT-AN10（Android 17 / API 37）覆盖安装 release APK 实测：提示符 `root@zhengdao`；`/etc/hostname`、`/proc/sys/kernel/hostname`、`uname -n` 均为 `zhengdao`；`zdcap` 输出身份/proc/能力；真实 PTY `Ctrl+C` 立即打断 `sleep 30` 并返回 `RC:130`；`sleep 30 &`/`jobs`/`kill %1` 作业控制正常。详见 `docs/FEATURE-LEDGER.md` §6.20。
+- **后台生命周期与进程回收边界（同机实测）**：该机 `settings_enable_monitor_phantom_procs=false`、未设置 `max_phantom_processes`，且 `com.example.zhengdao.term` 已在 `deviceidle` 电池优化白名单；实测切后台后 FGS 进程与 proot/bash 子进程存活 20+ 分钟（app `oom_score_adj=200`）。但 phantom process killer 在这台设备上是关闭的，**不能代表默认开启该限制的 Android 12+ 机型**，需另机或在开启状态下另做长跑验收。会话/PTY 位于 App 进程内：强行停止、系统回收或覆盖安装会同时杀掉 guest 进程，内存会话**不可恢复**；`START_STICKY` 重建时若无会话会主动 `stopSelf`（防止僵尸通知），不会假装恢复，重新打开只能新建会话。WakeLock 连续 10 分钟无 CPU 活动会释放，Doze 下网络仍依赖电池优化白名单；不承诺 App 永不被杀。
+- **仍待设备验收**：`Ctrl+Z`/`fg`/`bg` 与 vim/htop/less 全屏 TUI；双开/多会话 RSS 与 LMK；开启 phantom process killer 后的长跑。
