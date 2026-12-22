@@ -3,7 +3,8 @@
 本仓（`zhengdao-term`）是「证道」拆出的独立终端 App。这份文件回答一个问题：
 **仓库里的东西都是从哪儿来的、各是什么许可、我们改了什么。**
 README 的「许可与第三方」一节指向这里；正文在 [`licenses/`](licenses/)，义务对照在
-[`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md)。
+[`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md)，外部贡献规则见 [`CLA.md`](CLA.md)。
+第一方 `LICENSE` 的随包副本为 `app/src/main/assets/licenses/LICENSE.txt`（由单测与 CI 校验与仓根逐字节一致）。
 
 > **当前状态（2026-12-18）**：终端内核、终端页与共享 `:core` / `:native-core` 源码均已在本仓；
 > 原生组件（PTY / 探测 / 仿真 / proot / rootfs 解包与安装）已全部 Rust 化并同步源码与预编 `.so`。
@@ -34,7 +35,7 @@ README 的「许可与第三方」一节指向这里；正文在 [`licenses/`](l
 | `rust/proot/**` | 自研 Clean-room Rust proot 引擎（P3，crate `zd_proot` + 可执行 → 预编 `jniLibs/arm64-v8a/libzd_proot.so`；ptrace 系统调用翻译 + 用户态 ELF loader + 路径/rootfs/bind 映射 + `-0` 伪 root + `--link2symlink`；scratch 槽位与 `MAX_ARG_STRLEN` 按系统页大小动态计算） | 7 个 `.rs` 文件（另 `Cargo.toml` / `Cargo.lock`） |
 | `rust/scene3d/**` | 自研 Rust 3D 渲染核心（crate `zhengdao_scene3d`，纯 `rlib` 编入 `libzd_jni.so`；第一方 `Vec3/Mat4` 数学、程序化人体基模/换装/体型调节、第一方 Loop 细分曲面与高模/LOD 分层、XPBD 垂坠布料、写实向程序化人体、第一方程序化环境/BRDF LUT/皮肤预积分 LUT、Cook-Torrance PBR + split-sum IBL + 阴影 + 预积分皮肤/屏幕空间可分离 SSS + 皮肤双叶高光/毛孔血色噪声法线、眼睛角膜 Fresnel 反光与虹膜/瞳孔层次、hair cards 发片、ACES 色调映射 + FXAA 近似抗锯齿、模型导入的路径边界与规模上限校验（相对 URI + canonicalize 目录校验 + accessor/bufferView 边界检查 + GLB 声明长度自洽校验 + 解析前 JSON 值预算/文件 64MB/buffer 数量与预估累计字节/图元·节点·顶点·索引上限，均在分配与追加之前核对）；仅底层 GPU 抽象借用 `wgpu`，不依赖 glam/gltf/serde；JNI 导出在 `rust/zdjni/src/scene_api.rs`） | 9 个 `.rs` 文件（另 `Cargo.toml` / `Cargo.lock`） |
 | `terminal-core/build.gradle.kts`、`app/build.gradle.kts`、`gradle/**` | 工程配置 | — |
-| `README.md`、`LICENSE`、`PROVENANCE.md`、`THIRD-PARTY-LICENSES.md`、`licenses/` | 文档与许可证正文 | — |
+| `README.md`、`LICENSE`、`CLA.md`、`PROVENANCE.md`、`THIRD-PARTY-LICENSES.md`、`licenses/`、`app/src/main/assets/licenses/LICENSE.txt` | 文档、贡献者许可协议（CLA）与许可证正文（第一方 + 第三方） | — |
 
 上述代码**从证道主仓搬来**（第二百四十一 / 二百四十八批），搬家时只改包引用、不改行为；
 git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）开始。作者同一人 ⇒ 不涉及第三方义务。

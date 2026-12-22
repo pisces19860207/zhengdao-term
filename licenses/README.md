@@ -28,7 +28,7 @@
 | 正文 | 位置 | 覆盖 | 字节数 | SHA256（小写） |
 |---|---|---|---|---|
 | SIL OFL 1.1 | [`app/src/main/assets/fonts/OFL.txt`](../app/src/main/assets/fonts/OFL.txt) | JetBrains Maple Mono（终端默认字体） | 4,572 | `6728aae70e0be6316b28681c5a806827b4d7daafe45fb767b932c790216c2533` |
-| 第一方声明 | [`../LICENSE`](../LICENSE) | 本仓自写代码（保留所有权利） | 见文件 | 见文件 |
+| 第一方声明 | [`../LICENSE`](../LICENSE) | 本仓自写代码（专有 / 保留所有权利）；随 APK 复制为 `app/src/main/assets/licenses/LICENSE.txt` | 见文件 | 见文件 |
 
 > 字体那份**故意留在字体同目录**：OFL 的惯例是「正文随字体一起分发」，而它在本仓是
 > assets 资源、不是第三方组件目录。
@@ -45,11 +45,11 @@ sha256sum licenses/*.txt app/src/main/assets/fonts/OFL.txt     # 与上表逐一
 
 ## 三、装配与阅读状态
 
-1. 正文已装配进 APK：`app/src/main/assets/licenses/` 下随包携带 `THIRD-PARTY-LICENSES.md`、
+1. 正文已装配进 APK：`app/src/main/assets/licenses/` 下随包携带第一方 `LICENSE.txt`（对应仓根 `LICENSE`）与第三方 `THIRD-PARTY-LICENSES.md`、
    `Apache-2.0.txt`、`UNICODE-LICENSE.txt`、`NOTICES.txt`，字体 `OFL.txt` 随 `app/src/main/assets/fonts/` 打包；
-   单测（`TermSettingsGateTest`）与 CI 会解包 APK 核对副本与仓根一致。
-2. App 内「设置 → 查看随包许可证」阅读页会读取并展示上述完整正文。
-3. 改动本目录正文时，必须同步更新 `app/src/main/assets/licenses/` 副本与 `THIRD-PARTY-LICENSES.md`。
+   单测（`TermSettingsGateTest`）与 CI 会解包 APK 核对副本与仓根逐字节一致。
+2. App 内「设置 → 查看随包许可证」阅读页会依次读取并展示第一方 `LICENSE` 与上述第三方完整正文。
+3. 改动本目录正文或第一方 `LICENSE` 时，必须同步更新 `app/src/main/assets/licenses/` 副本与 `THIRD-PARTY-LICENSES.md`。
 
 ## 四、维护规则
 

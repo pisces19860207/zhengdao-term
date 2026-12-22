@@ -2,7 +2,7 @@
 
 本仓的第三方组件、它们的许可证、以及我们**怎么用**它们（链接方式决定义务范围）。
 README 的「许可与第三方」一节指向这里；来源与改动登记见 [`PROVENANCE.md`](PROVENANCE.md)，
-正文见 [`licenses/`](licenses/)，第一方许可见 [`LICENSE`](LICENSE)。
+正文见 [`licenses/`](licenses/)，第一方许可见 [`LICENSE`](LICENSE)（随 APK 为 `assets/licenses/LICENSE.txt`），外部贡献规则见 [`CLA.md`](CLA.md)。
 
 > **当前状态（2026-12-18）**：终端内核已在仓内 —— 下表 §2 是**构建期依赖**，
 > §3 是**在仓的第三方源码**，§4 是**在仓的第三方二进制**，§5 是**资源**，§6 是**不在仓但随分发物**。
@@ -79,8 +79,8 @@ APK 内另有 AndroidX 传递依赖带入的 `libandroidx.graphics.path.so`（Ap
 1. 第三方正文入库 `licenses/`（`Apache-2.0.txt`、`UNICODE-LICENSE.txt`、`NOTICES.txt`，另加字体 `OFL.txt`），逐份记字节数 / 行数 / SHA256，见 `licenses/README.md`；原 OkHttp 内置 Public Suffix List 的 `MPL-2.0.txt` 已随 P5 第 24 项去 OkHttp 一并删除。
 2. ~~GPL/LGPL 组件的源码获取方式~~（P3 已移除 GPL/LGPL 组件，不再适用）；P4 起不再随仓分发第三方预编译二进制（APK 内 AndroidX `graphics-path` 与本仓 Rust 依赖的 `sha2-asm` 汇编除外，见 §1/§2）。
 3. 二进制入库时记 sha256（`PROVENANCE.md` §4 表），CI 做存在性 + 16KB 页对齐检查。
-4. 正文已装配进 APK：`app/src/main/assets/licenses/` 随包携带 `THIRD-PARTY-LICENSES.md`、`Apache-2.0.txt`、`UNICODE-LICENSE.txt`、`NOTICES.txt`，字体 `OFL.txt` 随 `assets/fonts/` 打包；单测与 CI 校验副本与仓根一致。
-5. App 内已有「查看随包许可证」阅读页（设置页入口），读取并展示清单 + Apache-2.0 + Unicode + NOTICE + 字体 OFL 全文。
+4. 正文已装配进 APK：`app/src/main/assets/licenses/` 随包携带第一方 `LICENSE.txt`（对应仓根 `LICENSE`）与第三方 `THIRD-PARTY-LICENSES.md`、`Apache-2.0.txt`、`UNICODE-LICENSE.txt`、`NOTICES.txt`，字体 `OFL.txt` 随 `assets/fonts/` 打包；单测与 CI 校验副本与仓根逐字节一致。
+5. App 内已有「查看随包许可证」阅读页（设置页入口），依次展示第一方 `LICENSE`、第三方清单、Apache-2.0、Unicode、NOTICE 与字体 OFL 全文。
 
 ## 8. 不属于第三方的东西
 

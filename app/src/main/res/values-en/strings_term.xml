@@ -142,9 +142,9 @@
     <string name="term_settings_about_core_value">Self-developed Rust core · Kotlin / Compose UI</string>
     <string name="term_settings_about_version">Version</string>
     <string name="term_settings_about_app_id">Application ID</string>
-    <string name="term_settings_about_license">Third-party components, licenses and provenance are listed in the bundled THIRD-PARTY-LICENSES.md and the repository PROVENANCE.md.</string>
+    <string name="term_settings_about_license">First-party code: all rights reserved. Third-party components, licenses and provenance are listed in the bundled LICENSE, THIRD-PARTY-LICENSES.md and the repository PROVENANCE.md.</string>
     <string name="term_settings_about_license_open">View bundled licenses</string>
-    <string name="term_settings_license_title">Third-party licenses</string>
+    <string name="term_settings_license_title">Bundled licenses</string>
     <string name="term_settings_license_missing">The bundled license copy can\'t be read</string>
 
     <string name="term_compose_title">Zhengdao Terminal · Compose</string>

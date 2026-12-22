@@ -64,6 +64,7 @@ class TermSettingsGateTest {
     fun `随包许可证副本必须与仓根同名文件一致`() {
         fun norm(s: String) = s.replace("\r\n", "\n").trimEnd()
         val pairs = listOf(
+            "src/main/assets/licenses/LICENSE.txt" to "LICENSE",
             "src/main/assets/licenses/THIRD-PARTY-LICENSES.md" to "THIRD-PARTY-LICENSES.md",
             "src/main/assets/licenses/Apache-2.0.txt" to "licenses/Apache-2.0.txt",
             "src/main/assets/licenses/UNICODE-LICENSE.txt" to "licenses/UNICODE-LICENSE.txt",
@@ -80,6 +81,32 @@ class TermSettingsGateTest {
                 norm(bundled),
             )
         }
+    }
+
+    @Test
+    fun `随包许可证阅读页必须先展示第一方 LICENSE`() {
+        val actions = read("src/main/kotlin/com/example/zhengdao/term/TermSettingsActions.kt")
+        val assetsBlock = Regex("private val LICENSE_ASSETS = listOf\\(([\\s\\S]*?)\\)")
+            .find(actions)?.groupValues?.get(1)
+            ?: error("TermSettingsActions.kt 里找不到 LICENSE_ASSETS")
+        val entries = Regex("\"([^\"]+)\"").findAll(assetsBlock).map { it.groupValues[1] }.toList()
+        assertEquals(
+            "设置页「查看随包许可证」必须把第一方 LICENSE 放在首位",
+            "licenses/LICENSE.txt",
+            entries.firstOrNull(),
+        )
+        assertTrue(
+            "设置页阅读清单必须包含第三方清单、Apache-2.0、Unicode、NOTICE 与字体 OFL",
+            entries.containsAll(
+                listOf(
+                    "licenses/THIRD-PARTY-LICENSES.md",
+                    "licenses/Apache-2.0.txt",
+                    "licenses/UNICODE-LICENSE.txt",
+                    "licenses/NOTICES.txt",
+                    "fonts/OFL.txt",
+                )
+            ),
+        )
     }
 
     // ── 负例①：桌面图标必须仍然只有一个 ──────────────────────────────────

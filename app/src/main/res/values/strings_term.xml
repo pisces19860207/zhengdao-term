@@ -138,9 +138,9 @@
     <string name="term_settings_about_core_value">自研 Rust 核心 · Kotlin / Compose 界面</string>
     <string name="term_settings_about_version">版本</string>
     <string name="term_settings_about_app_id">应用 ID</string>
-    <string name="term_settings_about_license">第三方组件、许可证与来源见随包 THIRD-PARTY-LICENSES.md 及仓库 PROVENANCE.md。</string>
+    <string name="term_settings_about_license">第一方代码保留所有权利；第三方组件、许可证与来源见随包 LICENSE、THIRD-PARTY-LICENSES.md 及仓库 PROVENANCE.md。</string>
     <string name="term_settings_about_license_open">查看随包许可证</string>
-    <string name="term_settings_license_title">第三方许可证</string>
+    <string name="term_settings_license_title">随包许可证</string>
     <string name="term_settings_license_missing">随包许可证副本读不到</string>
 
     <string name="term_compose_title">证道终端 · Compose</string>

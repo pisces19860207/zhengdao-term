@@ -39,8 +39,9 @@ object TermSettingsActions {
     /** 随包的第三方许可证清单（与仓根 `THIRD-PARTY-LICENSES.md` 同源，门禁钉住一致性）。 */
     const val LICENSE_ASSET = "licenses/THIRD-PARTY-LICENSES.md"
 
-    /** 设置页「查看随包许可证」依次展示的完整正文（清单 + Apache-2.0 + Unicode + NOTICE + 字体 OFL）。 */
+    /** 设置页「查看随包许可证」依次展示的完整正文（第一方 LICENSE + 第三方清单 + 许可证正文 + NOTICE + 字体 OFL）。 */
     private val LICENSE_ASSETS = listOf(
+        "licenses/LICENSE.txt",
         "licenses/THIRD-PARTY-LICENSES.md",
         "licenses/Apache-2.0.txt",
         "licenses/UNICODE-LICENSE.txt",
@@ -300,7 +301,7 @@ object TermSettingsActions {
     private fun skelProfile(ctx: Context): String? =
         readTextOrNull(File(rootfsDir(ctx), "etc/skel/.profile"))
 
-    /** 随包第三方许可证完整正文（清单 + 许可证文本 + NOTICE + 字体 OFL）；任一份读不到返回 null。 */
+    /** 随包许可证完整正文（第一方 LICENSE + 第三方清单 + 许可证文本 + NOTICE + 字体 OFL）；任一份读不到返回 null。 */
     fun licenseText(ctx: Context): String? = runCatching {
         LICENSE_ASSETS.joinToString("\n\n") { asset ->
             ctx.assets.open(asset).bufferedReader().use { it.readText() }

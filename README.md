@@ -131,13 +131,13 @@ Compose UI / Android 平台接入（Kotlin）
 
 ## 许可与第三方
 
-- 本仓第一方代码为项目原创；自 2026-10-11 起「保留所有权利」，只允许浏览/克隆源码与安装官方包，不允许自行构建、修改、反向工程或再分发（法律强制允许的除外）；商业使用需事先取得书面许可。条款见 [`LICENSE`](LICENSE)。
+- 本仓第一方代码为项目原创；自 2026-10-11 起「保留所有权利」，只允许浏览/克隆源码与安装官方包，不允许自行构建、修改、反向工程或再分发（法律强制允许的除外）；商业使用需事先取得书面许可。条款见 [`LICENSE`](LICENSE)；外部贡献须先签署 [`CLA.md`](CLA.md)。
 - 第三方组件与数据（完整清单见 [`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md)，来源与改动见 [`PROVENANCE.md`](PROVENANCE.md)）：
   - AndroidX / Compose / Kotlin、Rust 依赖 crate（Apache-2.0 / MIT / ISC 等；含 Compose 传递依赖带入的 `libandroidx.graphics.path.so`；TLS 使用 `rustls` + `rustls-platform-verifier`）。
   - `Unicode License V3`：`rust/vt/src/wcwidth_tables.rs` 显示宽度区间表由 Unicode Character Database 15.1.0 生成；随包附带 `UNICODE-LICENSE.txt`。
   - Debian rootfs 及其中的软件包（各自许可证；当前运行时 13.8）。
   - JetBrains Maple Mono 字体（OFL-1.1，已子集化）。
-- 仓库内无第三方终端衍生源码或第三方预编译原生库；`jniLibs` 只有 `libzd_jni.so`、`libzd_proot.so`（均为第一方）。许可证正文在 [`licenses/`](licenses/)，APK 随包装配第三方清单、许可证与 NOTICE，可在「设置 → 查看随包许可证」内阅读。
+- 仓库内无第三方终端衍生源码或第三方预编译原生库；`jniLibs` 只有 `libzd_jni.so`、`libzd_proot.so`（均为第一方）。许可证正文在 [`licenses/`](licenses/)，APK 随包装配第一方 `LICENSE`、第三方清单、许可证正文与 NOTICE，可在「设置 → 查看随包许可证」内阅读。
 
 ## 构建与测试
 

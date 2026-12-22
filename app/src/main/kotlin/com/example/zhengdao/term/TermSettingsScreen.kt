@@ -723,7 +723,7 @@ private fun ThemePreviewCard(
     }
 }
 
-/** 随包许可证正文（assets 里的副本；与仓根 `THIRD-PARTY-LICENSES.md` 由门禁钉住一致性）。 */
+/** 随包许可证正文（assets 里的副本；第一方 `LICENSE` 与第三方清单/正文均由门禁钉住一致性）。 */
 @Composable
 private fun LicenseScreen(onBack: () -> Unit) {
     BackHandler { onBack() }
