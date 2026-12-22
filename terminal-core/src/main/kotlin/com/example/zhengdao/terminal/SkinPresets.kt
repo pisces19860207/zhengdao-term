@@ -1,16 +1,15 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 package com.example.zhengdao.terminal
 
-import com.example.zhengdao.zd.terminal.TerminalColorScheme
-
 /**
  * 内置皮肤与旧 id 兼容。
  *
  * 经典 #F8FAFC 与跟随系统暗色 #1C1B18 的口径保持不变；另加一套「日光」高对比皮肤。
  * 「苹果」取 Safari/macOS 浅色壳（#F5F5F7 / #FFFFFF / #1D1D1F / #0071E3）配 macOS Terminal
  * Pro 黑底与 Terminal.app 原版 16 色 ANSI 色板（默认蓝/红在黑底上偏暗，可读性评级为「良」）。
+ * 其余五个内置预设（经典 / 琥珀 / 复古绿 / 日光 / 跟随系统）各配一套偏暖的多彩 ANSI 调色板，
+ * 取向参考 Claude Code 的暖橙主色与多色强调，但色值按各自底色独立校对对比度；苹果保持原版不改。
  * 「跟随系统」浅色壳为白底、终端画布固定纯黑（白字），并紧随系统深浅切换；该预设只读。
- * 琥珀 / 复古绿 / 跟随系统浅色沿用原 xterm 16 色，只是显式写进皮肤模型，便于统一预览与编辑。
  */
 object Skins {
 
@@ -21,9 +20,105 @@ object Skins {
     const val ID_APPLE = "apple"
     const val ID_SYSTEM = "system"
 
-    private val xterm16: List<Int> = TerminalColorScheme.factoryAnsi16().toList()
-    private val classic16: List<Int> = CLASSIC_ANSI.toList()
-    private val mocha16: List<Int> = CATPPUCCIN_MOCHA_ANSI.toList()
+    /** 经典：浅底纸墨上的暖彩，红/橙/绿/蓝/紫/青都压暗到对 #F8FAFC >= 4.5:1。 */
+    private val warmClassic16: List<Int> = listOf(
+        0xFF3A2E2A.toInt(), //  0 black           · 暖墨
+        0xFFC0392B.toInt(), //  1 red
+        0xFF247A4E.toInt(), //  2 green
+        0xFFB45309.toInt(), //  3 yellow          · 暖琥珀
+        0xFF2F6BDE.toInt(), //  4 blue
+        0xFFB83280.toInt(), //  5 magenta
+        0xFF0F7C8C.toInt(), //  6 cyan
+        0xFF6B5B55.toInt(), //  7 white           · 暖灰
+        0xFF8A7A73.toInt(), //  8 bright black
+        0xFFC23A32.toInt(), //  9 bright red
+        0xFF267847.toInt(), // 10 bright green
+        0xFF9A4A08.toInt(), // 11 bright yellow   · 焦糖橙
+        0xFF245FCB.toInt(), // 12 bright blue
+        0xFF9B2F78.toInt(), // 13 bright magenta
+        0xFF0B6E7F.toInt(), // 14 bright cyan
+        0xFF4A3B35.toInt(), // 15 bright white    · 深暖墨（浅底可读）
+    )
+
+    /** 琥珀：黑棕底上的暖彩，橙黄为骨架，辅以珊瑚红、暖绿、天空蓝与玫瑰粉。 */
+    private val warmAmber16: List<Int> = listOf(
+        0xFF3B2E1F.toInt(), //  0 black
+        0xFFFF7A6B.toInt(), //  1 red             · 珊瑚红
+        0xFFA8D86E.toInt(), //  2 green           · 暖青柠
+        0xFFFFD166.toInt(), //  3 yellow          · 琥珀黄
+        0xFF7FB8FF.toInt(), //  4 blue            · 天空蓝
+        0xFFFF9EB8.toInt(), //  5 magenta         · 玫瑰粉
+        0xFF6FE3D2.toInt(), //  6 cyan            · 浅青
+        0xFFFFE9C8.toInt(), //  7 white
+        0xFF9A876A.toInt(), //  8 bright black
+        0xFFFF9587.toInt(), //  9 bright red
+        0xFFC7E882.toInt(), // 10 bright green
+        0xFFFFE08A.toInt(), // 11 bright yellow
+        0xFF9CCBFF.toInt(), // 12 bright blue
+        0xFFFFB3CC.toInt(), // 13 bright magenta
+        0xFF8AF0E2.toInt(), // 14 bright cyan
+        0xFFFFF5E0.toInt(), // 15 bright white
+    )
+
+    /** 复古绿：深绿底上的暖彩，保留绿色通道的同时加入暖橙、金黄、珊瑚与粉紫。 */
+    private val warmGreen16: List<Int> = listOf(
+        0xFF12301E.toInt(), //  0 black
+        0xFFFF7468.toInt(), //  1 red             · 珊瑚红
+        0xFF6EE07A.toInt(), //  2 green           · 暖绿
+        0xFFFFD166.toInt(), //  3 yellow          · 金黄
+        0xFF7FB8FF.toInt(), //  4 blue            · 天空蓝
+        0xFFFF93B8.toInt(), //  5 magenta         · 桃粉
+        0xFF6FE3D0.toInt(), //  6 cyan            · 薄荷青
+        0xFFC2FFC6.toInt(), //  7 white
+        0xFF4A8F62.toInt(), //  8 bright black
+        0xFFFF9A8E.toInt(), //  9 bright red
+        0xFF8FF09A.toInt(), // 10 bright green
+        0xFFFFE08A.toInt(), // 11 bright yellow
+        0xFF9CCBFF.toInt(), // 12 bright blue
+        0xFFFFB0CC.toInt(), // 13 bright magenta
+        0xFF8AF0E2.toInt(), // 14 bright cyan
+        0xFFE8FFE8.toInt(), // 15 bright white
+    )
+
+    /** 日光：纯白底上的高对比暖彩，全部主色对白底 >= 4.5:1。 */
+    private val warmDaylight16: List<Int> = listOf(
+        0xFF2B211B.toInt(), //  0 black
+        0xFFB42318.toInt(), //  1 red
+        0xFF1E7E3B.toInt(), //  2 green
+        0xFF8A5A00.toInt(), //  3 yellow          · 暖赭黄
+        0xFF1D5FD0.toInt(), //  4 blue
+        0xFF9B2C7A.toInt(), //  5 magenta
+        0xFF0B6E7F.toInt(), //  6 cyan
+        0xFF4B5563.toInt(), //  7 white
+        0xFF6B7280.toInt(), //  8 bright black
+        0xFFD92D20.toInt(), //  9 bright red
+        0xFF22863A.toInt(), // 10 bright green
+        0xFFA15C00.toInt(), // 11 bright yellow   · 焦糖橙
+        0xFF2563EB.toInt(), // 12 bright blue
+        0xFFB23A8F.toInt(), // 13 bright magenta
+        0xFF0E7C8F.toInt(), // 14 bright cyan
+        0xFF111827.toInt(), // 15 bright white
+    )
+
+    /** 跟随系统：同一套暖彩用于浅色纯黑终端与暗色 #1C1B18 终端，两边主色均 >= 4.5:1。 */
+    private val warmSystem16: List<Int> = listOf(
+        0xFF3A3630.toInt(), //  0 black
+        0xFFFF6F61.toInt(), //  1 red             · 珊瑚红
+        0xFF9AD870.toInt(), //  2 green           · 暖青柠
+        0xFFFFD166.toInt(), //  3 yellow          · 琥珀黄
+        0xFF82B8FF.toInt(), //  4 blue            · 天空蓝
+        0xFFFF9FC0.toInt(), //  5 magenta         · 玫瑰粉
+        0xFF72E3D2.toInt(), //  6 cyan            · 浅青
+        0xFFF0EDE6.toInt(), //  7 white
+        0xFF8A857C.toInt(), //  8 bright black
+        0xFFFF8A7E.toInt(), //  9 bright red
+        0xFFB4E888.toInt(), // 10 bright green
+        0xFFFFE08A.toInt(), // 11 bright yellow
+        0xFFA3CCFF.toInt(), // 12 bright blue
+        0xFFFFB6D0.toInt(), // 13 bright magenta
+        0xFF95F0E3.toInt(), // 14 bright cyan
+        0xFFFFFFFF.toInt(), // 15 bright white
+    )
 
     /**
      * macOS Terminal.app 原版 16 色 ANSI 色板（背景 #000000、前景 #FFFFFF）。
@@ -221,7 +316,7 @@ object Skins {
             foreground = 0xFF1F2937.toInt(),
             cursor = 0xFF4F8CFF.toInt(),
             selection = 0xFFDBEAFE.toInt(),
-            ansi = classic16,
+            ansi = warmClassic16,
         ),
     )
 
@@ -236,7 +331,7 @@ object Skins {
             foreground = 0xFFFFB000.toInt(),
             cursor = 0xFFFFD48A.toInt(),
             selection = 0xFF4A3516.toInt(),
-            ansi = xterm16,
+            ansi = warmAmber16,
         ),
     )
 
@@ -251,7 +346,7 @@ object Skins {
             foreground = 0xFF3DF53D.toInt(),
             cursor = 0xFF8CFF8C.toInt(),
             selection = 0xFF144A24.toInt(),
-            ansi = xterm16,
+            ansi = warmGreen16,
         ),
     )
 
@@ -268,7 +363,7 @@ object Skins {
             foreground = 0xFFF5F5F5.toInt(),
             cursor = 0xFFFFFFFF.toInt(),
             selection = 0xFF334155.toInt(),
-            ansi = xterm16,
+            ansi = warmSystem16,
         ),
     )
 
@@ -284,18 +379,22 @@ object Skins {
             foreground = 0xFFEDE9DF.toInt(),
             cursor = 0xFFF5E0DC.toInt(),
             selection = 0xFF585B70.toInt(),
-            ansi = mocha16,
+            ansi = warmSystem16,
         ),
     )
 
-    val daylight: AppSkin = SkinMath.sunlight(classic).copy(
-        id = ID_DAYLIGHT,
-        name = "日光",
-        builtIn = true,
-        adaptive = false,
-    )
+    val daylight: AppSkin = run {
+        val base = SkinMath.sunlight(classic)
+        base.copy(
+            id = ID_DAYLIGHT,
+            name = "日光",
+            builtIn = true,
+            adaptive = false,
+            terminal = base.terminal.copy(ansi = warmDaylight16),
+        )
+    }
 
-    /** 苹果风预设：Safari/macOS 浅色壳 + macOS Terminal 黑底与 Apple HIG ANSI 色。 */
+    /** 苹果风预设：Safari/macOS 浅色壳 + macOS Terminal 黑底与 Terminal.app 原版 ANSI 色。 */
     val apple: AppSkin = AppSkin(
         id = ID_APPLE,
         name = "苹果",

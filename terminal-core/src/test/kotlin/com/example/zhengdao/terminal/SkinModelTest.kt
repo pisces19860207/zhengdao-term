@@ -84,6 +84,34 @@ class SkinModelTest {
     }
 
     @Test
+    fun `five non-apple presets each get a warm colorful readable palette`() {
+        val warmPalettes = listOf(
+            Skins.classic.terminal.ansi,
+            Skins.amber.terminal.ansi,
+            Skins.green.terminal.ansi,
+            Skins.daylight.terminal.ansi,
+            Skins.systemLight.terminal.ansi,
+        )
+        // 五套暖彩互不相同，但跟随系统的浅/暗终端共用同一套，保证切换时颜色语义一致。
+        assertEquals("五套暖彩色板应各不相同", 5, warmPalettes.toSet().size)
+        assertEquals(Skins.systemLight.terminal.ansi, Skins.systemDark.terminal.ansi)
+        assertEquals(0xFFFFD166.toInt(), Skins.amber.terminal.ansi[3])
+        assertEquals(0xFF8A5A00.toInt(), Skins.daylight.terminal.ansi[3])
+
+        val nonApple = listOf(Skins.classic, Skins.amber, Skins.green, Skins.daylight, Skins.systemLight, Skins.systemDark)
+        nonApple.forEach { skin ->
+            val report = SkinReadabilityCheck.evaluate(skin)
+            assertEquals("${skin.id} 暖彩色板仍应保持 EXCELLENT", ReadabilityLevel.EXCELLENT, report.level)
+            assertTrue("${skin.id} ANSI 主色应 >= 4.5:1, was ${report.ansiMainMin}", report.ansiMainMin >= 4.5)
+        }
+
+        // 苹果不动：仍是 Terminal.app 原版色板（红/蓝偏暗、评级 GOOD）。
+        assertEquals(0xFFC23621.toInt(), Skins.apple.terminal.ansi[1])
+        assertEquals(0xFF492EE1.toInt(), Skins.apple.terminal.ansi[4])
+        assertEquals(ReadabilityLevel.GOOD, SkinReadabilityCheck.evaluate(Skins.apple).level)
+    }
+
+    @Test
     fun `daylight is a high contrast sunlight skin`() {
         val report = SkinReadabilityCheck.evaluate(Skins.daylight)
         assertEquals(ReadabilityLevel.EXCELLENT, report.level)

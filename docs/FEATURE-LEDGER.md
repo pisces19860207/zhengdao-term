@@ -537,3 +537,9 @@
 - **样式**：新增内置预设「苹果 / Apple」（id `apple`）：壳面取 Safari/macOS 浅色口径（背景 `#F5F5F7`、表面 `#FFFFFF`、文字 `#1D1D1F`、主色 `#0071E3`、次级灰 `#6E6E73`），终端取 macOS Terminal Pro 黑底（`#000000` + `#FFFFFF` 文字、白色光标、`#3A3A3C` 选区）配 Terminal.app 原版 16 色 ANSI 色板（`#C23621` 红、`#25BC24` 绿、`#ADAD27` 黄、`#492EE1` 蓝、`#D338D3` 品红、`#33BBC8` 青及对应高亮色，不做提亮改写）；因原版蓝/红在黑底上对比度低于 4.5:1，可读性评级为 GOOD（良），其余正文与终端前景仍 ≥15:1。
 - **顺序**：内置预设固定为 经典 / 琥珀 / 复古绿 / 日光 / 苹果 / 跟随系统，设置页两列布局中「跟随系统」位于第六格；中英文资源与 `builtInSkinNameRes` 同步，内置皮肤只读且可复制编辑。
 - **验证**：本地 `:terminal-core:testDebugUnitTest :app:testDebugUnitTest` 通过（新增苹果可读性与第六位顺序回归）；`:app:assembleRelease` 签名构建成功；PGT-AN10 覆盖安装实测主题卡片顺序、选中苹果后的设置壳与终端黑底配色（提示符红色 `#C23621`、`ls --color=always /` 目录品红 `#D338D3`、链接青色），验收后已恢复「跟随系统」。CI run `51078340433`（`72ddce0`）的 `build`（job `157716590314`）与 `proot-integration-arm64`（job `157716589610`）均 success；仅 `build` 有 1 条既有 Node.js 20 deprecation warning，无失败 annotation。
+
+### 6.22 五个非苹果预设各补一套偏暖多彩 ANSI 色板（2026-12-22）
+
+- **范围**：按用户口径，经典 / 琥珀 / 复古绿 / 日光 / 跟随系统各补一套「五颜六色、偏暖」的 ANSI 16 色板（参考 Claude Code 暖橙与多色强调取向，但色值独立校对）；「苹果」保持 Terminal.app 原版色板不变。
+- **色板**：`SkinPresets.kt` 新增 `warmClassic16`（浅底暖彩）、`warmAmber16`（黑棕底暖彩）、`warmGreen16`（深绿底暖彩）、`warmDaylight16`（纯白底高对比暖彩）、`warmSystem16`（跟随系统浅/暗终端共用）；经典/琥珀/复古绿/跟随系统浅色替换原 xterm/classic/mocha ANSI，日光在 `sunlight(classic)` 基础上显式套用 `warmDaylight16`。
+- **验证**：新增单测断言五套暖彩互不相同、跟随系统浅/暗共用一套、五套对应皮肤均保持 EXCELLENT 且 ANSI 主色 ≥ 4.5:1，苹果仍为 Terminal.app 原版色板与 GOOD；本地 `:terminal-core:testDebugUnitTest :app:testDebugUnitTest` 通过，`:app:assembleRelease` 构建成功，PGT-AN10 覆盖安装实测经典预设终端提示符暖红与 `ls` 彩色输出，验收后恢复「跟随系统」。
