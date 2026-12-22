@@ -303,6 +303,45 @@ for name in getuid geteuid getgid getegid getresuid getresgid \
   printf '%s\n' "$MATRIX_OUT" | grep -qx "OK $name" || fail "syscall 矩阵缺少通过标记 OK $name"
 done
 
+# 初始栈 argv 布局回归：内核按 argv[0]..argv[argc-1] 地址递增且连续排列；
+# libuv 的 uv_setup_args() 用 last_argv_end - argv[0] 算 process.title 容量，
+# 旧 loader 逆序布局会让 Node 设置 process.title（npm/npx 启动必经）时 memset 写穿崩溃。
+cat > "$WORK/zd-argv-layout.c" <<'C'
+#include <stdio.h>
+#include <string.h>
+
+int main(int argc, char **argv) {
+  if (argc < 3) return 64;
+  size_t total = 0;
+  for (int i = 0; i < argc; i++) {
+    if (i > 0) {
+      if (argv[i] <= argv[i - 1] || argv[i] != argv[i - 1] + strlen(argv[i - 1]) + 1) {
+        puts("BAD argv order or contiguity");
+        return 1;
+      }
+    }
+    total += strlen(argv[i]) + 1;
+  }
+  char *first = argv[0];
+  char *last = argv[argc - 1];
+  size_t cap = (size_t)(last + strlen(last) + 1 - first);
+  if (cap != total) {
+    printf("BAD argv cap=%zu total=%zu\n", cap, total);
+    return 2;
+  }
+  /* 模拟 libuv uv_set_process_title()：memcpy + memset(cap)，不得越过 argv 区 */
+  memset(first, 'x', cap);
+  memset(first, '\0', cap);
+  memcpy(first, "npm", 3);
+  if (argv[argc - 1] != last) return 3;
+  printf("OK argv_layout %s\n", first);
+  return 0;
+}
+C
+"$CC_BIN" -O2 -Wall -Wextra -o "$WORK/zd-argv-layout" "$WORK/zd-argv-layout.c"
+install_dynamic_fixture "$WORK/zd-argv-layout" /opt/zd-argv-layout
+expect_guest "OK argv_layout npm" -w / /opt/zd-argv-layout alpha beta
+
 # P5 第 29/31①：--link2symlink 下同文件系统保持内核硬链接语义；
 # 跨文件系统 linkat 返回 EXDEV 时回退为普通文件独立复制（非软链），且不覆盖已存在目标。
 [ -d /dev/shm ] && [ -w /dev/shm ] || fail "缺少可写 /dev/shm（需要独立 tmpfs 触发 linkat EXDEV 回退）"

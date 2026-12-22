@@ -64,6 +64,7 @@
 | T15 | **工作台撤下「3D」页签**：工作台保留四页签（任务 / 环境 / 文件·服务 / 文档），不再补画板或硬凑第五页签 | ✅ **已完成（2026-12-22）**（见 §6.12） | 用户 2026-12-22 定：3D 不实用、Agent 已收口管家；`Scene3DWorkbench` 与 `rust/scene3d` 继续冻结保留，仅撤下工作台入口，不删资产、不动 Rust/JNI；零新增第三方依赖/许可证 |
 | T16 | **Hermes Agent 自维护离线 CLI 包并切 direct 渠道**：本仓 Release 发布 v1.0.8 linux-arm64 离线包，签名清单与 App 出厂兜底切 direct，整包安装/启动/卸载真机闭环 | ✅ **已完成（2026-12-22）**（`36ba676`、`82fd723`、`9e39a74`、`1abb790`；详见 §6.15） | 文件级增量更新与失败回退按用户 2026-12-22 口径暂缓，等上游发新稳定版后另开项；现有 direct 首版只支持整包更新 |
 | T17 | **第一方代码许可证收至最紧并随 APK 打包**：全仓第一方改为专有 / 保留所有权利，补 CLA，APK 内置 `assets/licenses/LICENSE.txt` 并在设置页首位展示 | ✅ **已完成（2026-12-22）**（`18e191d`；见 §6.16） | 零新增第三方依赖/许可证；第三方许可证与历史 GPL 版本说明保留；不写针对特定公司的自定义限制条款；随包副本与根 `LICENSE` SHA-256 一致 |
+| T18 | **Node/npm/npx 启动 SIGSEGV 修复与 vt 强壮化**：`rust/proot/src/loader.rs` 初始栈改为按 `argv[0]..argv[argc-1]` 地址递增连续布局（与内核 `execve` 一致），修复 libuv `uv_setup_args()` 计算 `process.title` 容量下溢触发 `memset` 写穿；`proot-integration-test.sh` 加 argv 布局/libuv 容量回归夹具，`rust/vt` 加全 CSI 终止字节与伪随机字节流不 panic 测试 | ✅ **已修并真机验证（2026-12-22）** | 真机 `npm -v` / `npx --version` 输出 `11.21.3`，Node 24 + npm 10.9.2 与 Node 26 的 `process.title='npm'` 均正常；`rust/vt` 90 passed、`rust/proot` 20+3 passed、Kotlin 单测与全部静态门禁通过；`libzd_proot.so` / `libzd_jni.so` 已同步哈希并更新 `PROVENANCE.md`，未改版本号、未发版 |
 
 ## 四、决定了不做
 

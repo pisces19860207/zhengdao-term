@@ -73,8 +73,8 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 
 | 文件 | 模块/来源 | 字节 | SHA256（小写） |
 |---|---|---|---|
-| `terminal-core/.../libzd_proot.so` | `rust/proot` | 700200 | `a6f69581aa896a13a8db495d2f2e3d7789e834f1d3b54ec2d536319c21047c8a` |
-| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d` + `rust/session`） | 13950080 | `affe693f839feffec80fe606d2938ad9e187ac8ae6442e8f022493862bbd9901` |
+| `terminal-core/.../libzd_proot.so` | `rust/proot` | 701264 | `5755d0c6ef9093a49f0001df9ce94c7d43b1f3bf7b5588c389e4861a13e81ef7` |
+| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d` + `rust/session`） | 13950080 | `e14f35c0541d4eb3296d04dbda3c9543290123563f049a93472c462255a8ec2f` |
 
 > **P3/P4（2026-12-17）**：原 Termux proot 四件套（GPL-2.0/LGPL-3.0/BSD-3）与 `libzstd-jni` 已整体删除。
 > `rust/core` 的 zstd 解码改为纯 Rust `ruzstd`（不再有 zstd crate / 静态 C libzstd）；
@@ -236,3 +236,5 @@ git 历史留在主仓；原 `zd/terminal` 下的上游改写已于 2026-12-18 �
 35. **Hermes direct 清单回归测试与原生库同步（2026-12-22，未发版）**：`rootfs/agents.json` 的 Hermes 条目切为 direct（Release `hermes-v1.0.8-linux-arm64`，SHA-256 `6e100bfa82fb0caa4953c74ecbd632bb0ec52236c66b54dac85f289020d44448`），Rust `rust/core/src/ed25519.rs` 的 `真实agents清单_验签通过且篡改失败` 回归锁同步为新的发布侧签名。`libzd_jni.so` 重编为 13,950,080 B / `affe693f839feffec80fe606d2938ad9e187ac8ae6442e8f022493862bbd9901`（4 个 PT_LOAD 均 0x4000 对齐；`versionCode`/`versionName` 未改，未发版）。
 
 36. **v0.2.2 补丁版（2026-12-22）**：`versionCode` 23 / `versionName` `0.2.2`；纳入单应用语言设置与中英文切换、Hermes 离线 CLI 直下包及 direct 出厂兜底、第一方专有许可证收紧并随 APK 打包 `LICENSE`/新增 `CLA.md`、工作台撤下 3D 页签并保留四页签；当前入库 `libzd_jni.so` 13,950,080 B / `affe693f839feffec80fe606d2938ad9e187ac8ae6442e8f022493862bbd9901`、`libzd_proot.so` 700,200 B / `a6f69581aa896a13a8db495d2f2e3d7789e834f1d3b54ec2d536319c21047c8a`；`v0.2.2` tag 与 GitHub Release 已发布。
+
+37. **PRoot 初始栈 argv 布局修复与 vt 强壮化（2026-12-22，未发版）**：`rust/proot/src/loader.rs` 的 `loader_main` 改为逆序分配 guest argv/env 字符串，使初始栈按 `argv[0]..argv[argc-1]` 地址递增连续排列、与内核 `execve` 一致；修复 libuv `uv_setup_args()` 用末个 argv 末尾减 `argv[0]` 计算 `process.title` 容量时下溢，导致 Node 26/24 下 `process.title='npm'`（`npm`/`npx` 启动必经）`memset` 写穿触发 SIGSEGV 的问题。`tools/proot-integration-test.sh` 新增内联 C 夹具回归 argv 顺序/连续性与 libuv 容量 `memset` 覆盖，`rust/vt/src/tests.rs` 新增全 CSI 终止字节 + 固定种子伪随机字节流不 panic/不破坏行宽不变量测试（`rust/vt` 90 passed）。真机验证：`npm -v`/`npx --version` 输出 `11.21.3`，Node 24 + npm 10.9.2 与 Node 26 下 `process.title='npm'` 均正常。`libzd_proot.so` 重编为 701,264 B / `5755d0c6ef9093a49f0001df9ce94c7d43b1f3bf7b5588c389e4861a13e81ef7`、`libzd_jni.so` 重编为 13,950,080 B / `e14f35c0541d4eb3296d04dbda3c9543290123563f049a93472c462255a8ec2f`（均 16KB 页对齐；`versionCode`/`versionName` 未改，未发版）。

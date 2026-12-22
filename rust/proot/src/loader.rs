@@ -607,18 +607,27 @@ fn loader_main(
     let mut sb = StackBuilder::new(stack_top, stack_ptr as u64);
 
     // 字符串区（全部经过 floor 检查；宿主 environ 异常大时这里返回 Err → loader 退 127）
-    let mut argv_ptrs = Vec::with_capacity(guest_argv.len());
-    for a in guest_argv {
-        argv_ptrs.push(sb.alloc_cstr(a)?);
-    }
-    let envs = copy_environ();
-    let mut envp_ptrs = Vec::with_capacity(envs.len());
-    for e in &envs {
-        envp_ptrs.push(sb.alloc_bytes(e, 1)?);
-    }
-    let execfn_ptr = sb.alloc_cstr(guest_exe_path)?;
-    let platform_ptr = sb.alloc_cstr(b"aarch64")?;
+    //
+    // 关键：Linux 内核 execve 后，初始栈上的字符串按「argv[0], argv[1], ..., argv[argc-1],
+    // env[0], ..., env[k-1]」地址递增且连续排列。StackBuilder 向低地址分配，所以必须按
+    // 逻辑顺序的逆序分配，才能得到内核顺序：
+    //   - libuv 的 uv_setup_args() 用 last_argv_end - argv[0] 计算 process.title 可覆盖
+    //     容量；若 argv[0] 在最高地址（旧实现），cap 会下溢成极大值，Node 设置
+    //     process.title 时 memset 一路写穿映射直接 SIGSEGV（npm/npx 启动即崩的根因）。
+    //   - 这里同时让 env 紧跟在最后一个 argv 之后，保持与内核一致的连续布局。
     let random_ptr = sb.alloc_bytes(&random_bytes()?, 16)?;
+    let platform_ptr = sb.alloc_cstr(b"aarch64")?;
+    let execfn_ptr = sb.alloc_cstr(guest_exe_path)?;
+    let envs = copy_environ();
+    let mut envp_ptrs = vec![0u64; envs.len()];
+    for i in (0..envs.len()).rev() {
+        envp_ptrs[i] = sb.alloc_bytes(&envs[i], 1)?;
+    }
+    let mut argv_ptrs = vec![0u64; guest_argv.len()];
+    for i in (0..guest_argv.len()).rev() {
+        argv_ptrs[i] = sb.alloc_cstr(&guest_argv[i])?;
+    }
+
 
     let host_auxv = read_host_auxv();
     let hwcap = host_auxv_get(&host_auxv, AT_HWCAP, 0);

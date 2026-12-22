@@ -1249,3 +1249,38 @@ fn cursor_state_and_session_client_swap() {
     assert_eq!(new_cap.lock().unwrap().cursor_states, vec![true]);
     assert_eq!(h.cap.lock().unwrap().cursor_states, vec![false]);
 }
+
+#[test]
+fn exhaustive_csi_finals_and_noise_do_not_panic() {
+    let mut h = Harness::new(6, 3);
+    // 覆盖全部 CSI 终止字节（0x40..=0x7e）与常见私有前缀/极端参数组合。
+    for prefix in ["", "?", ">", "="] {
+        for params in [
+            "", "0", "1", "2", "0;0", "999;999", "65535;65535", "38;2;1;2;3", "38;5;255",
+        ] {
+            for final_byte in 0x40u8..=0x7e {
+                let mut seq = Vec::with_capacity(24);
+                seq.push(0x1b);
+                seq.extend_from_slice(prefix.as_bytes());
+                seq.extend_from_slice(params.as_bytes());
+                seq.push(final_byte);
+                h.feed_bytes_helper(&seq);
+            }
+        }
+    }
+    h.assert_snapshot_invariant(6);
+
+    // 固定种子的伪随机字节流（含 ESC/UTF-8/非法字节），只断言不 panic、不破坏行宽不变量。
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    for _ in 0..64 {
+        let mut bytes = Vec::with_capacity(384);
+        for _ in 0..384 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            bytes.push((state & 0xff) as u8);
+        }
+        h.feed_bytes_helper(&bytes);
+        h.assert_snapshot_invariant(6);
+    }
+}
