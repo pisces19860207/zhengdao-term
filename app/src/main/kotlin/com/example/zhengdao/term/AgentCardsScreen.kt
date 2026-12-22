@@ -77,24 +77,21 @@ import java.util.concurrent.atomic.AtomicBoolean
 @Composable
 internal fun AgentCardsScreen(onBack: () -> Unit) {
     BackHandler { onBack() }
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) {
-                Text(stringResource(R.string.agent_cards_back))
-            }
-            Text(
-                text = stringResource(R.string.agent_cards_title),
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
+    Column(modifier = Modifier.fillMaxSize()) {
+        ZdTopBar(
+            title = stringResource(R.string.agent_cards_title),
+            onBack = onBack,
+            backLabel = stringResource(R.string.agent_cards_back),
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            AgentCardsContent()
         }
-        AgentCardsContent()
     }
 }
 
@@ -304,7 +301,7 @@ internal fun AgentCardsContent() {
 
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (!envInstalled) {
             Text(
@@ -314,12 +311,13 @@ internal fun AgentCardsContent() {
             )
         }
 
-        OutlinedButton(
+        ZdCompactButton(
+            text = "ACP 原生会话（stdio JSON-RPC）",
             onClick = {
                 context.startActivity(Intent(context, com.example.zhengdao.AcpSessionActivity::class.java))
             },
             modifier = Modifier.fillMaxWidth(),
-        ) { Text("ACP 原生会话（stdio JSON-RPC）") }
+        )
 
         agents.forEach { agent ->
             val state = states[agent.id] ?: AgentRepository.State.NotInstalled
@@ -421,27 +419,34 @@ internal fun AgentCardsContent() {
             },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(
+                    ZdCompactButton(
+                        text = "保留配置卸载",
                         onClick = {
                             uninstallTarget = null
                             performUninstall(target, clearConfig = false)
                         },
                         enabled = busyId == null,
-                    ) { Text("保留配置卸载") }
-                    TextButton(
+                        height = 34.dp,
+                    )
+                    ZdCompactButton(
+                        text = "连同配置卸载",
                         onClick = {
                             uninstallTarget = null
                             performUninstall(target, clearConfig = true)
                         },
                         enabled = busyId == null,
-                    ) { Text("连同配置卸载") }
+                        danger = true,
+                        height = 34.dp,
+                    )
                 }
             },
             dismissButton = {
-                TextButton(
+                ZdCompactButton(
+                    text = "取消",
                     onClick = { uninstallTarget = null },
                     enabled = busyId == null,
-                ) { Text("取消") }
+                    height = 34.dp,
+                )
             },
         )
     }
@@ -496,13 +501,13 @@ private fun AgentCardItem(
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -549,35 +554,37 @@ private fun AgentCardItem(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (state == AgentRepository.State.Installed) {
                     if (hasUpdate) {
-                        OutlinedButton(
+                        ZdCompactButton(
+                            text = stringResource(R.string.agent_action_update),
                             onClick = onUpdate,
                             enabled = !preparing,
-                            modifier = Modifier.padding(end = 8.dp),
-                        ) { Text(stringResource(R.string.agent_action_update)) }
+                            height = 34.dp,
+                        )
                     }
-                    OutlinedButton(
+                    ZdCompactButton(
+                        text = stringResource(R.string.agent_action_uninstall),
                         onClick = onUninstall,
                         enabled = !preparing,
-                        modifier = Modifier.padding(end = 8.dp),
-                    ) { Text(stringResource(R.string.agent_action_uninstall)) }
-                }
-                Button(
-                    onClick = { onAction(action) },
-                    enabled = action != AgentCardAction.Unavailable && !preparing,
-                ) {
-                    Text(
-                        text = if (preparing) {
-                            stringResource(R.string.agent_action_preparing)
-                        } else {
-                            actionLabel(action)
-                        },
+                        danger = true,
+                        height = 34.dp,
                     )
                 }
+                ZdCompactButton(
+                    text = if (preparing) {
+                        stringResource(R.string.agent_action_preparing)
+                    } else {
+                        actionLabel(action)
+                    },
+                    onClick = { onAction(action) },
+                    enabled = action != AgentCardAction.Unavailable && !preparing,
+                    primary = true,
+                    height = 34.dp,
+                )
             }
         }
     }

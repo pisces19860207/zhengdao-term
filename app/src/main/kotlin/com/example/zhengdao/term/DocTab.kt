@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -1634,7 +1635,12 @@ fun DocTab(
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.weight(1f),
                         )
-                        TextButton(onClick = { showFiles = false }) { Text("关闭") }
+                        ZdCompactButton(
+                            text = "关闭",
+                            onClick = { showFiles = false },
+                            small = true,
+                            height = 30.dp,
+                        )
                     }
                     if (storageGranted) {
                         Text(
@@ -1738,7 +1744,12 @@ fun DocTab(
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.weight(1f),
                         )
-                        TextButton(onClick = { showSdBrowser = false }) { Text("关闭") }
+                        ZdCompactButton(
+                            text = "关闭",
+                            onClick = { showSdBrowser = false },
+                            small = true,
+                            height = 30.dp,
+                        )
                     }
                     if (!storageGranted) {
                         Text(
@@ -1748,8 +1759,10 @@ fun DocTab(
                         )
                         Button(
                             onClick = { openAllFilesAccessSettings() },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("去授权") }
+                            modifier = Modifier.fillMaxWidth().height(36.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        ) { Text("去授权", fontSize = 12.sp) }
                     } else {
                         val sdRoot = File(SD_CARD_ROOT)
                         val relative = runCatching {
@@ -1782,12 +1795,16 @@ fun DocTab(
                                     isUnderDir(sdRoot, sdDir) &&
                                         sdDir.canonicalFile.path != sdRoot.canonicalFile.path
                                 }.getOrDefault(false),
-                                modifier = Modifier.weight(1f),
-                            ) { Text("上级", fontSize = 13.sp) }
+                                modifier = Modifier.weight(1f).height(36.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            ) { Text("上级", fontSize = 12.sp) }
                             OutlinedButton(
                                 onClick = { sdDir = File(ZhengdaoDirs.PUBLIC_ROOT) },
-                                modifier = Modifier.weight(1.4f),
-                            ) { Text("Download/证道", fontSize = 13.sp) }
+                                modifier = Modifier.weight(1.4f).height(36.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            ) { Text("Download/证道", fontSize = 12.sp) }
                         }
                         if (sdNotice.isNotEmpty()) {
                             Text(
@@ -1895,46 +1912,54 @@ fun DocTab(
             title = { Text("关闭文档") },
             text = { Text("当前文档还有未保存修改，请选择保存、放弃或取消。放弃会丢弃尚未写入文件的修改。") },
             confirmButton = {
-                TextButton(onClick = {
-                    if (busy) return@TextButton
-                    showCloseDialog = false
-                    scope.launch {
-                        busy = true
-                        try {
-                            val ok = when {
-                                safUri != null -> saveSaf(false)
-                                hostPath.isNotEmpty() -> saveDirect(false)
-                                ZhengdaoDirs.storageGranted(context) -> saveNewDirectDefault()
-                                else -> {
-                                    closeAfterSave = true
-                                    createLauncher.launch("未命名.txt")
-                                    false
-                                }
-                            }
-                            if (ok && !localDirty && !dirtyRust) {
-                                doCloseDocument()
-                            }
-                        } finally {
-                            busy = false
-                        }
-                    }
-                }) { Text("保存") }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = {
-                        if (busy) return@TextButton
+                ZdCompactButton(
+                    text = "保存",
+                    primary = true,
+                    onClick = {
+                        if (busy) return@ZdCompactButton
                         showCloseDialog = false
                         scope.launch {
                             busy = true
                             try {
-                                doCloseDocument()
+                                val ok = when {
+                                    safUri != null -> saveSaf(false)
+                                    hostPath.isNotEmpty() -> saveDirect(false)
+                                    ZhengdaoDirs.storageGranted(context) -> saveNewDirectDefault()
+                                    else -> {
+                                        closeAfterSave = true
+                                        createLauncher.launch("未命名.txt")
+                                        false
+                                    }
+                                }
+                                if (ok && !localDirty && !dirtyRust) {
+                                    doCloseDocument()
+                                }
                             } finally {
                                 busy = false
                             }
                         }
-                    }) { Text("放弃") }
-                    TextButton(onClick = { showCloseDialog = false }) { Text("取消") }
+                    },
+                )
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ZdCompactButton(
+                        text = "放弃",
+                        danger = true,
+                        onClick = {
+                            if (busy) return@ZdCompactButton
+                            showCloseDialog = false
+                            scope.launch {
+                                busy = true
+                                try {
+                                    doCloseDocument()
+                                } finally {
+                                    busy = false
+                                }
+                            }
+                        },
+                    )
+                    ZdCompactButton(text = "取消", onClick = { showCloseDialog = false })
                 }
             },
         )
@@ -1946,8 +1971,10 @@ fun DocTab(
             title = { Text(if (conflictKind == "stale") "文档版本已变化" else "外部修改冲突") },
             text = { Text(conflictMsg) },
             confirmButton = {
-                if (conflictKind == "stale") {
-                    TextButton(onClick = {
+                ZdCompactButton(
+                    text = "重新加载",
+                    primary = true,
+                    onClick = {
                         scope.launch {
                             busy = true
                             try {
@@ -1956,35 +1983,28 @@ fun DocTab(
                                 busy = false
                             }
                         }
-                    }) { Text("重新加载") }
-                } else {
-                    TextButton(onClick = {
-                        scope.launch {
-                            busy = true
-                            try {
-                                handleConflictReload()
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    }) { Text("重新加载") }
-                }
+                    },
+                )
             },
             dismissButton = {
-                Row {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (conflictKind != "stale") {
-                        TextButton(onClick = {
-                            scope.launch {
-                                busy = true
-                                try {
-                                    handleConflictOverwrite()
-                                } finally {
-                                    busy = false
+                        ZdCompactButton(
+                            text = "覆盖保存",
+                            danger = true,
+                            onClick = {
+                                scope.launch {
+                                    busy = true
+                                    try {
+                                        handleConflictOverwrite()
+                                    } finally {
+                                        busy = false
+                                    }
                                 }
-                            }
-                        }) { Text("覆盖保存") }
+                            },
+                        )
                     }
-                    TextButton(onClick = { showConflict = false }) { Text("取消") }
+                    ZdCompactButton(text = "取消", onClick = { showConflict = false })
                 }
             },
         )
@@ -2000,10 +2020,11 @@ private fun DocButton(
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-        modifier = Modifier.heightIn(min = 34.dp),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+        modifier = Modifier.heightIn(min = 32.dp),
+        shape = RoundedCornerShape(10.dp),
     ) {
-        Text(text, fontSize = 13.sp, maxLines = 1)
+        Text(text, fontSize = 12.sp, maxLines = 1)
     }
 }
 
@@ -2023,13 +2044,18 @@ private fun DocHome(
             title = { Text("删除最近打开记录") },
             text = { Text("从最近打开列表中移除「${doomed.name}」？不会删除磁盘上的文件。") },
             confirmButton = {
-                TextButton(onClick = {
-                    onDeleteRecent(doomed)
-                    pendingDelete = null
-                }) { Text("删除") }
+                ZdCompactButton(
+                    text = "删除",
+                    primary = true,
+                    danger = true,
+                    onClick = {
+                        onDeleteRecent(doomed)
+                        pendingDelete = null
+                    },
+                )
             },
             dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) { Text("取消") }
+                ZdCompactButton(text = "取消", onClick = { pendingDelete = null })
             },
         )
     }
@@ -2037,7 +2063,7 @@ private fun DocHome(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Surface(
             shape = RoundedCornerShape(12.dp),
@@ -2046,8 +2072,8 @@ private fun DocHome(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text("证道文档", style = MaterialTheme.typography.titleMedium)
                 Text(
@@ -2057,8 +2083,8 @@ private fun DocHome(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = onNew) { Text("新建文档") }
-                    OutlinedButton(onClick = onOpenFiles) { Text("浏览文件") }
+                    ZdCompactButton(text = "新建文档", onClick = onNew, primary = true)
+                    ZdCompactButton(text = "浏览文件", onClick = onOpenFiles)
                 }
                 Text(
                     "guest 内可用 `zd doc list/read/search/replace/open/save/status` 读写同一批文档。",
@@ -2068,7 +2094,7 @@ private fun DocHome(
             }
         }
         if (recent.isNotEmpty()) {
-            Text("最近打开（长按删除）", style = MaterialTheme.typography.titleSmall)
+            Text("最近打开", style = MaterialTheme.typography.titleSmall)
             val grouped = recent.groupBy { recentDayLabel(it.openedAt) }
             grouped.forEach { (dayLabel, items) ->
                 Text(
@@ -2087,18 +2113,30 @@ private fun DocHome(
                                 onLongClick = { pendingDelete = r },
                             ),
                     ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(r.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                (if (r.safUri.isNotEmpty()) "外部文件" else r.hostPath) + " · 第 ${r.page + 1} 页" +
-                                    if (r.openedAt > 0L) " · " + formatTime(r.openedAt) else "",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(r.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    (if (r.safUri.isNotEmpty()) "外部文件" else r.hostPath) + " · 第 ${r.page + 1} 页" +
+                                        if (r.openedAt > 0L) " · " + formatTime(r.openedAt) else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            ZdCompactButton(
+                                text = "删除",
+                                onClick = { pendingDelete = r },
+                                danger = true,
+                                small = true,
+                                height = 28.dp,
                             )
                         }
                     }

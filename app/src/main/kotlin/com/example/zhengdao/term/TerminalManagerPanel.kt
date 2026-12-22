@@ -118,7 +118,7 @@ internal fun TerminalManagerPanel(onClose: () -> Unit) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -128,13 +128,11 @@ internal fun TerminalManagerPanel(onClose: () -> Unit) {
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f),
             )
-            Text(
+            ZdCompactButton(
                 text = "← 返回终端",
-                color = PanelAccent,
-                fontSize = 13.sp,
-                modifier = Modifier
-                    .clickable(onClick = onClose)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                onClick = onClose,
+                small = true,
+                height = 30.dp,
             )
         }
         Row(
@@ -153,19 +151,19 @@ internal fun TerminalManagerPanel(onClose: () -> Unit) {
                             RoundedCornerShape(6.dp),
                         )
                         .clickable { tab = index }
-                        .padding(vertical = 9.dp),
+                        .padding(vertical = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = label,
                         color = if (selected) MaterialTheme.colorScheme.onPrimary else PanelInk2,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                     )
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(4.dp))
         when (tab) {
             0 -> ProcessTab()
             1 -> SoftwareTab()
@@ -181,7 +179,7 @@ private fun AgentManagerTab() {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 12.dp),
     ) {
         Text(
             text = "Agent 管理",
@@ -299,7 +297,7 @@ private fun ProcessTab() {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -308,13 +306,11 @@ private fun ProcessTab() {
                 fontSize = 11.sp,
                 modifier = Modifier.weight(1f),
             )
-            Text(
+            ZdCompactButton(
                 text = "刷新",
-                color = PanelAccent,
-                fontSize = 12.sp,
-                modifier = Modifier
-                    .clickable { refreshKey++ }
-                    .padding(6.dp),
+                onClick = { refreshKey++ },
+                small = true,
+                height = 28.dp,
             )
         }
         notice?.let {
@@ -339,7 +335,7 @@ private fun ProcessTab() {
                     .clickable(enabled = !protected) {
                         pendingKill = p to false
                     }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -378,7 +374,7 @@ private fun ProcessTab() {
                     )
                 }
             }
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
         }
         Spacer(Modifier.height(24.dp))
     }
@@ -397,15 +393,21 @@ private fun ProcessTab() {
                 )
             },
             confirmButton = {
-                Row {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (!group && p.pgrp > 1 && p.pgrp != p.pid) {
-                        TextButton(
+                        ZdCompactButton(
+                            text = "改为结束进程组",
                             enabled = !killing,
                             onClick = { pendingKill = p to true },
-                        ) { Text("改为结束进程组") }
+                            height = 34.dp,
+                        )
                     }
-                    TextButton(
+                    ZdCompactButton(
+                        text = if (group) "结束整组" else "结束进程",
                         enabled = !killing,
+                        primary = true,
+                        danger = true,
+                        height = 34.dp,
                         onClick = {
                             killing = true
                             scope.launch {
@@ -423,11 +425,11 @@ private fun ProcessTab() {
                                 refreshKey++
                             }
                         },
-                    ) { Text(if (group) "结束整组" else "结束进程") }
+                    )
                 }
             },
             dismissButton = {
-                TextButton(enabled = !killing, onClick = { pendingKill = null }) { Text("取消") }
+                ZdCompactButton(text = "取消", enabled = !killing, onClick = { pendingKill = null }, height = 34.dp)
             },
         )
     }
@@ -555,7 +557,7 @@ private fun SoftwareTab() {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -565,13 +567,16 @@ private fun SoftwareTab() {
                 modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width(8.dp))
-            OutlinedButton(
+            ZdCompactButton(
+                text = "刷新列表",
                 enabled = !busy,
                 onClick = { refreshKey++ },
-            ) { Text("刷新列表", fontSize = 12.sp) }
+                small = true,
+                height = 30.dp,
+            )
         }
 
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
@@ -582,7 +587,7 @@ private fun SoftwareTab() {
             textStyle = MaterialTheme.typography.bodySmall.copy(color = PanelInk1),
         )
 
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = if (showSystem) "全部已安装 ${packages.size} 个"
@@ -591,10 +596,13 @@ private fun SoftwareTab() {
                 fontSize = 11.sp,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(
+            ZdCompactButton(
+                text = if (showSystem) "隐藏系统组件" else "显示系统组件",
                 enabled = !busy,
                 onClick = { showSystem = !showSystem },
-            ) { Text(if (showSystem) "隐藏系统组件" else "显示系统组件", fontSize = 11.sp) }
+                small = true,
+                height = 28.dp,
+            )
         }
 
         OutlinedTextField(
@@ -607,18 +615,27 @@ private fun SoftwareTab() {
             textStyle = MaterialTheme.typography.bodySmall.copy(color = PanelInk1),
         )
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedButton(
+            ZdCompactButton(
+                text = "安装",
                 enabled = !busy && installInput.isNotBlank(),
                 onClick = { requestInstall(installInput) },
-            ) { Text("安装", fontSize = 12.sp) }
-            OutlinedButton(
+                small = true,
+                height = 32.dp,
+            )
+            ZdCompactButton(
+                text = "搜索软件源",
                 enabled = !busy && installInput.isNotBlank(),
                 onClick = { startAction("搜索软件源", "search", installInput, 30_000L) },
-            ) { Text("搜索软件源", fontSize = 12.sp) }
-            OutlinedButton(
+                small = true,
+                height = 32.dp,
+            )
+            ZdCompactButton(
+                text = "刷新索引",
                 enabled = !busy,
                 onClick = { startAction("刷新软件源索引", "update_lists", "", 180_000L) },
-            ) { Text("刷新索引", fontSize = 12.sp) }
+                small = true,
+                height = 32.dp,
+            )
         }
 
         statusMsg?.let {
@@ -695,7 +712,7 @@ private fun SoftwareTab() {
                     .padding(vertical = 4.dp)
                     .background(PanelCard, RoundedCornerShape(6.dp))
                     .border(1.dp, PanelOutline, RoundedCornerShape(6.dp))
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -744,9 +761,12 @@ private fun SoftwareTab() {
                     )
                 }
                 if (!p.base) {
-                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                        TextButton(
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End), modifier = Modifier.fillMaxWidth()) {
+                        ZdCompactButton(
+                            text = "更新",
                             enabled = !busy,
+                            small = true,
+                            height = 28.dp,
                             onClick = {
                                 pending = PendingSoftwareOp(
                                     action = "update",
@@ -756,9 +776,13 @@ private fun SoftwareTab() {
                                     confirm = "更新",
                                 )
                             },
-                        ) { Text("更新", fontSize = 11.sp) }
-                        TextButton(
+                        )
+                        ZdCompactButton(
+                            text = "卸载",
                             enabled = !busy,
+                            danger = true,
+                            small = true,
+                            height = 28.dp,
                             onClick = {
                                 pending = PendingSoftwareOp(
                                     action = "uninstall",
@@ -768,7 +792,7 @@ private fun SoftwareTab() {
                                     confirm = "卸载",
                                 )
                             },
-                        ) { Text("卸载", color = PanelError, fontSize = 11.sp) }
+                        )
                     }
                 }
             }
@@ -791,8 +815,11 @@ private fun SoftwareTab() {
             title = { Text(op.title) },
             text = { Text(op.body) },
             confirmButton = {
-                TextButton(
+                ZdCompactButton(
+                    text = op.confirm,
                     enabled = !busy,
+                    primary = true,
+                    danger = op.action == "uninstall",
                     onClick = {
                         pending = null
                         val action = op.action
@@ -803,10 +830,10 @@ private fun SoftwareTab() {
                         }
                         startAction(label, action, op.pkg)
                     },
-                ) { Text(op.confirm) }
+                )
             },
             dismissButton = {
-                TextButton(enabled = !busy, onClick = { pending = null }) { Text("取消") }
+                ZdCompactButton(text = "取消", enabled = !busy, onClick = { pending = null })
             },
         )
     }

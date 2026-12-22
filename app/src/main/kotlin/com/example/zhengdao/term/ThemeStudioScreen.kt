@@ -115,7 +115,7 @@ internal fun SkinPreviewCard(
             role = Role.RadioButton,
             onClick = onClick,
         ),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(12.dp),
         color = Color(shell.surface),
         border = BorderStroke(
             if (selected) 2.dp else 1.dp,
@@ -124,29 +124,29 @@ internal fun SkinPreviewCard(
         tonalElevation = 0.dp,
     ) {
         Column(
-            modifier = Modifier.padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(6.dp))
                     .background(Color(shell.background))
                     .skinTextureBackground(skin)
-                    .padding(horizontal = 7.dp, vertical = 5.dp),
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = "Aa",
                     color = Color(shell.onBackground),
-                    fontSize = 10.sp,
+                    fontSize = 9.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(Modifier.weight(1f))
                 Box(
                     modifier = Modifier
-                        .width(20.dp)
-                        .height(7.dp)
+                        .width(16.dp)
+                        .height(5.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .background(Color(shell.primary)),
                 )
@@ -154,24 +154,24 @@ internal fun SkinPreviewCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(6.dp))
                     .background(Color(terminal.background))
-                    .padding(horizontal = 7.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = ">_",
                         color = Color(terminal.cursor),
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 9.sp,
+                        fontSize = 8.sp,
                     )
                     Spacer(Modifier.width(3.dp))
                     Text(
                         text = "ls",
                         color = Color(terminal.foreground),
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 9.sp,
+                        fontSize = 8.sp,
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -185,14 +185,14 @@ internal fun SkinPreviewCard(
                             text = "README",
                             color = Color(terminal.foreground),
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 9.sp,
+                            fontSize = 8.sp,
                         )
                     }
                     Spacer(Modifier.width(2.dp))
                     Box(
                         modifier = Modifier
-                            .width(4.dp)
-                            .height(10.dp)
+                            .width(3.dp)
+                            .height(8.dp)
                             .background(Color(terminal.cursor), RoundedCornerShape(1.dp)),
                     )
                 }
@@ -200,7 +200,7 @@ internal fun SkinPreviewCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelSmall,
                     color = Color(shell.onSurface),
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
@@ -246,20 +246,20 @@ internal fun SkinEditorScreen(
             onBack = onCancel,
             backLabel = stringResource(R.string.term_settings_back),
             actions = {
-                TextButton(onClick = { onSave(skin.copy(name = currentName())) }) {
-                    Text(
-                        text = stringResource(R.string.term_settings_theme_save),
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
+                ZdCompactButton(
+                    text = stringResource(R.string.term_settings_theme_save),
+                    onClick = { onSave(skin.copy(name = currentName())) },
+                    small = true,
+                    height = 32.dp,
+                )
             },
         )
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(start = 12.dp, end = 12.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             ZdCard {
                 ZdSectionHeader(title = stringResource(R.string.term_settings_theme_preview))
@@ -461,20 +461,17 @@ internal fun SkinEditorScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedButton(
+                ZdCompactButton(
+                    text = stringResource(R.string.common_cancel),
                     onClick = onCancel,
-                    modifier = Modifier.weight(1f).height(46.dp),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Text(stringResource(R.string.common_cancel))
-                }
-                Button(
+                    modifier = Modifier.weight(1f),
+                )
+                ZdCompactButton(
+                    text = stringResource(R.string.term_settings_theme_save),
                     onClick = { onSave(skin.copy(name = currentName())) },
-                    modifier = Modifier.weight(1f).height(46.dp),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Text(stringResource(R.string.term_settings_theme_save))
-                }
+                    modifier = Modifier.weight(1f),
+                    primary = true,
+                )
             }
         }
     }
@@ -663,25 +660,25 @@ private fun StudioTabButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(10.dp)
     if (selected) {
         Button(
             onClick = onClick,
-            modifier = modifier.height(42.dp),
+            modifier = modifier.height(36.dp),
             shape = shape,
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 4.dp),
         ) {
-            Text(text = text, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(text = text, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     } else {
         OutlinedButton(
             onClick = onClick,
-            modifier = modifier.height(42.dp),
+            modifier = modifier.height(36.dp),
             shape = shape,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 4.dp),
         ) {
-            Text(text = text, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(text = text, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -776,7 +773,7 @@ private fun AnsiPaletteEditor(
                     Surface(
                         modifier = Modifier
                             .weight(1f)
-                            .height(42.dp)
+                            .height(36.dp)
                             .selectable(
                                 selected = selected,
                                 role = Role.RadioButton,
@@ -834,8 +831,8 @@ private fun AnsiPaletteEditor(
                     ),
                 )
             },
-            modifier = Modifier.fillMaxWidth().height(42.dp),
-            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth().height(36.dp),
+            shape = RoundedCornerShape(10.dp),
         ) {
             Text(stringResource(R.string.term_settings_theme_ansi_auto_reset))
         }

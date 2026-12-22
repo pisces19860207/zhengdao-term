@@ -97,7 +97,7 @@ internal fun ModelProviderTab() {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
@@ -113,16 +113,14 @@ internal fun ModelProviderTab() {
                     fontSize = 11.sp,
                 )
             }
-            Text(
+            ZdCompactButton(
                 text = "刷新",
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = 12.sp,
-                modifier = Modifier
-                    .clickable { refresh++ }
-                    .padding(6.dp),
+                onClick = { refresh++ },
+                small = true,
+                height = 30.dp,
             )
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
 
         Row(
             modifier = Modifier
@@ -273,7 +271,10 @@ internal fun ModelProviderTab() {
             title = { Text("删除供应商 ${target.name}？") },
             text = { Text("只删除本页保存的供应商档案，不会回滚已写入的配置文件。") },
             confirmButton = {
-                TextButton(
+                ZdCompactButton(
+                    text = "删除",
+                    primary = true,
+                    danger = true,
                     onClick = {
                         deleteTarget = null
                         if (!busy) {
@@ -292,10 +293,10 @@ internal fun ModelProviderTab() {
                             }
                         }
                     },
-                ) { Text("删除") }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) { Text("取消") }
+                ZdCompactButton(text = "取消", onClick = { deleteTarget = null })
             },
         )
     }
@@ -330,7 +331,7 @@ private fun ProviderCard(
                 ),
                 RoundedCornerShape(10.dp),
             )
-            .padding(12.dp),
+            .padding(10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -359,19 +360,21 @@ private fun ProviderCard(
             fontSize = 12.sp,
         )
         Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ZdCompactButton(
+                text = if (provider.active) "已启用" else "切换",
                 onClick = onSwitch,
                 enabled = !provider.active && !busy,
-            ) {
-                Text(if (provider.active) "已启用" else "切换")
-            }
-            OutlinedButton(
+                primary = true,
+                height = 34.dp,
+            )
+            ZdCompactButton(
+                text = "删除",
                 onClick = onDelete,
                 enabled = !provider.active && !busy,
-            ) {
-                Text("删除")
-            }
+                danger = true,
+                height = 34.dp,
+            )
         }
     }
 }
@@ -438,7 +441,9 @@ private fun AddProviderDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            ZdCompactButton(
+                text = "保存",
+                primary = true,
                 onClick = {
                     val err = when {
                         id.isBlank() -> "请填写 id"
@@ -455,10 +460,10 @@ private fun AddProviderDialog(
                         onSave(id.trim(), name.trim(), baseUrl.trim(), apiKey, model.trim())
                     }
                 },
-            ) { Text("保存") }
+            )
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            ZdCompactButton(text = "取消", onClick = onDismiss)
         },
     )
 }

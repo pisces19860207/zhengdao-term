@@ -241,8 +241,8 @@ internal fun TermSettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(start = 12.dp, end = 12.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             notice?.let { n ->
                 Surface(
@@ -350,100 +350,24 @@ internal fun TermSettingsScreen(
                         },
                     )
                 }
-                OutlinedButton(
-                    onClick = {
-                        val copy = SkinStore.duplicate(context, skin, copyName)
-                        SkinStore.select(context, copy)
-                        skin = copy
-                        customSkins = SkinStore.customSkins(context)
-                        onSchemeChange(copy)
-                        editingSkin = copy
-                    },
-                    modifier = Modifier.fillMaxWidth().height(44.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.term_settings_theme_copy),
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (!skin.builtIn) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedButton(
-                            onClick = { editingSkin = skin },
-                            modifier = Modifier.weight(1f).height(44.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.term_settings_theme_edit),
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = { dialog = DialogState.ConfirmDeleteSkin(skin.id, currentName) },
-                            modifier = Modifier.weight(1f).height(44.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.term_settings_theme_delete),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.error,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    OutlinedButton(
-                        onClick = { skinImportLauncher.launch(arrayOf("*/*")) },
-                        modifier = Modifier.weight(1f).height(44.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.term_settings_theme_import),
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    OutlinedButton(
+                    ZdCompactButton(
+                        text = stringResource(R.string.term_settings_theme_copy),
                         onClick = {
-                            pendingExportSkin = skin
-                            skinExportLauncher.launch(SkinCodec.exportFileName(skin.name))
+                            val copy = SkinStore.duplicate(context, skin, copyName)
+                            SkinStore.select(context, copy)
+                            skin = copy
+                            customSkins = SkinStore.customSkins(context)
+                            onSchemeChange(copy)
+                            editingSkin = copy
                         },
-                        modifier = Modifier.weight(1f).height(44.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.term_settings_theme_export),
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    TextButton(
+                        modifier = Modifier.weight(1f),
+                    )
+                    ZdCompactButton(
+                        text = stringResource(R.string.term_settings_theme_reset),
                         onClick = {
                             SkinStore.resetToDefault(context)
                             skin = SkinStore.current(context)
@@ -452,9 +376,44 @@ internal fun TermSettingsScreen(
                             onSunlightChange(false)
                             notice = Notice(R.string.term_settings_theme_reset_done)
                         },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (!skin.builtIn) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(stringResource(R.string.term_settings_theme_reset))
+                        ZdCompactButton(
+                            text = stringResource(R.string.term_settings_theme_edit),
+                            onClick = { editingSkin = skin },
+                            modifier = Modifier.weight(1f),
+                        )
+                        ZdCompactButton(
+                            text = stringResource(R.string.term_settings_theme_delete),
+                            onClick = { dialog = DialogState.ConfirmDeleteSkin(skin.id, currentName) },
+                            modifier = Modifier.weight(1f),
+                            danger = true,
+                        )
                     }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ZdCompactButton(
+                        text = stringResource(R.string.term_settings_theme_import),
+                        onClick = { skinImportLauncher.launch(arrayOf("*/*")) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    ZdCompactButton(
+                        text = stringResource(R.string.term_settings_theme_export),
+                        onClick = {
+                            pendingExportSkin = skin
+                            skinExportLauncher.launch(SkinCodec.exportFileName(skin.name))
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
                 Hint(stringResource(R.string.term_settings_theme_hint))
                 Text(
@@ -494,30 +453,41 @@ internal fun TermSettingsScreen(
             // ── 界面语言 ──────────────────────────────────────────────────
             ZdCard {
                 ZdSectionHeader(title = stringResource(R.string.term_settings_section_language))
-                LanguageOptionRow(
-                    label = stringResource(R.string.term_settings_language_system),
-                    selected = languageTag == APP_LANGUAGE_FOLLOW_SYSTEM,
-                    onClick = {
-                        applyAppLanguage(context, APP_LANGUAGE_FOLLOW_SYSTEM)
-                        languageTag = APP_LANGUAGE_FOLLOW_SYSTEM
-                    },
-                )
-                LanguageOptionRow(
-                    label = stringResource(R.string.term_settings_language_zh),
-                    selected = languageTag == APP_LANGUAGE_ZH_CN,
-                    onClick = {
-                        applyAppLanguage(context, APP_LANGUAGE_ZH_CN)
-                        languageTag = APP_LANGUAGE_ZH_CN
-                    },
-                )
-                LanguageOptionRow(
-                    label = stringResource(R.string.term_settings_language_en),
-                    selected = languageTag == APP_LANGUAGE_EN,
-                    onClick = {
-                        applyAppLanguage(context, APP_LANGUAGE_EN)
-                        languageTag = APP_LANGUAGE_EN
-                    },
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OptionButton(
+                        text = stringResource(R.string.term_settings_language_system),
+                        selected = languageTag == APP_LANGUAGE_FOLLOW_SYSTEM,
+                        enabled = true,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            applyAppLanguage(context, APP_LANGUAGE_FOLLOW_SYSTEM)
+                            languageTag = APP_LANGUAGE_FOLLOW_SYSTEM
+                        },
+                    )
+                    OptionButton(
+                        text = stringResource(R.string.term_settings_language_zh),
+                        selected = languageTag == APP_LANGUAGE_ZH_CN,
+                        enabled = true,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            applyAppLanguage(context, APP_LANGUAGE_ZH_CN)
+                            languageTag = APP_LANGUAGE_ZH_CN
+                        },
+                    )
+                    OptionButton(
+                        text = stringResource(R.string.term_settings_language_en),
+                        selected = languageTag == APP_LANGUAGE_EN,
+                        enabled = true,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            applyAppLanguage(context, APP_LANGUAGE_EN)
+                            languageTag = APP_LANGUAGE_EN
+                        },
+                    )
+                }
                 Hint(stringResource(R.string.term_settings_language_hint))
             }
 
@@ -561,19 +531,24 @@ internal fun TermSettingsScreen(
                     },
                 )
                 Hint(stringResource(R.string.term_settings_env_hint))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     OutlinedButton(
                         onClick = { refreshEnv() },
                         enabled = !envBusy,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.weight(1f).height(36.dp),
                     ) {
                         Text(stringResource(R.string.term_settings_env_refresh), maxLines = 1)
                     }
                     OutlinedButton(
                         enabled = !envBusy,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.weight(1f).height(36.dp),
                         onClick = {
                             if (RootfsInstaller.isInstalling()) {
                                 notice = Notice(R.string.term_settings_reinstall_busy)
@@ -593,8 +568,10 @@ internal fun TermSettingsScreen(
                     enabled = !envBusy && env != null,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(38.dp)
                         .padding(top = 2.dp),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     onClick = {
                         val decision = ReinstallGate.decide(
                             installing = RootfsInstaller.isInstalling(),
@@ -633,7 +610,9 @@ internal fun TermSettingsScreen(
                 )
                 Button(
                     enabled = !cacheBusy,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier.height(36.dp),
                     onClick = {
                         cacheBusy = true
                         notice = null
@@ -695,18 +674,17 @@ internal fun TermSettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        shape = RoundedCornerShape(12.dp),
+                    ZdCompactButton(
+                        text = stringResource(R.string.term_settings_mirror_save),
+                        primary = true,
                         onClick = {
                             val ok = TermSettingsActions.saveMirrorOverride(context, aptInput, pipInput)
                             notice = if (ok) Notice(R.string.term_settings_mirror_saved)
                             else Notice(R.string.term_settings_mirror_error, aptInput.trim())
                         },
-                    ) {
-                        Text(stringResource(R.string.term_settings_mirror_save))
-                    }
-                    OutlinedButton(
-                        shape = RoundedCornerShape(12.dp),
+                    )
+                    ZdCompactButton(
+                        text = stringResource(R.string.term_settings_mirror_reset),
                         onClick = {
                             aptInput = ""
                             pipInput = ""
@@ -714,10 +692,35 @@ internal fun TermSettingsScreen(
                             notice = if (ok) Notice(R.string.term_settings_mirror_cleared)
                             else Notice(R.string.term_settings_mirror_error, "")
                         },
-                    ) {
-                        Text(stringResource(R.string.term_settings_mirror_reset))
-                    }
+                    )
                 }
+            }
+
+            // ── 关于 ──────────────────────────────────────────────────────
+            ZdCard {
+                ZdSectionHeader(title = stringResource(R.string.term_settings_section_about))
+                Hint(stringResource(R.string.term_settings_about_summary))
+                InfoRow(
+                    label = stringResource(R.string.term_settings_about_version),
+                    value = BuildConfig.VERSION_NAME,
+                )
+                InfoRow(
+                    label = stringResource(R.string.term_settings_about_app_id),
+                    value = BuildConfig.APPLICATION_ID,
+                    monospace = true,
+                )
+                InfoRow(
+                    label = stringResource(R.string.term_settings_about_core),
+                    value = stringResource(R.string.term_settings_about_core_value),
+                )
+                Hint(stringResource(R.string.about_repo_label) + " · " + stringResource(R.string.about_repo))
+                ZdCompactButton(
+                    text = stringResource(R.string.term_settings_about_license_open),
+                    onClick = { licenseOpen = true },
+                    height = 34.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Hint(stringResource(R.string.term_settings_about_license))
             }
 
             // ── 运行日志 ──────────────────────────────────────────────────
@@ -772,7 +775,7 @@ internal fun TermSettingsScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { logExpanded = !logExpanded }
-                                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
@@ -795,7 +798,7 @@ internal fun TermSettingsScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
-                                        .height(260.dp)
+                                        .height(220.dp)
                                         .verticalScroll(rememberScrollState()),
                                 ) {
                                     Text(
@@ -813,36 +816,6 @@ internal fun TermSettingsScreen(
                     }
                 }
             }
-
-            // ── 关于 ──────────────────────────────────────────────────────
-            ZdCard {
-                ZdSectionHeader(title = stringResource(R.string.term_settings_section_about))
-                Hint(stringResource(R.string.term_settings_about_summary))
-                InfoRow(
-                    label = stringResource(R.string.term_settings_about_version),
-                    value = BuildConfig.VERSION_NAME,
-                )
-                InfoRow(
-                    label = stringResource(R.string.term_settings_about_app_id),
-                    value = BuildConfig.APPLICATION_ID,
-                    monospace = true,
-                )
-                InfoRow(
-                    label = stringResource(R.string.term_settings_about_core),
-                    value = stringResource(R.string.term_settings_about_core_value),
-                )
-                Hint(stringResource(R.string.about_repo_label) + " · " + stringResource(R.string.about_repo))
-                TextButton(
-                    onClick = { licenseOpen = true },
-                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.term_settings_about_license_open),
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Hint(stringResource(R.string.term_settings_about_license))
-            }
         }
     }
 
@@ -853,17 +826,20 @@ internal fun TermSettingsScreen(
             title = { Text(stringResource(R.string.term_settings_reinstall_no_archive_title)) },
             text = { Text(stringResource(R.string.term_settings_reinstall_no_archive_message)) },
             confirmButton = {
-                TextButton(onClick = {
-                    dialog = DialogState.None
-                    context.startActivity(Intent(context, ComposeTerminalActivity::class.java))
-                }) {
-                    Text(stringResource(R.string.term_settings_reinstall_go_terminal))
-                }
+                ZdCompactButton(
+                    text = stringResource(R.string.term_settings_reinstall_go_terminal),
+                    primary = true,
+                    onClick = {
+                        dialog = DialogState.None
+                        context.startActivity(Intent(context, ComposeTerminalActivity::class.java))
+                    },
+                )
             },
             dismissButton = {
-                TextButton(onClick = { dialog = DialogState.None }) {
-                    Text(stringResource(R.string.common_cancel))
-                }
+                ZdCompactButton(
+                    text = stringResource(R.string.common_cancel),
+                    onClick = { dialog = DialogState.None },
+                )
             },
         )
         is DialogState.ConfirmReinstall -> AlertDialog(
@@ -878,33 +854,36 @@ internal fun TermSettingsScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    dialog = DialogState.None
-                    envBusy = true
-                    notice = null
-                    TermSettingsActions.reinstall(
-                        ctx = context,
-                        runningText = runningText,
-                        doneText = doneText,
-                        failText = failText,
-                    ) { ok, err ->
-                        envBusy = false
-                        notice = when {
-                            ok -> Notice(R.string.term_settings_reinstall_done)
-                            err != null -> Notice(R.string.term_settings_reinstall_error, err)
-                            else -> Notice(R.string.term_settings_reinstall_busy)
+                ZdCompactButton(
+                    text = stringResource(R.string.term_settings_reinstall_confirm),
+                    primary = true,
+                    onClick = {
+                        dialog = DialogState.None
+                        envBusy = true
+                        notice = null
+                        TermSettingsActions.reinstall(
+                            ctx = context,
+                            runningText = runningText,
+                            doneText = doneText,
+                            failText = failText,
+                        ) { ok, err ->
+                            envBusy = false
+                            notice = when {
+                                ok -> Notice(R.string.term_settings_reinstall_done)
+                                err != null -> Notice(R.string.term_settings_reinstall_error, err)
+                                else -> Notice(R.string.term_settings_reinstall_busy)
+                            }
+                            refreshEnv()
+                            refreshCache()
                         }
-                        refreshEnv()
-                        refreshCache()
-                    }
-                }) {
-                    Text(stringResource(R.string.term_settings_reinstall_confirm))
-                }
+                    },
+                )
             },
             dismissButton = {
-                TextButton(onClick = { dialog = DialogState.None }) {
-                    Text(stringResource(R.string.common_cancel))
-                }
+                ZdCompactButton(
+                    text = stringResource(R.string.common_cancel),
+                    onClick = { dialog = DialogState.None },
+                )
             },
         )
         is DialogState.ConfirmDeleteSkin -> AlertDialog(
@@ -914,23 +893,27 @@ internal fun TermSettingsScreen(
                 Text(stringResource(R.string.term_settings_theme_delete_message, d.skinName))
             },
             confirmButton = {
-                TextButton(onClick = {
-                    dialog = DialogState.None
-                    val wasSelected = SkinStore.deleteCustom(context, d.skinId)
-                    customSkins = SkinStore.customSkins(context)
-                    if (wasSelected) {
-                        skin = SkinStore.current(context)
-                        onSchemeChange(skin)
-                        notice = Notice(R.string.term_settings_theme_deleted)
-                    }
-                }) {
-                    Text(stringResource(R.string.term_settings_theme_delete_confirm))
-                }
+                ZdCompactButton(
+                    text = stringResource(R.string.term_settings_theme_delete_confirm),
+                    primary = true,
+                    danger = true,
+                    onClick = {
+                        dialog = DialogState.None
+                        val wasSelected = SkinStore.deleteCustom(context, d.skinId)
+                        customSkins = SkinStore.customSkins(context)
+                        if (wasSelected) {
+                            skin = SkinStore.current(context)
+                            onSchemeChange(skin)
+                            notice = Notice(R.string.term_settings_theme_deleted)
+                        }
+                    },
+                )
             },
             dismissButton = {
-                TextButton(onClick = { dialog = DialogState.None }) {
-                    Text(stringResource(R.string.common_cancel))
-                }
+                ZdCompactButton(
+                    text = stringResource(R.string.common_cancel),
+                    onClick = { dialog = DialogState.None },
+                )
             },
         )
     }
@@ -945,7 +928,7 @@ private fun LicenseScreen(onBack: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
     ) {
         ZdTopBar(
             title = stringResource(R.string.term_settings_license_title),
@@ -1066,12 +1049,12 @@ private fun OptionButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(12.dp)
-    val padding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+    val shape = RoundedCornerShape(10.dp)
+    val padding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
     val content: @Composable () -> Unit = {
         Text(
             text = text,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelSmall,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
@@ -1080,7 +1063,7 @@ private fun OptionButton(
     if (selected) {
         Button(
             onClick = onClick,
-            modifier = modifier.height(44.dp),
+            modifier = modifier.height(36.dp),
             enabled = enabled,
             shape = shape,
             contentPadding = padding,
@@ -1088,7 +1071,7 @@ private fun OptionButton(
     } else {
         OutlinedButton(
             onClick = onClick,
-            modifier = modifier.height(44.dp),
+            modifier = modifier.height(36.dp),
             enabled = enabled,
             shape = shape,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),

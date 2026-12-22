@@ -14,8 +14,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -66,7 +69,7 @@ fun ZdTopBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 8.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (onBack != null) {
@@ -77,7 +80,7 @@ fun ZdTopBar(
                 Text(
                     text = "←",
                     color = MaterialTheme.colorScheme.onBackground,
-                    fontSize = 22.sp,
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.Medium,
                 )
             }
@@ -110,7 +113,7 @@ fun ZdTopBar(
 @Composable
 fun ZdCard(
     modifier: Modifier = Modifier,
-    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+    contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
     containerColor: Color = MaterialTheme.colorScheme.surface,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -123,9 +126,75 @@ fun ZdCard(
     ) {
         Column(
             modifier = Modifier.padding(contentPadding),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
             content = content,
         )
+    }
+}
+
+/**
+ * 紧凑按钮：把操作明确包进边框/填充里，替代裸 TextButton / 可点文字。
+ * 主操作用 [primary]，删除/卸载等破坏性操作用 [danger]；[small] 用于列表行内操作。
+ */
+@Composable
+fun ZdCompactButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    primary: Boolean = false,
+    danger: Boolean = false,
+    enabled: Boolean = true,
+    small: Boolean = false,
+    height: Dp = if (small) 32.dp else 36.dp,
+) {
+    val c = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(10.dp)
+    val padding = PaddingValues(horizontal = if (small) 10.dp else 12.dp, vertical = 0.dp)
+    val label: @Composable () -> Unit = {
+        Text(
+            text = text,
+            style = if (small) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+    }
+    if (primary) {
+        Button(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = modifier.height(height),
+            shape = shape,
+            contentPadding = padding,
+            colors = if (danger) {
+                ButtonDefaults.buttonColors(
+                    containerColor = c.error,
+                    contentColor = c.onError,
+                )
+            } else {
+                ButtonDefaults.buttonColors()
+            },
+        ) { label() }
+    } else {
+        OutlinedButton(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = modifier.height(height),
+            shape = shape,
+            contentPadding = padding,
+            colors = ButtonDefaults.outlinedButtonColors(
+                contentColor = if (danger) c.error else c.onSurface,
+                disabledContentColor = c.onSurface.copy(alpha = 0.38f),
+            ),
+            border = BorderStroke(
+                1.dp,
+                when {
+                    !enabled -> c.outlineVariant.copy(alpha = 0.5f)
+                    danger -> c.error.copy(alpha = 0.55f)
+                    else -> c.outlineVariant
+                },
+            ),
+        ) { label() }
     }
 }
 
@@ -182,7 +251,7 @@ fun ZdStatusPill(
             color = content,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
         )
     }
 }
@@ -193,7 +262,7 @@ fun ZdInfoRow(
     label: String,
     value: String,
     modifier: Modifier = Modifier,
-    labelWidth: Dp = 104.dp,
+    labelWidth: Dp = 96.dp,
     valueColor: Color = MaterialTheme.colorScheme.onSurface,
     monospace: Boolean = false,
 ) {
@@ -205,7 +274,7 @@ fun ZdInfoRow(
             text = label,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(labelWidth).padding(end = 10.dp),
+            modifier = Modifier.width(labelWidth).padding(end = 8.dp),
         )
         Text(
             text = value,

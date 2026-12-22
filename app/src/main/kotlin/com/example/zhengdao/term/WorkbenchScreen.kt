@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
-import android.provider.OpenableColumns
 import android.provider.Settings
 import android.webkit.MimeTypeMap
 import android.widget.Toast
@@ -25,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -83,6 +83,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -120,7 +121,7 @@ fun WorkbenchScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                .padding(start = 10.dp, end = 10.dp, bottom = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             tabs.forEachIndexed { index, label ->
@@ -146,7 +147,7 @@ fun WorkbenchScreen(
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     )
                 }
             }
@@ -209,8 +210,8 @@ private fun TaskCenterTab() {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 12.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         ZdCard {
             ZdSectionHeader(
@@ -251,10 +252,11 @@ private fun TaskCenterTab() {
                             Toast.makeText(context, "会话服务还没启动：先打开一次终端", Toast.LENGTH_SHORT).show()
                         }
                     },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f).height(36.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) { Text(if (!running) "先打开终端" else if (keepAlive) "暂停保活" else "恢复保活", fontSize = 13.sp, maxLines = 1) }
+                ) { Text(if (!running) "先打开终端" else if (keepAlive) "暂停保活" else "恢复保活", fontSize = 12.sp, maxLines = 1) }
                 OutlinedButton(
                     onClick = {
                         val intent = if (batteryWhite) {
@@ -268,13 +270,13 @@ private fun TaskCenterTab() {
                         runCatching { context.startActivity(intent) }
                             .onFailure { Toast.makeText(context, "无法打开系统电池优化设置", Toast.LENGTH_SHORT).show() }
                     },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f).height(36.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) { Text(if (batteryWhite) "电池优化设置" else "加入白名单", fontSize = 13.sp, maxLines = 1) }
+                ) { Text(if (batteryWhite) "电池优化设置" else "加入白名单", fontSize = 12.sp, maxLines = 1) }
             }
         }
-        Spacer(Modifier.height(12.dp))
     }
 }
 
@@ -392,8 +394,8 @@ private fun EnvironmentTab(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 12.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         ZdCard {
             ZdSectionHeader(
@@ -437,15 +439,17 @@ private fun EnvironmentTab(
         ) {
             OutlinedButton(
                 onClick = { refresh() },
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.weight(1f).height(36.dp),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) { Text("刷新自检", fontSize = 13.sp, maxLines = 1) }
+            ) { Text("刷新自检", fontSize = 12.sp, maxLines = 1) }
             Button(
                 onClick = onOpenSettings,
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(12.dp),
-            ) { Text("环境维护与更新", fontSize = 13.sp, maxLines = 1) }
+                modifier = Modifier.weight(1f).height(36.dp),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+            ) { Text("环境维护与更新", fontSize = 12.sp, maxLines = 1) }
         }
 
         ZdCard {
@@ -479,16 +483,18 @@ private fun EnvironmentTab(
                             exportLauncher.launch("zhengdao-snapshot.json")
                         }
                     },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f).height(36.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) { Text("导出快照", fontSize = 13.sp, maxLines = 1) }
+                ) { Text("导出快照", fontSize = 12.sp, maxLines = 1) }
                 OutlinedButton(
                     onClick = { importLauncher.launch(arrayOf("*/*")) },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f).height(36.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) { Text("导入快照", fontSize = 13.sp, maxLines = 1) }
+                ) { Text("导入快照", fontSize = 12.sp, maxLines = 1) }
             }
             resultText?.let {
                 Row(
@@ -513,7 +519,6 @@ private fun EnvironmentTab(
                 }
             }
         }
-        Spacer(Modifier.height(12.dp))
     }
 }
 
@@ -526,6 +531,37 @@ private fun isUnderSdRoot(root: File, target: File): Boolean = runCatching {
     val p = target.canonicalFile.path
     p == r || p.startsWith(r + File.separator)
 }.getOrDefault(false)
+
+/** 把私有目录（guest `/root` 的宿主侧 `filesDir/home`）里的文件或目录复制进 SD 卡当前目录，遇到同名自动加序号。 */
+private fun copyPrivateEntry(src: File, destDir: File): File {
+    if (Files.isSymbolicLink(src.toPath())) error("不支持导入符号链接")
+    val dst = uniqueChild(destDir, src.name)
+    fun copyOne(from: File, to: File): Int {
+        if (Files.isSymbolicLink(from.toPath())) return 0
+        if (from.isDirectory) {
+            if (!to.isDirectory && !to.mkdirs()) error("创建目录失败：${to.name}")
+            var count = 0
+            from.listFiles()?.forEach { child -> count += copyOne(child, File(to, child.name)) }
+            return count
+        }
+        if (from.isFile) {
+            from.inputStream().use { input -> to.outputStream().use { input.copyTo(it) } }
+            return 1
+        }
+        return 0
+    }
+    return try {
+        val count = copyOne(src, dst)
+        if (count == 0) {
+            dst.deleteRecursively()
+            error("没有可导入的文件")
+        }
+        dst
+    } catch (t: Throwable) {
+        runCatching { dst.deleteRecursively() }
+        throw t
+    }
+}
 
 @Composable
 private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
@@ -550,6 +586,14 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
     var renameText by remember { mutableStateOf("") }
     var renameError by remember { mutableStateOf<String?>(null) }
     var deleteTarget by remember { mutableStateOf<File?>(null) }
+    val privateRoot = remember { File(context.filesDir, "home") }
+    var privateOpen by remember { mutableStateOf(false) }
+    var privateDir by remember { mutableStateOf(privateRoot) }
+    var privateEntries by remember { mutableStateOf<List<File>>(emptyList()) }
+    var privateLoading by remember { mutableStateOf(false) }
+    var privateBusy by remember { mutableStateOf(false) }
+    var privateNotice by remember { mutableStateOf<String?>(null) }
+    var privateTick by remember { mutableStateOf(0) }
 
     fun refreshDir() {
         refreshTick++
@@ -672,27 +716,53 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
         }
     }
 
-    val importLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val msg = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val dir = if (isUnderSdRoot(root, currentDir)) currentDir else root
-                        if (!dir.isDirectory) error("当前目录不存在")
-                        val name = queryDisplayName(context, uri)
-                            ?: "import-${System.currentTimeMillis()}.bin"
-                        val target = uniqueChild(dir, name)
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            target.outputStream().use { input.copyTo(it) }
-                        } ?: error("读取失败")
-                        "已导入 ${target.name}"
-                    }.getOrElse { "导入失败：${it.message ?: "无法读取"}" }
+    LaunchedEffect(privateOpen, privateDir, privateTick) {
+        if (!privateOpen) return@LaunchedEffect
+        val dir = privateDir
+        privateLoading = true
+        privateEntries = withContext(Dispatchers.IO) {
+            runCatching {
+                dir.listFiles()
+                    ?.filter { f ->
+                        if (f.name.startsWith(".")) return@filter false
+                        if (Files.isSymbolicLink(f.toPath())) return@filter false
+                        f.isDirectory || f.isFile
+                    }
+                    ?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase(Locale.ROOT) })
+                    ?: emptyList()
+            }.getOrDefault(emptyList())
+        }
+        privateLoading = false
+    }
+
+    fun startPrivateImport(src: File) {
+        if (privateBusy) return
+        privateBusy = true
+        privateNotice = null
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val destDir = if (isUnderSdRoot(root, currentDir)) currentDir else root
+                    if (!destDir.isDirectory) error("目标目录不存在")
+                    val canonicalPrivate = privateRoot.canonicalFile.path
+                    val canonicalSrc = src.canonicalFile.path
+                    if (!canonicalSrc.startsWith(canonicalPrivate + File.separator)) error("只能从私有目录导入")
+                    copyPrivateEntry(src, destDir)
                 }
-                notice = msg
-                refreshDir()
             }
+            privateBusy = false
+            res.fold(
+                { imported ->
+                    privateOpen = false
+                    notice = if (imported.isDirectory) {
+                        "已从私有目录导入目录 ${imported.name}"
+                    } else {
+                        "已从私有目录导入 ${imported.name}"
+                    }
+                    refreshDir()
+                },
+                { privateNotice = "导入失败：${it.message ?: "未知错误"}" },
+            )
         }
     }
 
@@ -700,8 +770,8 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 12.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         ZdCard {
             ZdSectionHeader(
@@ -717,30 +787,22 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
                 Spacer(Modifier.height(8.dp))
                 Button(
                     onClick = { openAllFilesAccessSettings() },
-                    shape = RoundedCornerShape(12.dp),
-                ) { Text("去授权", fontSize = 13.sp) }
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier.height(36.dp),
+                ) { Text("去授权", fontSize = 12.sp) }
             } else {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(
-                            text = "当前路径：/sdcard" + currentDir.absolutePath.removePrefix(root.absolutePath).replace('\\', '/'),
-                            color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        )
-                    }
-                    TextButton(onClick = { refreshDir() }) { Text("刷新", fontSize = 11.sp) }
+                    ZdCompactButton(
+                        text = "刷新",
+                        onClick = { refreshDir() },
+                        small = true,
+                        height = 28.dp,
+                    )
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -755,27 +817,34 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
                             }
                         },
                         enabled = runCatching { currentDir.canonicalPath != root.canonicalPath }.getOrDefault(true),
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).height(36.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) { Text("上级", fontSize = 13.sp) }
+                    ) { Text("上级", fontSize = 12.sp, maxLines = 1) }
                     OutlinedButton(
                         onClick = {
                             newFolderName = ""
                             newFolderError = null
                             newFolderOpen = true
                         },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).height(36.dp),
+                        shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        contentPadding = PaddingValues(horizontal = 6.dp),
-                    ) { Text("新建文件夹", fontSize = 13.sp, maxLines = 1) }
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                    ) { Text("新建文件夹", fontSize = 12.sp, maxLines = 1) }
                     OutlinedButton(
-                        onClick = { importLauncher.launch(arrayOf("*/*")) },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
+                        onClick = {
+                            privateDir = privateRoot
+                            privateNotice = null
+                            privateTick++
+                            privateOpen = true
+                        },
+                        modifier = Modifier.weight(1f).height(36.dp),
+                        shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) { Text("导入", fontSize = 13.sp, maxLines = 1) }
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                    ) { Text("从私有导入", fontSize = 12.sp, maxLines = 1) }
                 }
                 notice?.let {
                     Text(
@@ -812,7 +881,7 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 10.dp, end = 2.dp, top = 3.dp, bottom = 3.dp),
+                                .padding(start = 10.dp, end = 2.dp, top = 1.dp, bottom = 1.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
@@ -831,9 +900,12 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
                                     style = MaterialTheme.typography.labelSmall,
                                 )
                             }
-                            TextButton(onClick = { actionTarget = f }) {
-                                Text("操作", fontSize = 11.sp)
-                            }
+                            ZdCompactButton(
+                                text = "操作",
+                                onClick = { actionTarget = f },
+                                small = true,
+                                height = 30.dp,
+                            )
                         }
                     }
                 }
@@ -877,7 +949,7 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
                         color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.labelMedium,
                         fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     )
                 }
             }
@@ -924,12 +996,12 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
                             }
                         }
                     },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.padding(start = 8.dp),
-                ) { Text("打开", fontSize = 13.sp) }
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier.padding(start = 8.dp).height(38.dp),
+                ) { Text("打开", fontSize = 12.sp) }
             }
         }
-        Spacer(Modifier.height(12.dp))
     }
 
     actionTarget?.let { target ->
@@ -943,32 +1015,40 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    TextButton(
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ZdCompactButton(
+                        text = if (target.isDirectory) "打开目录" else "打开",
                         onClick = {
                             actionTarget = null
                             openEntry(target)
                         },
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text(if (target.isDirectory) "打开目录" else "打开", fontSize = 13.sp) }
+                        primary = true,
+                        height = 38.dp,
+                    )
                     if (!target.isDirectory) {
-                        TextButton(
+                        ZdCompactButton(
+                            text = "用其他应用打开",
                             onClick = {
                                 actionTarget = null
                                 openWithSystem(target)
                             },
                             modifier = Modifier.fillMaxWidth(),
-                        ) { Text("用其他应用打开", fontSize = 13.sp) }
-                        TextButton(
+                            height = 38.dp,
+                        )
+                        ZdCompactButton(
+                            text = "导出到…",
                             onClick = {
                                 actionTarget = null
                                 pendingExport = target
                                 exportLauncher.launch(target.name)
                             },
                             modifier = Modifier.fillMaxWidth(),
-                        ) { Text("导出到…", fontSize = 13.sp) }
+                            height = 38.dp,
+                        )
                     }
-                    TextButton(
+                    ZdCompactButton(
+                        text = "重命名",
                         onClick = {
                             actionTarget = null
                             renameTarget = target
@@ -976,18 +1056,22 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
                             renameError = null
                         },
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text("重命名", fontSize = 13.sp) }
-                    TextButton(
+                        height = 38.dp,
+                    )
+                    ZdCompactButton(
+                        text = "删除",
                         onClick = {
                             actionTarget = null
                             deleteTarget = target
                         },
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text("删除", color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
+                        danger = true,
+                        height = 38.dp,
+                    )
                 }
             },
             confirmButton = {
-                TextButton(onClick = { actionTarget = null }) { Text("关闭") }
+                ZdCompactButton(text = "关闭", onClick = { actionTarget = null })
             },
         )
     }
@@ -1019,7 +1103,9 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
                 }
             },
             confirmButton = {
-                TextButton(
+                ZdCompactButton(
+                    text = "创建",
+                    primary = true,
                     onClick = {
                         val name = newFolderName.trim()
                         when {
@@ -1054,10 +1140,10 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
                             }
                         }
                     },
-                ) { Text("创建") }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { newFolderOpen = false }) { Text("取消") }
+                ZdCompactButton(text = "取消", onClick = { newFolderOpen = false })
             },
         )
     }
@@ -1089,7 +1175,9 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
                 }
             },
             confirmButton = {
-                TextButton(
+                ZdCompactButton(
+                    text = "确定",
+                    primary = true,
                     onClick = {
                         val name = renameText.trim()
                         when {
@@ -1127,10 +1215,10 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
                             }
                         }
                     },
-                ) { Text("确定") }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { renameTarget = null }) { Text("取消") }
+                ZdCompactButton(text = "取消", onClick = { renameTarget = null })
             },
         )
     }
@@ -1146,7 +1234,10 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
                 )
             },
             confirmButton = {
-                TextButton(
+                ZdCompactButton(
+                    text = "删除",
+                    primary = true,
+                    danger = true,
                     onClick = {
                         deleteTarget = null
                         scope.launch {
@@ -1166,10 +1257,128 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
                             refreshDir()
                         }
                     },
-                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) { Text("取消") }
+                ZdCompactButton(text = "取消", onClick = { deleteTarget = null })
+            },
+        )
+    }
+
+    if (privateOpen) {
+        val relPath = privateDir.absolutePath.removePrefix(privateRoot.absolutePath).replace('\\', '/')
+        val canGoUp = privateDir.parentFile?.let { parent ->
+            runCatching {
+                val p = parent.canonicalFile.path
+                val r = privateRoot.canonicalFile.path
+                p == r || p.startsWith(r + File.separator)
+            }.getOrDefault(false)
+        } ?: false
+        AlertDialog(
+            onDismissRequest = { if (!privateBusy) privateOpen = false },
+            title = { Text("从私有目录导入") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "位置：/root$relPath",
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "点文件导入到当前 SD 卡目录；点目录进入；右侧「导入」可整目录复制。",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    privateNotice?.let {
+                        Text(
+                            text = it,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    when {
+                        privateBusy -> Text(
+                            text = "导入中…",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        privateLoading -> Text(
+                            text = "读取中…",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        privateEntries.isEmpty() -> Text(
+                            text = "这个私有目录是空的（隐藏目录与符号链接不显示）",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        else -> Column(
+                            modifier = Modifier
+                                .heightIn(max = 320.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            privateEntries.take(500).forEach { f ->
+                                val isDir = f.isDirectory
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = !privateBusy) {
+                                            if (isDir) {
+                                                privateDir = f
+                                                privateNotice = null
+                                            } else {
+                                                startPrivateImport(f)
+                                            }
+                                        }
+                                        .padding(start = 8.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = if (isDir) "📁 ${f.name}/" else "📄 ${f.name}",
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (isDir) {
+                                        ZdCompactButton(
+                                            text = "导入",
+                                            onClick = { startPrivateImport(f) },
+                                            enabled = !privateBusy,
+                                            small = true,
+                                            height = 28.dp,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                ZdCompactButton(
+                    text = "上一级",
+                    onClick = {
+                        val parent = privateDir.parentFile
+                        if (parent != null) {
+                            privateDir = parent
+                            privateNotice = null
+                        }
+                    },
+                    enabled = canGoUp && !privateBusy,
+                )
+            },
+            dismissButton = {
+                ZdCompactButton(
+                    text = "关闭",
+                    enabled = !privateBusy,
+                    onClick = { privateOpen = false },
+                )
             },
         )
     }
@@ -1192,8 +1401,8 @@ private fun AgentToolsTab() {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 12.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         ZdCard {
             ZdSectionHeader(
@@ -1278,14 +1487,6 @@ private fun formatBytes(bytes: Long): String = when {
     bytes >= 1024 * 1024 -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
     bytes >= 1024 -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
     else -> "$bytes B"
-}
-
-private fun queryDisplayName(context: Context, uri: Uri): String? {
-    return runCatching {
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-            if (c.moveToFirst()) c.getString(0) else null
-        }
-    }.getOrNull()?.takeIf { it.isNotBlank() }
 }
 
 private fun uniqueChild(dir: File, name: String): File {

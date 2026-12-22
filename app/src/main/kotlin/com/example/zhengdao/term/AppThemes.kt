@@ -94,34 +94,34 @@ object AppThemes {
     fun typography(): Typography = Typography(
         headlineMedium = TextStyle(
             fontWeight = FontWeight.Bold,
-            fontSize = 28.sp,
-            lineHeight = 34.sp,
+            fontSize = 26.sp,
+            lineHeight = 32.sp,
             letterSpacing = (-0.3).sp,
         ),
         titleLarge = TextStyle(
             fontWeight = FontWeight.Bold,
-            fontSize = 22.sp,
-            lineHeight = 28.sp,
+            fontSize = 20.sp,
+            lineHeight = 26.sp,
         ),
         titleMedium = TextStyle(
             fontWeight = FontWeight.SemiBold,
-            fontSize = 16.sp,
-            lineHeight = 22.sp,
+            fontSize = 15.sp,
+            lineHeight = 20.sp,
         ),
         titleSmall = TextStyle(
             fontWeight = FontWeight.SemiBold,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
         ),
         bodyLarge = TextStyle(
             fontWeight = FontWeight.Normal,
-            fontSize = 15.sp,
-            lineHeight = 22.sp,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
         ),
         bodyMedium = TextStyle(
             fontWeight = FontWeight.Normal,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
         ),
         bodySmall = TextStyle(
             fontWeight = FontWeight.Normal,
@@ -130,7 +130,7 @@ object AppThemes {
         ),
         labelLarge = TextStyle(
             fontWeight = FontWeight.SemiBold,
-            fontSize = 14.sp,
+            fontSize = 13.sp,
             lineHeight = 18.sp,
         ),
         labelMedium = TextStyle(
@@ -145,10 +145,10 @@ object AppThemes {
         ),
     )
 
-    /** 统一圆角：卡片 20dp、常规容器 14dp、小控件 10dp。 */
+    /** 统一圆角：卡片 16dp、常规容器 12dp、小控件 10dp。 */
     fun shapes(): Shapes = Shapes(
         small = RoundedCornerShape(10.dp),
-        medium = RoundedCornerShape(14.dp),
-        large = RoundedCornerShape(20.dp),
+        medium = RoundedCornerShape(12.dp),
+        large = RoundedCornerShape(16.dp),
     )
 }

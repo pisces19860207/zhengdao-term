@@ -229,7 +229,7 @@ private fun EntryScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 16.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Row(
@@ -237,18 +237,17 @@ private fun EntryScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Spacer(Modifier.weight(1f))
-            TextButton(onClick = onOpenSettings) {
-                Text(
-                    text = stringResource(R.string.term_settings_entry),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
+            ZdCompactButton(
+                text = stringResource(R.string.term_settings_entry),
+                onClick = onOpenSettings,
+                small = true,
+                height = 30.dp,
+            )
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
         Surface(
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             tonalElevation = 2.dp,
@@ -257,11 +256,11 @@ private fun EntryScreen(
                 painter = painterResource(R.drawable.ic_launcher_foreground),
                 contentDescription = null,
                 modifier = Modifier
-                    .size(96.dp)
-                    .padding(12.dp),
+                    .size(84.dp)
+                    .padding(10.dp),
             )
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(10.dp))
         Text(
             text = stringResource(R.string.app_name),
             style = MaterialTheme.typography.headlineMedium,
@@ -280,7 +279,7 @@ private fun EntryScreen(
             )
         }
 
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(18.dp))
         ZdCard {
             StepRow(
                 index = 1,
@@ -312,9 +311,9 @@ private fun EntryScreen(
             onClick = if (granted) onOpenTerminal else onGrant,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 20.dp)
-                .height(54.dp),
-            shape = RoundedCornerShape(16.dp),
+                .padding(top = 14.dp)
+                .height(48.dp),
+            shape = RoundedCornerShape(14.dp),
         ) {
             Text(
                 text = if (!granted) stringResource(R.string.entry_action_grant)
@@ -329,9 +328,9 @@ private fun EntryScreen(
             onClick = onOpenWorkbench,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 10.dp)
-                .height(50.dp),
-            shape = RoundedCornerShape(16.dp),
+                .padding(top = 8.dp)
+                .height(44.dp),
+            shape = RoundedCornerShape(14.dp),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
             Text(
@@ -345,10 +344,10 @@ private fun EntryScreen(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 14.dp, start = 6.dp, end = 6.dp),
+            modifier = Modifier.padding(top = 10.dp, start = 6.dp, end = 6.dp),
         )
 
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(14.dp))
         ZdCard(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
             Text(
                 text = stringResource(R.string.about_scope),
