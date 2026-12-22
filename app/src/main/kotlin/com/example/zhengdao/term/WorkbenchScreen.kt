@@ -80,14 +80,13 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 通用工作台（2026-12-21 UI/UX 改版）：面向所有用户的工具箱，不绑定某个 Agent。
- * - 任务：会话保活开关 + 电池优化白名单 + 本应用 UID 进程列表（Rust `proc.snapshot`）
+ * 通用工作台（2026-12-21 UI/UX 改版，2026-12-22 撤下 3D 页签）：面向所有用户的工具箱，不绑定某个 Agent。
+ * - 任务：会话保活开关 + 电池优化白名单
  * - 环境：环境快照/自检 + 配置快照导出/导入（设置、字号、配色、镜像覆盖）
  * - 文件/服务：应用私有区文件浏览（对应 guest `/root`）与 SAF 导入导出 + 本机监听端口
- * - 3D：Rust wgpu 离屏渲染，程序化人体换装/体型调节与 GLB 模型查看（`/root/3d/` 供 Agent 写入）
- * - Agent：Agent 安装卡（安装/启动）、剪贴板落盘到 `/root/import/` 供任意工具读取
+ * - 文档：md/txt 阅读、编辑与保存
  *
- * 视觉：固定顶栏 + 可横向滚动的胶囊页签（5 个页签在窄屏不再互相挤扁）+ 卡片化内容；
+ * 视觉：固定顶栏 + 可横向滚动的胶囊页签（4 个页签在窄屏不再互相挤扁）+ 卡片化内容；
  * 逻辑/采集/权限判断保持原样，只改布局与样式。
  */
 @Composable
@@ -97,7 +96,7 @@ fun WorkbenchScreen(
     onSchemeChange: (TerminalPrefs.Scheme) -> Unit = {},
 ) {
     var tab by remember { mutableStateOf(0) }
-    val tabs = listOf("任务", "环境", "文件/服务", "3D", "文档")
+    val tabs = listOf("任务", "环境", "文件/服务", "文档")
 
     Column(
         modifier = Modifier
@@ -147,7 +146,6 @@ fun WorkbenchScreen(
             0 -> TaskCenterTab()
             1 -> EnvironmentTab(onOpenSettings = onOpenSettings, onSchemeChange = onSchemeChange)
             2 -> FilesAndServicesTab()
-            3 -> Scene3DWorkbench()
             else -> DocTab()
         }
     }

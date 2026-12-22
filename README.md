@@ -45,9 +45,9 @@
 
 ### 工作台（首页）
 
-首页「工作台」是通用工具箱，5 个页签：**任务 / 环境 / 文件·服务 / 3D / 文档**。
+首页「工作台」是通用工具箱，4 个页签：**任务 / 环境 / 文件·服务 / 文档**。原 `3D` 页签已撤下入口，`Scene3DWorkbench` 与 `rust/scene3d` 继续冻结保留，不再在 App 内展示。
 
-- **3D**：自研 `rust/scene3d` + `wgpu` 离屏渲染；程序化 3D 人体支持写实高模 / 写实 LOD / 经典低模，Loop 细分、XPBD 布料、Cook-Torrance PBR + 程序化 IBL + 阴影 + 皮肤 SSS、角膜反光、hair cards、ACES/FXAA；支持拖动旋转、双指缩放、双击复位、四视图导出和 GLB/glTF 导入加固。验收读数见 [`docs/验收-3D工作台-2026-12-18.md`](docs/验收-3D工作台-2026-12-18.md)。
+- **任务 / 环境 / 文件·服务**：会话保活与电池白名单；环境快照/自检与配置导入导出；应用私有区文件浏览、SAF 导入导出与本机监听端口。
 - **文档**：`txt` / `md`（仅 UTF-8）分页阅读与编辑；查找/替换、字号与换行设置、页码/字数/行字节状态、最近打开按日期分组与长按删除、未保存关闭确认、记住上次位置、外部修改冲突提示与原子保存；支持直写 sdcard 与 SAF。Rust `textdoc` 常驻文档切片与行索引，Compose 只取当前页；guest 可用 `zd doc list|read|search|replace|open|save|status` 经私有 Unix socket 文档桥操作同一份文档（不监听 TCP 端口）。
 
 ### 自研网络层 `zdhttp`
@@ -108,7 +108,7 @@ Compose UI / Android 平台接入（Kotlin）
 2. 首次打开，在系统设置里授予「所有文件访问」；在 App 内下载 Debian 环境（支持断点续传与增量更新）。
 3. 打开终端后用 `apt install` 按需装包；终端顶栏点「管家」管理进程、软件、Agent 与模型供应商。
 4. 需要 Agent 时进「Agent 安装卡」安装；已安装的 Agent 可从卡片进入终端 TUI，或在 ACP 入口打开原生 ACP 会话。
-5. 首页「工作台」还提供环境、文件/服务、3D 模型与文档编辑器。
+5. 首页「工作台」还提供任务、环境、文件/服务与文档编辑器。
 
 环境包与签名 Agent 清单都从本仓 Release / `main` 发布：`rootfs/agents.json` 与 `.sig` 在仓库内成对维护，Ed25519 公钥固化在 APK；rootfs 索引同样验签后才生效。主仓 2026-10-28 之前的 rootfs 资产只留给旧版 App 取用，不再更新。
 
@@ -188,4 +188,4 @@ python3 tools/check-proot-matrix.py              # proot syscall 矩阵一致性
 
 ---
 
-**English (short)**: Zhengdao Terminal is a standalone Android app for a Linux terminal and Agent environment. A Debian 13.8 rootfs runs through a first-party Rust proot engine and PTY stack; terminal emulation (`zd_vt`) and the native pane-session host (`zd_session`) are also first-party. The Kotlin/Compose app adds a native management panel (processes, apt software, signed agents, model providers), native ACP sessions over stdio JSON-RPC, a five-tab workbench with a UTF-8 document editor, and an in-app 3D human workbench rendered by the first-party Rust `scene3d` crate. Network access uses the first-party Rust `zdhttp` HTTP/1.1 client with system-backed TLS, and rootfs/update/launch state machines are consolidated in Rust. No third-party terminal emulator, terminal multiplexer, or HTTP client remains. Requires Android 16+ on arm64. The terminal is **not a security sandbox** — run only commands you trust. Full details, licensing and build commands are above.
+**English (short)**: Zhengdao Terminal is a standalone Android app for a Linux terminal and Agent environment. A Debian 13.8 rootfs runs through a first-party Rust proot engine and PTY stack; terminal emulation (`zd_vt`) and the native pane-session host (`zd_session`) are also first-party. The Kotlin/Compose app adds a native management panel (processes, apt software, signed agents, model providers), native ACP sessions over stdio JSON-RPC, and a four-tab workbench with a UTF-8 document editor (the former 3D tab entry is removed while the `scene3d` crate stays frozen in the repository). Network access uses the first-party Rust `zdhttp` HTTP/1.1 client with system-backed TLS, and rootfs/update/launch state machines are consolidated in Rust. No third-party terminal emulator, terminal multiplexer, or HTTP client remains. Requires Android 16+ on arm64. The terminal is **not a security sandbox** — run only commands you trust. Full details, licensing and build commands are above.

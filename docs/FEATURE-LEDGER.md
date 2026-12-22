@@ -61,7 +61,7 @@
 | T12 | **proot `--link2symlink` 硬链降级修复**（Hermes `update` 永久报已有更新运行中） | ✅ **已修并真机验证**（2026-12-19） | 根因：Android SELinux 拒绝 `linkat` 后，旧降级把硬链接做成指向源路径的软链并返回成功；Hermes `_publish_exclusive` 先 `os.link(tmp, marker)` 再 `finally: tmp.unlink()`，软链目标被删后留下悬空 marker，后续 update 永远判定已有更新（`started 0s ago`）。修复：`rust/proot/src/tracer.rs` 的 `Action::LinkFallback` 记录翻译后的宿主源路径，普通文件改为 O_EXCL 独立复制并保留权限位（目标已存在按硬链语义 EEXIST），源为符号链接则按原目标重建；新增 2 个单测。验证：Linux VM proot 17+3 测试全过；NDK r27 重建 `libzd_proot.so` 698392B `dc5bafa4…fd72`，`PROVENANCE.md`/`ProotBinaries.PINNED` 已同步；release APK `install -r` 真机冷启动正常；新 proot 下 `ln /tmp/ln_a /tmp/ln_b` 生成普通文件；删除旧悬空 marker 后 `hermes update` 正常进入 Pre-update snapshot / Update channel / Fetching updates，不再报锁。**未覆盖**：更新最终网络拉取完成结果受手机网络影响未单独确认；旧 proot 下递归 `find/grep` 偶发 EXDEV 已排入 §六 P0 第 8 项（CI aarch64 ptrace 覆盖排入 P0 第 9 项） |
 | T13 | **Rust 运行时收口**：ProotLauncher + 环境初始化 + rootfs 全流程进 Rust runtime，Kotlin 只留 Compose UI + Android 薄壳 | ✅ **已完成（2026-12-21）**（阶段 0–4：`a694ad3`→`5e793ee`，含 `196d7e6`/`26507a2` 等） | 独立技术债，不改 P0–P5 已完成主体与 §6.5 验收欠账；按阶段 0→1→2→3 逐段合入、每段可独立回滚；**零新增第三方依赖/许可证** |
 | T14 | **工作台「文档」页签**：替换原 Agent 页签；`txt` / `md`（UTF-8 only）分页阅读 + 编辑 + 保存到 sdcard，功能稍微齐全（查找替换、字号、状态栏、记住位置等）；并向终端里的 Agent 暴露文档能力 | ✅ **已完成（2026-12-21）**（`a558064`、`c5dc944`、`6e1d693`） | 排在 T13 之后，独立小条目；零新增第三方依赖/许可证；不做编码转换/Markdown 渲染/Office/IDE；终端 Agent 走同 App 内 Unix socket + guest CLI 桥，不监听网络；MCP 只在以后确有需要时加薄适配层 |
-| T15 | **工作台「画板」页签**：替换原「3D」页签；纯 2D 轻量画板，绘制 / 撤销重做 / 导出 PNG 到 sdcard | 📋 **已入账，未开工**（方案见 §6.12） | 3D 工作台保持冻结，仅撤下工作台入口，不删除 `Scene3DWorkbench` / `rust/scene3d` 资产；零新增第三方依赖/许可证；不做 3D / CAD / PS 级功能 |
+| T15 | **工作台撤下「3D」页签**：工作台保留四页签（任务 / 环境 / 文件·服务 / 文档），不再补画板或硬凑第五页签 | ✅ **已完成（2026-12-22）**（见 §6.12） | 用户 2026-12-22 定：3D 不实用、Agent 已收口管家；`Scene3DWorkbench` 与 `rust/scene3d` 继续冻结保留，仅撤下工作台入口，不删资产、不动 Rust/JNI；零新增第三方依赖/许可证 |
 
 ## 四、决定了不做
 
@@ -428,39 +428,29 @@
 - 验证：Windows 本机 `:app:testDebugUnitTest :terminal-core:testDebugUnitTest` 通过；Linux 云主机 `rust/core` `cargo test --quiet --locked` 通过（233 单测 + 2 golden）；`check-purity-and-deps.py`、`check_jni_signatures.py`、`check-unsafe.py`、`jni_bridge_manifest.py --check` 全绿。
 - 范围说明：本阶段只新增夹具与测试，不改生产代码/行为/依赖/UI/版本号；Rust 生产 `src` 与 `Cargo.toml`/`Cargo.lock` 未变，`libzd_jni.so` 源码指纹不变（下一阶段改 Rust 生产逻辑时按 `AGENTS.md` §1 重编并同步 `PROVENANCE.md`）。下一阶段进入阶段 1：`EnvUpdatePolicy`/`IndexTrust`/`RootfsIndex` schema 等纯策略进 Rust。
 
-### 6.12 工作台「画板」页签：纯 2D 轻量画板（2026-12-20 入账，未开工）
+### 6.12 工作台撤下「3D」页签，保留四页签（2026-12-22 定案并完成）
 
-> 排期：独立小条目，可与 T14 分开做；零新增第三方依赖/许可证。用户定：画板只做 2D，3D 不做，也不做 CAD / PS 级功能。
+> 原 T15 规划为「3D 换成 2D 画板」；用户 2026-12-22 确认画板没有必要，Agent 相关入口已全部收口到终端「管家」面板，工作台不再硬凑第五个页签。零新增第三方依赖/许可证。
 
-**定位与入口**：
+**改动**：
 
-- 工作台页签中的「3D」替换为「画板」；`Scene3DWorkbench` 与 `rust/scene3d` 继续冻结保留，只撤下工作台入口，不在本次删除底层资产。
-- 只做 2D 涂画/草图：不做 3D 建模、不做 CAD（参数化约束/尺寸标注/工程图层/正交透视投影）、不做 PS 级修图（图层混合/蒙版/滤镜/选区变换）。
-
-**v1 功能（够用即可）**：
-
-- **绘制**：画笔、橡皮、调色板（预设色 + 自定义颜色）、笔触粗细滑杆、清空；单指绘制，支持撤销/重做（按笔迹栈限制步数，避免吃内存）。
-- **画布**：白底或透明底可选；画布大小跟随可视区域或固定常用尺寸；旋转/切后台不丢当前画面。
-- **保存**：导出 PNG（含透明通道）到 sdcard；优先直写 `Download/证道/`（已有 `MANAGE_EXTERNAL_STORAGE`），未授权或经 SAF 打开时走 `CreateDocument` 流式回写；可选「另存为」自定义文件名。
-- **形态**：Compose `Canvas` + `PointerInput` 绘制，像素落在 Android `Bitmap`；不把整张超大位图无限放大，按屏幕尺寸或预设画布上限控制内存。
-
-**边界与红线**：
-
-- **零新增第三方依赖/许可证**：只用 Compose/Android 自带 `Canvas`、`Bitmap`、`Path`、`PointerInput`、PNG 编码与既有 SAF，不引画图库/图像处理库。
-- **不碰运行时**：v1 不需要改 Rust/JNI，不重编 `libzd_jni.so`；若以后要持久化笔迹工程，再另议是否进 Rust。
-- 不改工作台其他页签与管家功能；不把 3D 资产带入画板页签。
+- 工作台页签从「任务 / 环境 / 文件·服务 / 3D / 文档」改为「任务 / 环境 / 文件·服务 / 文档」，移除 `Scene3DWorkbench` 入口派发；
+- `Scene3DWorkbench.kt` 与 `rust/scene3d` 保持冻结保留，不删除源码/资产，不改 Rust/JNI，不重编 `libzd_jni.so`；
+- About / 首页简介与 README 去掉工作台 3D 描述，避免已撤下的入口继续对外宣传；
+- 不改工作台其他页签与管家功能，不新增画板、3D 或其它第五页签。
 
 **验收**：
 
-- 真机（Android 17 PGT-AN10）：3D 页签已替换为画板；连续画线/橡皮/换色/粗细/撤销重做/清空正常，无明显掉帧；
-- 导出 PNG 到 sdcard 后重新打开颜色与内容一致；直写与 SAF 两条路都可用；旋转/切后台再回来画面不丢；
-- 零新增依赖、零新增许可证；`assembleRelease` 与现有单测/门禁全绿。
+- `:app:testDebugUnitTest` 通过；
+- `:app:assembleDebug` 通过；
+- `tools/check-purity-and-deps.py` 通过；零新增依赖、零新增许可证；
+- 页面层核验：工作台只渲染四个页签，源码中不再有 `Scene3DWorkbench()` 入口调用（组件文件仍保留）。
 
-**状态**：已入账，未开工。
+**状态**：已完成（2026-12-22）。
 ### 6.13 v0.2.0 大改版发版记录（2026-12-21）
 
 - **版本 / 提交**： .2.0 / ersionCode 21，提交 a461f7（elease: v0.2.0），tag 0.2.0，GitHub Release 已发布。
-- **范围**：自研 zd_session 会话宿主与原生分屏、管家四页签（进程/软件/Agent/模型）、ACP 原生会话与登录引导、自研 zdhttp 与网络切换自愈、T13 Rust 运行时收口（rootfs/更新/环境/启动计划）、T14 工作台文档页签与 guest zd 文档桥、统一 Compose 设计系统，以及软键盘提示符/Agent 清单刷新等修复。工作台「画板」（T15）仍为未开工规划，3D 工作台继续冻结保留。
+- **范围**：自研 zd_session 会话宿主与原生分屏、管家四页签（进程/软件/Agent/模型）、ACP 原生会话与登录引导、自研 zdhttp 与网络切换自愈、T13 Rust 运行时收口（rootfs/更新/环境/启动计划）、T14 工作台文档页签与 guest zd 文档桥、统一 Compose 设计系统，以及软键盘提示符/Agent 清单刷新等修复。工作台「画板」（T15）当时仍为未开工规划，3D 工作台继续冻结保留；后于 2026-12-22 改定为直接撤下 3D 入口、保留四页签（见 §6.12）。
 - **校验**：APK 11,507,940 B，SHA-256  03a0d64bb5bb8760a990befd748473cfdc8fab44c322926f7bf00e1fb1e7a3c；签名证书 SHA-256 93169f211c6b3d9fdae36b2c614c23bef28eae3582e4d8bca0657c27ac86ec2；libzd_jni.so 13,942,600 B / 28056aa…9f83，libzd_proot.so 700,200 B / 6f69581…7c8a（与 PROVENANCE / ProotBinaries.PINNED 一致）。
 - **测试 / CI**：本地 Gradle :app:testDebugUnitTest 19 套件 / 140 例 / 0 失败（1 跳过）、:terminal-core:testDebugUnitTest 51 套件 / 388 例 / 0 失败（78 跳过，Windows native 相关按 TestAssume 跳过）；CI run 50792940315（a461f7）uild + proot-integration-arm64 均 success。
 - **真机**：PGT-AN10 覆盖安装成功，确认 ersionCode 21 / ersionName 0.2.0，新首页显示「版本 0.2.0」。
