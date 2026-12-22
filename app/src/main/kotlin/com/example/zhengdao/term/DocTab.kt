@@ -198,7 +198,10 @@ private fun byteToCharIndex(text: String, byteOffset: Int): Int {
 }
 
 @Composable
-fun DocTab() {
+fun DocTab(
+    initialHostPath: String? = null,
+    onInitialPathHandled: () -> Unit = {},
+) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences(DOC_PREFS, Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
@@ -1089,6 +1092,12 @@ fun DocTab() {
     LaunchedEffect(Unit) {
         runCatching { DocBridge.start(context) }
         recent = loadRecent(prefs)
+        if (!initialHostPath.isNullOrBlank()) {
+            runCatching { openHostPath(initialHostPath, 0, null, "", 0) }
+            recent = loadRecent(prefs)
+            onInitialPathHandled()
+            return@LaunchedEffect
+        }
         val saf = prefs.getString("last_saf_uri", "").orEmpty()
         val last = prefs.getString("last_host", "").orEmpty()
         val page = prefs.getInt("last_page", 0)
@@ -1817,7 +1826,7 @@ fun DocTab() {
                                                     sdNotice = ""
                                                     sdDir = f
                                                 } else if (!DocBridge.isValidDocName(f.name)) {
-                                                    sdNotice = "这里只打开 .txt / .md；其他文件可在「文件/服务」导出"
+                                                    sdNotice = "这里只打开 .txt / .md；其他文件可在「文件/服务」打开或导出"
                                                 } else if (!busy) {
                                                     scope.launch {
                                                         busy = true

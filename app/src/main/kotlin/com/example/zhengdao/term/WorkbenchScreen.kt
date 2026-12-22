@@ -7,6 +7,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.OpenableColumns
+import android.provider.Settings
+import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,9 +33,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,11 +62,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.zhengdao.ComposeTerminalActivity
 import com.example.zhengdao.core.EnvironmentScope
+import com.example.zhengdao.core.ZhengdaoDirs
 import com.example.zhengdao.terminal.AppSkin
 import com.example.zhengdao.terminal.ProotBinaries
 import com.example.zhengdao.terminal.SessionManager
@@ -84,7 +90,7 @@ import java.util.Locale
  * 通用工作台（2026-12-21 UI/UX 改版，2026-12-22 撤下 3D 页签）：面向所有用户的工具箱，不绑定某个 Agent。
  * - 任务：会话保活开关 + 电池优化白名单
  * - 环境：环境快照/自检 + 配置快照导出/导入（设置、字号、配色、镜像覆盖）
- * - 文件/服务：应用私有区文件浏览（对应 guest `/root`）与 SAF 导入导出 + 本机监听端口
+ * - 文件/服务：SD 卡文件管理（App 内浏览/打开/重命名/删除/新建文件夹/导出）+ 本机监听端口
  * - 文档：md/txt 阅读、编辑与保存
  *
  * 视觉：固定顶栏 + 可横向滚动的胶囊页签（4 个页签在窄屏不再互相挤扁）+ 卡片化内容；
@@ -97,6 +103,7 @@ fun WorkbenchScreen(
     onSchemeChange: (AppSkin) -> Unit = {},
 ) {
     var tab by remember { mutableStateOf(0) }
+    var pendingDocPath by remember { mutableStateOf<String?>(null) }
     val tabs = listOf("任务", "环境", "文件/服务", "文档")
 
     Column(
@@ -146,8 +153,16 @@ fun WorkbenchScreen(
         when (tab) {
             0 -> TaskCenterTab()
             1 -> EnvironmentTab(onOpenSettings = onOpenSettings, onSchemeChange = onSchemeChange)
-            2 -> FilesAndServicesTab()
-            else -> DocTab()
+            2 -> FilesAndServicesTab(
+                onOpenDoc = { file ->
+                    pendingDocPath = file.absolutePath
+                    tab = 3
+                },
+            )
+            else -> DocTab(
+                initialHostPath = pendingDocPath,
+                onInitialPathHandled = { pendingDocPath = null },
+            )
         }
     }
 }
@@ -503,43 +518,130 @@ private fun EnvironmentTab(
 
 // ───────────────────────────── 文件与服务 ─────────────────────────────
 
+private const val WORKBENCH_SD_ROOT = "/storage/emulated/0"
+
+private fun isUnderSdRoot(root: File, target: File): Boolean = runCatching {
+    val r = root.canonicalFile.path
+    val p = target.canonicalFile.path
+    p == r || p.startsWith(r + File.separator)
+}.getOrDefault(false)
+
 @Composable
-private fun FilesAndServicesTab() {
+private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val baseDir = remember { File(context.filesDir, "home").apply { mkdirs() } }
-    var currentDir by remember { mutableStateOf(baseDir) }
+    val owner = LocalLifecycleOwner.current
+    val root = remember { File(WORKBENCH_SD_ROOT) }
+    var storageGranted by remember { mutableStateOf(ZhengdaoDirs.storageGranted(context)) }
+    var currentDir by remember { mutableStateOf(root) }
     var entries by remember { mutableStateOf<List<File>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var refreshTick by remember { mutableStateOf(0) }
     var notice by remember { mutableStateOf<String?>(null) }
     var ports by remember { mutableStateOf<List<Int>>(emptyList()) }
     var portText by remember { mutableStateOf("") }
     var pendingExport by remember { mutableStateOf<File?>(null) }
-
-    // 目录边界一律按「规范化后的真实路径」判断：软链接指到 /root 之外时直接不展示，
-    // 避免 `File.isDirectory` 跟随符号链接把浏览/导出带出私有目录。
-    fun isInsideBase(f: File): Boolean = runCatching {
-        val base = baseDir.canonicalFile
-        val real = f.canonicalFile
-        real.path == base.path || real.path.startsWith(base.path + File.separator)
-    }.getOrDefault(false)
+    var actionTarget by remember { mutableStateOf<File?>(null) }
+    var newFolderOpen by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+    var newFolderError by remember { mutableStateOf<String?>(null) }
+    var renameTarget by remember { mutableStateOf<File?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var renameError by remember { mutableStateOf<String?>(null) }
+    var deleteTarget by remember { mutableStateOf<File?>(null) }
 
     fun refreshDir() {
-        scope.launch {
-            entries = withContext(Dispatchers.IO) {
-                currentDir.listFiles()
-                    ?.filter { isInsideBase(it) }
-                    ?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
-                    ?: emptyList()
+        refreshTick++
+    }
+
+    fun openAllFilesAccessSettings() {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+            Uri.parse("package:${context.packageName}"),
+        )
+        runCatching { context.startActivity(intent) }.onFailure {
+            runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+        }
+    }
+
+    fun openWithSystem(f: File) {
+        val mime = MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(f.extension.lowercase(Locale.ROOT)) ?: "*/*"
+        runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+            val intent = Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, mime)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            context.startActivity(Intent.createChooser(intent, "打开 ${f.name}"))
+        }.onFailure {
+            notice = "没有可打开此文件的应用，可用「操作」里的「导出到…」"
+        }
+    }
+
+    fun openEntry(f: File) {
+        if (!isUnderSdRoot(root, f)) {
+            notice = "该路径不在 SD 卡范围内，已阻止访问"
+            return
+        }
+        if (f.isDirectory) {
+            currentDir = f
+            notice = null
+        } else {
+            val lower = f.name.lowercase(Locale.ROOT)
+            if (lower.endsWith(".txt") || lower.endsWith(".md")) {
+                onOpenDoc(f)
+            } else {
+                openWithSystem(f)
             }
         }
     }
-    LaunchedEffect(currentDir) { refreshDir() }
 
-    val portsOwner = LocalLifecycleOwner.current
-    LaunchedEffect(portsOwner) {
+    DisposableEffect(owner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val granted = ZhengdaoDirs.storageGranted(context)
+                storageGranted = granted
+                if (granted && !isUnderSdRoot(root, currentDir)) currentDir = root
+                refreshTick++
+            }
+        }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+
+    LaunchedEffect(currentDir, storageGranted, refreshTick) {
+        if (!storageGranted) {
+            entries = emptyList()
+            loading = false
+            return@LaunchedEffect
+        }
+        val dir = if (isUnderSdRoot(root, currentDir)) currentDir else root
+        if (dir != currentDir) {
+            currentDir = dir
+            return@LaunchedEffect
+        }
+        loading = true
+        try {
+            entries = withContext(Dispatchers.IO) {
+                runCatching {
+                    dir.listFiles()
+                        ?.filter { f ->
+                            if (f.name.startsWith(".")) return@filter false
+                            if (f.isDirectory) isUnderSdRoot(root, f) else f.isFile
+                        }
+                        ?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase(Locale.ROOT) })
+                        ?: emptyList()
+                }.getOrDefault(emptyList())
+            }
+        } finally {
+            loading = false
+        }
+    }
+
+    LaunchedEffect(owner) {
         while (true) {
             // 端口扫描同样跟生命周期走：后台不扫，省电也省 /proc。
-            if (portsOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                 ports = withContext(Dispatchers.IO) {
                     runCatching { WorkbenchNative.listeningPorts() }.getOrDefault(emptyList())
                 }
@@ -576,9 +678,11 @@ private fun FilesAndServicesTab() {
             scope.launch {
                 val msg = withContext(Dispatchers.IO) {
                     runCatching {
+                        val dir = if (isUnderSdRoot(root, currentDir)) currentDir else root
+                        if (!dir.isDirectory) error("当前目录不存在")
                         val name = queryDisplayName(context, uri)
                             ?: "import-${System.currentTimeMillis()}.bin"
-                        val target = uniqueChild(currentDir, name)
+                        val target = uniqueChild(dir, name)
                         context.contentResolver.openInputStream(uri)?.use { input ->
                             target.outputStream().use { input.copyTo(it) }
                         } ?: error("读取失败")
@@ -601,113 +705,149 @@ private fun FilesAndServicesTab() {
         ZdCard {
             ZdSectionHeader(
                 title = "文件",
-                subtitle = "App 私有区，对应终端里的 /root；日常看文档请用「文档」页签的 SD 卡浏览。",
+                subtitle = "SD 卡文件管理（App 内直接浏览，不用跳手机文件管理器）",
             )
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
+            if (!storageGranted) {
                 Text(
-                    text = "当前路径：/root" + currentDir.absolutePath.removePrefix(baseDir.absolutePath).replace('\\', '/'),
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        val parent = currentDir.parentFile
-                        if (parent != null && isInsideBase(parent)) {
-                            currentDir = parent
-                        }
-                    },
-                    enabled = currentDir.canonicalPath != baseDir.canonicalPath,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) { Text("上级", fontSize = 13.sp) }
-                OutlinedButton(
-                    onClick = { importLauncher.launch(arrayOf("*/*")) },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) { Text("SAF 导入", fontSize = 13.sp) }
-            }
-            notice?.let {
-                Text(
-                    text = it,
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            if (entries.isEmpty()) {
-                Text(
-                    text = "这个目录还是空的",
+                    text = "需要「所有文件访问权限」才能浏览 SD 卡；授权后回到这里会自动刷新。",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(vertical = 4.dp),
                 )
-            }
-            entries.take(80).forEach { f ->
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable {
-                            if (f.isDirectory) {
-                                if (isInsideBase(f)) {
-                                    currentDir = f
-                                } else {
-                                    notice = "该目录指向 /root 之外，已阻止进入"
-                                }
-                            } else if (isInsideBase(f)) {
-                                pendingExport = f
-                                exportLauncher.launch(f.name)
-                            } else {
-                                notice = "该文件指向 /root 之外，已阻止导出"
-                            }
-                        },
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = { openAllFilesAccessSettings() },
+                    shape = RoundedCornerShape(12.dp),
+                ) { Text("去授权", fontSize = 13.sp) }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.weight(1f),
                     ) {
                         Text(
-                            text = if (f.isDirectory) "📁 ${f.name}/" else "📄 ${f.name}",
-                            color = MaterialTheme.colorScheme.onSurface,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
+                            text = "当前路径：/sdcard" + currentDir.absolutePath.removePrefix(root.absolutePath).replace('\\', '/'),
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                         )
-                        if (!f.isDirectory) {
-                            Spacer(Modifier.width(8.dp))
+                    }
+                    TextButton(onClick = { refreshDir() }) { Text("刷新", fontSize = 11.sp) }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val parent = currentDir.parentFile
+                            if (parent != null && isUnderSdRoot(root, parent)) {
+                                currentDir = parent
+                                notice = null
+                            }
+                        },
+                        enabled = runCatching { currentDir.canonicalPath != root.canonicalPath }.getOrDefault(true),
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) { Text("上级", fontSize = 13.sp) }
+                    OutlinedButton(
+                        onClick = {
+                            newFolderName = ""
+                            newFolderError = null
+                            newFolderOpen = true
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) { Text("新建文件夹", fontSize = 13.sp, maxLines = 1) }
+                    OutlinedButton(
+                        onClick = { importLauncher.launch(arrayOf("*/*")) },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) { Text("导入", fontSize = 13.sp, maxLines = 1) }
+                }
+                notice?.let {
+                    Text(
+                        text = it,
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (loading) {
+                    Text(
+                        text = "读取中…",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(vertical = 4.dp),
+                    )
+                } else if (entries.isEmpty()) {
+                    Text(
+                        text = "这个目录还是空的",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(vertical = 4.dp),
+                    )
+                }
+                entries.take(500).forEach { f ->
+                    val isDir = f.isDirectory
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { openEntry(f) },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 10.dp, end = 2.dp, top = 3.dp, bottom = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(
-                                text = formatBytes(f.length()),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.labelSmall,
+                                text = if (isDir) "📁 ${f.name}/" else "📄 ${f.name}",
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
+                            if (!isDir) {
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = formatBytes(f.length()),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                            TextButton(onClick = { actionTarget = f }) {
+                                Text("操作", fontSize = 11.sp)
+                            }
                         }
                     }
                 }
+                if (entries.size > 500) {
+                    Text(
+                        text = "仅显示前 500 项，其余文件可用终端或更窄的目录查看。",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Text(
+                    text = "点目录进入，点文件打开：txt/md 用本 App「文档」页签打开，其它文件交给系统应用；点「操作」可重命名、删除或导出。",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
-            Text(
-                text = "SAF 仅作补充入口：点目录进入，点文件导出到系统「下载」或其他 App；日常查看文档请用「文档」页签。",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-            )
         }
 
         ZdCard {
@@ -788,6 +928,248 @@ private fun FilesAndServicesTab() {
             }
         }
         Spacer(Modifier.height(12.dp))
+    }
+
+    actionTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { actionTarget = null },
+            title = {
+                Text(
+                    text = target.name,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    TextButton(
+                        onClick = {
+                            actionTarget = null
+                            openEntry(target)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(if (target.isDirectory) "打开目录" else "打开", fontSize = 13.sp) }
+                    if (!target.isDirectory) {
+                        TextButton(
+                            onClick = {
+                                actionTarget = null
+                                openWithSystem(target)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("用其他应用打开", fontSize = 13.sp) }
+                        TextButton(
+                            onClick = {
+                                actionTarget = null
+                                pendingExport = target
+                                exportLauncher.launch(target.name)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("导出到…", fontSize = 13.sp) }
+                    }
+                    TextButton(
+                        onClick = {
+                            actionTarget = null
+                            renameTarget = target
+                            renameText = target.name
+                            renameError = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("重命名", fontSize = 13.sp) }
+                    TextButton(
+                        onClick = {
+                            actionTarget = null
+                            deleteTarget = target
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("删除", color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { actionTarget = null }) { Text("关闭") }
+            },
+        )
+    }
+
+    if (newFolderOpen) {
+        AlertDialog(
+            onDismissRequest = { newFolderOpen = false },
+            title = { Text("新建文件夹") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = newFolderName,
+                        onValueChange = {
+                            newFolderName = it
+                            newFolderError = null
+                        },
+                        singleLine = true,
+                        label = { Text("文件夹名称") },
+                        isError = newFolderError != null,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    newFolderError?.let {
+                        Text(
+                            text = it,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val name = newFolderName.trim()
+                        when {
+                            name.isEmpty() || name == "." || name == ".." ||
+                                name.contains('/') || name.contains('\\') -> {
+                                newFolderError = "名称不合法"
+                            }
+                            !isUnderSdRoot(root, currentDir) -> {
+                                newFolderError = "当前目录不在 SD 卡内"
+                            }
+                            else -> {
+                                val dir = currentDir
+                                scope.launch {
+                                    val res = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val target = File(dir, name)
+                                            if (target.exists()) error("已有同名项目")
+                                            if (!target.mkdirs() && !target.isDirectory) error("创建失败")
+                                            target
+                                        }
+                                    }
+                                    res.fold(
+                                        {
+                                            notice = "已新建文件夹 ${it.name}"
+                                            newFolderOpen = false
+                                            newFolderError = null
+                                            refreshDir()
+                                        },
+                                        { newFolderError = it.message ?: "创建失败" },
+                                    )
+                                }
+                            }
+                        }
+                    },
+                ) { Text("创建") }
+            },
+            dismissButton = {
+                TextButton(onClick = { newFolderOpen = false }) { Text("取消") }
+            },
+        )
+    }
+
+    renameTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("重命名") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = renameText,
+                        onValueChange = {
+                            renameText = it
+                            renameError = null
+                        },
+                        singleLine = true,
+                        label = { Text("新名称") },
+                        isError = renameError != null,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    renameError?.let {
+                        Text(
+                            text = it,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val name = renameText.trim()
+                        when {
+                            name.isEmpty() || name == "." || name == ".." ||
+                                name.contains('/') || name.contains('\\') -> {
+                                renameError = "名称不合法"
+                            }
+                            !isUnderSdRoot(root, target) -> {
+                                renameError = "路径不在 SD 卡范围内"
+                            }
+                            else -> {
+                                scope.launch {
+                                    val res = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            if (name == target.name) {
+                                                target
+                                            } else {
+                                                val dest = File(target.parentFile, name)
+                                                if (dest.exists()) error("已有同名项目")
+                                                if (!target.renameTo(dest)) error("重命名失败（可能被占用或存储限制）")
+                                                dest
+                                            }
+                                        }
+                                    }
+                                    res.fold(
+                                        {
+                                            notice = "已重命名为 ${it.name}"
+                                            renameTarget = null
+                                            renameError = null
+                                            refreshDir()
+                                        },
+                                        { renameError = it.message ?: "重命名失败" },
+                                    )
+                                }
+                            }
+                        }
+                    },
+                ) { Text("确定") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("取消") }
+            },
+        )
+    }
+
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("删除确认") },
+            text = {
+                Text(
+                    if (target.isDirectory) "删除目录「${target.name}」及其中所有文件？此操作不可恢复。"
+                    else "删除文件「${target.name}」？此操作不可恢复。",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deleteTarget = null
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    if (!isUnderSdRoot(root, target) || target.canonicalFile == root.canonicalFile) {
+                                        error("不能删除此目录")
+                                    }
+                                    val ok = if (target.isDirectory) target.deleteRecursively() else target.delete()
+                                    if (!ok) error("删除失败（可能被占用或无权限）")
+                                }
+                            }
+                            notice = res.fold(
+                                { "已删除 ${target.name}" },
+                                { "删除失败：${it.message ?: "未知错误"}" },
+                            )
+                            refreshDir()
+                        }
+                    },
+                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("取消") }
+            },
+        )
     }
 }
 
