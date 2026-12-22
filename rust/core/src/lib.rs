@@ -26,6 +26,7 @@ pub mod docx;
 pub mod ed25519;
 pub mod extract;
 pub mod gitaccel;
+pub mod guest_identity;
 pub mod hexcodec;
 pub mod zdhttp;
 pub mod install;

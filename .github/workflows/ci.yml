@@ -70,6 +70,10 @@ jobs:
             (cd "$crate" && cargo test --quiet --locked)
           done
 
+      # 会话宿主 200 轮 spawn/退出/fd/线程/RSS 长跑基线（默认 #[ignore]，CI 显式触发）。
+      - name: Rust 会话长跑回归（soak）
+        run: (cd rust/session && cargo test --quiet --locked --test soak -- --ignored --test-threads=1)
+
       - name: proot syscall 对照矩阵与夹具门禁（P5 第 29 项）
         run: python3 tools/check-proot-matrix.py
 

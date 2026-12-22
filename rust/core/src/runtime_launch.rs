@@ -13,6 +13,7 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::gitaccel;
+use crate::guest_identity;
 use crate::hexcodec;
 use crate::ops;
 use crate::prootrules;
@@ -1072,6 +1073,14 @@ fn run_prepare(inp: &Input) -> Outcome {
             Ok(false) => {}
             Err(e) => events.push(Event::Log(format!("写入 zd 失败：{e}"))),
         }
+        let want_zdcap = ops::zdcap_script();
+        match write_executable(&bin_dir.join("zdcap"), &want_zdcap) {
+            Ok(true) => events.push(Event::Log(
+                "环境能力自检命令已就绪：/usr/local/bin/zdcap".to_string(),
+            )),
+            Ok(false) => {}
+            Err(e) => events.push(Event::Log(format!("写入 zdcap 失败：{e}"))),
+        }
     }
 
     if can_profile_dir {
@@ -1147,6 +1156,18 @@ fn run_prepare(inp: &Input) -> Outcome {
         }
         Err(e) => events.push(Event::Log(format!(
             "/dev/shm 准备失败（Python 多进程/共享内存可能不可用）：{e}"
+        ))),
+    }
+    match guest_identity::prepare_binds(&inp.rootfs) {
+        Ok((identity, binds)) => {
+            args.extend(binds);
+            events.push(Event::Log(format!(
+                "guest 身份已就绪：hostname={} / MemTotal={} kB",
+                identity.hostname, identity.mem_budget_kb
+            )));
+        }
+        Err(e) => events.push(Event::Log(format!(
+            "guest 身份文件准备失败（uname/hostname/meminfo 可能回落宿主视图）：{e}"
         ))),
     }
     let shared = prootrules::shared_storage_allowed(inp.storage_granted, inp.ws_shared);
@@ -1574,6 +1595,26 @@ mod tests {
         let shm_bind = format!("{}:/dev/shm", fx.rootfs.join("run/zd-shm").display());
         assert!(args.windows(2).any(|w| w[0] == "-b" && w[1] == shm_bind.as_str()));
         assert!(fx.rootfs.join("run/zd-shm").is_dir());
+        let meminfo_bind = format!(
+            "{}:/proc/meminfo",
+            fx.rootfs.join("run/zd-proc/meminfo").display()
+        );
+        let hostname_bind = format!(
+            "{}:/proc/sys/kernel/hostname",
+            fx.rootfs.join("run/zd-proc/hostname").display()
+        );
+        assert!(args.windows(2).any(|w| w[0] == "-b" && w[1] == meminfo_bind.as_str()));
+        assert!(args.windows(2).any(|w| w[0] == "-b" && w[1] == hostname_bind.as_str()));
+        assert_eq!(
+            fs::read_to_string(fx.rootfs.join("etc/hostname")).unwrap().trim(),
+            guest_identity::GUEST_HOSTNAME
+        );
+        let meminfo = fs::read_to_string(fx.rootfs.join("run/zd-proc/meminfo")).unwrap();
+        assert!(meminfo.contains("MemTotal:"));
+        assert!(meminfo.contains("MemAvailable:"));
+        let zdcap = fx.rootfs.join("usr/local/bin/zdcap");
+        assert_eq!(fs::read_to_string(&zdcap).unwrap(), ops::zdcap_script());
+        assert!(gitaccel::is_executable(&zdcap));
         assert!(!args.iter().any(|a| a.ends_with(":/root/.npm") || a.ends_with(":/root/.cache/pip")));
         #[cfg(unix)]
         {
@@ -1582,7 +1623,11 @@ mod tests {
             assert_eq!(mode & 0o7777, 0o1777);
         }
         let env = test_values(&raw, "env");
-        assert_eq!(env.len(), 13);
+        assert_eq!(env.len(), 14);
+        assert!(env.contains(&format!(
+            "ZD_GUEST_HOSTNAME={}",
+            guest_identity::GUEST_HOSTNAME
+        )));
         assert!(env.contains(&"TZ=Asia/Shanghai".to_string()));
         assert!(test_values(&raw, "event.log").iter().any(|l| l.contains("proot 版本固定校验: 跳过重算 0 项 / 实算 1 项")));
         assert!(raw.contains("event.kb_refresh=1"));

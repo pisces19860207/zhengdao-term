@@ -241,3 +241,46 @@
 - **不碰的边界**：Android 内核身份、无 user namespace、无嵌套 ptrace、无真 root、无 systemd、无内核级 `/proc`/`/sys` 隔离——明确写能力边界，不伪造成功。
 
 开工顺序保持：**阶段 0 探针与 Hermes+DSH 基线 → 阶段 1 hostname/`meminfo`/动态 DNS → 阶段 2 `/dev/shm` + PTY job control + inotify/flock 能力表 → 其余按实测决定。**
+
+---
+
+## 9. 2026-12-22 加固落地状态（P0/P1 已完成项、边界与待真机项）
+
+本节记录本轮已落代码与自动化回归的部分，避免把“已写能力表/测试”误认为“Android 真机全量已验证”。
+
+### 9.1 G2 guest 系统信息最小一致性 ✅ 已落地
+
+- `rust/core/src/guest_identity.rs`：固定 guest 主机名 `zhengdao`；启动时生成 `rootfs/run/zd-proc/hostname`（0444）与 `run/zd-proc/meminfo`（0444，`MemTotal = clamp(host MemTotal/12, 512 MiB, 1 GiB)`、`SwapTotal/SwapFree=0`、`MemFree/MemAvailable/Cached/Buffers` 自洽），并同步 `rootfs/etc/hostname`；返回精确 bind 参数 `-b <hostfile>:/proc/meminfo`、`-b <hostfile>:/proc/sys/kernel/hostname`（比默认 `/proc` 直通前缀更长而生效，`/proc/self/*`、`/proc/<pid>/*`、`/proc/net/*` 不受影响）。
+- `runtime_launch.rs` 与 `acpsession.rs` 均接入；`ops.rs` 的 guest 环境追加 `ZD_GUEST_HOSTNAME=zhengdao`（共 14 项）；`rust/proot/src/tracer.rs` 伪 root 下拦截 `uname(160)` 退出写回 `nodename`，并模拟 `sethostname(161)` / `setdomainname(162)` 成功且不改宿主 UTS；`release/version/machine` 保持真实内核值。
+- `rust/core/assets/zdcap.sh` 作为 guest 能力探针写入 `/usr/local/bin/zdcap`，输出 `hostname` / `proc_hostname` / `proc_mem_total_kb` / `uname_release` / `uname_machine` / `dev_shm` 与 `/root`、`/workspace` 的 `flock` / `hardlink` 探测结果（只读探测、临时文件自清理）。
+- 回归：`guest_identity.rs` 两个单测、`runtime_launch.rs::prepare_launch_writes_profile_cache_and_plan`、`ops.rs::proot_env_has_truecolor`、`fixtures/runtime/launch_plan.golden.json`、`PASS(uname_nodename)` / `PASS(sethostname)` / `PASS(setdomainname)` / `PASS(proc_meminfo)`、脚本 `[5b/7]`。
+
+### 9.2 G3 `/dev/shm` ✅ App 层已落地（见 PROVENANCE #38）
+
+- rootfs 私有盘 `run/zd-shm`（1777、拒软链）更长前缀 bind 覆盖 `/dev/shm`；真机 Python `multiprocessing` 已验证；仍是 rootfs 普通目录而非 tmpfs，受 rootfs 配额限制。`/dev/mqueue` 不伪造（宿主内核无 POSIX mqueue 支持）。
+
+### 9.3 G4 PTY job control / inotify / flock 边界（自动化已补，真机 TUI 仍需验收）
+
+- **PTY**：`rust/session/src/host.rs` 新增 `interactive_ctrl_c_and_background_job_control_survive_pty`（`sh -i` 经真实 PTY 发送 Ctrl+C，校验前台 `sleep` 被 SIGINT 打断且 shell 恢复、后台 `sleep &` 可由 `jobs` 列出并在退出时回收）；`natural_exit_reaps_same_pgrp_background_child` 覆盖 shell 正常退出后同进程组后台残留清理。`Ctrl+Z`/`fg/bg`/`TIOCSPGRP` 与 vim/htop/less 全屏 TUI 仍归真机手验。
+- **inotify**：`syscall_matrix.c::test_inotify` 新增目录 watch 经 bind 别名与软链别名同时写入的 `name=from-b.txt` 断言（`PASS(inotify_alias_name)`）。
+- **文件锁/硬链接能力表**（不伪造，供 Agent 与故障排查参考）：
+
+| 路径 | 文件系统语义 | `flock` | 硬链接 | 建议 |
+|---|---|---|---|---|
+| `/root`（App 私有 `filesDir/home`） | ext4/f2fs | 可用 | 可用（同文件系统） | 仓库、缓存、uv/npm/pip 工作目录、锁文件 |
+| `/workspace`、`/sdcard`（共享存储） | Android MediaProvider FUSE | 不可用（返回 `ENOSYS`） | 不支持，`--link2symlink` 回退为独立复制（跨盘/被拒时） | 只做交换区；不建仓库/锁/数据库 |
+| rootfs `/tmp`、`/run` | rootfs 私有盘普通目录 | 可用 | 可用 | 受 `tmpmanager` 配额/7 天清理；非 tmpfs，勿假设掉电即清 |
+| `/dev/shm` | rootfs 私有盘普通目录 bind | 可用 | 可用 | 支撑 `shm_open`/Python `SharedMemory`；非 tmpfs |
+| `/opt/zhengdao`（Download/证道） | 共享存储 FUSE | 不可用 | 不支持 | 只读分发/导出；安装写入需回退复制 |
+
+- **SELinux / Android 新版本沙箱硬边界**：无 user namespace / PID namespace，guest 与 App 同 UID 同内核；`/proc`、`/sys` 除白名单精确 bind 外直通；`/dev` 为直通视图、非 root 不能创建设备节点；`ptrace` attach/嵌套（`gdb`/`strace`）不可用；无真 root/capabilities；Android 12+ phantom process killer、Doze、强行停止与生命周期杀进程只能真机长跑验收，不承诺 App 永不被杀。
+
+### 9.4 稳定性与自动化回归 ✅ 本地/CI 已固化
+
+- `rust/session/tests/soak.rs`：24 轮 spawn/read/exit 的 fd/线程增长 ≤1；2000 行×约 100B 大输出 + 4KiB 输出队列尾部 `SOAK-END` 保留；副 pane 8 次 split/close 后宿主 fd/线程回落；`#[ignore] soak_sustained_spawn_exit_fd_thread_rss_stable` 200 轮（fd/线程增长 ≤1、VmRSS 增长 ≤64 MiB）由 CI 显式 `--ignored` 步骤执行。
+- VT：多码点 grapheme（ZWJ 家庭/国旗/肤色/键帽）单格与折行、孤立 ZWJ/行首肤色修饰丢弃、120×40 随机 grapheme fuzz（不 panic + 每行 cell 宽度和与 styles 长度恒等列宽）、2048 列宽屏回滚按 `MAX_TRANSCRIPT_CELLS = 256Ki` 单元格预算收紧（`DEFAULT_TRANSCRIPT_ROWS` 等行数上限仍作入口钳制）。
+- `tools/proot-integration-test.sh`：`[5b/7]` 增加 `zdcap` 身份/proc 预算断言；`syscall_matrix.c` 增加 `uname`/`sethostname`/`setdomainname`/`/proc/meminfo` 与 inotify 别名事件断言；CI `proot-integration-arm64` 继续跑完整脚本。
+
+### 9.5 仍待真机/CI 确认（不掩盖）
+
+- 本轮改动触及 Rust/PROOT，需按仓库纪律用 NDK r27 重建 `libzd_jni.so` 与 `libzd_proot.so` 并同步 `PROVENANCE.md §4` / `ProotBinaries.PINNED`，随后真机验证 `uname -n`、`/etc/hostname`、`/proc/meminfo`、`zdcap` 与 Hermes/DSH 启动参数；真机双开 RSS/LMK 与 `Ctrl+Z`/全屏 TUI 仍为设备验收项。

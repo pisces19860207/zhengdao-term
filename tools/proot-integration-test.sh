@@ -41,13 +41,27 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$ROOTFS/bin" "$ROOTFS/data" "$ROOTFS/work/sub" "$ROOTFS/tmp" "$HOST_BIND"
+mkdir -p "$ROOTFS/bin" "$ROOTFS/data" "$ROOTFS/work/sub" "$ROOTFS/tmp" "$ROOTFS/etc" \
+         "$ROOTFS/run/zd-proc" "$HOST_BIND/inotify"
+# 与 App 的 GuestIdentity / prepare_binds 保持同形：hostname、/proc 视图与合成 meminfo。
+printf 'zhengdao\n' > "$ROOTFS/run/zd-proc/hostname"
+printf 'zhengdao\n' > "$ROOTFS/etc/hostname"
+cat > "$ROOTFS/run/zd-proc/meminfo" <<'MEM'
+MemTotal:         786432 kB
+MemFree:          393216 kB
+MemAvailable:     589824 kB
+SwapTotal:             0 kB
+SwapFree:              0 kB
+MEM
+chmod 0444 "$ROOTFS/run/zd-proc/hostname" "$ROOTFS/run/zd-proc/meminfo"
 cp "$BUSYBOX" "$ROOTFS/bin/busybox"
 chmod 0755 "$ROOTFS/bin/busybox"
 for app in sh cat echo mkdir mv rm test ln readlink stat id ls printf pwd touch \
-           head wc env true false sed grep sleep seq find chmod; do
+           head wc env true false sed grep sleep seq find chmod awk uname; do
   ln -s busybox "$ROOTFS/bin/$app"
 done
+cp "$ROOT/rust/core/assets/zdcap.sh" "$ROOTFS/bin/zdcap"
+chmod 0755 "$ROOTFS/bin/zdcap"
 
 printf 'alpha\n' > "$ROOTFS/data/target.txt"
 ln -s /data/target.txt "$ROOTFS/link.txt"
@@ -130,9 +144,15 @@ fi
 } > "$WORK/fixture_info" 2>&1
 
 run_guest() {
-  # 与 App 的 ProotLaunchRules 默认参数保持一致：/dev /proc /sys 以 identity bind 透传宿主。
+  # 与 App 的 ProotLaunchRules 默认参数保持一致：/dev /proc /sys 以 identity bind 透传宿主；
+  # 再叠加 GuestIdentity 的精确文件 bind（更长前缀覆盖 /proc）与同一 ZD_GUEST_HOSTNAME。
   # 没有 /dev 绑定时，非交互 shell 给后台任务重定向 stdin 到 /dev/null 会因 rootfs 夹具缺设备节点而失败。
-  "$PROOT" -r "$ROOTFS" -b /dev -b /proc -b /sys "$@"
+  env ZD_GUEST_HOSTNAME="${ZD_GUEST_HOSTNAME:-zhengdao}" PATH=/bin \
+    "$PROOT" -r "$ROOTFS" -b /dev -b /proc -b /sys \
+    -b "$ROOTFS/run/zd-proc/meminfo:/proc/meminfo" \
+    -b "$ROOTFS/run/zd-proc/hostname:/proc/sys/kernel/hostname" \
+    -b "$HOST_BIND/inotify:/mnt/inotify-a" \
+    -b "$HOST_BIND/inotify:/mnt/inotify-b" "$@"
 }
 
 expect_guest() {
@@ -267,6 +287,16 @@ expect_guest "size=6 data=alpha link=/data/target.txt" -w / -b "$WORK/home-alias
 # 伪 root 下 SO_PEERCRED 改写：uid/gid 必须呈现为 0（真实 pid 保留不校验）。
 expect_guest "peer_uid_gid=0:0" -0 -w / "$DIRFD_EXE" --peer
 
+echo "[5b/7] guest 身份 / proc 视图 / zdcap 能力探针 ..."
+CAP_OUT="$(run_guest -0 -w / /bin/zdcap 2>"$WORK/cap_err")" \
+  || fail "zdcap 执行失败：[$(tr '\n' '|' < "$WORK/cap_err")]"
+printf '%s\n' "$CAP_OUT" | grep -qx 'hostname=zhengdao' \
+  || fail "zdcap hostname 不符：$CAP_OUT"
+printf '%s\n' "$CAP_OUT" | grep -qx 'proc_hostname=zhengdao' \
+  || fail "zdcap proc_hostname 不符：$CAP_OUT"
+printf '%s\n' "$CAP_OUT" | grep -qx 'proc_mem_total_kb=786432' \
+  || fail "zdcap meminfo 预算不符：$CAP_OUT"
+
 echo "[6/7] aarch64 ptrace 行为夹具：SIGSYS 复位 / clone 线程 / syscall 矩阵 / link2symlink 回退 ..."
 # P0 第 9 项 + P5 第 29/31① 项：所有夹具均直接运行在 ARM64 Linux runner 的 proot 下。
 "$CC_BIN" -O2 -Wall -Wextra -o "$WORK/zd-seccomp" "$ROOT/tools/proot-fixtures/seccomp_reset.c"
@@ -299,7 +329,8 @@ for name in getuid geteuid getgid getegid getresuid getresgid \
   fchmodat fchmodat2 utimensat truncate statfs fchown fchownat fstat newfstatat \
   statx symlinkat readlinkat linkat renameat renameat2 unlinkat \
   setxattr getxattr listxattr removexattr lsetxattr lgetxattr llistxattr lremovexattr \
-  inotify_add_watch chdir getcwd fchdir bind connect execveat clone3; do
+  inotify_add_watch inotify_alias_name chdir getcwd fchdir bind connect execveat clone3 \
+  uname_nodename sethostname proc_meminfo; do
   printf '%s\n' "$MATRIX_OUT" | grep -qx "OK $name" || fail "syscall 矩阵缺少通过标记 OK $name"
 done
 

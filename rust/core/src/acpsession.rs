@@ -26,6 +26,7 @@ use crate::acpterm::{
     build_terminal_plan, spawn_terminal, validate_request as validate_terminal_request, Terminal,
     TerminalSnapshot,
 };
+use crate::guest_identity;
 use crate::json::json_escape;
 use crate::prootexec::ExecControl;
 use crate::providerstore::{escape_json_str, parse_json, serialize_json, J};
@@ -290,6 +291,8 @@ pub fn build_acp_plan_ex(
         "-b".to_string(),
         format!("{home}:/root"),
     ];
+    let (_, identity_binds) = guest_identity::prepare_binds(rootfs_path)?;
+    args.extend(identity_binds);
     if let Some(ws) = binds.workspace_host.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         if ws.contains('\0') {
             return Err("workspaceHost 非法".into());
@@ -324,6 +327,10 @@ pub fn build_acp_plan_ex(
         ("TMPDIR".to_string(), "/tmp".to_string()),
         ("NO_COLOR".to_string(), "1".to_string()),
         ("FORCE_COLOR".to_string(), "0".to_string()),
+        (
+            "ZD_GUEST_HOSTNAME".to_string(),
+            guest_identity::GUEST_HOSTNAME.to_string(),
+        ),
     ];
     if let Some(env_name) = api_key_env_name(app_id) {
         if let Some(key) = login_api_key(home_path, app_id) {

@@ -18,6 +18,7 @@
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/un.h>
+#include <sys/utsname.h>
 #include <sys/vfs.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
@@ -136,6 +137,36 @@ static int test_identity(void) {
     close(sv[0]);
     close(sv[1]);
     PASS("getsockopt_so_peercred");
+
+    /* guest 身份一致性：uname.nodename / proc / etc 三处同一值；meminfo 是合成预算。 */
+    struct utsname uts;
+    CHECK(uname(&uts) == 0, "uname errno=%d", errno);
+    CHECK(strcmp(uts.nodename, "zhengdao") == 0, "uname nodename=%s", uts.nodename);
+    PASS("uname_nodename");
+    char buf[256] = {0};
+    CHECK(read_file("/proc/sys/kernel/hostname", buf, sizeof(buf)) > 0,
+          "read /proc/sys/kernel/hostname errno=%d", errno);
+    CHECK(strncmp(buf, "zhengdao", 8) == 0, "proc hostname=%s", buf);
+    memset(buf, 0, sizeof(buf));
+    CHECK(read_file("/etc/hostname", buf, sizeof(buf)) > 0,
+          "read /etc/hostname errno=%d", errno);
+    CHECK(strncmp(buf, "zhengdao", 8) == 0, "etc hostname=%s", buf);
+    /* 伪 root 下 sethostname 模拟成功，但只读 bind 文件仍保持 zhengdao。 */
+    CHECK(syscall(SYS_sethostname, "evilhost", 8) == 0, "sethostname errno=%d", errno);
+    PASS("sethostname");
+    CHECK(syscall(SYS_setdomainname, "evildomain", 10) == 0, "setdomainname errno=%d", errno);
+    PASS("setdomainname");
+    memset(buf, 0, sizeof(buf));
+    CHECK(read_file("/proc/sys/kernel/hostname", buf, sizeof(buf)) > 0 &&
+              strncmp(buf, "zhengdao", 8) == 0,
+          "hostname changed after sethostname=%s", buf);
+    memset(buf, 0, sizeof(buf));
+    CHECK(read_file("/proc/meminfo", buf, sizeof(buf)) > 0,
+          "read /proc/meminfo errno=%d", errno);
+    CHECK(strstr(buf, "SwapTotal:") != NULL && strstr(buf, "MemTotal:") != NULL,
+          "meminfo=%s", buf);
+    CHECK(strstr(buf, "MemAvailable:") != NULL, "meminfo missing MemAvailable: %s", buf);
+    PASS("proc_meminfo");
     return 0;
 }
 
@@ -341,6 +372,47 @@ static int test_inotify(void) {
           "inotify event n=%zd wd=%d mask=0x%x errno=%d", n, wd, ev.mask, errno);
     close(ifd);
     PASS("inotify_add_watch");
+
+    /* 目录 watch 经 bind 别名 / 软链别名写入：事件 name 必须是 guest 相对文件名。 */
+    CHECK(mkdirat(AT_FDCWD, "/tmp/zdm/ino-work", 0700) == 0 || errno == EEXIST,
+          "mkdir ino-work errno=%d", errno);
+    int ifd2 = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    CHECK(ifd2 >= 0, "inotify_init1(2) errno=%d", errno);
+    int dwd = inotify_add_watch(ifd2, "/mnt/inotify-a", IN_CREATE | IN_MODIFY);
+    CHECK(dwd >= 0, "watch bind alias errno=%d", errno);
+    unlink("/tmp/zdm/ino-work/linkdir");
+    CHECK(symlink("/mnt/inotify-a", "/tmp/zdm/ino-work/linkdir") == 0,
+          "symlink alias errno=%d", errno);
+    int swd = inotify_add_watch(ifd2, "/tmp/zdm/ino-work/linkdir", IN_CREATE | IN_MODIFY);
+    CHECK(swd >= 0, "watch symlink alias errno=%d", errno);
+    int wfd = openat(AT_FDCWD, "/mnt/inotify-b/from-b.txt",
+                     O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0600);
+    CHECK(wfd >= 0, "open via bind-b errno=%d", errno);
+    CHECK(write_all(wfd, "alias-data", 10) == 0, "write via bind-b errno=%d", errno);
+    close(wfd);
+
+    int seen_bind = 0, seen_symlink = 0;
+    union {
+        char raw[4096];
+        struct inotify_event ev;
+    } events;
+    for (int i = 0; i < 32 && !(seen_bind && seen_symlink); i++) {
+        ssize_t n = read(ifd2, events.raw, sizeof(events.raw));
+        if (n <= 0) break;
+        for (char *p = events.raw; p < events.raw + n;) {
+            struct inotify_event *e = (struct inotify_event *)p;
+            if (e->len > 0 &&
+                strcmp(e->name, "from-b.txt") == 0) {
+                if (e->wd == dwd && (e->mask & (IN_CREATE | IN_MODIFY)) != 0) seen_bind++;
+                if (e->wd == swd) seen_symlink++;
+            }
+            p += sizeof(struct inotify_event) + e->len;
+        }
+    }
+    close(ifd2);
+    CHECK(seen_bind > 0, "bind alias inotify missing event");
+    CHECK(seen_symlink > 0, "symlink alias inotify missing event");
+    PASS("inotify_alias_name");
     return 0;
 }
 

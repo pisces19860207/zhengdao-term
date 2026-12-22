@@ -56,8 +56,71 @@ pub struct RowSnapshot {
 const DEFAULT_TRANSCRIPT_ROWS: usize = 2000;
 const MIN_TRANSCRIPT_ROWS: usize = 100;
 const MAX_TRANSCRIPT_ROWS: usize = 50000;
-/// 单元格最多挂多少个组合字符（超出丢弃，防病态输入耗尽内存）。
+/// 回滚缓冲单元格总预算（约 256Ki 格，含 Cell 基础开销约 10MiB 量级）。
+/// 行数上限只是粗粒度旋钮；宽屏（如折叠屏/横屏 200+ 列）下仍按总格数收紧。
+const MAX_TRANSCRIPT_CELLS: usize = 256 * 1024;
+/// 单元格最多挂多少个附着码点（零宽组合、变体选择符、ZWJ emoji 簇成员；超出丢弃）。
 const MAX_COMBINING: usize = 16;
+
+/// 按列数把回滚行数收紧到单元格预算内，避免 `50000 行 × 宽屏` 的内存尖峰。
+fn effective_transcript_rows(requested: usize, columns: usize) -> usize {
+    let by_cells = (MAX_TRANSCRIPT_CELLS / columns.max(1)).max(1);
+    requested.min(by_cells).max(1)
+}
+
+fn is_regional_indicator(cp: u32) -> bool {
+    (0x1F1E6..=0x1F1FF).contains(&cp)
+}
+
+fn is_emoji_modifier(cp: u32) -> bool {
+    (0x1F3FB..=0x1F3FF).contains(&cp)
+}
+
+/// 可作为肤色修饰/ZWJ 后续基字符的普通 emoji（排除区域指示符与肤色修饰符本身，
+/// 避免「国旗后接肤色」「连续肤色」被错误并入同一格）。
+fn can_take_modifier(cp: u32) -> bool {
+    is_emoji_like(cp) && !is_regional_indicator(cp) && !is_emoji_modifier(cp)
+}
+
+/// 同一 grapheme 簇里每个 emoji 基字符只接受一个肤色修饰；ZWJ 后换到新基字符可再带一个。
+fn cell_accepts_modifier(cell: &Cell) -> bool {
+    if !can_take_modifier(cell.ch) {
+        return false;
+    }
+    let mut modifier_used = false;
+    for &cp in &cell.combining {
+        if can_take_modifier(cp) {
+            modifier_used = false;
+        } else if is_emoji_modifier(cp) {
+            modifier_used = true;
+        }
+    }
+    !modifier_used
+}
+
+/// 近似 Extended_Pictographic 常见区间：只用于判断 ZWJ 后的码点是否应并入前一格，
+/// 避免把「孤立 ZWJ + ASCII」误并进同一单元格。
+fn is_emoji_like(cp: u32) -> bool {
+    matches!(
+        cp,
+        0x1F000..=0x1FAFF
+            | 0x2600..=0x27BF
+            | 0x2300..=0x23FF
+            | 0x2B00..=0x2BFF
+            | 0x2190..=0x21FF
+            | 0x25A0..=0x25FF
+            | 0x00A9
+            | 0x00AE
+            | 0x203C
+            | 0x2049
+            | 0x2122
+            | 0x2139
+            | 0x3030
+            | 0x303D
+            | 0x3297
+            | 0x3299
+    )
+}
 /// 单个 OSC 8 URI 的最大字节数（超长视为关闭链接）。
 const MAX_LINK_URI_BYTES: usize = 2048;
 /// OSC 52 解码后文本上限（字节）：超限整条丢弃。
@@ -177,6 +240,11 @@ pub struct Emulator {
     // 其它
     last_graphic: Option<u32>,
     active_link: Option<String>,
+    /// 收到 ZWJ 后记住目标格并等待确认下一个码点是否 emoji（确认前不写入组合列表，
+/// 也避免光标移动/孤立 ZWJ 污染快照）。
+    pending_zwj: Option<(usize, usize)>,
+    /// 刚写入一个完整区域指示符，等待第二个组成国旗 grapheme。
+    regional_pending: bool,
 }
 
 impl Emulator {
@@ -191,12 +259,15 @@ impl Emulator {
     ) -> Emulator {
         let columns = columns.max(1) as usize;
         let rows = rows.max(1) as usize;
-        let transcript = match transcript_rows {
-            Some(v) if (MIN_TRANSCRIPT_ROWS as i32..=MAX_TRANSCRIPT_ROWS as i32).contains(&v) => {
-                v as usize
-            }
-            _ => DEFAULT_TRANSCRIPT_ROWS,
-        };
+        let transcript = effective_transcript_rows(
+            match transcript_rows {
+                Some(v) if (MIN_TRANSCRIPT_ROWS as i32..=MAX_TRANSCRIPT_ROWS as i32).contains(&v) => {
+                    v as usize
+                }
+                _ => DEFAULT_TRANSCRIPT_ROWS,
+            },
+            columns,
+        );
         let session_cursor_style = client.as_ref().and_then(|c| c.cursor_style());
         let normal = style::normal();
         Emulator {
@@ -247,6 +318,8 @@ impl Emulator {
             auto_scroll_disabled: false,
             last_graphic: None,
             active_link: None,
+            pending_zwj: None,
+            regional_pending: false,
         }
     }
 
@@ -365,6 +438,18 @@ impl Emulator {
     }
 
     /// 取外部行号（负数 = 回滚历史）的只读行快照。
+    #[cfg(test)]
+    pub(crate) fn debug_row_cells(&self, external_row: i32) -> Option<Vec<(u32, u8, Vec<u32>)>> {
+        self.buf()
+            .external_row(external_row)
+            .map(|r| {
+                r.cells
+                    .iter()
+                    .map(|c| (c.ch, c.width, c.combining.clone()))
+                    .collect()
+            })
+    }
+
     pub fn row_snapshot(&self, external_row: i32) -> RowSnapshot {
         match self.buf().external_row(external_row) {
             Some(row) => RowSnapshot {
@@ -548,6 +633,8 @@ impl Emulator {
         self.decscusr_style = 0;
         self.single_shift = None;
         self.last_graphic = None;
+        self.pending_zwj = None;
+        self.regional_pending = false;
         self.active_link = None;
         self.scroll_counter = 0;
         self.top_row = 0;
@@ -762,12 +849,97 @@ impl Emulator {
 
     // ── 打印 ───────────────────────────────────────────────────────
 
+    /// 当前应附着组合码点的基字符格坐标 `(row, col)`；行首或空屏返回 `None`。
+    fn combining_target(&self) -> Option<(usize, usize)> {
+        let row = self.cursor_row;
+        let col = if self.pending_wrap {
+            self.cursor_col
+        } else {
+            if self.cursor_col <= self.lmargin {
+                return None;
+            }
+            self.cursor_col - 1
+        };
+        let r = self.buf().screen_row(row);
+        let target = if r.cells.get(col).map(|c| c.width == 0).unwrap_or(false) && col > 0 {
+            col - 1
+        } else {
+            col
+        };
+        if target < r.cells.len() {
+            Some((row, target))
+        } else {
+            None
+        }
+    }
+
+    fn append_combining_at(&mut self, target: (usize, usize), cp: u32) -> bool {
+        let (row, col) = target;
+        let r = self.buf_mut().screen_row_mut(row);
+        let Some(cell) = r.cells.get_mut(col) else {
+            return false;
+        };
+        if cell.width == 0 {
+            return false;
+        }
+        if cell.combining.len() >= MAX_COMBINING {
+            return false;
+        }
+        cell.combining.push(cp);
+        true
+    }
+
     fn print_char(&mut self, cp: u32) {
-        let w = wcwidth::width(cp);
+        // ZWJ：先暂存，等确认下一码点属于 emoji 簇后再把 ZWJ + 下一码点一起并入前一格。
+        if cp == 0x200D {
+            self.pending_zwj = self.combining_target();
+            self.regional_pending = false;
+            return;
+        }
+        if let Some(target) = self.pending_zwj.take() {
+            if can_take_modifier(cp) && self.append_combining_at(target, 0x200D) {
+                self.append_combining_at(target, cp);
+                self.regional_pending = false;
+                return;
+            }
+        }
+        // 国旗：第二个 Regional Indicator 并入前一格，不单独占两列。
+        if is_regional_indicator(cp) && self.regional_pending {
+            if let Some(target) = self.combining_target() {
+                let base = self.buf().screen_row(target.0).cells[target.1].ch;
+                if is_regional_indicator(base) && self.append_combining_at(target, cp) {
+                    self.regional_pending = false;
+                    return;
+                }
+            }
+        }
+        // 肤色修饰符只作为前一个 emoji 的附着码点；无法附着（行首/前一格不是 emoji/
+    // 已带过肤色）时直接丢弃，绝不退化成独立基字符格，避免快照文本出现歧义簇。
+        if is_emoji_modifier(cp) {
+            if let Some(target) = self.combining_target() {
+                let accepts = {
+                    let cell = &self.buf().screen_row(target.0).cells[target.1];
+                    cell_accepts_modifier(cell)
+                };
+                if accepts {
+                    self.append_combining_at(target, cp);
+                }
+            }
+            self.regional_pending = false;
+            return;
+        }
+
+        // 区域指示符单码点宽度表是 1，但国旗簇（两个 RI）占两列；首枚 RI 直接按宽字符占两格。
+        let w = if is_regional_indicator(cp) {
+            2
+        } else {
+            wcwidth::width(cp)
+        };
         if w == 0 {
             self.attach_combining(cp);
             return;
         }
+        self.regional_pending = false;
         let w = w as usize;
 
         // 上一个字符顶到右边界时，在这里真正折行。
@@ -830,6 +1002,7 @@ impl Emulator {
             .screen_row_mut(row)
             .put_cell(col, cp, w as u8, st, Vec::new(), link.as_deref());
         self.last_graphic = Some(cp);
+        self.regional_pending = is_regional_indicator(cp);
 
         if col + w > self.rmargin {
             // 字符占满到右边距：光标停在最后占用的列，等待下一字符触发折行。
@@ -841,25 +1014,8 @@ impl Emulator {
     }
 
     fn attach_combining(&mut self, cp: u32) {
-        let row = self.cursor_row;
-        let col = if self.pending_wrap {
-            self.cursor_col
-        } else {
-            if self.cursor_col <= self.lmargin {
-                return;
-            }
-            self.cursor_col - 1
-        };
-        let r = self.buf_mut().screen_row_mut(row);
-        let target = if r.cells.get(col).map(|c| c.width == 0).unwrap_or(false) && col > 0 {
-            col - 1
-        } else {
-            col
-        };
-        if let Some(cell) = r.cells.get_mut(target) {
-            if cell.combining.len() < MAX_COMBINING {
-                cell.combining.push(cp);
-            }
+        if let Some(target) = self.combining_target() {
+            self.append_combining_at(target, cp);
         }
     }
 
@@ -1025,6 +1181,8 @@ impl Emulator {
         self.cursor_row = 0;
         self.cursor_col = 0;
         self.pending_wrap = false;
+        self.pending_zwj = None;
+        self.regional_pending = false;
     }
 
     fn leave_alt(&mut self, clear: bool) {
@@ -1042,6 +1200,8 @@ impl Emulator {
         self.cursor_row = self.cursor_row.min(self.rows - 1);
         self.cursor_col = self.cursor_col.min(self.columns - 1);
         self.pending_wrap = false;
+        self.pending_zwj = None;
+        self.regional_pending = false;
     }
 
     // ── 选区与文本 ─────────────────────────────────────────────────

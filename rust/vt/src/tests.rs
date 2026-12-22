@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex};
 
 use crate::emulator::{Emulator, Output, SessionClient};
 use crate::style;
-use crate::wcwidth;
 
 // ── 测试替身 ──────────────────────────────────────────────────────
 
@@ -120,17 +119,27 @@ impl Harness {
         (self.emu.get_cursor_row(), self.emu.get_cursor_col())
     }
 
-    /// 渲染层硬约定：每行快照的文本显示宽度之和恒等于列数，styles 长度恒等于列数。
+    /// 渲染层硬约定：每行快照的 styles 长度恒等于列数，每列宽度之和恒等于列数；
+    /// 宽字符续格 width=0，grapheme 簇成员只作为附着码点存在基字符格。
     fn assert_snapshot_invariant(&self, columns: usize) {
         let t = self.emu.active_transcript_rows();
         for y in -t..(self.emu.active_rows() - t) {
             let snap = self.emu.row_snapshot(y);
             assert_eq!(snap.styles.len(), columns, "row {y} styles len");
-            let mut width = 0i32;
-            for ch in snap.text.chars() {
-                width += wcwidth::width(ch as u32);
+            let cells = self.emu.debug_row_cells(y).expect("row must exist");
+            assert_eq!(cells.len(), columns, "row {y} cell count");
+            let width: usize = cells.iter().map(|(_, w, _)| *w as usize).sum();
+            assert_eq!(width, columns, "row {y} cell width sum, text={:?}", snap.text);
+            // 宽字符首格后必须紧跟一个续格。
+            for (i, (_, w, _)) in cells.iter().enumerate() {
+                if *w == 2 {
+                    assert!(i + 1 < cells.len() && cells[i + 1].1 == 0, "row {y} wide char continuation missing at {i}");
+                } else if *w == 0 {
+                    assert!(i > 0 && cells[i - 1].1 == 2, "row {y} orphan continuation at {i}");
+                } else {
+                    assert_eq!(*w, 1, "row {y} invalid width {w} at {i}");
+                }
             }
-            assert_eq!(width, columns as i32, "row {y} width, text={:?}", snap.text);
         }
     }
 }
@@ -1283,4 +1292,88 @@ fn exhaustive_csi_finals_and_noise_do_not_panic() {
         h.feed_bytes_helper(&bytes);
         h.assert_snapshot_invariant(6);
     }
+}
+
+#[test]
+fn multi_codepoint_graphemes_stay_in_one_cell_and_preserve_text() {
+    let family = "👨\u{200D}👩\u{200D}👧\u{200D}👦";
+    let flag = "🇨🇳";
+    let thumbs = "👍🏽";
+    let mut h = Harness::new(10, 2);
+    h.feed(&format!("{family}{flag}{thumbs}A"));
+    assert_eq!(h.row(0), format!("{family}{flag}{thumbs}A"));
+    // family=2 列、flag=2 列、thumbs+肤色=2 列、A=1 列。
+    assert_eq!(h.cursor(), (0, 7));
+    let snap = h.emu.row_snapshot(0);
+    assert_eq!(snap.styles.len(), 10);
+    // 宽字符续格保留为独立列（styles 仍按列对齐）；簇成员只挂在基字符格上。
+    h.assert_snapshot_invariant(10);
+
+    // 变体选择符（FE0F）与键帽组合仍按零宽附着，不多占列。
+    let mut k = Harness::new(6, 1);
+    k.feed("\u{2764}\u{FE0F}1\u{FE0F}\u{20E3}X");
+    assert_eq!(k.cursor(), (0, 3));
+    assert_eq!(k.row(0), "\u{2764}\u{FE0F}1\u{FE0F}\u{20E3}X");
+    k.assert_snapshot_invariant(6);
+}
+
+#[test]
+fn grapheme_cluster_at_right_margin_wraps_once_and_stray_zwj_is_dropped() {
+    let family = "👨\u{200D}👩\u{200D}👧\u{200D}👦";
+    let mut h = Harness::new(4, 2);
+    h.feed(&format!("ab{family}c"));
+    assert_eq!(h.row(0), format!("ab{family}"));
+    assert_eq!(h.row(1), "c");
+    assert_eq!(h.cursor(), (1, 1));
+    h.assert_snapshot_invariant(4);
+
+    // 孤立 ZWJ 后面不是 emoji：不吞掉后面的 ASCII，也不把 ZWJ 留在快照里。
+    let mut z = Harness::new(4, 1);
+    z.feed("a\u{200D}b");
+    assert_eq!(z.row(0), "ab");
+    assert_eq!(z.cursor(), (0, 2));
+    z.assert_snapshot_invariant(4);
+
+    // 三个连续区域指示符：前两枚成旗，第三枚另起一格（占 2 列）。
+    let mut r = Harness::new(8, 1);
+    r.feed("🇨🇳🇨");
+    assert_eq!(r.cursor(), (0, 4));
+    r.assert_snapshot_invariant(8);
+}
+
+#[test]
+fn grapheme_fuzz_never_panics_or_breaks_snapshot_invariant() {
+    let palette = [
+        "a", "中", "e\u{0301}", "👨", "👩", "👧", "👦", "\u{200D}", "🇨", "🇳", "👍", "🏽",
+        "\u{FE0F}", "\u{20E3}", "\r", "\n", "\x1b[31m", "\x1b[0m",
+    ];
+    let mut h = Harness::new(12, 4);
+    let mut state = 0xD1B5_4A32_D192_ED03u64;
+    for _ in 0..120 {
+        for _ in 0..40 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let pick = (state as usize) % palette.len();
+            h.feed(palette[pick]);
+        }
+        h.assert_snapshot_invariant(12);
+    }
+}
+
+#[test]
+fn transcript_rows_are_capped_by_cell_budget_on_wide_screens() {
+    // 2048 列下 256Ki 格预算只允许 128 行回滚；即使请求 50000 行也必须收紧。
+    let mut h = Harness::with(2048, 2, Some(50000), true);
+    let line = format!("{}x\r\n", "y".repeat(2046));
+    for _ in 0..190 {
+        h.feed(&line);
+    }
+    let active = h.emu.active_transcript_rows() as usize;
+    assert!(active > 0 && active <= 128, "active transcript rows = {active}");
+    assert_eq!(h.emu.rows(), 2);
+    // 窄屏默认回滚仍保持 1000/2000 行量级，不被误伤。
+    let mut n = Harness::with(80, 24, Some(1000), true);
+    n.feed("ok");
+    assert_eq!(n.row(0), "ok");
 }

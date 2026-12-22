@@ -28,6 +28,13 @@ CI 任务：Rust 单测属于 `.github/workflows/ci.yml` 的「Rust 核心单元
 - ProotExec 故障注入（Linux）：`setpgid_failure_is_start_error_not_silent`、`reader_thread_failure_cleans_child_and_reports_error`、`timeout_and_cancel_race_kills_group_and_reclaims_readers`、`parent_exit_kills_background_grandchild_holding_pipe`。
 - TLS Kotlin 桥（JVM）：`CertificateVerifierTest` 覆盖过期/未生效/吊销/链校验/主机名/解析错误分类与 EKU 限制（`serverAuth` 通过、`clientAuth` 拒绝）。
 
+## 本轮新增/补强的测试（运行时保真度加固，2026-12-22）
+
+- guest 身份与 `/proc` 白名单：`guest_identity.rs::mem_budget_follows_audit_formula_with_clamps` / `synthetic_meminfo_is_self_consistent`；`runtime_launch.rs::prepare_launch_writes_profile_cache_and_plan`；`acpsession.rs::plan_has_expected_guest_argv_and_pipes_not_pty`；`ops.rs::proot_env_has_truecolor`；syscall 矩阵 `PASS(uname_nodename)` / `PASS(sethostname)` / `PASS(setdomainname)` / `PASS(proc_meminfo)`；`proot-integration-test.sh [5b/7]` 的 `zdcap` 断言。
+- inotify 别名：`PASS(inotify_alias_name)`（bind + 软链目录别名写入事件 name）。
+- PTY 作业控制与稳定性：`rust/session/src/host.rs::interactive_ctrl_c_and_background_job_control_survive_pty`、`natural_exit_reaps_same_pgrp_background_child`；`rust/session/tests/soak.rs` 的 `repeated_spawn_exit_does_not_leak_fds_or_threads`、`large_output_and_split_close_cycles_stay_responsive`、`#[ignore] soak_sustained_spawn_exit_fd_thread_rss_stable`（CI 显式 `--ignored --test-threads=1`）。
+- VT grapheme 与回滚预算：`multi_codepoint_graphemes_stay_in_one_cell_and_preserve_text`、`grapheme_cluster_at_right_margin_wraps_once_and_stray_zwj_is_dropped`、`grapheme_fuzz_never_panics_or_breaks_snapshot_invariant`、`transcript_rows_are_capped_by_cell_budget_on_wide_screens`；`assert_snapshot_invariant` 改为逐行 cell 宽度和/宽字符续格/样式长度三重断言。
+
 ## 仍缺的真机/平台验证（不掩盖）
 
 - TLS 系统 TrustManager 端到端正反例矩阵（正确 CA/域名通过、错误域名、过期、尚未生效、不受信 CA、吊销、链不完整、系统证书库变化）仍需要 Android 真机 instrumentation 或手工夹具验证；JVM 单测只覆盖纯分类与 EKU。

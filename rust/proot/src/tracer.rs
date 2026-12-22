@@ -100,6 +100,9 @@ const NR_GETRESUID: i64 = 148;
 const NR_SETRESGID: i64 = 149;
 const NR_GETRESGID: i64 = 150;
 const NR_SETGROUPS: i64 = 159;
+const NR_UNAME: i64 = 160;
+const NR_SETHOSTNAME: i64 = 161;
+const NR_SETDOMAINNAME: i64 = 162;
 const NR_PRCTL: i64 = 167;
 const NR_BIND: i64 = 200;
 const NR_CONNECT: i64 = 203;
@@ -171,6 +174,8 @@ enum Action {
     LinkFallback { dest_host: Vec<u8>, source_host: Vec<u8>, source_guest: Vec<u8> },
     /// 伪 root 下 getsockopt(SO_PEERCRED)：退出时把 struct ucred 的 uid/gid 改写为 0。
     PeerCred { optval: u64, optlen_ptr: u64 },
+    /// 伪 root 下 uname(2)：退出成功时改写 new_utsname.nodename（偏移 65，长 65）。
+    Uname(u64),
 }
 
 #[derive(Clone, Debug)]
@@ -887,6 +892,25 @@ pub struct Tracer {
     /// fork 出的新进程各有独立地址空间，按 tgid 分开记；同 tgid 线程共享一张表、独占槽位。
     slot_owners: HashMap<(i32, u64), Vec<Option<i32>>>,
     initial_pid: i32,
+    /// guest 的 nodename；由 main 从 ZD_GUEST_HOSTNAME 读取并规范化。
+    hostname: [u8; 65],
+}
+
+fn guest_hostname_bytes() -> [u8; 65] {
+    let mut out = [0u8; 65];
+    let fallback = b"zhengdao";
+    let raw = std::env::var_os("ZD_GUEST_HOSTNAME").map(|v| v.as_bytes().to_vec());
+    let candidate = raw
+        .as_deref()
+        .filter(|b| {
+            !b.is_empty()
+                && b.len() < out.len()
+                && b.iter()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+        })
+        .unwrap_or(fallback);
+    out[..candidate.len()].copy_from_slice(candidate);
+    out
 }
 
 /// `guest_cwd` 按原始字节给出（非 UTF-8 的 `-w` 路径不在入口被有损转写）。
@@ -991,6 +1015,7 @@ pub fn run(options: Options, rootfs: Rootfs, guest_cwd: &[u8], command: Vec<Vec<
         tasks: HashMap::new(),
         slot_owners: HashMap::new(),
         initial_pid: pid,
+        hostname: guest_hostname_bytes(),
     };
     // 初始子进程在 loader 阶段：先直通它自己的（bootstrap loader 的）execve，直到 loader magic
     let mut init_state = TaskState::new(guest_cwd, initial.guest_exe.as_slice(), true);
@@ -1691,6 +1716,19 @@ impl Tracer {
                 }
                 return;
             }
+            NR_SETHOSTNAME | NR_SETDOMAINNAME => {
+                // 宿主内核不允许改 hostname；伪 root 下按成功处理，保持一致视图。
+                if fake {
+                    override_ret(tid, st, &mut regs, 0);
+                }
+                return;
+            }
+            NR_UNAME => {
+                if fake {
+                    st.action = Action::Uname(regs.regs[0]);
+                }
+                return;
+            }
             NR_CHROOT => {
                 if fake {
                     override_ret(tid, st, &mut regs, 0);
@@ -2106,6 +2144,22 @@ impl Tracer {
                     // struct ucred { pid_t pid; uid_t uid; gid_t gid; }：保留 pid，uid/gid 归零
                     if len >= 12 {
                         let _ = vm_write(tid, optval + 4, &[0u8; 8]);
+                    }
+                }
+            }
+            Action::Uname(buf) => {
+                let ret = regs.regs[0] as i64;
+                if ret == 0 && buf != 0 {
+                    // struct new_utsname: sysname[65], nodename[65], ...
+                    if vm_write(tid, buf + 65, &self.hostname) {
+                        trace!(
+                            "tid={tid} uname nodename -> {}",
+                            String::from_utf8_lossy(&self.hostname)
+                                .trim_end_matches('\0')
+                        );
+                    } else {
+                        regs.regs[0] = (-(EFAULT as i64)) as u64;
+                        let _ = set_regs(tid, &regs);
                     }
                 }
             }

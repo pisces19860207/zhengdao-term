@@ -27,7 +27,8 @@
       "DISABLE_ERROR_REPORTING=1",
       "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
       "NO_PROXY=localhost,127.0.0.1,::1",
-      "no_proxy=localhost,127.0.0.1,::1"
+      "no_proxy=localhost,127.0.0.1,::1",
+      "ZD_GUEST_HOSTNAME=zhengdao"
     ],
     "posixTz": [
       "PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -42,7 +43,8 @@
       "DISABLE_ERROR_REPORTING=1",
       "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
       "NO_PROXY=localhost,127.0.0.1,::1",
-      "no_proxy=localhost,127.0.0.1,::1"
+      "no_proxy=localhost,127.0.0.1,::1",
+      "ZD_GUEST_HOSTNAME=zhengdao"
     ],
     "fallback": [
       "PATH=/system/bin:/system/xbin:/vendor/bin",

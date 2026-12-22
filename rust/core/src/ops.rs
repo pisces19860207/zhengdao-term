@@ -703,9 +703,14 @@ fn hermes_stage_ladder(script: &str, wrap: &str) -> String {
 
 pub const HERMES_ENV_REPAIR_SCRIPT: &str = include_str!("../assets/hermes_env_repair.sh");
 pub const ZD_CLI_SCRIPT: &str = include_str!("../assets/zd_cli.sh");
+pub const ZDCAP_SCRIPT: &str = include_str!("../assets/zdcap.sh");
 
 pub fn zd_cli_script() -> String {
     ZD_CLI_SCRIPT.to_string()
+}
+
+pub fn zdcap_script() -> String {
+    ZDCAP_SCRIPT.to_string()
 }
 
 pub(crate) fn proot_startup_script(kind: &str, arg: Option<&str>) -> Result<String, String> {
@@ -2008,6 +2013,7 @@ pub(crate) fn proot_env_entries(tz: &str) -> Vec<String> {
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1".to_string(),
         "NO_PROXY=localhost,127.0.0.1,::1".to_string(),
         "no_proxy=localhost,127.0.0.1,::1".to_string(),
+        format!("ZD_GUEST_HOSTNAME={}", crate::guest_identity::GUEST_HOSTNAME),
     ]
 }
 
@@ -2279,10 +2285,11 @@ mod tests {
     #[test]
     fn proot_env_has_truecolor() {
         let env = proot_env_entries("Asia/Shanghai");
-        assert_eq!(env.len(), 13);
+        assert_eq!(env.len(), 14);
         assert!(env.contains(&"TERM=xterm-256color".to_string()));
         assert!(env.contains(&"COLORTERM=truecolor".to_string()));
         assert!(env.contains(&"TZ=Asia/Shanghai".to_string()));
+        assert!(env.contains(&"ZD_GUEST_HOSTNAME=zhengdao".to_string()));
     }
 
     #[test]

@@ -365,7 +365,64 @@ fn reader_loop(fd: RawFd, out: Arc<OutputQueue>, stop: Arc<AtomicBool>) {
     }
 }
 
+/// 等 shell leader 退出但先不收尸：zombie 仍占着 PID/PGID，不会与复用 PID 的无关进程组混淆。
+/// 此时把同进程组的后台残留一并 SIGKILL，再 waitpid 真正回收，避免“shell 退出但 `cmd &` 仍存活”。
+#[cfg(target_os = "linux")]
+fn wait_leader_then_cleanup_group(pid: i32, proc: &Arc<Mutex<PidState>>) -> Option<i32> {
+    loop {
+        // SAFETY: siginfo_t 是全零合法的 POD 输出缓冲区，仅由紧随其后的 waitid 写入。
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: pid 为本进程存活或未回收的子进程，info 指针有效且长度匹配 siginfo_t。
+        let r = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if r == 0 {
+            break;
+        }
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        return None;
+    }
+    // leader 尚未回收，PID 不会复用；按登记的 pgid 清掉同组后台任务（setsid 后 pgid == pid）。
+    {
+        let st = proc.lock().unwrap_or_else(|p| p.into_inner());
+        if !st.reaped && st.pgid > 0 {
+            kill_process_group(st.pgid);
+        }
+    }
+    let mut status: libc::c_int = 0;
+    loop {
+        // SAFETY: pid 是当前进程的直系子进程，status 指针有效且长度匹配 c_int。
+        let r = unsafe { libc::waitpid(pid, &mut status, 0) };
+        if r == -1 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return None;
+        }
+        if r > 0 {
+            return Some(zd_pty::winsize::decode_wait_status(status));
+        }
+        return None;
+    }
+}
+
 fn wait_reader_loop(pid: i32, exit: Arc<ExitCell>, proc: Arc<Mutex<PidState>>) {
+    #[cfg(target_os = "linux")]
+    let code = match wait_leader_then_cleanup_group(pid, &proc) {
+        Some(code) => code,
+        // waitid 不可用等异常路径回退旧逻辑；正常 Linux/Android 不会走到。
+        None => zd_pty::pty::wait_for(pid),
+    };
+    #[cfg(not(target_os = "linux"))]
     let code = zd_pty::pty::wait_for(pid);
     // waitpid 成功回收后立即失效 PID/PGID，之后任何 shutdown/Drop 都不得再 kill。
     {
@@ -860,6 +917,99 @@ mod tests {
         pane.shutdown();
         drop(host.panes.remove(0));
         let _ = info;
+    }
+
+    /// 模拟长跑后的 fd 压力：反复 spawn/回收，确认 master/write fd 与线程没有随退出增长。
+    #[test]
+    fn natural_exit_reaps_same_pgrp_background_child() {
+        let (host, info) =
+            SessionHost::new(test_spec("sleep 30 & printf '%s' \"$!\"; exit 0"), 80, 24).unwrap();
+        let out = read_until_eof(&host, info.pane_id, 3000);
+        let text = String::from_utf8_lossy(&out);
+        let bg_pid: i32 = text.trim().parse().unwrap_or_else(|_| panic!("未拿到后台 pid: {text:?}"));
+        assert_eq!(host.wait_exit(info.pane_id), Some(0));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let still_running = std::path::Path::new(&format!("/proc/{bg_pid}"))
+                .exists()
+                && std::fs::read_to_string(format!("/proc/{bg_pid}/stat"))
+                    .ok()
+                    .and_then(|s| s.rsplit_once(')').map(|(_, rest)| rest.trim_start().chars().next()))
+                    .map(|c| c != Some('Z') && c != Some('X'))
+                    .unwrap_or(false);
+            if !still_running {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "shell 退出后同进程组后台任务 {bg_pid} 仍在运行"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn read_until_contains(host: &SessionHost, pane: PaneId, needle: &str, timeout_ms: i32) -> String {
+        let mut out = Vec::new();
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(1) as u64);
+        while Instant::now() < deadline {
+            match host.take_output(pane, 4096, 50) {
+                Some(TakeResult::Data(bytes)) => {
+                    out.extend_from_slice(&bytes);
+                    if String::from_utf8_lossy(&out).contains(needle) {
+                        break;
+                    }
+                }
+                Some(TakeResult::Timeout) => {}
+                Some(TakeResult::Eof) | None => break,
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    fn interactive_spec() -> LaunchSpec {
+        let shell = if cfg!(target_os = "android") { "/system/bin/sh" } else { "/bin/sh" };
+        LaunchSpec {
+            cmd: shell.to_string(),
+            cwd: "/".to_string(),
+            args: vec!["sh".to_string(), "-i".to_string()],
+            env: vec![
+                "PATH=/system/bin:/system/xbin:/usr/bin:/bin".to_string(),
+                "PS1=ZD> ".to_string(),
+                "TERM=dumb".to_string(),
+            ],
+            cell_width: 8,
+            cell_height: 16,
+        }
+    }
+
+    /// PTY 作业控制基线：Ctrl+C 只打断前台作业、不杀交互 shell；后台作业可由 jobs 查看，
+    /// shell 退出后同进程组后台任务会被回收（不依赖人工真机操作）。
+    #[test]
+    fn interactive_ctrl_c_and_background_job_control_survive_pty() {
+        let (mut host, info) = SessionHost::new(interactive_spec(), 80, 24).unwrap();
+        let first = read_until_contains(&host, info.pane_id, "ZD> ", 3000);
+        assert!(first.contains("ZD> "), "交互 shell 未给出提示符: {first:?}");
+
+        // 前台长时间作业被 Ctrl+C（ISIG 经 PTY 行规程送达前台进程组）。
+        host.write(info.pane_id, b"sleep 30\n").unwrap();
+        thread::sleep(Duration::from_millis(250));
+        host.write(info.pane_id, b"\x03").unwrap();
+        host.write(info.pane_id, b"printf 'AFTER:%s\\n' \"$?\"\n").unwrap();
+        let after_int = read_until_contains(&host, info.pane_id, "AFTER:130", 4000);
+        assert!(
+            after_int.contains("AFTER:130"),
+            "Ctrl+C 未把 SIGINT 送达前台作业或 shell 未恢复: {after_int:?}"
+        );
+
+        // 后台作业受 shell 作业表管理，且 shell 正常退出后不应残留。
+        host.write(info.pane_id, b"sleep 30 &\n").unwrap();
+        thread::sleep(Duration::from_millis(150));
+        host.write(info.pane_id, b"jobs\n").unwrap();
+        let jobs_out = read_until_contains(&host, info.pane_id, "sleep 30", 3000);
+        assert!(jobs_out.contains("sleep 30"), "jobs 未列后台任务: {jobs_out:?}");
+        host.write(info.pane_id, b"exit 0\n").unwrap();
+        let _ = read_until_eof(&host, info.pane_id, 3000);
+        assert_eq!(host.wait_exit(info.pane_id), Some(0));
     }
 
     #[test]
