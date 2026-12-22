@@ -601,7 +601,7 @@ private fun FilesAndServicesTab() {
         ZdCard {
             ZdSectionHeader(
                 title = "文件",
-                subtitle = "App 私有区，对应终端里的 /root",
+                subtitle = "App 私有区，对应终端里的 /root；日常看文档请用「文档」页签的 SD 卡浏览。",
             )
             Surface(
                 shape = RoundedCornerShape(8.dp),
@@ -639,7 +639,7 @@ private fun FilesAndServicesTab() {
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) { Text("导入文件", fontSize = 13.sp) }
+                ) { Text("SAF 导入", fontSize = 13.sp) }
             }
             notice?.let {
                 Text(
@@ -704,7 +704,7 @@ private fun FilesAndServicesTab() {
                 }
             }
             Text(
-                text = "点目录进入，点文件导出到系统「下载」或其他 App。",
+                text = "SAF 仅作补充入口：点目录进入，点文件导出到系统「下载」或其他 App；日常查看文档请用「文档」页签。",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )

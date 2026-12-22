@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -85,6 +86,13 @@ import java.util.Locale
 private const val DOC_PREFS = "zd_doc_prefs"
 private const val MAX_SAF_BYTES = 50L * 1024L * 1024L
 private const val MAX_RECENT = 50
+private const val SD_CARD_ROOT = "/storage/emulated/0"
+
+private fun isUnderDir(root: File, target: File): Boolean = runCatching {
+    val r = root.canonicalFile.path
+    val p = target.canonicalFile.path
+    p == r || p.startsWith(r + File.separator)
+}.getOrDefault(false)
 
 private data class RecentDoc(
     val hostPath: String,
@@ -227,6 +235,12 @@ fun DocTab() {
     var showFiles by remember { mutableStateOf(false) }
     var fileList by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var fileLoading by remember { mutableStateOf(false) }
+    var showSdBrowser by remember { mutableStateOf(false) }
+    var sdDir by remember { mutableStateOf(File(SD_CARD_ROOT)) }
+    var sdEntries by remember { mutableStateOf<List<File>>(emptyList()) }
+    var sdLoading by remember { mutableStateOf(false) }
+    var sdNotice by remember { mutableStateOf("") }
+    var storageGranted by remember { mutableStateOf(ZhengdaoDirs.storageGranted(context)) }
     var recent by remember { mutableStateOf(loadRecent(prefs)) }
 
     // 查找/替换
@@ -511,7 +525,7 @@ fun DocTab() {
                 DocBridge.SafSnapshot(copied.bytes, copied.sha256),
             )
         } catch (t: Throwable) {
-            message = "读取 SAF 文档失败：${t.message ?: t.javaClass.simpleName}"
+            message = "读取外部文档失败：${t.message ?: t.javaClass.simpleName}"
             false
         }
     }
@@ -551,6 +565,43 @@ fun DocTab() {
             fileList = out
         } finally {
             fileLoading = false
+        }
+    }
+
+    fun openAllFilesAccessSettings() {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+            Uri.parse("package:${context.packageName}"),
+        )
+        runCatching { context.startActivity(intent) }.onFailure {
+            runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+        }
+    }
+
+    LaunchedEffect(showSdBrowser, sdDir, storageGranted) {
+        if (!showSdBrowser) return@LaunchedEffect
+        if (!storageGranted) {
+            sdEntries = emptyList()
+            return@LaunchedEffect
+        }
+        sdLoading = true
+        try {
+            sdEntries = withContext(Dispatchers.IO) {
+                runCatching {
+                    val root = File(SD_CARD_ROOT)
+                    val cur = if (isUnderDir(root, sdDir)) sdDir else root
+                    cur.listFiles()
+                        ?.filter { f ->
+                            if (f.name.startsWith(".")) return@filter false
+                            if (f.isDirectory) isUnderDir(root, f) else f.isFile
+                        }
+                        ?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase(Locale.ROOT) })
+                        ?.take(500)
+                        ?: emptyList()
+                }.getOrDefault(emptyList())
+            }
+        } finally {
+            sdLoading = false
         }
     }
 
@@ -622,21 +673,21 @@ fun DocTab() {
             if (preWrite == null) {
                 backup.delete()
                 conflictKind = "saf"
-                conflictMsg = "无法读取当前 SAF 文档内容，无法确认是否被外部应用修改；请选择重新加载或覆盖写回。"
+                conflictMsg = "无法读取当前外部文档内容，无法确认是否被外部应用修改；请选择重新加载或覆盖写回。"
                 showConflict = true
                 return false
             }
             if (known == null) {
                 backup.delete()
                 conflictKind = "saf"
-                conflictMsg = "缺少打开时的内容指纹，无法可靠判断 SAF 文档是否被外部修改；请选择重新加载或覆盖写回。"
+                conflictMsg = "缺少打开时的内容指纹，无法可靠判断外部文档是否被修改；请选择重新加载或覆盖写回。"
                 showConflict = true
                 return false
             }
             if (known.bytes != preWrite.bytes || known.sha256 != preWrite.sha256) {
                 backup.delete()
                 conflictKind = "saf"
-                conflictMsg = "SAF 文档内容已被外部应用修改（内容指纹不一致，大小 ${known.bytes} → ${preWrite.bytes}），请选择重新加载或覆盖写回。"
+                conflictMsg = "外部文档内容已被外部应用修改（内容指纹不一致，大小 ${known.bytes} → ${preWrite.bytes}），请选择重新加载或覆盖写回。"
                 showConflict = true
                 return false
             }
@@ -673,7 +724,7 @@ fun DocTab() {
         safSize = after.bytes
         dirtyRust = false
         persistPosition()
-        message = "已流式保存回 SAF：$docName"
+        message = "已保存（外部文件）：$docName"
         return true
     }
 
@@ -921,7 +972,7 @@ fun DocTab() {
                 safFingerprint = DocBridge.SafSnapshot(copied.bytes, copied.sha256)
                 safSize = copied.bytes
             } catch (t: Throwable) {
-                message = "重新读取 SAF 失败：${t.message ?: t.javaClass.simpleName}"
+                message = "重新读取外部文档失败：${t.message ?: t.javaClass.simpleName}"
                 return false
             }
         }
@@ -1005,62 +1056,8 @@ fun DocTab() {
         }
     }
 
-    // ───────────────────────── SAF 回调 ─────────────────────────
+    // ───────────────────────── 导出回调（SAF 仅作补充入口）─────────────────────────
 
-    val openLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            scope.launch {
-                busy = true
-                try {
-                    val meta = querySafMeta(uri)
-                    val name = meta?.name?.takeIf { it.isNotEmpty() } ?: "文档.txt"
-                    if (!DocBridge.isValidDocName(name)) {
-                        message = "只支持 .txt / .md 文档"
-                        return@launch
-                    }
-                    runCatching {
-                        context.contentResolver.takePersistableUriPermission(
-                            uri,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                        )
-                    }
-                    if (localDirty || dirtyRust) {
-                        message = "当前文档有未保存修改，请先保存后再切换文件"
-                        return@launch
-                    }
-                    val staging = DocBridge.stagingFile(context, uri.toString(), name)
-                    val copied = withContext(Dispatchers.IO) { copyUriToFile(uri, staging) }
-                    if (copied.bytes > MAX_SAF_BYTES) {
-                        message = "文件超过 50MB 上限，已拒绝"
-                        return@launch
-                    }
-                    // 同名/同 URI 重开也先关旧会话，避免 Rust 注册表返回旧内存内容。
-                    val old = docId
-                    if (old != null) {
-                        withContext(Dispatchers.IO) { DocBridge.call("doc.close", old) }
-                        docId = null
-                    }
-                    if (openHostPath(
-                            staging.absolutePath,
-                            0,
-                            uri.toString(),
-                            name,
-                            newSafFp = DocBridge.SafSnapshot(copied.bytes, copied.sha256),
-                        )
-                    ) {
-                        showFiles = false
-                        matches = emptyList()
-                        matchIdx = -1
-                        message = "已打开 SAF 文档：$name"
-                    }
-                } catch (t: Throwable) {
-                    message = "打开 SAF 失败：${t.message ?: t.javaClass.simpleName}"
-                } finally {
-                    busy = false
-                }
-            }
-        }
-    }
     val createLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri != null) {
             scope.launch {
@@ -1079,7 +1076,7 @@ fun DocTab() {
                         doCloseDocument()
                     }
                 } catch (t: Throwable) {
-                    message = "保存 SAF 失败：${t.message ?: t.javaClass.simpleName}"
+                    message = "导出失败：${t.message ?: t.javaClass.simpleName}"
                 } finally {
                     busy = false
                 }
@@ -1090,7 +1087,7 @@ fun DocTab() {
     // ───────────────────────── 生命周期与后台轮询 ─────────────────────────
 
     LaunchedEffect(Unit) {
-        if (!DocBridge.started) runCatching { DocBridge.start(context) }
+        runCatching { DocBridge.start(context) }
         recent = loadRecent(prefs)
         val saf = prefs.getString("last_saf_uri", "").orEmpty()
         val last = prefs.getString("last_host", "").orEmpty()
@@ -1113,7 +1110,11 @@ fun DocTab() {
     DisposableEffect(owner) {
         val obs = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> scope.launch { pollOnce() }
+                Lifecycle.Event.ON_RESUME -> {
+                    storageGranted = ZhengdaoDirs.storageGranted(context)
+                    runCatching { DocBridge.start(context) }
+                    scope.launch { pollOnce() }
+                }
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> scope.launch {
                     commitPage()
                     persistPosition()
@@ -1220,9 +1221,11 @@ fun DocTab() {
                     }
                 }
             })
-            DocButton("SAF 打开", onClick = {
+            DocButton("SD 卡", onClick = {
                 if (busy) return@DocButton
-                openLauncher.launch(arrayOf("text/plain", "text/markdown", "*/*"))
+                sdNotice = ""
+                sdDir = File(SD_CARD_ROOT)
+                showSdBrowser = true
             })
             DocButton("保存", enabled = docId != null && !busy, onClick = {
                 if (busy) return@DocButton
@@ -1378,7 +1381,7 @@ fun DocTab() {
                     else MaterialTheme.colorScheme.primary,
                 )
                 if (safUri != null) {
-                    Text("SAF", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("外部文件", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
@@ -1624,7 +1627,7 @@ fun DocTab() {
                         )
                         TextButton(onClick = { showFiles = false }) { Text("关闭") }
                     }
-                    if (ZhengdaoDirs.storageGranted(context)) {
+                    if (storageGranted) {
                         Text(
                             "默认共享目录：${ZhengdaoDirs.PUBLIC_ROOT}",
                             style = MaterialTheme.typography.labelSmall,
@@ -1632,7 +1635,7 @@ fun DocTab() {
                         )
                     } else {
                         Text(
-                            "未授予所有文件访问权限：仅显示工作区/私有目录；可用上方 SAF 打开其他位置。",
+                            "未授予所有文件访问权限：仅显示工作区/私有目录；授权后可在 App 内直接浏览 SD 卡。",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -1699,6 +1702,178 @@ fun DocTab() {
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showSdBrowser) {
+        Dialog(onDismissRequest = { showSdBrowser = false }) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 6.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "SD 卡（App 内浏览）",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { showSdBrowser = false }) { Text("关闭") }
+                    }
+                    if (!storageGranted) {
+                        Text(
+                            "需要「所有文件访问权限」才能在 App 内浏览 SD 卡；授权后回来即可打开 .txt / .md。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(
+                            onClick = { openAllFilesAccessSettings() },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("去授权") }
+                    } else {
+                        val sdRoot = File(SD_CARD_ROOT)
+                        val relative = runCatching {
+                            sdDir.canonicalFile.relativeTo(sdRoot.canonicalFile).path
+                        }.getOrNull().orEmpty()
+                        val displayPath = if (relative.isEmpty() || relative == ".") {
+                            "/sdcard"
+                        } else {
+                            "/sdcard/" + relative.replace('\\', '/')
+                        }
+                        Text(
+                            displayPath,
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val root = File(SD_CARD_ROOT)
+                                    val parent = sdDir.parentFile
+                                    if (parent != null && isUnderDir(root, parent)) sdDir = parent
+                                },
+                                enabled = runCatching {
+                                    isUnderDir(sdRoot, sdDir) &&
+                                        sdDir.canonicalFile.path != sdRoot.canonicalFile.path
+                                }.getOrDefault(false),
+                                modifier = Modifier.weight(1f),
+                            ) { Text("上级", fontSize = 13.sp) }
+                            OutlinedButton(
+                                onClick = { sdDir = File(ZhengdaoDirs.PUBLIC_ROOT) },
+                                modifier = Modifier.weight(1.4f),
+                            ) { Text("Download/证道", fontSize = 13.sp) }
+                        }
+                        if (sdNotice.isNotEmpty()) {
+                            Text(
+                                sdNotice,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        if (sdLoading) {
+                            Text("正在读取…", style = MaterialTheme.typography.bodySmall)
+                        } else if (sdEntries.isEmpty()) {
+                            Text(
+                                "这个目录为空或不可读",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 430.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                items(sdEntries) { f ->
+                                    val isDir = f.isDirectory
+                                    val supported = !isDir && DocBridge.isValidDocName(f.name)
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(
+                                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                                RoundedCornerShape(8.dp),
+                                            )
+                                            .clickable {
+                                                if (isDir) {
+                                                    sdNotice = ""
+                                                    sdDir = f
+                                                } else if (!DocBridge.isValidDocName(f.name)) {
+                                                    sdNotice = "这里只打开 .txt / .md；其他文件可在「文件/服务」导出"
+                                                } else if (!busy) {
+                                                    scope.launch {
+                                                        busy = true
+                                                        try {
+                                                            if (closeIfCleanThenOpen(
+                                                                    f.absolutePath,
+                                                                    0,
+                                                                    null,
+                                                                    "",
+                                                                )
+                                                            ) {
+                                                                showSdBrowser = false
+                                                                sdNotice = ""
+                                                                message = "已打开：${f.name}"
+                                                            } else {
+                                                                sdNotice = message.ifEmpty { "打开失败" }
+                                                            }
+                                                        } finally {
+                                                            busy = false
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            (if (isDir) "📁 " else "📄 ") + f.name + (if (isDir) "/" else ""),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (!isDir && !supported) {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (!isDir) {
+                                            Text(
+                                                (if (supported) "${formatBytes(f.length())} · 可打开"
+                                                else "${formatBytes(f.length())} · 仅支持导出"),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            "点目录进入；点 .txt / .md 直接在 App 内阅读和编辑。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
@@ -1909,7 +2084,7 @@ private fun DocHome(
                         ) {
                             Text(r.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                (if (r.safUri.isNotEmpty()) "SAF" else r.hostPath) + " · 第 ${r.page + 1} 页" +
+                                (if (r.safUri.isNotEmpty()) "外部文件" else r.hostPath) + " · 第 ${r.page + 1} 页" +
                                     if (r.openedAt > 0L) " · " + formatTime(r.openedAt) else "",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -28,12 +28,16 @@ object DocBridge {
         private set
 
     @Volatile
+    private var startedShared: Boolean? = null
+
+    @Volatile
     var lastError: String? = null
         private set
 
-    /** 进程启动时调用一次；失败只记 RunLog，不阻断终端/工作台。 */
+    /** 进程启动时调用一次；共享存储授权变化时允许安全重启监听，更新 Rust 白名单。 */
     fun start(context: Context): Boolean {
-        if (started) return true
+        val shared = ZhengdaoDirs.storageGranted(context)
+        if (started && startedShared == shared) return true
         val home = File(context.filesDir, "home").apply { runCatching { mkdirs() } }
         val rootfs = File(context.filesDir, "rootfs")
         val workspace = ZhengdaoDirs.hostDir(context)
@@ -44,9 +48,10 @@ object DocBridge {
             .put("home", home.absolutePath)
             .put("workspace", workspace.absolutePath)
             .put("store", store.absolutePath)
-            .put("shared", ZhengdaoDirs.storageGranted(context))
+            .put("shared", shared)
         val r = CoreNative.opResult("doc.bridge_start", cfg.toString())
         started = r.ok
+        startedShared = if (r.ok) shared else null
         lastError = r.error
         if (!r.ok) {
             runCatching { RunLog.log("$TAG: 文档桥启动失败：${r.error ?: "未知错误"}") }

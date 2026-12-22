@@ -558,10 +558,17 @@ mod unix_bridge {
             }
         }
         if shared {
-            let shared_doc_root = PathBuf::from("/storage/emulated/0/Download/证道");
-            let r = normalize_root(&shared_doc_root);
-            if !roots.contains(&r) {
-                roots.push(r);
+            // 共享存储整盘可读：文档页签在 App 内直接浏览 /sdcard（宿主即
+            // /storage/emulated/0），不再依赖系统文件选择器（SAF）。仍只允许
+            // .txt / .md 普通文件，且路径必须通过白名单与软链解析。
+            for shared_doc_root in [
+                PathBuf::from("/storage/emulated/0"),
+                PathBuf::from("/storage/emulated/0/Download/证道"),
+            ] {
+                let r = normalize_root(&shared_doc_root);
+                if !roots.contains(&r) {
+                    roots.push(r);
+                }
             }
         }
         let socket = zd_dir.join("zd.sock");
@@ -573,7 +580,7 @@ mod unix_bridge {
         })
     }
 
-    fn path_under_roots(canon: &Path, roots: &[PathBuf]) -> bool {
+    pub(super) fn path_under_roots(canon: &Path, roots: &[PathBuf]) -> bool {
         roots.iter().any(|r| canon == r || canon.starts_with(r))
     }
 
@@ -590,7 +597,7 @@ mod unix_bridge {
         };
         if !path_under_roots(&canon, &cfg.roots) {
             return Err(format!(
-                "路径不在允许的文档目录内（仅允许 Download/证道、/workspace、/root/.zhengdao）：{guest_norm}"
+                "路径不在允许的文档目录内（仅允许 /sdcard、/workspace、/root/.zhengdao）：{guest_norm}"
             ));
         }
         Ok((guest_norm, canon))
@@ -1223,6 +1230,8 @@ mod tests {
     #[cfg(unix)]
     use super::*;
     #[cfg(unix)]
+    use super::unix_bridge::path_under_roots;
+    #[cfg(unix)]
     use std::io::Read;
 
     #[cfg(unix)]
@@ -1365,6 +1374,19 @@ mod tests {
         assert!(!out.contains("c.log"), "{out}");
         assert!(!out.contains(".hidden.md"), "{out}");
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shared_storage_root_covers_sdcard_documents() {
+        let roots = vec![
+            PathBuf::from("/storage/emulated/0"),
+            PathBuf::from("/storage/emulated/0/Download/证道"),
+        ];
+        assert!(path_under_roots(Path::new("/storage/emulated/0/Books/a.txt"), &roots));
+        assert!(path_under_roots(Path::new("/storage/emulated/0/Download/证道/b.md"), &roots));
+        assert!(!path_under_roots(Path::new("/sdcard/Books/a.txt"), &roots));
+        assert!(!path_under_roots(Path::new("/storage/emulated/1/a.txt"), &roots));
     }
 
     #[test]

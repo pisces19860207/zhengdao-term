@@ -425,6 +425,8 @@
 
 **状态**：已完成并并入 main（`a558064`、`c5dc944`、`6e1d693`）。Rust `textdoc`/`docbridge` + guest `zd doc` CLI 文档桥已落地，Compose 文档页签已替换原工作台 Agent 页签。
 
+**2026-12-22 补充**：文档页签顶部「SAF 打开」入口移除，替换为 App 内「SD 卡」目录浏览器（`/storage/emulated/0`，支持上级与 `Download/证道` 快捷入口，点 `.txt/.md` 直接打开/编辑）；Rust `docbridge` 在共享存储授权时把 `/storage/emulated/0` 整盘加入文档白名单；SAF 仅保留在「文件/服务」作导入/导出补充入口。
+
 **阶段 0 进展（2026-12-20，已完成并提交）**：
 
 - 新增 `fixtures/runtime/`：`launch_plan.golden.json`（8 个启动/回退场景的 `cmd/args/env/isFallback` + 应写路径/条件软链清单）、`rootfs_matrix.golden.json`（更新决策、下载/本地信任门、SHA 候选链、marker、索引解析、补丁元数据、安装 env 信任锚与文件树残局矩阵）、`README.md`。
