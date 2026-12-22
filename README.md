@@ -113,10 +113,11 @@ Compose UI / Android 平台接入（Kotlin）
 
 1. 从 [Releases](https://github.com/pisces19860207/zhengdao-term/releases) 下载 APK 安装（同签名可覆盖升级，数据保留）。
 2. **不想每次手动下载更新**：装 [Obtainium](https://f-droid.org/app/dev.imranr.obtainium.fdroid)（F-Droid 上可装；或其分支 [ObtainX](https://f-droid.org/packages/dev.bikram.obtainx)）→「添加应用」→ 填本仓库地址 `https://github.com/pisces19860207/zhengdao-term`，之后它会自动跟进本仓库 Releases 并提醒更新（APK 资产名需含 `arm64`）。
-3. 首次打开，在系统设置里授予「所有文件访问」；在 App 内下载 Debian 环境（支持断点续传与增量更新）。
-4. 打开终端后用 `apt install` 按需装包；终端顶栏点「管家」管理进程、软件、Agent 与模型供应商。
-5. 需要 Agent 时进「Agent 安装卡」安装；已安装的 Agent 可从卡片进入终端 TUI，或在 ACP 入口打开原生 ACP 会话。
-6. 首页「工作台」还提供任务、环境、文件/服务与文档编辑器。
+3. **用 F-Droid 类客户端（自建源）**：F-Droid / Droid-ify / Neo Store 里「设置 → 存储库 → 添加存储库」填 `https://pisces19860207.github.io/zhengdao-term/fdroid/repo`，即可搜索、安装并接收本仓签名的更新。这是闭源的**自建源**（不是 F-Droid 官方主仓）；仓库签名证书 SHA-256：`C0:4C:50:DC:53:73:91:F5:BD:29:75:72:F0:B8:D4:6F:18:B7:13:D3:D0:2E:DC:44:67:72:73:FA:E8:54:21:3C`。
+4. 首次打开，在系统设置里授予「所有文件访问」；在 App 内下载 Debian 环境（支持断点续传与增量更新）。
+5. 打开终端后用 `apt install` 按需装包；终端顶栏点「管家」管理进程、软件、Agent 与模型供应商。
+6. 需要 Agent 时进「Agent 安装卡」安装；已安装的 Agent 可从卡片进入终端 TUI，或在 ACP 入口打开原生 ACP 会话。
+7. 首页「工作台」还提供任务、环境、文件/服务与文档编辑器。
 
 环境包与签名 Agent 清单都从本仓 Release / `main` 发布：`rootfs/agents.json` 与 `.sig` 在仓库内成对维护，Ed25519 公钥固化在 APK；rootfs 索引同样验签后才生效。主仓 2026-10-28 之前的 rootfs 资产只留给旧版 App 取用，不再更新。
 
@@ -196,4 +197,4 @@ python3 tools/check-proot-matrix.py              # proot syscall 矩阵一致性
 
 ---
 
-**English (short)**: Zhengdao Terminal is a standalone Android app for a Linux terminal and Agent environment. A Debian 13.8 rootfs runs through a first-party Rust proot engine and PTY stack; terminal emulation (`zd_vt`) and the native pane-session host (`zd_session`) are also first-party. The Kotlin/Compose app adds a native management panel (processes, apt software, signed agents, model providers), native ACP sessions over stdio JSON-RPC, and a four-tab workbench with a UTF-8 document editor, in-app SD-card file management, and a full-app skin studio with terminal background photos/scrim, Apple and warm ANSI presets, JSON import/export, transparent textures and fine ANSI palette tuning (the former 3D tab entry is removed while the `scene3d` crate stays frozen in the repository). Network access uses the first-party Rust `zdhttp` HTTP/1.1 client with system-backed TLS, and rootfs/update/launch state machines are consolidated in Rust. No third-party terminal emulator, terminal multiplexer, or HTTP client remains. Requires Android 16+ on arm64. The terminal is **not a security sandbox** — run only commands you trust. Updates are published as GitHub Releases; adding this repository's GitHub URL to Obtainium (or ObtainX) gives automatic release-tracking and update notifications. Full details, licensing and build commands are above.
+**English (short)**: Zhengdao Terminal is a standalone Android app for a Linux terminal and Agent environment. A Debian 13.8 rootfs runs through a first-party Rust proot engine and PTY stack; terminal emulation (`zd_vt`) and the native pane-session host (`zd_session`) are also first-party. The Kotlin/Compose app adds a native management panel (processes, apt software, signed agents, model providers), native ACP sessions over stdio JSON-RPC, and a four-tab workbench with a UTF-8 document editor, in-app SD-card file management, and a full-app skin studio with terminal background photos/scrim, Apple and warm ANSI presets, JSON import/export, transparent textures and fine ANSI palette tuning (the former 3D tab entry is removed while the `scene3d` crate stays frozen in the repository). Network access uses the first-party Rust `zdhttp` HTTP/1.1 client with system-backed TLS, and rootfs/update/launch state machines are consolidated in Rust. No third-party terminal emulator, terminal multiplexer, or HTTP client remains. Requires Android 16+ on arm64. The terminal is **not a security sandbox** — run only commands you trust. Updates are published as GitHub Releases; adding this repository's GitHub URL to Obtainium (or ObtainX) gives automatic release-tracking and update notifications. F-Droid-compatible clients can also add the self-hosted repo `https://pisces19860207.github.io/zhengdao-term/fdroid/repo` (closed-source self-hosted repo, not the official F-Droid main repository). Full details, licensing and build commands are above.
