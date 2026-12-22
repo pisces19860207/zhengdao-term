@@ -543,3 +543,10 @@
 - **范围**：按用户口径，经典 / 琥珀 / 复古绿 / 日光 / 跟随系统各补一套「五颜六色、偏暖」的 ANSI 16 色板（参考 Claude Code 暖橙与多色强调取向，但色值独立校对）；「苹果」保持 Terminal.app 原版色板不变。
 - **色板**：`SkinPresets.kt` 新增 `warmClassic16`（浅底暖彩）、`warmAmber16`（黑棕底暖彩）、`warmGreen16`（深绿底暖彩）、`warmDaylight16`（纯白底高对比暖彩）、`warmSystem16`（跟随系统浅/暗终端共用）；经典/琥珀/复古绿/跟随系统浅色替换原 xterm/classic/mocha ANSI，日光在 `sunlight(classic)` 基础上显式套用 `warmDaylight16`。
 - **验证**：新增单测断言五套暖彩互不相同、跟随系统浅/暗共用一套、五套对应皮肤均保持 EXCELLENT 且 ANSI 主色 ≥ 4.5:1，苹果仍为 Terminal.app 原版色板与 GOOD；本地 `:terminal-core:testDebugUnitTest :app:testDebugUnitTest` 通过，`:app:assembleRelease` 构建成功，PGT-AN10 覆盖安装实测经典预设终端提示符暖红与 `ls` 彩色输出，验收后恢复「跟随系统」。
+### 6.23 v0.2.4 主题增强与运行时加固发版记录（2026-12-22）
+
+- **版本 / 提交**：`0.2.4` / `versionCode 25`，提交 `3f1923c`（`release: v0.2.4`），tag `v0.2.4`；GitHub Release 已发布。
+- **内容**：主题工坊终端背景图/遮罩、苹果预设与五套暖彩 ANSI 预设；PRoot guest 身份（hostname `zhengdao`、合成 `/proc/meminfo`、`uname`/`sethostname`、`zdcap`/inotify）、VT grapheme、PTY 作业控制/回收、busybox shebang `argv[0]`；并入 rootfs 开箱工具链脚本与约 300 MB 文案口径（签名 rootfs 包尚未重建）。同步修复 PROVENANCE 原生库哈希表滞后和条目编号重复。
+- **校验**：APK 11,683,853 B / SHA-256 `0615109278bf37c6e80133da9c2b25019386dff1e78219d9a7350392e4406e8f`；签名证书 SHA-256 `b93169f211c6b3d9fdae36b2c614c23bef28eae3582e4d8bca0657c27ac86ec2`；`libzd_jni.so` 13,962,816 B / `efc7788a…4ec211d`，`libzd_proot.so` 702,216 B / `e71da66e…e8d8ed1`。
+- **测试 / CI**：本地 `:app:testDebugUnitTest` 20 套件 / 149 例 / 0 失败（1 跳过）、`:terminal-core:testDebugUnitTest` 52 套件 / 403 例 / 0 失败（78 跳过，Windows native 相关 TestAssume）；CI run `51102933565`（`3f1923c`）`build` + `proot-integration-arm64` 均 success。
+- **真机**：PGT-AN10 覆盖安装成功，确认 `versionCode 25` / `versionName 0.2.4`。
