@@ -1,0 +1,1 @@
+{"commandLine":["C:\\Users\\guoli\\AndroidStudioProjects\\_zd-fdroid-venv\\Scripts\\fdroid signindex"],"endTimestamp":1797962140243,"signed":["repo\\index-v1.json","repo\\entry.json","archive\\index-v1.json","archive\\entry.json"],"startTimestamp":1797933331000,"subcommand":"signindex"}
