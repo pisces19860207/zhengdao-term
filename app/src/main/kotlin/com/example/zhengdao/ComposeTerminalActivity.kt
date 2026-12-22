@@ -57,6 +57,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -90,6 +91,7 @@ import com.example.zhengdao.terminal.KnowledgeBaseHints
 import com.example.zhengdao.terminal.NetWatch
 import com.example.zhengdao.terminal.ProotLauncher
 import com.example.zhengdao.terminal.SessionManager
+import com.example.zhengdao.terminal.TerminalBackgroundSpec
 import com.example.zhengdao.terminal.TerminalCopyHistory
 import com.example.zhengdao.terminal.TerminalLinkPolicy
 import com.example.zhengdao.terminal.TerminalScrollbackSearch
@@ -100,6 +102,7 @@ import com.example.zhengdao.terminal.downloadPercentBucket
 import com.example.zhengdao.ui.AgentRepository
 import com.example.zhengdao.term.AppThemes
 import com.example.zhengdao.term.SkinStore
+import com.example.zhengdao.term.TerminalBackgroundSurface
 import com.example.zhengdao.term.TerminalManagerPanel
 import com.example.zhengdao.ui.AppState
 import com.example.zhengdao.ui.InstallProgress
@@ -223,6 +226,8 @@ class ComposeTerminalActivity : ComponentActivity() {
 
     // 界面外观状态（与旧 Activity 的 View 属性一一对应）。
     private val canvasBg = mutableIntStateOf(0xFF1C1B18.toInt())
+    private val canvasImage = mutableStateOf<String?>(null)
+    private val canvasScrim = mutableFloatStateOf(TerminalBackgroundSpec.DEFAULT_SCRIM)
     private val appScheme = mutableStateOf<AppSkin>(com.example.zhengdao.terminal.Skins.systemLight)
     private val insetDp = mutableIntStateOf(TerminalPrefs.DEFAULT_INSET_DP)
     private val verticalInsetDp = mutableIntStateOf(4)
@@ -343,6 +348,8 @@ class ComposeTerminalActivity : ComponentActivity() {
                 ComposeTerminalScreen(
                     state = state,
                     canvasBg = canvasBg.intValue,
+                    terminalBackgroundImage = canvasImage.value,
+                    terminalBackgroundScrim = canvasScrim.floatValue,
                     insetDp = insetDp.intValue,
                     verticalInsetDp = verticalInsetDp.intValue,
                     isFallback = fallback.value,
@@ -387,6 +394,9 @@ class ComposeTerminalActivity : ComponentActivity() {
         SessionManager.session?.emulator?.mColors?.reset()
         SessionManager.secondarySession?.emulator?.mColors?.reset()
         canvasBg.intValue = scheme.terminal.background
+        val background = scheme.terminalBackground.sanitized()
+        canvasImage.value = background.imageName
+        canvasScrim.floatValue = background.scrim
         insetDp.intValue = TerminalPrefs.insetDp(this)
         verticalInsetDp.intValue = SkinStore.effectiveVerticalInsetDp(this)
         val lightBars = AppThemes.isLight(scheme, systemDark)
@@ -1265,6 +1275,8 @@ private const val TRAFFIC_LIGHTS_HELP =
 private fun ComposeTerminalScreen(
     state: TerminalViewState,
     canvasBg: Int,
+    terminalBackgroundImage: String?,
+    terminalBackgroundScrim: Float,
     insetDp: Int,
     verticalInsetDp: Int,
     isFallback: Boolean,
@@ -1490,178 +1502,189 @@ private fun ComposeTerminalScreen(
             }
 
             // ── 终端画布区（留白写在容器上，与旧页 canvas_host 同口径） ──
-            Box(
+            val hasTerminalPhoto = !terminalBackgroundImage.isNullOrBlank()
+            TerminalBackgroundSurface(
+                imageName = terminalBackgroundImage,
+                scrim = terminalBackgroundScrim,
+                backgroundColor = Color(canvasBg),
+                maxDimensionPx = 1600,
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .background(Color(canvasBg))
-                    .padding(horizontal = insetDp.dp, vertical = verticalInsetDp.dp),
+                    .fillMaxWidth(),
             ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    TerminalView(
-                        state = state,
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        copyLabel = stringResource(R.string.copy_text),
-                        pasteLabel = stringResource(R.string.paste_text),
-                        cancelLabel = stringResource(R.string.common_cancel),
-                        onPasteRequest = onPaste,
-                        onZoom = onZoom,
-                        onFocused = { onPaneFocused(1) },
-                    )
-                    if (splitState != null) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(1.dp)
-                                .background(colors.outlineVariant),
-                        )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = insetDp.dp, vertical = verticalInsetDp.dp),
+                ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
                         TerminalView(
-                            state = splitState,
+                            state = state,
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                             copyLabel = stringResource(R.string.copy_text),
                             pasteLabel = stringResource(R.string.paste_text),
                             cancelLabel = stringResource(R.string.common_cancel),
                             onPasteRequest = onPaste,
                             onZoom = onZoom,
-                            onFocused = { onPaneFocused(2) },
+                            onFocused = { onPaneFocused(1) },
+                            transparentBackground = hasTerminalPhoto,
+                        )
+                        if (splitState != null) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(colors.outlineVariant),
+                            )
+                            TerminalView(
+                                state = splitState,
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                                copyLabel = stringResource(R.string.copy_text),
+                                pasteLabel = stringResource(R.string.paste_text),
+                                cancelLabel = stringResource(R.string.common_cancel),
+                                onPasteRequest = onPaste,
+                                onZoom = onZoom,
+                                onFocused = { onPaneFocused(2) },
+                                transparentBackground = hasTerminalPhoto,
+                            )
+                        }
+                    }
+                    if (state.emulator == null) {
+                        Text(
+                            text = stringResource(R.string.term_compose_starting),
+                            color = colors.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            modifier = Modifier.align(Alignment.Center),
                         )
                     }
-                }
-                if (state.emulator == null) {
-                    Text(
-                        text = stringResource(R.string.term_compose_starting),
-                        color = colors.onSurfaceVariant,
-                        fontSize = 13.sp,
-                        modifier = Modifier.align(Alignment.Center),
-                    )
-                }
-                if (!showSearch) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(8.dp)
-                            .size(38.dp)
-                            .background(colors.surface, CircleShape)
-                            .border(1.dp, colors.outlineVariant, CircleShape)
-                            .clickable { showSearch = true },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("查", color = colors.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
-                if (showSearch) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.surface,
-                        tonalElevation = 4.dp,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .padding(4.dp),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                    if (!showSearch) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(8.dp)
+                                .size(38.dp)
+                                .background(colors.surface, CircleShape)
+                                .border(1.dp, colors.outlineVariant, CircleShape)
+                                .clickable { showSearch = true },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            Text("查", color = colors.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    if (showSearch) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.surface,
+                            tonalElevation = 4.dp,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .padding(4.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = colors.surfaceVariant,
-                                    modifier = Modifier.weight(1f),
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)) {
-                                        if (searchQuery.isEmpty()) {
-                                            Text("搜索回滚内容…", color = colors.onSurfaceVariant, fontSize = 13.sp)
-                                        }
-                                        BasicTextField(
-                                            value = searchQuery,
-                                            onValueChange = { searchQuery = it; searchDone = false },
-                                            singleLine = true,
-                                            textStyle = TextStyle(color = colors.onSurface, fontSize = 13.sp),
-                                            cursorBrush = SolidColor(colors.primary),
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                    }
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = colors.primary,
-                                    modifier = Modifier.clickable {
-                                        val hits = TerminalScrollbackSearch.search(state.transcriptText(), searchQuery, 51)
-                                        searchTruncated = hits.size > 50
-                                        searchHits = hits.take(5)
-                                        searchDone = true
-                                    },
-                                ) {
-                                    Text(
-                                        text = "搜索",
-                                        color = colors.onPrimary,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                                    )
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = colors.surfaceVariant,
-                                    modifier = Modifier.clickable {
-                                        historyItems = TerminalCopyHistory.list(context)
-                                        showHistory = true
-                                    },
-                                ) {
-                                    Text(
-                                        text = "历史",
-                                        color = colors.onSurfaceVariant,
-                                        fontSize = 12.sp,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
-                                    )
-                                }
-                                Text(
-                                    text = "关闭",
-                                    color = colors.onSurfaceVariant,
-                                    fontSize = 12.sp,
-                                    modifier = Modifier
-                                        .clickable {
-                                            showSearch = false
-                                            searchHits = emptyList()
-                                        }
-                                        .padding(horizontal = 4.dp, vertical = 9.dp),
-                                )
-                            }
-                            if (searchDone && searchHits.isEmpty() && searchQuery.isNotBlank()) {
-                                Text("没有找到匹配的行", color = colors.onSurfaceVariant, fontSize = 11.sp)
-                            }
-                            if (searchHits.isNotEmpty()) {
-                                searchHits.forEach { hit ->
                                     Surface(
-                                        shape = RoundedCornerShape(8.dp),
+                                        shape = RoundedCornerShape(10.dp),
                                         color = colors.surfaceVariant,
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)) {
+                                            if (searchQuery.isEmpty()) {
+                                                Text("搜索回滚内容…", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                                            }
+                                            BasicTextField(
+                                                value = searchQuery,
+                                                onValueChange = { searchQuery = it; searchDone = false },
+                                                singleLine = true,
+                                                textStyle = TextStyle(color = colors.onSurface, fontSize = 13.sp),
+                                                cursorBrush = SolidColor(colors.primary),
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = colors.primary,
+                                        modifier = Modifier.clickable {
+                                            val hits = TerminalScrollbackSearch.search(state.transcriptText(), searchQuery, 51)
+                                            searchTruncated = hits.size > 50
+                                            searchHits = hits.take(5)
+                                            searchDone = true
+                                        },
                                     ) {
                                         Text(
-                                            text = "${hit.lineNo}: ${hit.text.trim()}",
-                                            color = colors.onSurface,
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable {
-                                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                                    cm.setPrimaryClip(ClipData.newPlainText("zhengdao-term", hit.text))
-                                                    TerminalCopyHistory.add(context, hit.text)
-                                                    Toast.makeText(context, "已复制第 ${hit.lineNo} 行", Toast.LENGTH_SHORT).show()
-                                                    showSearch = false
-                                                }
-                                                .padding(horizontal = 8.dp, vertical = 7.dp),
+                                            text = "搜索",
+                                            color = colors.onPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
                                         )
                                     }
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = colors.surfaceVariant,
+                                        modifier = Modifier.clickable {
+                                            historyItems = TerminalCopyHistory.list(context)
+                                            showHistory = true
+                                        },
+                                    ) {
+                                        Text(
+                                            text = "历史",
+                                            color = colors.onSurfaceVariant,
+                                            fontSize = 12.sp,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = "关闭",
+                                        color = colors.onSurfaceVariant,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier
+                                            .clickable {
+                                                showSearch = false
+                                                searchHits = emptyList()
+                                            }
+                                            .padding(horizontal = 4.dp, vertical = 9.dp),
+                                    )
                                 }
-                                if (searchTruncated) {
-                                    Text("只显示前 5 条命中（最多扫描 50 条）", color = colors.onSurfaceVariant, fontSize = 10.sp)
+                                if (searchDone && searchHits.isEmpty() && searchQuery.isNotBlank()) {
+                                    Text("没有找到匹配的行", color = colors.onSurfaceVariant, fontSize = 11.sp)
+                                }
+                                if (searchHits.isNotEmpty()) {
+                                    searchHits.forEach { hit ->
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = colors.surfaceVariant,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(
+                                                text = "${hit.lineNo}: ${hit.text.trim()}",
+                                                color = colors.onSurface,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                        cm.setPrimaryClip(ClipData.newPlainText("zhengdao-term", hit.text))
+                                                        TerminalCopyHistory.add(context, hit.text)
+                                                        Toast.makeText(context, "已复制第 ${hit.lineNo} 行", Toast.LENGTH_SHORT).show()
+                                                        showSearch = false
+                                                    }
+                                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                            )
+                                        }
+                                    }
+                                    if (searchTruncated) {
+                                        Text("只显示前 5 条命中（最多扫描 50 条）", color = colors.onSurfaceVariant, fontSize = 10.sp)
+                                    }
                                 }
                             }
                         }

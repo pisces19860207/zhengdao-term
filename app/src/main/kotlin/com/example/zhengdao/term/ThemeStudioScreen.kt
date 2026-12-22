@@ -2,6 +2,9 @@
 package com.example.zhengdao.term
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,11 +37,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -54,9 +59,13 @@ import com.example.zhengdao.terminal.SkinReadabilityCheck
 import com.example.zhengdao.terminal.SkinTexturePattern
 import com.example.zhengdao.terminal.SkinTextureSpec
 import com.example.zhengdao.terminal.Skins
+import com.example.zhengdao.terminal.TerminalBackgroundSpec
 import com.example.zhengdao.terminal.TerminalTokens
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** 内置皮肤的资源名；自定义皮肤直接用用户起的名字。 */
 internal fun builtInSkinNameRes(id: String): Int? = when (id) {
@@ -151,50 +160,58 @@ internal fun SkinPreviewCard(
                         .background(Color(shell.primary)),
                 )
             }
-            Column(
+            TerminalBackgroundSurface(
+                imageName = skin.terminalBackground.imageName,
+                scrim = skin.terminalBackground.scrim,
+                backgroundColor = Color(terminal.background),
+                maxDimensionPx = 320,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color(terminal.background))
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(1.dp),
+                    .clip(RoundedCornerShape(6.dp)),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = ">_",
-                        color = Color(terminal.cursor),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 8.sp,
-                    )
-                    Spacer(Modifier.width(3.dp))
-                    Text(
-                        text = "ls",
-                        color = Color(terminal.foreground),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 8.sp,
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color(terminal.selection))
-                            .padding(horizontal = 2.dp),
-                    ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = "README",
+                            text = ">_",
+                            color = Color(terminal.cursor),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 8.sp,
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = "ls",
                             color = Color(terminal.foreground),
                             fontFamily = FontFamily.Monospace,
                             fontSize = 8.sp,
                         )
                     }
-                    Spacer(Modifier.width(2.dp))
-                    Box(
-                        modifier = Modifier
-                            .width(3.dp)
-                            .height(8.dp)
-                            .background(Color(terminal.cursor), RoundedCornerShape(1.dp)),
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Color(terminal.selection))
+                                .padding(horizontal = 2.dp),
+                        ) {
+                            Text(
+                                text = "README",
+                                color = Color(terminal.foreground),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 8.sp,
+                            )
+                        }
+                        Spacer(Modifier.width(2.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .height(8.dp)
+                                .background(Color(terminal.cursor), RoundedCornerShape(1.dp)),
+                        )
+                    }
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -228,22 +245,50 @@ internal fun SkinEditorScreen(
     onCancel: () -> Unit,
     onSave: (AppSkin) -> Unit,
 ) {
-    BackHandler { onCancel() }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var skin by remember(initial) { mutableStateOf(initial) }
     var nameInput by remember(initial.id) { mutableStateOf(initial.name) }
     var tab by remember { mutableStateOf(0) }
     var ansiIndex by remember(initial.id) { mutableStateOf(0) }
     var fixedOnce by remember(initial.id) { mutableStateOf(false) }
+    var bgBusy by remember { mutableStateOf(false) }
+    var bgFailed by remember { mutableStateOf(false) }
     val defaultName = stringResource(R.string.term_settings_theme_default_name)
     val readability = remember(skin) { SkinReadabilityCheck.evaluate(skin) }
 
     fun currentName() = nameInput.trim().ifBlank { defaultName }.take(24)
+    fun cancelEditor() {
+        SkinBackgrounds.prune(context, SkinStore.customSkins(context).map { it.terminalBackground.imageName })
+        onCancel()
+    }
+
+    val bgPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        bgBusy = true
+        bgFailed = false
+        scope.launch {
+            val picked = withContext(Dispatchers.IO) { SkinBackgrounds.importFromUri(context, uri) }
+            bgBusy = false
+            if (picked == null) {
+                bgFailed = true
+            } else {
+                skin = skin.copy(
+                    terminalBackground = skin.terminalBackground
+                        .copy(imageName = picked)
+                        .sanitized(),
+                )
+            }
+        }
+    }
+
+    BackHandler { cancelEditor() }
 
     Column(modifier = Modifier.fillMaxSize()) {
         ZdTopBar(
             title = stringResource(R.string.term_settings_theme_editor_title),
             subtitle = skin.name,
-            onBack = onCancel,
+            onBack = { cancelEditor() },
             backLabel = stringResource(R.string.term_settings_back),
             actions = {
                 ZdCompactButton(
@@ -448,6 +493,31 @@ internal fun SkinEditorScreen(
                             .height(1.dp)
                             .background(MaterialTheme.colorScheme.outlineVariant),
                     )
+                    TerminalBackgroundEditor(
+                        skin = skin,
+                        busy = bgBusy,
+                        error = bgFailed,
+                        onPick = {
+                            bgFailed = false
+                            bgPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                        onRemove = {
+                            bgFailed = false
+                            skin = skin.copy(
+                                terminalBackground = skin.terminalBackground.copy(imageName = null).sanitized(),
+                            )
+                        },
+                        onChange = { skin = it },
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                            .height(1.dp)
+                            .background(MaterialTheme.colorScheme.outlineVariant),
+                    )
                     AnsiPaletteEditor(
                         skin = skin,
                         selectedIndex = ansiIndex,
@@ -463,7 +533,7 @@ internal fun SkinEditorScreen(
             ) {
                 ZdCompactButton(
                     text = stringResource(R.string.common_cancel),
-                    onClick = onCancel,
+                    onClick = { cancelEditor() },
                     modifier = Modifier.weight(1f),
                 )
                 ZdCompactButton(
@@ -548,14 +618,19 @@ private fun SkinLargePreview(skin: AppSkin) {
                     }
                 }
             }
-            Box(
+            TerminalBackgroundSurface(
+                imageName = skin.terminalBackground.imageName,
+                scrim = skin.terminalBackground.scrim,
+                backgroundColor = Color(terminal.background),
+                maxDimensionPx = 1200,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(terminal.background))
-                    .padding(10.dp),
+                    .clip(RoundedCornerShape(10.dp)),
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = ">_",
@@ -680,6 +755,120 @@ private fun StudioTabButton(
         ) {
             Text(text = text, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+    }
+}
+
+@Composable
+private fun TerminalBackgroundEditor(
+    skin: AppSkin,
+    busy: Boolean,
+    error: Boolean,
+    onPick: () -> Unit,
+    onRemove: () -> Unit,
+    onChange: (AppSkin) -> Unit,
+) {
+    val background = skin.terminalBackground.sanitized()
+    val hasImage = background.hasImage
+    Text(
+        text = stringResource(R.string.term_settings_theme_bg_title),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Text(
+        text = stringResource(R.string.term_settings_theme_bg_hint),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (hasImage) {
+        TerminalBackgroundSurface(
+            imageName = background.imageName,
+            scrim = background.scrim,
+            backgroundColor = Color(skin.terminal.background),
+            maxDimensionPx = 720,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(92.dp)
+                .clip(RoundedCornerShape(10.dp)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = ">_ ls -la",
+                    color = Color(skin.terminal.foreground),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                )
+                Text(
+                    text = "README.md  src/",
+                    color = Color(skin.terminal.foreground),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                )
+            }
+        }
+    } else {
+        Text(
+            text = stringResource(R.string.term_settings_theme_bg_none),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ZdCompactButton(
+            text = stringResource(
+                if (hasImage) R.string.term_settings_theme_bg_change else R.string.term_settings_theme_bg_pick,
+            ),
+            onClick = onPick,
+            enabled = !busy,
+            modifier = Modifier.weight(1f),
+        )
+        if (hasImage) {
+            ZdCompactButton(
+                text = stringResource(R.string.term_settings_theme_bg_remove),
+                onClick = onRemove,
+                enabled = !busy,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+    if (error) {
+        Text(
+            text = stringResource(R.string.term_settings_theme_bg_pick_failed),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+    }
+    if (hasImage) {
+        val percent = (background.scrim * 100f).roundToInt()
+        Text(
+            text = stringResource(R.string.term_settings_theme_bg_scrim, percent),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Slider(
+            value = background.scrim,
+            onValueChange = { value ->
+                onChange(
+                    skin.copy(
+                        terminalBackground = skin.terminalBackground.copy(scrim = value).sanitized(),
+                    ),
+                )
+            },
+            valueRange = 0f..TerminalBackgroundSpec.MAX_SCRIM,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+            text = stringResource(R.string.term_settings_theme_bg_scrim_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

@@ -123,6 +123,15 @@
     <string name="term_settings_theme_texture_diagonal">Diagonal</string>
     <string name="term_settings_theme_texture_paper">Paper</string>
     <string name="term_settings_theme_texture_opacity">Texture opacity %1$d%%</string>
+    <string name="term_settings_theme_bg_title">Terminal background</string>
+    <string name="term_settings_theme_bg_hint">Pick a photo for the terminal canvas only. It stays on this device and is not included in skin export; the shell keeps solid colors and texture.</string>
+    <string name="term_settings_theme_bg_pick">Choose photo</string>
+    <string name="term_settings_theme_bg_change">Change photo</string>
+    <string name="term_settings_theme_bg_remove">Remove</string>
+    <string name="term_settings_theme_bg_none">No background photo yet</string>
+    <string name="term_settings_theme_bg_scrim">Background scrim %1$d%%</string>
+    <string name="term_settings_theme_bg_scrim_hint">A lighter scrim shows more of the photo; a heavier one keeps text easier to read.</string>
+    <string name="term_settings_theme_bg_pick_failed">Couldn\'t read that image. Try another one.</string>
     <string name="term_settings_theme_shell_presets">Shell palettes</string>
     <string name="term_settings_theme_terminal_presets">Terminal palettes</string>
     <string name="term_settings_theme_shell_auto_hint">Container, pressed, and inverse text colors are derived automatically to stay readable.</string>

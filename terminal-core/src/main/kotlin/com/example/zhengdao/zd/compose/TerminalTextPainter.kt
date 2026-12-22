@@ -49,6 +49,7 @@ class TerminalTextPainter(private val metrics: TerminalMetrics) {
         emulator: TerminalEmulator,
         topRow: Int,
         selection: SelectionBounds?,
+        drawBackground: Boolean = true,
     ) {
         val palette = emulator.mColors.mCurrentColors
         val reverseVideo = emulator.isReverseVideo
@@ -57,7 +58,9 @@ class TerminalTextPainter(private val metrics: TerminalMetrics) {
         } else {
             palette[TextStyle.COLOR_INDEX_BACKGROUND]
         }
-        canvas.drawColor(background)
+        if (drawBackground) {
+            canvas.drawColor(background)
+        }
 
         val columns = emulator.mColumns
         val rows = emulator.mRows
@@ -131,7 +134,13 @@ class TerminalTextPainter(private val metrics: TerminalMetrics) {
             } else {
                 charAt.code
             }
-            val cellWidthColumns = WcWidth.widthLocal(codePoint).let { if (it <= 0) 1 else it }
+            // 区域指示符单码点宽度为 1，但国旗簇（RI+RI）按终端约定占 2 列；
+            // 与 Rust zd_vt 的 print_char / 行快照宽度合同保持一致。
+            val cellWidthColumns = if (isRegionalIndicator(codePoint)) {
+                2
+            } else {
+                WcWidth.widthLocal(codePoint).let { if (it <= 0) 1 else it }
+            }
 
             val insideCursor = cursorOnRow &&
                 (column == cursorColumn || (cellWidthColumns == 2 && cursorColumn == column + 1))
@@ -186,16 +195,49 @@ class TerminalTextPainter(private val metrics: TerminalMetrics) {
             lastRunMeasuredWidth += measured
             column += cellWidthColumns
             charIndex += charsForCodePoint
+            // 同一单元格内的 grapheme 簇成员（组合/变体、ZWJ emoji、国旗第二枚、肤色修饰）
+            // 全部属于当前 run，不推进列号；与 Rust Cell.combining 的挂载规则一致。
+            var prevBase = codePoint
+            var prevRi = isRegionalIndicator(codePoint)
+            var afterZwj = false
             while (charIndex < used) {
                 val c = line[charIndex]
                 val high = Character.isHighSurrogate(c) && charIndex + 1 < used
-                val width = if (high) {
-                    WcWidth.widthLocal(Character.toCodePoint(c, line[charIndex + 1]))
-                } else {
-                    WcWidth.widthLocal(c.code)
+                val step = if (high) 2 else 1
+                val cp = if (high) Character.toCodePoint(c, line[charIndex + 1]) else c.code
+                if (cp == 0x200D) {
+                    charIndex += step
+                    afterZwj = true
+                    prevRi = false
+                    continue
                 }
-                if (width > 0) break
-                charIndex += if (high) 2 else 1
+                val width = WcWidth.widthLocal(cp)
+                if (width <= 0) {
+                    charIndex += step
+                    continue
+                }
+                if (afterZwj) {
+                    if (isEmojiBase(cp)) {
+                        charIndex += step
+                        afterZwj = false
+                        prevBase = cp
+                        prevRi = false
+                        continue
+                    }
+                    afterZwj = false
+                }
+                if (prevRi && isRegionalIndicator(cp)) {
+                    charIndex += step
+                    prevRi = false
+                    prevBase = 0
+                    continue
+                }
+                if (isEmojiModifier(cp) && isEmojiBase(prevBase)) {
+                    charIndex += step
+                    prevBase = 0
+                    continue
+                }
+                break
             }
         }
 
@@ -223,6 +265,18 @@ class TerminalTextPainter(private val metrics: TerminalMetrics) {
             )
         }
     }
+
+    private fun isRegionalIndicator(cp: Int): Boolean = cp in 0x1F1E6..0x1F1FF
+
+    private fun isEmojiModifier(cp: Int): Boolean = cp in 0x1F3FB..0x1F3FF
+
+    private fun isEmojiBase(cp: Int): Boolean =
+        (cp in 0x1F000..0x1FAFF || cp in 0x2600..0x27BF || cp in 0x2300..0x23FF ||
+            cp in 0x2B00..0x2BFF || cp in 0x2190..0x21FF || cp in 0x25A0..0x25FF ||
+            cp == 0x00A9 || cp == 0x00AE || cp == 0x203C || cp == 0x2049 ||
+            cp == 0x2122 || cp == 0x2139 || cp == 0x3030 || cp == 0x303D ||
+            cp == 0x3297 || cp == 0x3299) &&
+            !isRegionalIndicator(cp) && !isEmojiModifier(cp)
 
     private fun measureCodePoint(line: CharArray, charIndex: Int, chars: Int, codePoint: Int): Float =
         if (codePoint in asciiWidths.indices && charIndex + chars <= line.size) {

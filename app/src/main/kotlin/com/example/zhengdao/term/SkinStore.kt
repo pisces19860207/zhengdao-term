@@ -8,6 +8,7 @@ import com.example.zhengdao.terminal.ShellTokens
 import com.example.zhengdao.terminal.SkinTexturePattern
 import com.example.zhengdao.terminal.SkinTextureSpec
 import com.example.zhengdao.terminal.Skins
+import com.example.zhengdao.terminal.TerminalBackgroundSpec
 import com.example.zhengdao.terminal.TerminalPrefs
 import com.example.zhengdao.terminal.TerminalTokens
 import org.json.JSONArray
@@ -79,10 +80,14 @@ object SkinStore {
         val index = list.indexOfFirst { it.id == skin.id }
         if (index >= 0) list[index] = skin else list.add(skin)
         writeCustom(context, list)
+        SkinBackgrounds.prune(context, list.map { it.terminalBackground.imageName })
     }
 
     fun duplicate(context: Context, source: AppSkin, name: String): AppSkin {
         val existing = customSkins(context)
+        val copiedBackground = source.terminalBackground.copy(
+            imageName = SkinBackgrounds.copyToNew(context, source.terminalBackground.imageName),
+        )
         val copy = AppSkin(
             id = newCustomId(existing.map { it.id }.toSet()),
             name = uniqueName(name, existing.map { it.name }.toSet() + reservedPresetNames(context)),
@@ -93,6 +98,7 @@ object SkinStore {
             shell = source.shell,
             terminal = source.terminal,
             texture = source.texture.sanitized(),
+            terminalBackground = copiedBackground,
         )
         saveCustom(context, copy)
         return copy
@@ -108,6 +114,8 @@ object SkinStore {
             adaptive = false,
             sunlight = false,
             texture = draft.texture.sanitized(),
+            // 导出 JSON 只带配色，不打包图片；导入后沿用纯色画布。
+            terminalBackground = TerminalBackgroundSpec.None,
         )
         saveCustom(context, imported)
         return imported
@@ -145,7 +153,9 @@ object SkinStore {
     fun deleteCustom(context: Context, id: String): Boolean {
         val list = customSkins(context)
         if (list.none { it.id == id }) return false
-        writeCustom(context, list.filterNot { it.id == id })
+        val remaining = list.filterNot { it.id == id }
+        writeCustom(context, remaining)
+        SkinBackgrounds.prune(context, remaining.map { it.terminalBackground.imageName })
         val wasSelected = TerminalPrefs.schemeId(context) == id
         if (wasSelected) TerminalPrefs.saveSchemeId(context, Skins.ID_SYSTEM)
         return wasSelected
@@ -199,6 +209,7 @@ object SkinStore {
         put("shell", shellToJson(skin.shell))
         put("terminal", terminalToJson(skin.terminal))
         put("texture", textureToJson(skin.texture))
+        put("terminalBackground", terminalBackgroundToJson(skin.terminalBackground))
     }
 
     private fun shellToJson(shell: ShellTokens): JSONObject = JSONObject().apply {
@@ -242,6 +253,18 @@ object SkinStore {
         put("opacity", texture.opacity.toDouble())
     }
 
+    private fun terminalBackgroundToJson(background: TerminalBackgroundSpec): JSONObject = JSONObject().apply {
+        background.imageName?.let { put("imageName", it) }
+        put("scrim", background.scrim.toDouble())
+    }
+
+    private fun parseTerminalBackground(obj: JSONObject?): TerminalBackgroundSpec {
+        if (obj == null) return TerminalBackgroundSpec.None
+        val imageName = obj.optString("imageName").trim().takeIf { it.isNotEmpty() }
+        val scrim = obj.optDouble("scrim", TerminalBackgroundSpec.DEFAULT_SCRIM.toDouble()).toFloat()
+        return TerminalBackgroundSpec(imageName = imageName, scrim = scrim).sanitized()
+    }
+
     private fun parseSkins(raw: String?): List<AppSkin> {
         if (raw.isNullOrBlank()) return emptyList()
         val out = ArrayList<AppSkin>()
@@ -254,6 +277,7 @@ object SkinStore {
                 val shell = parseShell(obj.optJSONObject("shell") ?: continue) ?: continue
                 val terminal = parseTerminal(obj.optJSONObject("terminal") ?: continue) ?: continue
                 val texture = parseTexture(obj.optJSONObject("texture"))
+                val terminalBackground = parseTerminalBackground(obj.optJSONObject("terminalBackground"))
                 val name = obj.optString("name", "Custom").trim().filterNot { it.isISOControl() }
                     .take(24).ifBlank { "Custom" }
                 out.add(
@@ -267,6 +291,7 @@ object SkinStore {
                         shell = shell,
                         terminal = terminal,
                         texture = texture,
+                        terminalBackground = terminalBackground,
                     ),
                 )
             }

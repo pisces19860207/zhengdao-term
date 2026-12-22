@@ -100,6 +100,27 @@ class SkinModelTest {
     }
 
     @Test
+    fun `terminal background sanitizes scrim and sunlight disables photo`() {
+        val withPhoto = Skins.classic.copy(
+            terminalBackground = TerminalBackgroundSpec(" bg_1.jpg ", scrim = 2f),
+        )
+        val cleaned = withPhoto.terminalBackground.sanitized()
+        assertEquals("bg_1.jpg", cleaned.imageName)
+        assertEquals(TerminalBackgroundSpec.MAX_SCRIM, cleaned.scrim)
+        assertTrue(cleaned.hasImage)
+        assertEquals(
+            withPhoto.terminalBackground,
+            Skins.effective(withPhoto, systemDark = false, sunlight = false).terminalBackground,
+        )
+        assertFalse(
+            "阳光模式必须关闭终端背景图，保证强光可读",
+            Skins.effective(withPhoto, systemDark = false, sunlight = true).terminalBackground.hasImage,
+        )
+        assertNull(TerminalBackgroundSpec("   ").sanitized().imageName)
+        assertEquals(0f, TerminalBackgroundSpec("a.jpg", -0.5f).sanitized().scrim)
+    }
+
+    @Test
     fun `texture spec sanitizes opacity bounds`() {
         assertEquals(0f, SkinTextureSpec(SkinTexturePattern.NONE, 0.18f).sanitized().opacity)
         assertEquals(

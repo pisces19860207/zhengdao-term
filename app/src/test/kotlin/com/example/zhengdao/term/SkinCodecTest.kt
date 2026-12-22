@@ -4,6 +4,7 @@ package com.example.zhengdao.term
 import com.example.zhengdao.terminal.SkinTexturePattern
 import com.example.zhengdao.terminal.SkinTextureSpec
 import com.example.zhengdao.terminal.Skins
+import com.example.zhengdao.terminal.TerminalBackgroundSpec
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -23,6 +24,7 @@ class SkinCodecTest {
             ansiManual = true,
         ),
         texture = SkinTextureSpec(SkinTexturePattern.DOTS, 0.08f),
+        terminalBackground = TerminalBackgroundSpec("bg_private.jpg", 0.4f),
     )
 
     @Test
@@ -32,6 +34,7 @@ class SkinCodecTest {
         assertTrue(raw.contains("\"kind\": \"${SkinCodec.KIND}\""))
         assertTrue(raw.contains("\"schema\": ${SkinCodec.SCHEMA}"))
         assertTrue(raw.contains("\"ansiManual\": true"))
+        assertFalse("导出 JSON 不打包终端背景图文件名", raw.contains("bg_private"))
 
         val result = SkinCodec.decode(raw)
         assertTrue("应成功解析：$result", result is SkinCodec.DecodeResult.Success)
@@ -45,6 +48,11 @@ class SkinCodecTest {
         assertFalse(decoded.builtIn)
         assertFalse(decoded.adaptive)
         assertFalse(decoded.sunlight)
+        assertEquals(
+            "图片不随 JSON 导出，导入/解码后应回到纯色画布",
+            TerminalBackgroundSpec.None,
+            decoded.terminalBackground,
+        )
     }
 
     @Test

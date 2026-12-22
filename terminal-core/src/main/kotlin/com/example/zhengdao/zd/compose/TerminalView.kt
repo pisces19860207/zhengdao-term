@@ -81,6 +81,7 @@ fun TerminalView(
     onPasteRequest: (() -> Unit)? = null,
     onZoom: ((Float) -> Float)? = null,
     onFocused: (() -> Unit)? = null,
+    transparentBackground: Boolean = false,
 ) {
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -133,7 +134,7 @@ fun TerminalView(
 
     Box(
         modifier = modifier
-            .background(Color.Black)
+            .then(if (transparentBackground) Modifier else Modifier.background(Color.Black))
             .clipToBounds()
             .onSizeChanged { state.onViewportSize(it.width, it.height) }
             .onPreviewKeyEvent { event ->
@@ -387,13 +388,19 @@ fun TerminalView(
             val topRow = state.topRow
             val selection = state.selection
             if (em == null) {
-                drawRect(Color.Black)
+                if (!transparentBackground) drawRect(Color.Black)
                 return@Canvas
             }
             if (frame < 0L) return@Canvas
             val bounds = selection?.bounds()
             drawIntoCanvas { canvas ->
-                state.textPainter.draw(canvas.nativeCanvas, em, topRow, bounds)
+                state.textPainter.draw(
+                    canvas = canvas.nativeCanvas,
+                    emulator = em,
+                    topRow = topRow,
+                    selection = bounds,
+                    drawBackground = !transparentBackground,
+                )
             }
             if (bounds != null) {
                 val lineSpacing = state.metrics.lineSpacing.toFloat()

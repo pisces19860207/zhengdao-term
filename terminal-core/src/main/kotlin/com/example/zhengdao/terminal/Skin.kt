@@ -124,6 +124,29 @@ data class SkinTextureSpec(
     }
 }
 
+/**
+ * 终端画布背景图：只作用于终端区域，图片本体保存在 App 私有目录，这里只记文件名。
+ * [scrim] 是用终端底色压在图上的遮罩强度，保证文字在照片上也能辨认。
+ */
+data class TerminalBackgroundSpec(
+    val imageName: String? = null,
+    val scrim: Float = DEFAULT_SCRIM,
+) {
+    val hasImage: Boolean
+        get() = !imageName.isNullOrBlank()
+
+    fun sanitized(): TerminalBackgroundSpec = copy(
+        imageName = imageName?.trim()?.takeIf { it.isNotEmpty() },
+        scrim = scrim.coerceIn(0f, MAX_SCRIM),
+    )
+
+    companion object {
+        const val MAX_SCRIM = 0.90f
+        const val DEFAULT_SCRIM = 0.55f
+        val None = TerminalBackgroundSpec()
+    }
+}
+
 /** 终端令牌：画布底色、正文、光标、选区与 16 个 ANSI 色。 */
 data class TerminalTokens(
     val background: Int,
@@ -144,7 +167,8 @@ data class TerminalTokens(
  * - [builtIn]：内置皮肤不可改名/删除，只能复制后编辑；
  * - [adaptive]：目前只有「跟随系统」使用，深浅切换由 [Skins.effective] 解析；
  * - [sunlight]：标记该对象本身就是高对比阳光变体（内置「日光」或派生结果）；
- * - [texture]：v2 壳面透明纹理（阳光变体自动关闭，保证强光可读）。
+ * - [texture]：v2 壳面透明纹理（阳光变体自动关闭，保证强光可读）；
+ * - [terminalBackground]：终端画布背景图（只作用于终端，阳光变体自动关闭）。
  */
 data class AppSkin(
     val id: String,
@@ -156,6 +180,7 @@ data class AppSkin(
     val shell: ShellTokens,
     val terminal: TerminalTokens,
     val texture: SkinTextureSpec = SkinTextureSpec.None,
+    val terminalBackground: TerminalBackgroundSpec = TerminalBackgroundSpec.None,
 )
 
 enum class ReadabilityLevel { EXCELLENT, GOOD, NEEDS_ADJUST }
@@ -376,6 +401,7 @@ object SkinMath {
             shell = shell,
             terminal = terminal,
             texture = SkinTextureSpec.None,
+            terminalBackground = TerminalBackgroundSpec.None,
         )
     }
 }

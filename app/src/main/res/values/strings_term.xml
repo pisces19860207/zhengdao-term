@@ -119,6 +119,15 @@
     <string name="term_settings_theme_texture_diagonal">斜纹</string>
     <string name="term_settings_theme_texture_paper">纸纹</string>
     <string name="term_settings_theme_texture_opacity">纹理透明度 %1$d%%</string>
+    <string name="term_settings_theme_bg_title">终端背景图</string>
+    <string name="term_settings_theme_bg_hint">从相册选一张照片，只铺在终端画布上；图片保存在本机，不随皮肤导出。壳页仍使用纯色与纹理。</string>
+    <string name="term_settings_theme_bg_pick">选择照片</string>
+    <string name="term_settings_theme_bg_change">更换照片</string>
+    <string name="term_settings_theme_bg_remove">移除</string>
+    <string name="term_settings_theme_bg_none">还没有设置背景图</string>
+    <string name="term_settings_theme_bg_scrim">背景遮罩 %1$d%%</string>
+    <string name="term_settings_theme_bg_scrim_hint">遮罩越薄，照片越明显；调高后文字更容易辨认。</string>
+    <string name="term_settings_theme_bg_pick_failed">这张图片没能读取，换一张试试。</string>
     <string name="term_settings_theme_shell_presets">壳面色板</string>
     <string name="term_settings_theme_terminal_presets">终端色板</string>
     <string name="term_settings_theme_shell_auto_hint">容器色、按下态与文字反色会自动派生，保持可读。</string>
