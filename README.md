@@ -140,7 +140,7 @@ Compose UI / Android 平台接入（Kotlin）
 
 ## 许可与第三方
 
-- 本仓第一方代码为项目原创；自 2026-10-11 起「保留所有权利」，只允许浏览/克隆源码与安装官方包，不允许自行构建、修改、反向工程或再分发（法律强制允许的除外）；商业使用需事先取得书面许可。条款见 [`LICENSE`](LICENSE)；外部贡献须先签署 [`CLA.md`](CLA.md)。
+- 本仓第一方代码为项目原创；自 2026-10-11 起「保留所有权利」，不授予任何明示或默示许可，不允许自行从源码构建、修改、反向工程、反编译或反汇编，不得再分发或商用（仅法律强制允许的情形及第三方组件依其各自许可证享有的权利除外）；商业使用需事先取得书面许可。条款见 [`LICENSE`](LICENSE)；外部贡献须先签署 [`CLA.md`](CLA.md)。
 - 第三方组件与数据（完整清单见 [`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md)，来源与改动见 [`PROVENANCE.md`](PROVENANCE.md)）：
   - AndroidX / Compose / Kotlin、Rust 依赖 crate（Apache-2.0 / MIT / ISC 等；含 Compose 传递依赖带入的 `libandroidx.graphics.path.so`；TLS 使用 `rustls` + `rustls-platform-verifier`）。
   - `Unicode License V3`：`rust/vt/src/wcwidth_tables.rs` 显示宽度区间表由 Unicode Character Database 15.1.0 生成；随包附带 `UNICODE-LICENSE.txt`。
