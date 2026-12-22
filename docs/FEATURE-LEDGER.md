@@ -66,6 +66,7 @@
 | T17 | **第一方代码许可证收至最紧并随 APK 打包**：全仓第一方改为专有 / 保留所有权利，补 CLA，APK 内置 `assets/licenses/LICENSE.txt` 并在设置页首位展示 | ✅ **已完成（2026-12-22）**（`18e191d`；见 §6.16） | 零新增第三方依赖/许可证；第三方许可证与历史 GPL 版本说明保留；不写针对特定公司的自定义限制条款；随包副本与根 `LICENSE` SHA-256 一致 |
 | T18 | **Node/npm/npx 启动 SIGSEGV 修复与 vt 强壮化**：`rust/proot/src/loader.rs` 初始栈改为按 `argv[0]..argv[argc-1]` 地址递增连续布局（与内核 `execve` 一致），修复 libuv `uv_setup_args()` 计算 `process.title` 容量下溢触发 `memset` 写穿；`proot-integration-test.sh` 加 argv 布局/libuv 容量回归夹具，`rust/vt` 加全 CSI 终止字节与伪随机字节流不 panic 测试 | ✅ **已修并真机验证（2026-12-22）** | 真机 `npm -v` / `npx --version` 输出 `11.21.3`，Node 24 + npm 10.9.2 与 Node 26 的 `process.title='npm'` 均正常；`rust/vt` 90 passed、`rust/proot` 20+3 passed、Kotlin 单测与全部静态门禁通过；`libzd_proot.so` / `libzd_jni.so` 已同步哈希并更新 `PROVENANCE.md`，未改版本号、未发版 |
 | T19 | **Hermes proot 环境实测修复**：取消 `/root/.npm`、`/root/.cache/pip` 到 Android MediaProvider FUSE 的 bind；启动时在 rootfs 私有盘建 1777 的 `run/zd-shm` 并 bind 到 `/dev/shm`；`http.lowSpeedTime` 30→120；`rootfs/build-rootfs.sh` 增装 `python3-pip`/`python3-venv`/`jq`/`unzip`（不含 tmux） | ✅ **App 层已修并真机验证（2026-12-22）；rootfs 包待下次重建/签发** | VM `rust/core` 316 passed / 3 ignored + 5 integration passed、`rust/proot` 24+3 passed；Gradle 单测 BUILD SUCCESSFUL；release APK 真机启动参数已无 npm/pip bind 且出现 `rootfs/run/zd-shm:/dev/shm`，guest 实测 `/dev/shm` 1777、`multiprocessing.Lock`/`SharedMemory`/`Pool` 全通过、`/root/.npm` 为 f2fs、`http.lowSpeedTime=120`；FUSE symlink/flock/chmod 属 Android 系统限制不做假模拟，`/dev` readdir 与 ptrace 属 Android 沙箱不做放宽；未改版本号、未发版 |
+| T20 | **UI/UX 统一紧凑化**：收紧全局字阶、圆角、卡片内边距与模块间距；新增 `ZdCompactButton` 把「删除/恢复默认/刷新/操作」等裸文字操作统一包进有边界的按钮；设置页主题卡/按钮/语言三项并排与「关于」前置，工作台页签/文件行/操作弹窗同步压缩，文档最近打开补可见删除按钮 | ✅ **已完成并真机验证（2026-12-22）**（`39ec55a`；见 §6.18） | 10 个 Kotlin 文件，零新增依赖、无 Rust/`.so` 变化；本地 `:terminal-core:testDebugUnitTest :app:testDebugUnitTest` 通过；release APK 覆盖安装 PGT-AN10 验证入口/中英文设置页/工作台文件页与删除弹窗；CI `build` + `proot-integration-arm64` 均 success；未改版本号、未发版 |
 
 ## 四、决定了不做
 
@@ -495,3 +496,12 @@
 - **校验**：APK 11,484,269 B / SHA-256 `5d4784b3865ca7be838241c5c8979d8e238bf40453cffdb9e8bd74dd8d30b451`；签名证书 SHA-256 `b93169f211c6b3d9fdae36b2c614c23bef28eae3582e4d8bca0657c27ac86ec2`；`libzd_jni.so` 13,950,080 B / `affe693f…d9901`，`libzd_proot.so` 700,200 B / `a6f69581…7c8a`。
 - **测试 / CI**：本地 `:app:testDebugUnitTest` 19 套件 / 142 例 / 0 失败（1 跳过）、`:terminal-core:testDebugUnitTest` 51 套件 / 388 例 / 0 失败（78 跳过，Windows native 相关 TestAssume）；CI run `50974720313`（`f2d04c8`）`build` + `proot-integration-arm64` 均 success。
 - **真机**：PGT-AN10 覆盖安装成功，确认 `versionCode 23` / `versionName 0.2.2`，首页显示「版本 0.2.2」。
+
+### 6.18 UI/UX 统一紧凑化（2026-12-22）
+
+- **提交**：`39ec55a style(ui): 统一紧凑界面并把裸操作收进按钮`（10 个 Kotlin 文件，零新增依赖，无 Rust/`.so` 变化）。
+- **设计口径**：壳页向终端密度靠拢，保持「紧凑、有边界、信息优先」。全局字阶收紧（标题 20sp / 正文 13sp / 标签 12sp），统一圆角为卡片 16dp / 容器 12dp / 小控件 10dp；`ZdCard` 默认内边距 16/14 → 12/10、内部间距 8 → 6，页面根列间距 12 → 8。
+- **按钮统一**：新增 `ZdCompactButton`（普通描边 / 主操作 / 危险操作 / 行内小按钮），替换设置页、工作台文件操作弹窗、文档弹窗与最近打开、管家面板、模型供应商、Agent 安装卡中的裸 `TextButton` / 可点文字；「删除」「卸载」类操作使用红色危险样式，确认弹窗与取消按钮同步收进紧凑按钮。
+- **设置页**：主题预览卡缩小；创建副本/恢复默认、导入/导出、编辑/删除改为两列紧凑按钮；阳光模式与行高按钮降低高度；界面语言由 3 行单选改为 3 个并排选项（中英文均验证不截断）；「关于」卡片移到「运行日志」之前，真机两次短滑动即可看到。
+- **工作台与关联页**：页签胶囊、任务/环境卡片、文件列表行高和操作按钮收紧；文件「操作」弹窗的打开/重命名/删除/导出等均为明确按钮；入口页按钮与留白同步收紧；文档最近打开列表新增可见「删除」按钮（不再只依赖长按）。
+- **验证**：本地 `:terminal-core:testDebugUnitTest :app:testDebugUnitTest` BUILD SUCCESSFUL（含设置页门禁）；`:app:assembleRelease` 签名构建成功并覆盖安装 PGT-AN10，实测入口页、设置页中文/英文与语言切换、工作台文件页及「删除」操作弹窗；CI（`39ec55a`）`build`（job `157620640358`）与 `proot-integration-arm64`（job `157620640930`）均 success，仅既有 `actions/upload-artifact@v5` Node.js 20 deprecation warning。未改版本号、未打 tag、未发版。
