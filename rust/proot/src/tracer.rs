@@ -2503,7 +2503,10 @@ fn prepare_exec_inner(
             }
             let (interp_host, interp_guest) = rootfs.resolve_bytes(interp, b"/", true)?;
             let mut new_argv: Vec<Vec<u8>> = Vec::new();
-            new_argv.push(interp_guest.clone());
+            // 与内核一致：argv[0] 保留 shebang 里写的解释器路径，而不是解析软链后的真实路径。
+            // 例如 `#!/bin/sh` 指向 busybox 时，argv[0] 必须是 `/bin/sh` 才会走 sh applet；
+            // 若写成 `/bin/busybox`，busybox 会把下一个参数（脚本路径）当成 applet 名报错。
+            new_argv.push(interp.to_vec());
             if let Some(arg) = optional {
                 new_argv.push(arg.to_vec());
             }
