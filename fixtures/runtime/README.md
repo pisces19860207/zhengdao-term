@@ -7,7 +7,7 @@
 
 - `launch_plan.golden.json`：`ProotLauncher.buildLaunchPlanLocked` 的纯启动计划与副作用清单。
   - 场景：已安装共享/私有/存储权限拒绝/缺 zoneinfo/内存上限开与关；未安装、proot 缺失、proot 不可执行三类回退。
-  - `expected.cmd/args/env/isFallback`：逐字节对比基准；`args` 包含固定段、共享存储、工作区、公共区、npm/pip 缓存 bind 与 guest 命令。
+  - `expected.cmd/args/env/isFallback`：逐字节对比基准；`args` 包含固定段、共享存储、工作区、公共区与 guest 命令（npm/pip 缓存不再 bind 共享区，`sharedCacheBinds` 固定为 false）。
   - `writes.installedCommon`：安装态启动准备应落盘/应存在的路径（以 `{rootfs}`、`{home}`、`{wsHost}` 为占位）。
   - `writes.conditional`：条件写/软链/包装器。
 - `rootfs_matrix.golden.json`：rootfs 更新/安装流程的结果矩阵。

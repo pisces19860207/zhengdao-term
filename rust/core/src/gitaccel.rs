@@ -50,7 +50,7 @@ fn managed_section() -> String {
 [http]\n\
 \tversion = HTTP/1.1\n\
 \tlowSpeedLimit = 1000\n\
-\tlowSpeedTime = 30\n\
+\tlowSpeedTime = 120\n\
 \tpostBuffer = 524288000\n\
 [protocol]\n\
 \tversion = 2\n\
@@ -599,6 +599,7 @@ mod tests {
         assert!(once.starts_with(BEGIN));
         assert!(once.trim_end().ends_with(END));
         assert!(once.contains("lowSpeedLimit = 1000"));
+        assert!(once.contains("lowSpeedTime = 120"));
         assert!(!once.lines().any(|l| !l.trim_start().starts_with('#') && l.contains("insteadOf")));
         assert_eq!(merge_config(Some(&once), &known()), None);
     }

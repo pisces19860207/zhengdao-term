@@ -129,8 +129,6 @@
           "-b", "/sdcard:/sdcard",
           "-b", "/storage/emulated/0/Android/data/com.example.zhengdao.term/files/工作区:/workspace",
           "-b", "/storage/emulated/0/Download/证道:/opt/zhengdao",
-          "-b", "/storage/emulated/0/Download/证道/cache/npm:/root/.npm",
-          "-b", "/storage/emulated/0/Download/证道/cache/pip:/root/.cache/pip",
           "/bin/bash",
           "-lc",
           "exec /bin/bash -l"
@@ -139,7 +137,7 @@
         "isFallback": false,
         "writesProfile": "installedCommon",
         "workspaceSymlink": true,
-        "sharedCacheBinds": true
+        "sharedCacheBinds": false
       }
     },
     {
@@ -170,8 +168,6 @@
           "-b", "/sdcard:/sdcard",
           "-b", "/storage/emulated/0/Android/data/com.example.zhengdao.term/files/工作区:/workspace",
           "-b", "/storage/emulated/0/Download/证道:/opt/zhengdao",
-          "-b", "/storage/emulated/0/Download/证道/cache/npm:/root/.npm",
-          "-b", "/storage/emulated/0/Download/证道/cache/pip:/root/.cache/pip",
           "/bin/bash",
           "-lc",
           "ulimit -v 524288; exec /bin/bash -l"
@@ -180,7 +176,7 @@
         "isFallback": false,
         "writesProfile": "installedCommon",
         "workspaceSymlink": true,
-        "sharedCacheBinds": true
+        "sharedCacheBinds": false
       }
     },
     {

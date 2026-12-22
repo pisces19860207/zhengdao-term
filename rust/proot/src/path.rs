@@ -386,6 +386,22 @@ mod tests {
     }
 
     #[test]
+    fn dev_shm_bind_overrides_dev_passthrough() {
+        let r = Rootfs::new(
+            "/data/app/rootfs",
+            &[
+                ("/dev".to_string(), "/dev".to_string()),
+                ("/data/app/rootfs/run/zd-shm".to_string(), "/dev/shm".to_string()),
+            ],
+        );
+        assert_eq!(
+            s(r.host_path_bytes(b"/dev/shm/psm_123")),
+            "/data/app/rootfs/run/zd-shm/psm_123"
+        );
+        assert_eq!(s(r.host_path_bytes(b"/dev/null")), "/dev/null");
+    }
+
+    #[test]
     fn reverse_maps_host_to_guest() {
         let r = rf();
         assert_eq!(

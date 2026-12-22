@@ -141,6 +141,7 @@ apt-get update
 apt-get install -y --no-install-recommends \
   git curl wget ca-certificates gnupg \
   procps busybox ripgrep libatomic1 ffmpeg sqlite3 \
+  python3-pip python3-venv jq unzip \
   locales bash-completion less xz-utils zstd sudo \
   tzdata
 
@@ -352,9 +353,11 @@ ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc=size=64x64:rate=1 -frame
   || { annot "[断言失败] ffmpeg 编解码冒烟失败（剔除 GPU 栈后 ffmpeg 不可用）"; exit 1; }
 if dpkg --audit | grep -q .; then annot "[断言失败] dpkg --audit 有输出（依赖图破了）："; dpkg --audit; exit 1; fi
 apt-get check >/dev/null 2>&1 || { annot "[断言失败] apt-get check 失败（dpkg 依赖图破了）"; exit 1; }
-for TOOL in node python3 git rg busybox sqlite3 curl zstd uv; do
+for TOOL in node python3 git rg busybox sqlite3 curl zstd uv jq unzip; do
   command -v "$TOOL" >/dev/null 2>&1 || { annot "[断言失败] $TOOL 未安装"; exit 1; }
 done
+python3 -m pip --version >/dev/null 2>&1 || { annot "[断言失败] python3-pip 未安装"; exit 1; }
+python3 -m venv --help >/dev/null 2>&1 || { annot "[断言失败] python3-venv 未安装"; exit 1; }
 
 mkdir -p /var/lib/zhengdao
 dpkg-query -W -f='${binary:Package}\n' | LC_ALL=C sort > /var/lib/zhengdao/base-packages

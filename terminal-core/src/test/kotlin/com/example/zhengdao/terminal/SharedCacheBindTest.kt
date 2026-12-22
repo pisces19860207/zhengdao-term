@@ -36,11 +36,10 @@ class SharedCacheBindTest {
     }
 
     @Test
-    fun `挂载清单就是 npm 与 pip 两条`() {
-        assertEquals(
-            listOf("npm" to ".npm", "pip" to ".cache/pip"),
-            ProotLauncher.sharedCacheBindings(),
-        )
+    fun `挂载清单为空_npm与pip缓存都留在私有区`() {
+        // 2026-12-22 真机实测：npm/npx 全局安装与 pnpm 依赖缓存里的软链、flock、chmod+x，
+        // 在共享存储 FUSE 上全部失败；npm/pip 缓存也必须留在 rootfs 私有 f2fs，绝不挂共享区。
+        assertEquals(emptyList<Pair<String, String>>(), ProotLauncher.sharedCacheBindings())
     }
 
     @Test

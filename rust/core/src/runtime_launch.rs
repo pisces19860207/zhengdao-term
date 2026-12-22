@@ -21,7 +21,10 @@ use crate::tmpmanager;
 
 const LEGACY_PROOT_DIR: &str = concat!("term", "ux-proot");
 const LEGACY_SESSION_NAME: &str = concat!("tm", "ux");
-const SHARED_CACHE_BINDINGS: [(&str, &str); 2] = [("npm", ".npm"), ("pip", ".cache/pip")];
+// 共享存储是 Android FUSE：不支持 symlink / flock / xattr / chmod+x，把 npm、pip 缓存挂进去
+// 会导致 npm 全局安装、pnpm、pip 等因无法建软链/加执行位而失败。缓存统一留在 rootfs 私有 f2fs，
+// 共享区只做用户资料。保留空表与 runtime.shared_cache_bindings 接口，避免旧客户端解析失败。
+const SHARED_CACHE_BINDINGS: &[(&str, &str)] = &[];
 const MANAGED_CONF_LINES: [&str; 8] = [
     "set -g mouse on",
     "set -g set-clipboard on",
@@ -856,6 +859,17 @@ fn bind_shared_cache(
     Ok(pub_dir.to_string_lossy().to_string())
 }
 
+fn dev_shm_backing(rootfs: &Path) -> Result<PathBuf, String> {
+    let dir = rootfs.join("run/zd-shm");
+    if let Some(parent) = dir.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("创建 {} 失败: {e}", parent.display()))?;
+    }
+    // 必须是真实目录且 1777；复用 tmpmanager 的 O_NOFOLLOW 校验与 fchmod。
+    tmpmanager::ensure_tmp_dir(&dir)?;
+    Ok(dir)
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1124,6 +1138,17 @@ fn run_prepare(inp: &Input) -> Outcome {
     let tz = prootrules::tz_name_for(inp.rootfs.join("usr/share/zoneinfo/Asia/Shanghai").is_file());
     let env = ops::proot_env_entries(tz);
     let mut args = prootrules::base_args(&inp.proot_bin_raw, &inp.rootfs_raw, &inp.home_raw);
+    // guest 的 /dev 是宿主 /dev 的 passthrough，Android 上不存在 /dev/shm；
+    // 在 rootfs 私有盘上建 1777 后备目录并以更长前缀 bind 覆盖，供 POSIX 共享内存与 Python 多进程使用。
+    match dev_shm_backing(&inp.rootfs) {
+        Ok(shm) => {
+            args.push("-b".to_string());
+            args.push(format!("{}:/dev/shm", shm.to_string_lossy()));
+        }
+        Err(e) => events.push(Event::Log(format!(
+            "/dev/shm 准备失败（Python 多进程/共享内存可能不可用）：{e}"
+        ))),
+    }
     let shared = prootrules::shared_storage_allowed(inp.storage_granted, inp.ws_shared);
     if shared {
         args.extend(prootrules::shared_storage_bind_args());
@@ -1546,10 +1571,16 @@ mod tests {
         assert_eq!(test_raw(&raw, "is_fallback").as_deref(), Some("0"));
         let args = test_values(&raw, "arg");
         assert_eq!(args.last().map(String::as_str), Some("ulimit -v 524288; exec /bin/bash -l"));
-        let npm_bind = format!("{}:/root/.npm", fx.store.join("cache/npm").display());
-        let pip_bind = format!("{}:/root/.cache/pip", fx.store.join("cache/pip").display());
-        assert!(args.windows(2).any(|w| w[0] == "-b" && w[1] == npm_bind.as_str()));
-        assert!(args.windows(2).any(|w| w[0] == "-b" && w[1] == pip_bind.as_str()));
+        let shm_bind = format!("{}:/dev/shm", fx.rootfs.join("run/zd-shm").display());
+        assert!(args.windows(2).any(|w| w[0] == "-b" && w[1] == shm_bind.as_str()));
+        assert!(fx.rootfs.join("run/zd-shm").is_dir());
+        assert!(!args.iter().any(|a| a.ends_with(":/root/.npm") || a.ends_with(":/root/.cache/pip")));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(fx.rootfs.join("run/zd-shm")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o7777, 0o1777);
+        }
         let env = test_values(&raw, "env");
         assert_eq!(env.len(), 13);
         assert!(env.contains(&"TZ=Asia/Shanghai".to_string()));
@@ -1598,8 +1629,9 @@ mod tests {
         assert!(fs::read_to_string(&git_wrapper).unwrap().contains(gitaccel::WRAPPER_MARK));
         assert!(gitaccel::is_executable(&git_wrapper));
         assert!(fx.rootfs.join("opt/zhengdao").is_dir());
-        // 缓存搬家 + 软链
-        assert_eq!(fs::read_to_string(fx.store.join("cache/npm/legacy-pkg")).unwrap(), "pkg");
+        // 共享存储 FUSE 不支持软链，缓存不再搬去共享区，也不挂到 /root/.npm 与 /root/.cache/pip
+        assert_eq!(fs::read_to_string(fx.home.join(".npm/legacy-pkg")).unwrap(), "pkg");
+        assert!(!fx.store.join("cache/npm/legacy-pkg").exists());
         assert!(fx.home.join(".npm").is_dir());
         assert!(fx.rootfs.join("etc/profile.d/zz-banner.sh").is_file());
         assert!(fx.rootfs.join("tmp/.zhengdao-banner-pending").is_file());
