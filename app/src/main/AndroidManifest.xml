@@ -8,7 +8,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- 终端本身不需要网络就能用；要联网的是：首次下载 Debian rootfs（约 200 MB）、
+    <!-- 终端本身不需要网络就能用；要联网的是：首次下载 Debian rootfs（约 300 MB）、
          apt update / apt install、以及用户自己跑的任何联网命令。 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- 判断网络是否可用（下载器要决定"现在能不能下 / 是不是断点续传"），

@@ -139,9 +139,12 @@ STEP="2.2 基础依赖"
 echo "---- 2.2 基础依赖（git / libatomic1 / busybox 等）----"
 apt-get update
 apt-get install -y --no-install-recommends \
-  git curl wget ca-certificates gnupg \
+  git curl wget ca-certificates gnupg openssh-client \
   procps busybox ripgrep libatomic1 ffmpeg sqlite3 \
-  python3-pip python3-venv jq unzip \
+  python3-pip python3-venv python3-dev \
+  build-essential pkg-config libssl-dev libffi-dev zlib1g-dev \
+  jq unzip zip bzip2 rsync tree file nano \
+  bind9-dnsutils netcat-openbsd iputils-ping \
   locales bash-completion less xz-utils zstd sudo \
   tzdata
 
@@ -353,11 +356,18 @@ ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc=size=64x64:rate=1 -frame
   || { annot "[断言失败] ffmpeg 编解码冒烟失败（剔除 GPU 栈后 ffmpeg 不可用）"; exit 1; }
 if dpkg --audit | grep -q .; then annot "[断言失败] dpkg --audit 有输出（依赖图破了）："; dpkg --audit; exit 1; fi
 apt-get check >/dev/null 2>&1 || { annot "[断言失败] apt-get check 失败（dpkg 依赖图破了）"; exit 1; }
-for TOOL in node python3 git rg busybox sqlite3 curl zstd uv jq unzip; do
+for TOOL in node python3 git rg busybox sqlite3 curl zstd uv jq unzip \
+            gcc g++ make pkg-config file zip bzip2 tree rsync ssh dig nc ping nano; do
   command -v "$TOOL" >/dev/null 2>&1 || { annot "[断言失败] $TOOL 未安装"; exit 1; }
 done
 python3 -m pip --version >/dev/null 2>&1 || { annot "[断言失败] python3-pip 未安装"; exit 1; }
 python3 -m venv --help >/dev/null 2>&1 || { annot "[断言失败] python3-venv 未安装"; exit 1; }
+python3-config --includes >/dev/null 2>&1 || { annot "[断言失败] python3-dev 未安装"; exit 1; }
+pkg-config --exists openssl libffi zlib || { annot "[断言失败] C 头文件/libssl-dev/libffi-dev/zlib1g-dev 不齐"; exit 1; }
+printf 'int main(void){return 0;}\n' | gcc -x c - -o /tmp/zd-gcc-smoke \
+  && /tmp/zd-gcc-smoke \
+  || { annot "[断言失败] gcc 编译/运行冒烟失败"; exit 1; }
+rm -f /tmp/zd-gcc-smoke
 
 mkdir -p /var/lib/zhengdao
 dpkg-query -W -f='${binary:Package}\n' | LC_ALL=C sort > /var/lib/zhengdao/base-packages
@@ -518,12 +528,14 @@ else
 fi
 
 # 包体积门禁（2026-10-08 新增）：防"某个预装包又把大依赖整棵拖回来"而无人发现。
-# 基线：zstd-19 全量 ≈ 245.7MB（门禁留到 280MB）；若将来执行方案 B1（剔 ffmpeg 闭包）应降到 ≈158MB。
+# 2026-10-08 基线：zstd-19 全量 ≈ 245.7MB（门禁 280MB）；若将来执行方案 B1（剔 ffmpeg 闭包）应降到 ≈158MB。
+# 2026-12-22 预装常用工具链（C/C++ 构建、Python 头文件、ssh/rsync、zip/bzip2 等）后，
+# 按 Debian arm64 包体估算增加约 70–80MB，门禁相应放到 300MB（仍低于任何大依赖误入的增幅）。
 PKG_MB=$(( $(stat -c%s "$OUT_DIR/$ASSET") / 1000000 ))
-if [ "$PKG_MB" -le 280 ]; then
-  echo "[zhengdao] 包体积: ${PKG_MB}MB（门禁 280MB）"
+if [ "$PKG_MB" -le 300 ]; then
+  echo "[zhengdao] 包体积: ${PKG_MB}MB（门禁 300MB）"
 else
-  annot "[断言失败] 包体积 ${PKG_MB}MB 超过门禁 280MB —— 检查预装清单是否又拖进大依赖"
+  annot "[断言失败] 包体积 ${PKG_MB}MB 超过门禁 300MB —— 检查预装清单是否又拖进大依赖"
   echo "           历史最大项：ffmpeg 及其 201 个私有依赖（安装体积 397.8MB / 包体积 158MB）"
   exit 1
 fi

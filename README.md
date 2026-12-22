@@ -28,7 +28,7 @@
 
 ### 内置 Debian 与自研 proot
 
-- **Debian 13.8**：运行时环境来自本仓 Release [`rootfs-13.8-2026.12.19`](https://github.com/pisces19860207/zhengdao-term/releases/tag/rootfs-13.8-2026.12.19)（签名索引已发布）；首次下载约 200 MB，之后可离线使用、`apt` 可安装软件。
+- **Debian 13.8**：运行时环境来自本仓 Release [`rootfs-13.8-2026.12.19`](https://github.com/pisces19860207/zhengdao-term/releases/tag/rootfs-13.8-2026.12.19)（签名索引已发布）；首次下载约 300 MB，之后可离线使用、`apt` 可安装软件。
 - **签名索引与增量更新**：`schema 2` 的 rootfs 索引由 Ed25519 签名；App 按 `env` 比对版本，命中基线走 `RootfsDelta` 增量补丁（13.7→13.8 已发布），失败自动回退全量；下载支持断点续传、镜像与分片。
 - **免 root**：干净的 `zd_proot`（ptrace 系统调用翻译、用户态 ELF loader、路径/bind 映射、伪 root、`--link2symlink`）把 rootfs 映射进本进程视图；仅依赖系统 libc，无第三方 proot 二进制。
 - **兼容修复**：按 Hermes 实测修复 `/dev/shm`、缓存 bind 与 Git 低速阈值；修正初始栈 argv/env 排列，避免 Node/npm/npx 在 libuv `process.title` 下溢时崩溃。
@@ -106,7 +106,7 @@ Compose UI / Android 平台接入（Kotlin）
 
 - **Android 16（API 36）或更高版本**
 - **arm64-v8a** 设备（只提供 arm64 单架构包）
-- 首次装环境需联网（约 200 MB）；装好之后终端可离线用
+- 首次装环境需联网（约 300 MB）；装好之后终端可离线用
 
 ## 使用
 
