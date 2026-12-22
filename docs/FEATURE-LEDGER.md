@@ -530,3 +530,10 @@
 - **交互口径**：只在主题工坊的终端页签新增「终端背景图」：可从系统照片选择器选图、更换、移除，并用「背景遮罩」滑杆（0–90%，默认 55%）调节终端底色压图强度；编辑器内小预览、大预览和主题卡片缩略图实时更新，随自定义皮肤保存。选中的照片压缩成最长边 1600px 的 JPEG（按 EXIF 纠正方向）存入 App 私有目录 `files/skin-backgrounds`，按皮肤引用文件名关联，不随皮肤 JSON 导出/导入；删除、复制皮肤与取消编辑时按引用清理或复制图片。阳光模式自动关闭背景图，壳页仍只使用纯色与程序化纹理。
 - **渲染**：`AppSkin` 新增 `terminalBackground: TerminalBackgroundSpec(imageName, scrim)`；`TerminalView` 新增透明底色模式，`TerminalTextPainter` 可跳过默认底色填充，仅终端画布层叠加照片与终端底色遮罩，默认单元格透明让照片透出，反显/选区/光标仍正常绘制。
 - **验证**：本地 `:terminal-core:testDebugUnitTest :app:testDebugUnitTest` 通过（含新增背景规格、阳光关闭、导出 JSON 不含图片测试与设置页门禁）；`:app:assembleRelease` 签名构建成功；PGT-AN10 覆盖安装实测选图、遮罩滑杆 55%→18% 实时预览、大预览与主题卡缩略图、终端画布照片背景及 `ls` 文本/彩色输出；随后删除测试皮肤确认回落到默认。真机测试推送的临时照片与编辑取消产生的临时背景图均已清理。`check-purity-and-deps.py` 通过。CI run `51072104064`（`795e097`）的 `build`（job `157695062372`）与 `proot-integration-arm64`（job `157695061703`）均 success；仅 `build` 有 1 条既有 `actions/upload-artifact@v5` Node.js 20 deprecation warning，无失败 annotation。
+
+### 6.21 增加苹果预设主题并把跟随系统排到第六（2026-12-22）
+
+- **提交**：`72ddce0 feat(skin): 增加苹果预设主题并调整内置顺序`（5 个文件，零新增依赖，无 Rust/`.so` 变化，未改版本号/未打 tag）。
+- **样式**：新增内置预设「苹果 / Apple」（id `apple`）：壳面取 Safari/macOS 浅色口径（背景 `#F5F5F7`、表面 `#FFFFFF`、文字 `#1D1D1F`、主色 `#0071E3`、次级灰 `#6E6E73`），终端取 macOS Terminal 黑底（`#000000` + `#F5F5F7` 文字、白色光标、`#3A3A3C` 选区）配 Apple HIG 深色系 ANSI 色（蓝/紫/青适当提亮以保证黑底 4.5:1 可读性），可读性评级 EXCELLENT。
+- **顺序**：内置预设固定为 经典 / 琥珀 / 复古绿 / 日光 / 苹果 / 跟随系统，设置页两列布局中「跟随系统」位于第六格；中英文资源与 `builtInSkinNameRes` 同步，内置皮肤只读且可复制编辑。
+- **验证**：本地 `:terminal-core:testDebugUnitTest :app:testDebugUnitTest` 通过（新增苹果可读性与第六位顺序回归）；`:app:assembleRelease` 签名构建成功；PGT-AN10 覆盖安装实测主题卡片顺序、选中苹果后的设置壳与终端黑底配色，验收后已恢复「跟随系统」。CI run `51078340433`（`72ddce0`）的 `build`（job `157716590314`）与 `proot-integration-arm64`（job `157716589610`）均 success；仅 `build` 有 1 条既有 Node.js 20 deprecation warning，无失败 annotation。
