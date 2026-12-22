@@ -454,7 +454,7 @@
 
 - **版本 / 提交**：v0.2.0 / versionCode 21，提交 `aa461f7`（release: v0.2.0），tag `v0.2.0`，GitHub Release 已发布。
 - **范围**：自研 zd_session 会话宿主与原生分屏、管家四页签（进程/软件/Agent/模型）、ACP 原生会话与登录引导、自研 zdhttp 与网络切换自愈、T13 Rust 运行时收口（rootfs/更新/环境/启动计划）、T14 工作台文档页签与 guest zd 文档桥、统一 Compose 设计系统，以及软键盘提示符/Agent 清单刷新等修复。工作台「画板」（T15）当时仍为未开工规划，3D 工作台继续冻结保留；后于 2026-12-22 改定为直接撤下 3D 入口、保留四页签（见 §6.12）。
-- **校验**：APK 11,507,940 B，SHA-256 `003a0d64bb5bb8760a990befd748473cfdc8fab44c322926f7bf00e1fb1e7a3c`；签名证书 SHA-256 `b93169f211c6b3d9fdae36b2c614c23bef28eae3582e4d8bca0657c27ac86ec2`；libzd_jni.so 13,942,600 B / `d28056aa…9f83`，libzd_proot.so 700,200 B / `a6f69581…7c8a`（与 PROVENANCE / ProotBinaries.PINNED 一致）。
+- **校验**：APK 11,507,940 B，SHA-256 `003a0d64bb5bb8760a990befd748473cfdc8fab44c322926f7bf00e1fb1e7a3c`；签名证书 SHA-256 `b93169f211c6b3d9fdae36b2c614c23bef28eae3582e4d8bca0657c27ac86ec2`；libzd_jni.so 13,942,600 B / `b28056aa…9f83`，libzd_proot.so 700,200 B / `a6f69581…7c8a`（与 PROVENANCE / ProotBinaries.PINNED 一致）。
 - **测试 / CI**：本地 Gradle `:app:testDebugUnitTest` 19 套件 / 140 例 / 0 失败（1 跳过）、`:terminal-core:testDebugUnitTest` 51 套件 / 388 例 / 0 失败（78 跳过，Windows native 相关按 TestAssume 跳过）；CI run `50792940315`（`aa461f7`）`build` + `proot-integration-arm64` 均 success。
 - **真机**：PGT-AN10 覆盖安装成功，确认 versionCode 21 / versionName 0.2.0，新首页显示「版本 0.2.0」。
 

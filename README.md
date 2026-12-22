@@ -4,13 +4,13 @@
 
 它从 [证道](https://github.com/pisces19860207/zhengdao) 拆出，是一个独立 App：不依赖抱朴，也不由抱朴接管。
 
-> **当前状态（2026-12-21）**
+> **当前状态（2026-12-22）**
 >
-> - **`v0.2.1` 补丁版**：`v0.2.0` 大改版的能力全部保留——自研 Rust 会话宿主与原生分屏、管家面板、ACP 原生会话、自研 `zdhttp` 网络层、Rust 运行时收口（全部 rootfs/更新/启动准备进 `runtime_*`）、统一 Compose 设计系统、工作台文档页签均已并入并发布；本补丁同步 About 文案，明确新能力范围。
-> - **自研为主的技术栈**：Kotlin / Compose 负责界面与 Android 平台接入，Rust 负责终端仿真、PTY、会话宿主、proot、能力探测、rootfs/运行时、3D、网络与业务核心；经 `rust/zdjni` 的单一 JNI 桥进入 App。生产路径不再保留 Kotlin 备用实现，原生核心不可用时明确失败（fail-closed）。
+> - **`v0.2.2` 补丁版**：新增单应用语言设置与中英文切换；Hermes 改走本仓 `hermes-v1.0.8-linux-arm64` 离线 CLI 包的签名 `direct` 清单；收紧第一方专有许可、随 APK 打包 `LICENSE` 并新增 `CLA.md`；工作台撤下 3D 页签，保留四页签（任务 / 环境 / 文件·服务 / 文档）。`v0.2.0` 大改版的自研 Rust 会话宿主、管家面板、ACP 原生会话、`zdhttp`、Rust 运行时收口等能力全部保留。
+> - **自研为主的技术栈**：Kotlin / Compose 负责界面与 Android 平台接入，Rust 负责终端仿真、PTY、会话宿主、proot、能力探测、rootfs/运行时、网络与业务核心（`rust/scene3d` 冻结保留）；经 `rust/zdjni` 的单一 JNI 桥进入 App。生产路径不再保留 Kotlin 备用实现，原生核心不可用时明确失败（fail-closed）。
 > - **无第三方终端栈**：终端仿真 `zd_vt`、PTY `zd_pty`、会话宿主 `zd_session`、proot 引擎 `zd_proot` 均为第一方 Rust 实现；旧第三方终端、proot 套件、zstd-jni 及其兼容层均已清零。
 > - **无第三方 HTTP 客户端**：`zdhttp` 是 Rust 自研的 HTTP/1.1 客户端，TLS 使用 `rustls` + `rustls-platform-verifier`（复用 Android 系统证书库）；原 HTTP 依赖与对应的 MPL-2.0 文本已移除。
-> - **当前 UI**：首页、设置、终端、工作台、Agent 安装卡、ACP 原生会话均为 Compose；终端顶栏提供「管家」全屏管理面板，首页提供 5 页签工作台。
+> - **当前 UI**：首页、设置、终端、工作台、Agent 安装卡、ACP 原生会话均为 Compose；终端顶栏提供「管家」全屏管理面板，首页提供 4 页签工作台。
 
 ## 核心能力
 
