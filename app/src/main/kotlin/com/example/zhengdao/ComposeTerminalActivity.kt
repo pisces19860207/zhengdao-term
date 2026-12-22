@@ -84,6 +84,7 @@ import com.example.zhengdao.rootfs.RootfsIndexFetcher
 import com.example.zhengdao.rootfs.RootfsInstaller
 import com.example.zhengdao.rootfs.RootfsMarker
 import com.example.zhengdao.term.R
+import com.example.zhengdao.terminal.AppSkin
 import com.example.zhengdao.terminal.EdgeSwipeTracker
 import com.example.zhengdao.terminal.KnowledgeBaseHints
 import com.example.zhengdao.terminal.NetWatch
@@ -98,6 +99,7 @@ import com.example.zhengdao.terminal.deriveTerminalRequest
 import com.example.zhengdao.terminal.downloadPercentBucket
 import com.example.zhengdao.ui.AgentRepository
 import com.example.zhengdao.term.AppThemes
+import com.example.zhengdao.term.SkinStore
 import com.example.zhengdao.term.TerminalManagerPanel
 import com.example.zhengdao.ui.AppState
 import com.example.zhengdao.ui.InstallProgress
@@ -196,9 +198,9 @@ class ComposeTerminalActivity : ComponentActivity() {
         val density = resources.displayMetrics.density
         val ss = TerminalViewState(
             context = applicationContext,
-            textSizePx = (TerminalPrefs.sizeDp(this) * density).toInt(),
+            textSizePx = (SkinStore.effectiveSizeDp(this) * density).toInt(),
             typeface = TerminalPrefs.typeface(this),
-            lineHeightMultiplier = TerminalPrefs.spacing(this).lineHeightMultiplier,
+            lineHeightMultiplier = SkinStore.effectiveLineHeightMultiplier(this),
         )
         ss.onNotice = { message -> Toast.makeText(this, message, Toast.LENGTH_SHORT).show() }
         ss.onCopied = { text ->
@@ -221,7 +223,7 @@ class ComposeTerminalActivity : ComponentActivity() {
 
     // 界面外观状态（与旧 Activity 的 View 属性一一对应）。
     private val canvasBg = mutableIntStateOf(0xFF1C1B18.toInt())
-    private val appScheme = mutableStateOf(TerminalPrefs.Scheme.default())
+    private val appScheme = mutableStateOf<AppSkin>(com.example.zhengdao.terminal.Skins.systemLight)
     private val insetDp = mutableIntStateOf(TerminalPrefs.DEFAULT_INSET_DP)
     private val verticalInsetDp = mutableIntStateOf(4)
     private val fallback = mutableStateOf(false)
@@ -302,9 +304,9 @@ class ComposeTerminalActivity : ComponentActivity() {
         val density = resources.displayMetrics.density
         state = TerminalViewState(
             context = applicationContext,
-            textSizePx = (TerminalPrefs.sizeDp(this) * density).toInt(),
+            textSizePx = (SkinStore.effectiveSizeDp(this) * density).toInt(),
             typeface = TerminalPrefs.typeface(this),
-            lineHeightMultiplier = TerminalPrefs.spacing(this).lineHeightMultiplier,
+            lineHeightMultiplier = SkinStore.effectiveLineHeightMultiplier(this),
         )
         state.onNotice = { message -> Toast.makeText(this, message, Toast.LENGTH_SHORT).show() }
         state.onCopied = { text ->
@@ -378,15 +380,15 @@ class ComposeTerminalActivity : ComponentActivity() {
             Configuration.UI_MODE_NIGHT_YES
 
     private fun applyTerminalAppearance() {
-        val scheme = TerminalPrefs.scheme(this)
         val systemDark = isSystemDark()
+        val scheme = SkinStore.effective(this, systemDark)
         appScheme.value = scheme
-        TerminalPrefs.writeAdaptivePalette(scheme, systemDark)
+        TerminalPrefs.writePalette(scheme)
         SessionManager.session?.emulator?.mColors?.reset()
         SessionManager.secondarySession?.emulator?.mColors?.reset()
-        canvasBg.intValue = TerminalPrefs.adaptiveBackground(scheme, systemDark)
+        canvasBg.intValue = scheme.terminal.background
         insetDp.intValue = TerminalPrefs.insetDp(this)
-        verticalInsetDp.intValue = TerminalPrefs.spacing(this).paddingVerticalDp
+        verticalInsetDp.intValue = SkinStore.effectiveVerticalInsetDp(this)
         val lightBars = AppThemes.isLight(scheme, systemDark)
         WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = lightBars
@@ -422,18 +424,18 @@ class ComposeTerminalActivity : ComponentActivity() {
         state.onScreenUpdated()
         val density = resources.displayMetrics.density
         state.updateMetrics(
-            textSizePx = (TerminalPrefs.sizeDp(this) * density).toInt(),
+            textSizePx = (SkinStore.effectiveSizeDp(this) * density).toInt(),
             typeface = TerminalPrefs.typeface(this),
-            lineHeightMultiplier = TerminalPrefs.spacing(this).lineHeightMultiplier,
+            lineHeightMultiplier = SkinStore.effectiveLineHeightMultiplier(this),
         )
         val sec = SessionManager.secondarySession
         if (sec != null) {
             val ss = ensureSplitState()
             if (ss.session !== sec) ss.attachSession(sec)
             ss.updateMetrics(
-                textSizePx = (TerminalPrefs.sizeDp(this) * density).toInt(),
+                textSizePx = (SkinStore.effectiveSizeDp(this) * density).toInt(),
                 typeface = TerminalPrefs.typeface(this),
-                lineHeightMultiplier = TerminalPrefs.spacing(this).lineHeightMultiplier,
+                lineHeightMultiplier = SkinStore.effectiveLineHeightMultiplier(this),
             )
             ss.onScreenUpdated()
             splitActive.value = true
@@ -577,7 +579,7 @@ class ComposeTerminalActivity : ComponentActivity() {
     private fun handlePinchZoom(accumulatedScale: Float): Float {
         val result = TerminalZoom.apply(
             accumulatedScale = accumulatedScale,
-            currentSizeDp = TerminalPrefs.sizeDp(this),
+            currentSizeDp = SkinStore.effectiveSizeDp(this),
             options = TerminalPrefs.SIZE_OPTIONS,
             defaultSizeDp = TerminalPrefs.DEFAULT_SIZE_DP,
         )
@@ -587,12 +589,12 @@ class ComposeTerminalActivity : ComponentActivity() {
             state.updateMetrics(
                 textSizePx = (result.sizeDp * density).toInt(),
                 typeface = TerminalPrefs.typeface(this),
-                lineHeightMultiplier = TerminalPrefs.spacing(this).lineHeightMultiplier,
+                lineHeightMultiplier = SkinStore.effectiveLineHeightMultiplier(this),
             )
             splitState.value?.updateMetrics(
                 textSizePx = (result.sizeDp * density).toInt(),
                 typeface = TerminalPrefs.typeface(this),
-                lineHeightMultiplier = TerminalPrefs.spacing(this).lineHeightMultiplier,
+                lineHeightMultiplier = SkinStore.effectiveLineHeightMultiplier(this),
             )
             Toast.makeText(this, "字号 ${result.sizeDp}", Toast.LENGTH_SHORT).show()
         }

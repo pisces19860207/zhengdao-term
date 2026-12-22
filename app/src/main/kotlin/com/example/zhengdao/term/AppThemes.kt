@@ -12,173 +12,80 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.zhengdao.terminal.TerminalPrefs
+import com.example.zhengdao.terminal.AppSkin
+import com.example.zhengdao.terminal.Skins
 
 /**
- * 全局 App 主题：设置页选中的配色方案不只改终端画布，也同步驱动壳页、设置页、工作台、
- * 终端顶栏/快捷键条与管家面板（统一走 MaterialTheme.colorScheme）。
+ * 全局 App 主题：把当前生效的 [AppSkin] 映射成 Material 3 配色。
  *
- * 四套方案与 [TerminalPrefs.Scheme] 一一对应：
- * - 经典：蓝白纸墨（固定浅色）
- * - 琥珀：黑底橙字（固定暗色）
- * - 复古绿：黑底绿字（固定暗色）
- * - 跟随系统：系统浅色 = 纸白黑字，系统暗色 = Catppuccin Mocha（用户 2026-12-19 定）
- *
- * 视觉层级（2026-12-21 改版）：降低大面积纯白刺眼感，拉开 background / surface / surfaceVariant
- * 三层表面；主色偏沉稳蓝，强调色用青绿辅助；圆角与字阶统一由 [shapes] / [typography] 提供，
- * 页面只引用语义色与 MaterialTheme 令牌，不再各写一套硬编码。
+ * v1 起主题不再写死四套 when 分支：壳页、设置页、工作台、终端顶栏与管家面板全部读取
+ * MaterialTheme.colorScheme，任何内置或自定义皮肤（含阳光变体）都会同步驱动全盘。
+ * 壳面 24 个令牌来自皮肤模型；经典 #F8FAFC 与跟随系统暗色 #1C1B18 的定义在
+ * :terminal-core 的 `SkinPresets.kt`，默认口径不变。
  */
 object AppThemes {
 
     /** 浅色界面（系统栏用深色图标）；暗色界面用浅色图标。 */
-    fun isLight(scheme: TerminalPrefs.Scheme, systemDark: Boolean): Boolean = when (scheme) {
-        TerminalPrefs.Scheme.CLASSIC -> true
-        TerminalPrefs.Scheme.AMBER,
-        TerminalPrefs.Scheme.GREEN,
-        -> false
-        TerminalPrefs.Scheme.SYSTEM -> !systemDark
-    }
+    fun isLight(skin: AppSkin, systemDark: Boolean): Boolean =
+        !Skins.effective(skin, systemDark, sunlight = skin.sunlight).dark
 
-    fun colorScheme(scheme: TerminalPrefs.Scheme, systemDark: Boolean): ColorScheme = when (scheme) {
-        // 经典：蓝白纸墨。背景沿用主仓设计令牌 #F8FAFC，正文改用更深的墨蓝提高对比度，
-        // 主色收深到 #2F6BDE（纯白底链接对比度约 5:1），避免原 #4F8CFF 在浅底发虚。
-        TerminalPrefs.Scheme.CLASSIC -> lightColorScheme(
-            primary = Color(0xFF2F6BDE),
-            onPrimary = Color.White,
-            primaryContainer = Color(0xFFDCE8FF),
-            onPrimaryContainer = Color(0xFF17325E),
-            secondary = Color(0xFF5B6B80),
-            onSecondary = Color.White,
-            secondaryContainer = Color(0xFFE7EDF5),
-            onSecondaryContainer = Color(0xFF243142),
-            tertiary = Color(0xFF0F766E),
-            onTertiary = Color.White,
-            tertiaryContainer = Color(0xFFD5F5F0),
-            onTertiaryContainer = Color(0xFF0B3B36),
-            error = Color(0xFFDC2626),
-            onError = Color.White,
-            errorContainer = Color(0xFFFDE7E7),
-            onErrorContainer = Color(0xFF7F1D1D),
-            background = Color(0xFFF8FAFC),
-            onBackground = Color(0xFF172033),
-            surface = Color.White,
-            onSurface = Color(0xFF172033),
-            surfaceVariant = Color(0xFFEDF2F7),
-            onSurfaceVariant = Color(0xFF5B6B80),
-            outline = Color(0xFF94A3B8),
-            outlineVariant = Color(0xFFDCE4EE),
-        )
-
-        // 琥珀：黑底橙字，表面做暖色分层，避免大面积同色糊成一块。
-        TerminalPrefs.Scheme.AMBER -> darkColorScheme(
-            primary = Color(0xFFFFC24B),
-            onPrimary = Color(0xFF1A1206),
-            primaryContainer = Color(0xFF3D2C11),
-            onPrimaryContainer = Color(0xFFFFE2AD),
-            secondary = Color(0xFFD0AE70),
-            onSecondary = Color(0xFF1A1206),
-            secondaryContainer = Color(0xFF2C2317),
-            onSecondaryContainer = Color(0xFFFFE9C4),
-            tertiary = Color(0xFFFFD48A),
-            onTertiary = Color(0xFF1A1206),
-            tertiaryContainer = Color(0xFF3A2A10),
-            onTertiaryContainer = Color(0xFFFFE6B8),
-            error = Color(0xFFFF7B72),
-            onError = Color(0xFF2A0B08),
-            errorContainer = Color(0xFF4A1F1A),
-            onErrorContainer = Color(0xFFFFC7C2),
-            background = Color(0xFF14100A),
-            onBackground = Color(0xFFFFE9C8),
-            surface = Color(0xFF1D170E),
-            onSurface = Color(0xFFFFE9C8),
-            surfaceVariant = Color(0xFF2B2317),
-            onSurfaceVariant = Color(0xFFD0AE70),
-            outline = Color(0xFF80652E),
-            outlineVariant = Color(0xFF3A2C17),
-        )
-
-        // 复古绿：黑底绿字，同样拉开三层表面。
-        TerminalPrefs.Scheme.GREEN -> darkColorScheme(
-            primary = Color(0xFF45F06A),
-            onPrimary = Color(0xFF001A0A),
-            primaryContainer = Color(0xFF0E3A1E),
-            onPrimaryContainer = Color(0xFF9CFFA6),
-            secondary = Color(0xFF7DCB84),
-            onSecondary = Color(0xFF001A0A),
-            secondaryContainer = Color(0xFF0E2C19),
-            onSecondaryContainer = Color(0xFFC2FFC6),
-            tertiary = Color(0xFF8CFF8C),
-            onTertiary = Color(0xFF001208),
-            tertiaryContainer = Color(0xFF0E3A1E),
-            onTertiaryContainer = Color(0xFFB8FFB8),
-            error = Color(0xFFFF7B72),
-            onError = Color(0xFF2A0B08),
-            errorContainer = Color(0xFF3E1B18),
-            onErrorContainer = Color(0xFFFFC7C2),
-            background = Color(0xFF001208),
-            onBackground = Color(0xFFC2FFC6),
-            surface = Color(0xFF051D10),
-            onSurface = Color(0xFFC2FFC6),
-            surfaceVariant = Color(0xFF0E2C19),
-            onSurfaceVariant = Color(0xFF7DCB84),
-            outline = Color(0xFF3A7B48),
-            outlineVariant = Color(0xFF143C20),
-        )
-
-        // 跟随系统：系统浅色 = 纸白黑字，系统暗色 = Catppuccin Mocha
-        TerminalPrefs.Scheme.SYSTEM -> if (systemDark) {
+    @Suppress("UNUSED_PARAMETER")
+    fun colorScheme(skin: AppSkin, systemDark: Boolean): ColorScheme {
+        val resolved = Skins.effective(skin, systemDark, sunlight = skin.sunlight)
+        val c = resolved.shell
+        return if (resolved.dark) {
             darkColorScheme(
-                primary = Color(0xFF89B4FA),
-                onPrimary = Color(0xFF11111B),
-                primaryContainer = Color(0xFF313244),
-                onPrimaryContainer = Color(0xFFCDD6F4),
-                secondary = Color(0xFFA6ADC8),
-                onSecondary = Color(0xFF11111B),
-                secondaryContainer = Color(0xFF45475A),
-                onSecondaryContainer = Color(0xFFCDD6F4),
-                tertiary = Color(0xFFF9E2AF),
-                onTertiary = Color(0xFF11111B),
-                tertiaryContainer = Color(0xFF45475A),
-                onTertiaryContainer = Color(0xFFF9E2AF),
-                error = Color(0xFFF38BA8),
-                onError = Color(0xFF11111B),
-                errorContainer = Color(0xFF4A2633),
-                onErrorContainer = Color(0xFFF5C2E7),
-                background = Color(0xFF1C1B18),
-                onBackground = Color(0xFFEDE9DF),
-                surface = Color(0xFF24221E),
-                onSurface = Color(0xFFEDE9DF),
-                surfaceVariant = Color(0xFF302D27),
-                onSurfaceVariant = Color(0xFFB8B2A5),
-                outline = Color(0xFF767063),
-                outlineVariant = Color(0xFF45423A),
+                primary = Color(c.primary),
+                onPrimary = Color(c.onPrimary),
+                primaryContainer = Color(c.primaryContainer),
+                onPrimaryContainer = Color(c.onPrimaryContainer),
+                secondary = Color(c.secondary),
+                onSecondary = Color(c.onSecondary),
+                secondaryContainer = Color(c.secondaryContainer),
+                onSecondaryContainer = Color(c.onSecondaryContainer),
+                tertiary = Color(c.tertiary),
+                onTertiary = Color(c.onTertiary),
+                tertiaryContainer = Color(c.tertiaryContainer),
+                onTertiaryContainer = Color(c.onTertiaryContainer),
+                error = Color(c.error),
+                onError = Color(c.onError),
+                errorContainer = Color(c.errorContainer),
+                onErrorContainer = Color(c.onErrorContainer),
+                background = Color(c.background),
+                onBackground = Color(c.onBackground),
+                surface = Color(c.surface),
+                onSurface = Color(c.onSurface),
+                surfaceVariant = Color(c.surfaceVariant),
+                onSurfaceVariant = Color(c.onSurfaceVariant),
+                outline = Color(c.outline),
+                outlineVariant = Color(c.outlineVariant),
             )
         } else {
             lightColorScheme(
-                primary = Color(0xFF262626),
-                onPrimary = Color.White,
-                primaryContainer = Color(0xFFE6E6E6),
-                onPrimaryContainer = Color(0xFF1A1A1A),
-                secondary = Color(0xFF5F6368),
-                onSecondary = Color.White,
-                secondaryContainer = Color(0xFFECECEC),
-                onSecondaryContainer = Color(0xFF1A1A1A),
-                tertiary = Color(0xFF2C5F54),
-                onTertiary = Color.White,
-                tertiaryContainer = Color(0xFFD9EFE9),
-                onTertiaryContainer = Color(0xFF12352E),
-                error = Color(0xFFB4432F),
-                onError = Color.White,
-                errorContainer = Color(0xFFF7E5E0),
-                onErrorContainer = Color(0xFFB4432F),
-                background = Color(0xFFF6F6F6),
-                onBackground = Color(0xFF1F1F1F),
-                surface = Color.White,
-                onSurface = Color(0xFF1F1F1F),
-                surfaceVariant = Color(0xFFECEDEE),
-                onSurfaceVariant = Color(0xFF5F6368),
-                outline = Color(0xFF9A9FA4),
-                outlineVariant = Color(0xFFD8DADF),
+                primary = Color(c.primary),
+                onPrimary = Color(c.onPrimary),
+                primaryContainer = Color(c.primaryContainer),
+                onPrimaryContainer = Color(c.onPrimaryContainer),
+                secondary = Color(c.secondary),
+                onSecondary = Color(c.onSecondary),
+                secondaryContainer = Color(c.secondaryContainer),
+                onSecondaryContainer = Color(c.onSecondaryContainer),
+                tertiary = Color(c.tertiary),
+                onTertiary = Color(c.onTertiary),
+                tertiaryContainer = Color(c.tertiaryContainer),
+                onTertiaryContainer = Color(c.onTertiaryContainer),
+                error = Color(c.error),
+                onError = Color(c.onError),
+                errorContainer = Color(c.errorContainer),
+                onErrorContainer = Color(c.onErrorContainer),
+                background = Color(c.background),
+                onBackground = Color(c.onBackground),
+                surface = Color(c.surface),
+                onSurface = Color(c.onSurface),
+                surfaceVariant = Color(c.surfaceVariant),
+                onSurfaceVariant = Color(c.onSurfaceVariant),
+                outline = Color(c.outline),
+                outlineVariant = Color(c.outlineVariant),
             )
         }
     }

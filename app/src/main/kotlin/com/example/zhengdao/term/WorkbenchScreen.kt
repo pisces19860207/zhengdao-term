@@ -63,6 +63,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.zhengdao.ComposeTerminalActivity
 import com.example.zhengdao.core.EnvironmentScope
+import com.example.zhengdao.terminal.AppSkin
 import com.example.zhengdao.terminal.ProotBinaries
 import com.example.zhengdao.terminal.SessionManager
 import com.example.zhengdao.terminal.SessionService
@@ -93,7 +94,7 @@ import java.util.Locale
 fun WorkbenchScreen(
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
-    onSchemeChange: (TerminalPrefs.Scheme) -> Unit = {},
+    onSchemeChange: (AppSkin) -> Unit = {},
 ) {
     var tab by remember { mutableStateOf(0) }
     val tabs = listOf("任务", "环境", "文件/服务", "文档")
@@ -266,7 +267,7 @@ private fun TaskCenterTab() {
 @Composable
 private fun EnvironmentTab(
     onOpenSettings: () -> Unit,
-    onSchemeChange: (TerminalPrefs.Scheme) -> Unit = {},
+    onSchemeChange: (AppSkin) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -357,8 +358,8 @@ private fun EnvironmentTab(
                     TerminalPrefs.saveSize(context, dp)
                     val spacingId = json.optString("terminalSpacing", TerminalPrefs.spacing(context).id)
                     TerminalPrefs.saveSpacing(context, TerminalPrefs.Spacing.of(spacingId))
-                    val schemeId = json.optString("terminalScheme", TerminalPrefs.scheme(context).id)
-                    TerminalPrefs.saveScheme(context, TerminalPrefs.Scheme.of(schemeId))
+                    val schemeId = json.optString("terminalScheme", SkinStore.current(context).id)
+                    SkinStore.selectById(context, schemeId)
                     val apt = json.optString("aptMirror", "")
                     val pip = json.optString("pipIndex", "")
                     val saved = TermSettingsActions.saveMirrorOverride(context, apt, pip)
@@ -366,7 +367,7 @@ private fun EnvironmentTab(
                 }.getOrElse { "导入失败：${it.message ?: "文件格式不对"}" }
             }
             resultText = msg
-            onSchemeChange(TerminalPrefs.scheme(context))
+            onSchemeChange(SkinStore.current(context))
             refresh()
         }
     }
@@ -449,7 +450,7 @@ private fun EnvironmentTab(
                                     put("createdAt", System.currentTimeMillis())
                                     put("terminalSizeDp", TerminalPrefs.sizeDp(context))
                                     put("terminalSpacing", TerminalPrefs.spacing(context).id)
-                                    put("terminalScheme", TerminalPrefs.scheme(context).id)
+                                    put("terminalScheme", SkinStore.current(context).id)
                                     val (apt, pip) = TermSettingsActions.mirrorOverride(context)
                                     put("aptMirror", apt)
                                     put("pipIndex", pip)

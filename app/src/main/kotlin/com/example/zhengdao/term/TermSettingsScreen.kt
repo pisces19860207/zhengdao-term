@@ -35,6 +35,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,6 +59,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.zhengdao.ComposeTerminalActivity
 import com.example.zhengdao.rootfs.RootfsInstaller
+import com.example.zhengdao.terminal.AppSkin
+import com.example.zhengdao.terminal.Skins
 import com.example.zhengdao.terminal.TerminalPrefs
 import com.example.zhengdao.ui.InstallFlow
 
@@ -78,12 +81,14 @@ private sealed interface DialogState {
     data object None : DialogState
     data object NoLocalArchive : DialogState
     data class ConfirmReinstall(val archiveBytes: Long) : DialogState
+    data class ConfirmDeleteSkin(val skinId: String, val skinName: String) : DialogState
 }
 
 @Composable
 internal fun TermSettingsScreen(
     onBack: () -> Unit,
-    onSchemeChange: (TerminalPrefs.Scheme) -> Unit = {},
+    onSchemeChange: (AppSkin) -> Unit = {},
+    onSunlightChange: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     var licenseOpen by remember { mutableStateOf(false) }
@@ -94,7 +99,27 @@ internal fun TermSettingsScreen(
     }
 
     val systemDark = isSystemInDarkTheme()
-    var schemeId by remember { mutableStateOf(TerminalPrefs.scheme(context).id) }
+    var skin by remember { mutableStateOf(SkinStore.current(context)) }
+    var sunlight by remember { mutableStateOf(SkinStore.sunlightEnabled(context)) }
+    var customSkins by remember { mutableStateOf(SkinStore.customSkins(context)) }
+    var editingSkin by remember { mutableStateOf<AppSkin?>(null) }
+    var notice by remember { mutableStateOf<Notice?>(null) }
+    val editing = editingSkin
+    if (editing != null) {
+        SkinEditorScreen(
+            initial = editing,
+            onCancel = { editingSkin = null },
+            onSave = { saved ->
+                SkinStore.saveCustom(context, saved)
+                customSkins = SkinStore.customSkins(context)
+                skin = SkinStore.current(context)
+                onSchemeChange(skin)
+                editingSkin = null
+                notice = Notice(R.string.term_settings_theme_saved)
+            },
+        )
+        return
+    }
     var spacingId by remember { mutableStateOf(TerminalPrefs.spacing(context).id) }
     var languageTag by remember { mutableStateOf(readAppLanguageTag(context)) }
     var env by remember { mutableStateOf<TermSettingsActions.EnvSnapshot?>(null) }
@@ -105,7 +130,6 @@ internal fun TermSettingsScreen(
     var logTail by remember { mutableStateOf("") }
     var logExpanded by remember { mutableStateOf(false) }
     val logDir = remember { TermSettingsActions.logDirPath(context) }
-    var notice by remember { mutableStateOf<Notice?>(null) }
     var dialog by remember { mutableStateOf<DialogState>(DialogState.None) }
 
     // 导出走 SAF：日志在私有目录，用户自己打不开；让他选一个自己看得见的位置。
@@ -173,36 +197,168 @@ internal fun TermSettingsScreen(
                 }
             }
 
-            // ── 主题与行高 ────────────────────────────────────────────────
+            // ── 主题工坊与行高 ────────────────────────────────────────────
             ZdCard {
                 ZdSectionHeader(title = stringResource(R.string.term_settings_section_font))
+                val currentName = builtInSkinNameRes(skin.id)?.let { stringResource(it) } ?: skin.name
+                val copyName = stringResource(R.string.term_settings_theme_copy_name, currentName)
                 Text(
                     text = stringResource(R.string.term_settings_theme),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                TerminalPrefs.Scheme.values().toList().chunked(2).forEach { rowSchemes ->
+                Skins.builtIns.chunked(2).forEach { rowSkins ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        rowSchemes.forEach { scheme ->
-                            ThemePreviewCard(
-                                scheme = scheme,
-                                label = stringResource(themeLabelRes(scheme)),
-                                selected = scheme.id == schemeId,
-                                systemDark = systemDark,
+                        rowSkins.forEach { item ->
+                            val preview = remember(item, sunlight, systemDark) {
+                                Skins.effective(item, systemDark, sunlight)
+                            }
+                            SkinPreviewCard(
+                                skin = preview,
+                                label = builtInSkinNameRes(item.id)?.let { stringResource(it) } ?: item.name,
+                                selected = item.id == skin.id,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
-                                    TerminalPrefs.saveScheme(context, scheme)
-                                    schemeId = scheme.id
-                                    onSchemeChange(scheme)
+                                    SkinStore.select(context, item)
+                                    skin = item
+                                    onSchemeChange(item)
                                 },
                             )
                         }
-                        if (rowSchemes.size == 1) Spacer(Modifier.weight(1f))
+                        if (rowSkins.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
+                if (customSkins.isNotEmpty()) {
+                    Text(
+                        text = stringResource(R.string.term_settings_theme_custom_section),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    customSkins.chunked(2).forEach { rowSkins ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            rowSkins.forEach { item ->
+                                val preview = remember(item, sunlight, systemDark) {
+                                    Skins.effective(item, systemDark, sunlight)
+                                }
+                                SkinPreviewCard(
+                                    skin = preview,
+                                    label = item.name,
+                                    selected = item.id == skin.id,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        SkinStore.select(context, item)
+                                        skin = item
+                                        onSchemeChange(item)
+                                    },
+                                )
+                            }
+                            if (rowSkins.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.term_settings_theme_sunlight),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = stringResource(R.string.term_settings_theme_sunlight_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(
+                        checked = sunlight,
+                        onCheckedChange = { checked ->
+                            SkinStore.setSunlightEnabled(context, checked)
+                            sunlight = checked
+                            onSunlightChange(checked)
+                        },
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        val copy = SkinStore.duplicate(context, skin, copyName)
+                        SkinStore.select(context, copy)
+                        skin = copy
+                        customSkins = SkinStore.customSkins(context)
+                        onSchemeChange(copy)
+                        editingSkin = copy
+                    },
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.term_settings_theme_copy),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!skin.builtIn) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { editingSkin = skin },
+                            modifier = Modifier.weight(1f).height(44.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.term_settings_theme_edit),
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { dialog = DialogState.ConfirmDeleteSkin(skin.id, currentName) },
+                            modifier = Modifier.weight(1f).height(44.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.term_settings_theme_delete),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(
+                        onClick = {
+                            SkinStore.resetToDefault(context)
+                            skin = SkinStore.current(context)
+                            sunlight = false
+                            onSchemeChange(skin)
+                            onSunlightChange(false)
+                            notice = Notice(R.string.term_settings_theme_reset_done)
+                        },
+                    ) {
+                        Text(stringResource(R.string.term_settings_theme_reset))
+                    }
+                }
+                Hint(stringResource(R.string.term_settings_theme_hint))
                 Text(
                     text = stringResource(R.string.term_settings_line_height),
                     style = MaterialTheme.typography.labelLarge,
@@ -653,73 +809,32 @@ internal fun TermSettingsScreen(
                 }
             },
         )
-    }
-}
-
-/** 主题预览卡：直接显示该方案的真实终端底色/字色/光标色，点卡片切换主题。 */
-@Composable
-private fun ThemePreviewCard(
-    scheme: TerminalPrefs.Scheme,
-    label: String,
-    selected: Boolean,
-    systemDark: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val previewBg = TerminalPrefs.adaptiveBackground(scheme, systemDark)
-    val previewFg = if (scheme == TerminalPrefs.Scheme.SYSTEM && systemDark) {
-        0xFFEDE9DF.toInt()
-    } else {
-        scheme.fg
-    }
-    val borderColor = if (selected) MaterialTheme.colorScheme.primary
-    else MaterialTheme.colorScheme.outlineVariant
-    Surface(
-        modifier = modifier.clickable(onClick = onClick),
-        shape = MaterialTheme.shapes.medium,
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer
-        else MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(if (selected) 2.dp else 1.dp, borderColor),
-        tonalElevation = if (selected) 2.dp else 0.dp,
-    ) {
-        Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(42.dp)
-                    .background(Color(previewBg), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 8.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = ">_",
-                        color = Color(previewFg),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                    )
-                    Spacer(Modifier.width(3.dp))
-                    Box(
-                        modifier = Modifier
-                            .width(5.dp)
-                            .height(13.dp)
-                            .background(Color(scheme.cursor), RoundedCornerShape(1.dp)),
-                    )
+        is DialogState.ConfirmDeleteSkin -> AlertDialog(
+            onDismissRequest = { dialog = DialogState.None },
+            title = { Text(stringResource(R.string.term_settings_theme_delete_title)) },
+            text = {
+                Text(stringResource(R.string.term_settings_theme_delete_message, d.skinName))
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    dialog = DialogState.None
+                    val wasSelected = SkinStore.deleteCustom(context, d.skinId)
+                    customSkins = SkinStore.customSkins(context)
+                    if (wasSelected) {
+                        skin = SkinStore.current(context)
+                        onSchemeChange(skin)
+                        notice = Notice(R.string.term_settings_theme_deleted)
+                    }
+                }) {
+                    Text(stringResource(R.string.term_settings_theme_delete_confirm))
                 }
-            }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-                else MaterialTheme.colorScheme.onSurface,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+            },
+            dismissButton = {
+                TextButton(onClick = { dialog = DialogState.None }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
     }
 }
 
@@ -821,13 +936,6 @@ private fun LanguageOptionRow(
             color = MaterialTheme.colorScheme.onSurface,
         )
     }
-}
-
-private fun themeLabelRes(scheme: TerminalPrefs.Scheme): Int = when (scheme) {
-    TerminalPrefs.Scheme.CLASSIC -> R.string.term_settings_theme_classic
-    TerminalPrefs.Scheme.AMBER -> R.string.term_settings_theme_amber
-    TerminalPrefs.Scheme.GREEN -> R.string.term_settings_theme_green
-    TerminalPrefs.Scheme.SYSTEM -> R.string.term_settings_theme_system
 }
 
 @Composable

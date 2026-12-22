@@ -66,6 +66,9 @@ class TerminalColorScheme {
         private val CUBE_LEVELS = intArrayOf(0x00, 0x5F, 0x87, 0xAF, 0xD7, 0xFF)
         private val FACTORY_COLORS: IntArray = buildFactoryColors()
 
+        /** 皮肤模型需要一份出厂 xterm 16 色作为琥珀/复古绿等主题的初始 ANSI 色。 */
+        internal fun factoryAnsi16(): IntArray = FACTORY_COLORS.copyOfRange(0, 16)
+
         private fun buildFactoryColors(): IntArray {
             val colors = IntArray(TextStyle.NUM_INDEXED_COLORS)
             // 0..15：经典 16 色（黑/红/绿/黄/蓝/品红/青/白 + 高亮档）。

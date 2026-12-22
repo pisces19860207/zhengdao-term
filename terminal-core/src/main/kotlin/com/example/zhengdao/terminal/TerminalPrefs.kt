@@ -15,7 +15,7 @@ import com.example.zhengdao.zd.terminal.TerminalColors
  * 背景 #F8FAFC、正文 #1F2937、主色 #4F8CFF，成功 #22C55E / 警告 #F59E0B / 危险 #EF4444 / 信息 #3B82F6。
  * 序号 7/15（white / bright white）在浅底上改用次墨灰与深墨，保证浅色背景下的可读性。
  */
-private val CLASSIC_ANSI = intArrayOf(
+internal val CLASSIC_ANSI = intArrayOf(
     0xFF1F2937.toInt(), //  0 black           · 文本主
     0xFFEF4444.toInt(), //  1 red             · 危险
     0xFF22C55E.toInt(), //  2 green           · 成功
@@ -44,7 +44,7 @@ private val CLASSIC_ANSI = intArrayOf(
  * 色值：Catppuccin 官方 Mocha 调色板，2026-10-10 由用户指定（见
  * `docs/acceptance/terminal-color-2026-10-10.md`）。
  */
-private val CATPPUCCIN_MOCHA_ANSI = intArrayOf(
+internal val CATPPUCCIN_MOCHA_ANSI = intArrayOf(
     0xFF45475A.toInt(), //  0 black           · surface1
     0xFFF38BA8.toInt(), //  1 red             · red
     0xFFA6E3A1.toInt(), //  2 green           · green
@@ -204,11 +204,11 @@ object TerminalPrefs {
             .getInt(KEY_SIZE_DP, DEFAULT_SIZE_DP)
             .coerceIn(SIZE_OPTIONS.first(), SIZE_OPTIONS.last())
 
-    fun scheme(ctx: Context): Scheme =
-        Scheme.of(
-            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .getString(KEY_SCHEME, DEFAULT_SCHEME)
-        )
+    fun schemeId(ctx: Context): String =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_SCHEME, DEFAULT_SCHEME) ?: DEFAULT_SCHEME
+
+    fun scheme(ctx: Context): Scheme = Scheme.of(schemeId(ctx))
 
     fun saveSize(ctx: Context, dp: Int) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putInt(KEY_SIZE_DP, dp) }
@@ -217,6 +217,11 @@ object TerminalPrefs {
     /** 保存终端配色主题；设置页主题选择使用，回到终端页时由 applyTerminalAppearance 生效。 */
     fun saveScheme(ctx: Context, scheme: Scheme) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putString(KEY_SCHEME, scheme.id) }
+    }
+
+    /** 皮肤系统 v1：保存任意皮肤 id（内置或 custom_xxx），与旧 [Scheme] 共用同一键。 */
+    fun saveSchemeId(ctx: Context, id: String) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putString(KEY_SCHEME, id) }
     }
 
     fun insetDp(ctx: Context): Int =
@@ -297,6 +302,17 @@ object TerminalPrefs {
             cursor = scheme.cursor,
             selection = scheme.selection,
             ansi = scheme.ansi,
+        )
+    }
+
+    /** 皮肤系统 v1：把整套皮肤里的终端令牌写入全局调色板（纯数据，JVM 单测可断言）。 */
+    fun writePalette(skin: AppSkin) {
+        applyPalette(
+            bg = skin.terminal.background,
+            fg = skin.terminal.foreground,
+            cursor = skin.terminal.cursor,
+            selection = skin.terminal.selection,
+            ansi = skin.terminal.ansi.toIntArray(),
         )
     }
 

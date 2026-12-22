@@ -63,7 +63,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.zhengdao.ComposeTerminalActivity
 import com.example.zhengdao.core.EnvironmentScope
-import com.example.zhengdao.terminal.TerminalPrefs
+import com.example.zhengdao.terminal.AppSkin
+import com.example.zhengdao.terminal.Skins
 import com.example.zhengdao.ui.AppState
 
 /**
@@ -98,13 +99,18 @@ class MainActivity : ComponentActivity() {
         setContent {
             val context = LocalContext.current
             val systemDark = isSystemInDarkTheme()
-            var scheme by remember { mutableStateOf(TerminalPrefs.scheme(context)) }
+            var selectedSkin by remember { mutableStateOf(SkinStore.current(context)) }
+            var sunlight by remember { mutableStateOf(SkinStore.sunlightEnabled(context)) }
+            val scheme = remember(selectedSkin, sunlight, systemDark) {
+                Skins.effective(selectedSkin, systemDark, sunlight)
+            }
             val lifeOwner = LocalLifecycleOwner.current
             // 从终端页/系统设置回来时重新读一次，保证主题与持久化选择一致。
             DisposableEffect(lifeOwner) {
                 val obs = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_RESUME) {
-                        scheme = TerminalPrefs.scheme(context)
+                        selectedSkin = SkinStore.current(context)
+                        sunlight = SkinStore.sunlightEnabled(context)
                     }
                 }
                 lifeOwner.lifecycle.addObserver(obs)
@@ -136,7 +142,8 @@ class MainActivity : ComponentActivity() {
                         when {
                             showSettings -> TermSettingsScreen(
                                 onBack = { showSettings = false },
-                                onSchemeChange = { scheme = it },
+                                onSchemeChange = { selectedSkin = it },
+                                onSunlightChange = { sunlight = it },
                             )
                             showWorkbench -> WorkbenchScreen(
                                 onBack = { showWorkbench = false },
@@ -144,7 +151,7 @@ class MainActivity : ComponentActivity() {
                                     showWorkbench = false
                                     showSettings = true
                                 },
-                                onSchemeChange = { scheme = it },
+                                onSchemeChange = { selectedSkin = it },
                             )
                             else -> EntryScreen(
                                 onGrant = ::openAllFilesAccessSettings,
@@ -427,12 +434,12 @@ private fun StepRow(
 }
 
 /**
- * 全局主题：跟随设置页选中的 [TerminalPrefs.Scheme]（由 [AppThemes] 统一映射成 Material 配色）。
+ * 全局主题：跟随设置页选中的 [AppSkin]（由 [AppThemes] 统一映射成 Material 配色）。
  * 壳页、设置页、工作台、终端顶栏与管家面板全部读取 MaterialTheme.colorScheme，不再各自写死颜色。
  */
 @Composable
 private fun TermTheme(
-    scheme: TerminalPrefs.Scheme,
+    scheme: AppSkin,
     systemDark: Boolean,
     content: @Composable () -> Unit,
 ) {

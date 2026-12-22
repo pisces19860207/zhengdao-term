@@ -1,0 +1,139 @@
+// 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
+package com.example.zhengdao.terminal
+
+import com.example.zhengdao.zd.terminal.TextStyle
+import com.example.zhengdao.zd.terminal.TerminalColors
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** 皮肤模型 v1：默认口径、旧 id 兼容、阳光变体、可读性护栏与终端调色板。 */
+class SkinModelTest {
+
+    @Test
+    fun `classic and system defaults stay on original colors`() {
+        val classic = Skins.builtIn("classic")!!
+        assertEquals(0xFFF8FAFC.toInt(), classic.terminal.background)
+        assertEquals(0xFF1F2937.toInt(), classic.terminal.foreground)
+        assertEquals(0xFF4F8CFF.toInt(), classic.terminal.cursor)
+
+        val systemLight = Skins.builtIn("system")!!
+        assertEquals(0xFFF6F6F6.toInt(), systemLight.terminal.background)
+        assertEquals(0xFF1A1A1A.toInt(), systemLight.terminal.foreground)
+
+        val systemDark = Skins.effective(systemLight, systemDark = true, sunlight = false)
+        assertEquals(0xFF1C1B18.toInt(), systemDark.terminal.background)
+        assertEquals(0xFFEDE9DF.toInt(), systemDark.terminal.foreground)
+        assertEquals(0xFF585B70.toInt(), systemDark.terminal.selection)
+        assertEquals(0xFF89B4FA.toInt(), systemDark.shell.primary)
+    }
+
+    @Test
+    fun `legacy ids resolve to system while unknown ids stay unresolved`() {
+        assertEquals(Skins.systemLight, Skins.builtIn("paper"))
+        assertEquals(Skins.systemLight, Skins.builtIn("catppuccin_mocha"))
+        assertEquals(Skins.systemLight, Skins.builtIn("system"))
+        assertNotNull(Skins.builtIn("daylight"))
+        assertNull(Skins.builtIn("custom_missing"))
+    }
+
+    @Test
+    fun `daylight is a high contrast sunlight skin`() {
+        val report = SkinReadabilityCheck.evaluate(Skins.daylight)
+        assertEquals(ReadabilityLevel.EXCELLENT, report.level)
+        assertTrue("阳光皮肤正文对比度应 >= 12:1, was ${report.bodyMin}", report.bodyMin >= 12.0)
+        assertTrue("阳光皮肤终端前景对比度应 >= 12:1, was ${report.terminalForeground}", report.terminalForeground >= 12.0)
+        assertTrue("阳光皮肤 ANSI 主色应 >= 4.5:1, was ${report.ansiMainMin}", report.ansiMainMin >= 4.5)
+        assertFalse(Skins.daylight.dark)
+        assertEquals(0xFFFFFFFF.toInt(), Skins.daylight.terminal.background)
+    }
+
+    @Test
+    fun `sunlight variant of any skin becomes light high contrast`() {
+        val sun = Skins.effective(Skins.classic, systemDark = false, sunlight = true)
+        assertFalse(sun.dark)
+        assertTrue(sun.sunlight)
+        assertEquals(0xFFFFFFFF.toInt(), sun.terminal.background)
+        val report = SkinReadabilityCheck.evaluate(sun)
+        assertEquals(ReadabilityLevel.EXCELLENT, report.level)
+        assertTrue(report.bodyMin >= 12.0)
+        assertTrue(report.terminalForeground >= 12.0)
+        assertTrue(report.ansiMainMin >= 4.5)
+    }
+
+    @Test
+    fun `repair fixes low contrast custom skin`() {
+        val badTerminal = TerminalTokens(
+            background = 0xFFFFFFFF.toInt(),
+            foreground = 0xFFF2F2F2.toInt(),
+            cursor = 0xFFFAFAFA.toInt(),
+            selection = 0xFFFEFEFE.toInt(),
+            ansi = List(16) { 0xFFEEEEEE.toInt() },
+        )
+        val bad = Skins.classic.copy(
+            id = "custom_bad",
+            name = "Bad",
+            builtIn = false,
+            shell = Skins.classic.shell.copy(
+                onBackground = 0xFFF0F2F5.toInt(),
+                onSurface = 0xFFF0F2F5.toInt(),
+                onSurfaceVariant = 0xFFE5E7EB.toInt(),
+            ),
+            terminal = badTerminal,
+        )
+        assertEquals(ReadabilityLevel.NEEDS_ADJUST, SkinReadabilityCheck.evaluate(bad).level)
+
+        val fixed = SkinReadabilityCheck.repair(bad)
+        val report = SkinReadabilityCheck.evaluate(fixed)
+        assertEquals(ReadabilityLevel.EXCELLENT, report.level)
+        assertTrue(report.bodyMin >= 7.0)
+        assertTrue(report.secondaryMin >= 4.5)
+        assertTrue(report.terminalForeground >= 7.0)
+        assertTrue(report.ansiMainMin >= 4.5)
+    }
+
+    @Test
+    fun `writePalette writes whole skin into terminal palette`() {
+        val skin = Skins.daylight
+        TerminalPrefs.writePalette(skin)
+        val palette = TerminalColors.COLOR_SCHEME.mDefaultColors
+        assertEquals(skin.terminal.background, palette[TextStyle.COLOR_INDEX_BACKGROUND])
+        assertEquals(skin.terminal.foreground, palette[TextStyle.COLOR_INDEX_FOREGROUND])
+        assertEquals(skin.terminal.cursor, palette[TextStyle.COLOR_INDEX_CURSOR])
+        assertEquals(skin.terminal.selection, palette[TextStyle.COLOR_INDEX_SELECTION])
+        assertEquals(skin.terminal.ansi, palette.copyOfRange(0, 16).toList())
+    }
+
+    @Test
+    fun `hex colors parse and format round trip`() {
+        val color = 0xFF2F6BDE.toInt()
+        assertEquals("#2F6BDE", SkinColor.formatHex(color))
+        assertEquals(color, SkinColor.parseHex("#2f6bde"))
+        assertEquals(color, SkinColor.parseHex("2F6BDE"))
+        assertNull(SkinColor.parseHex("#2F6BD"))
+        assertNull(SkinColor.parseHex("#GGGGGG"))
+    }
+
+    @Test
+    fun `derived shell keeps button text readable`() {
+        val shell = ShellTokens.derive(
+            dark = false,
+            background = 0xFFF8FAFC.toInt(),
+            surface = 0xFFFFFFFF.toInt(),
+            surfaceVariant = 0xFFEDF2F7.toInt(),
+            primary = 0xFF2F6BDE.toInt(),
+            secondary = 0xFF5B6B80.toInt(),
+            tertiary = 0xFF0F766E.toInt(),
+            error = 0xFFDC2626.toInt(),
+            onBackground = 0xFF172033.toInt(),
+            onSurfaceVariant = 0xFF5B6B80.toInt(),
+            outline = 0xFF94A3B8.toInt(),
+        )
+        assertTrue(SkinColor.contrast(shell.onPrimary, shell.primary) >= 4.5)
+        assertTrue(SkinColor.contrast(shell.onPrimaryContainer, shell.primaryContainer) >= 7.0)
+        assertTrue(SkinColor.contrast(shell.onError, shell.error) >= 4.5)
+    }
+}

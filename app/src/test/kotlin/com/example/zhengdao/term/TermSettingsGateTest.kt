@@ -32,6 +32,7 @@ class TermSettingsGateTest {
 
     private val settingsSources = listOf(
         "src/main/kotlin/com/example/zhengdao/term/TermSettingsScreen.kt",
+        "src/main/kotlin/com/example/zhengdao/term/ThemeStudioScreen.kt",
         "src/main/kotlin/com/example/zhengdao/term/TermSettingsActions.kt",
         "src/main/kotlin/com/example/zhengdao/term/MainActivity.kt",
     )
@@ -221,13 +222,14 @@ class TermSettingsGateTest {
     fun `全局主题跟随设置页配色`() {
         val main = read("src/main/kotlin/com/example/zhengdao/term/MainActivity.kt")
         val themes = read("src/main/kotlin/com/example/zhengdao/term/AppThemes.kt")
+        val skinPresets = read("src/main/kotlin/com/example/zhengdao/terminal/SkinPresets.kt")
         assertTrue("壳页必须走 AppThemes 统一配色", main.contains("AppThemes.colorScheme(scheme, systemDark)"))
         assertFalse("壳页不许再写死 lightColorScheme", main.contains("lightColorScheme("))
         assertFalse("壳页不许再写死 darkColorScheme", main.contains("darkColorScheme("))
         assertTrue("浅色主题方案必须定义 lightColorScheme", themes.contains("lightColorScheme("))
         assertTrue("暗色主题方案必须定义 darkColorScheme", themes.contains("darkColorScheme("))
-        assertTrue("经典主题应使用主仓蓝白背景 #F8FAFC", themes.contains("background = Color(0xFFF8FAFC)"))
-        assertTrue("跟随系统暗色应使用 Catppuccin Mocha 背景", themes.contains("background = Color(0xFF1C1B18)"))
+        assertTrue("经典皮肤应使用主仓蓝白背景 #F8FAFC", skinPresets.contains("0xFFF8FAFC"))
+        assertTrue("跟随系统暗色应使用 Catppuccin Mocha 背景", skinPresets.contains("0xFF1C1B18"))
         assertFalse("浅色不再作为独立主题保留", themes.contains("Scheme.PAPER"))
         assertFalse("Catppuccin 不再作为独立主题保留", themes.contains("CATPPUCCIN_MOCHA"))
         val colors = read("src/main/res/values/colors.xml")
