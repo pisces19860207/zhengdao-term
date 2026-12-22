@@ -7,6 +7,7 @@ import com.example.zhengdao.zd.terminal.TerminalColorScheme
  * 内置皮肤与旧 id 兼容。
  *
  * 经典 #F8FAFC 与跟随系统暗色 #1C1B18 的口径保持不变；另加一套「日光」高对比皮肤。
+ * 「跟随系统」浅色壳为白底、终端画布固定纯黑（白字），并紧随系统深浅切换；该预设只读。
  * 琥珀 / 复古绿 / 跟随系统浅色沿用原 xterm 16 色，只是显式写进皮肤模型，便于统一预览与编辑。
  */
 object Skins {
@@ -201,6 +202,7 @@ object Skins {
         ),
     )
 
+    // 「跟随系统」是锁定预设：不能改名/删除/覆盖；浅色壳配纯黑终端，暗色由 systemDark 接管。
     val systemLight: AppSkin = AppSkin(
         id = ID_SYSTEM,
         name = "跟随系统",
@@ -209,10 +211,10 @@ object Skins {
         adaptive = true,
         shell = systemLightShell,
         terminal = TerminalTokens(
-            background = 0xFFF6F6F6.toInt(),
-            foreground = 0xFF1A1A1A.toInt(),
-            cursor = 0xFF666666.toInt(),
-            selection = 0xFFD6DEE8.toInt(),
+            background = 0xFF000000.toInt(),
+            foreground = 0xFFF5F5F5.toInt(),
+            cursor = 0xFFFFFFFF.toInt(),
+            selection = 0xFF334155.toInt(),
             ansi = xterm16,
         ),
     )

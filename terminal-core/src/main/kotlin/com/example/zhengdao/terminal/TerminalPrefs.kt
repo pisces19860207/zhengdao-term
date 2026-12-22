@@ -103,7 +103,7 @@ object TerminalPrefs {
     /** 默认字号（dp）。12dp 在 3.5 密度屏上约 50 列 × 29 行，接近桌面终端的信息密度。 */
     const val DEFAULT_SIZE_DP = 12
 
-    /** 出厂默认配色：跟随系统（浅色=纸白，暗色=Catppuccin Mocha）。 */
+    /** 出厂默认配色：跟随系统（浅色=白壳纯黑终端，暗色=Catppuccin Mocha）。 */
     private const val DEFAULT_SCHEME = "system"
 
     /**
@@ -180,10 +180,11 @@ object TerminalPrefs {
         AMBER("amber", "琥珀 · 黑底橙字", 0xFF14100A.toInt(), 0xFFFFB000.toInt(), 0xFFFFD48A.toInt()),
         GREEN("green", "复古绿 · 黑底绿字", 0xFF001208.toInt(), 0xFF3DF53D.toInt(), 0xFF8CFF8C.toInt()),
         SYSTEM(
-            // 2026-12-19 用户定：原「浅色」「Catppuccin」合成一个「跟随系统」——
-            // 系统浅色 = 纸白黑字（此处字段值），系统暗色 = Catppuccin Mocha（见 writeAdaptivePalette）。
+            // 2026-12-19 用户定：原「浅色」「Catppuccin」合成一个「跟随系统」。
+            // 2026-12-22 用户定：系统浅色壳保持白底，但终端画布纯黑 + 亮字；系统暗色仍 Catppuccin Mocha。
+            // 「跟随系统」是锁定预设，不允许编辑或替换（见 writeAdaptivePalette / SkinStore 的只读约束）。
             "system", "跟随系统",
-            0xFFF6F6F6.toInt(), 0xFF1A1A1A.toInt(), 0xFF666666.toInt(),
+            0xFF000000.toInt(), 0xFFF5F5F5.toInt(), 0xFFFFFFFF.toInt(), 0xFF334155.toInt(),
         ),
         ;
 
@@ -317,7 +318,7 @@ object TerminalPrefs {
     }
 
     /**
-     * 跟随系统的配色写入：系统浅色用纸白黑字，系统暗色切 Catppuccin Mocha。
+     * 跟随系统的配色写入：系统浅色用纯黑终端 + 亮字，系统暗色切 Catppuccin Mocha。
      * 经典 / 琥珀 / 复古绿保持各自固定配色。
      */
     fun writeAdaptivePalette(scheme: Scheme, systemDark: Boolean) {

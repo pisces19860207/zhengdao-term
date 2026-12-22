@@ -71,9 +71,10 @@ object SkinStore {
         return target
     }
 
-    /** 保存/覆盖一个自定义皮肤；内置皮肤不写入自定义表。 */
+    /** 保存/覆盖一个自定义皮肤；内置皮肤（尤其「跟随系统」）只读，不写入自定义表。 */
     fun saveCustom(context: Context, skin: AppSkin) {
-        if (skin.builtIn || !skin.id.startsWith(CUSTOM_PREFIX)) return
+        if (skin.builtIn || skin.adaptive || skin.id == Skins.ID_SYSTEM) return
+        if (!skin.id.startsWith(CUSTOM_PREFIX)) return
         val list = customSkins(context).toMutableList()
         val index = list.indexOfFirst { it.id == skin.id }
         if (index >= 0) list[index] = skin else list.add(skin)
@@ -84,7 +85,7 @@ object SkinStore {
         val existing = customSkins(context)
         val copy = AppSkin(
             id = newCustomId(existing.map { it.id }.toSet()),
-            name = uniqueName(name, existing.map { it.name }.toSet()),
+            name = uniqueName(name, existing.map { it.name }.toSet() + reservedPresetNames(context)),
             builtIn = false,
             dark = source.dark,
             adaptive = false,
@@ -102,7 +103,7 @@ object SkinStore {
         val existing = customSkins(context)
         val imported = draft.copy(
             id = newCustomId(existing.map { it.id }.toSet()),
-            name = uniqueName(draft.name, existing.map { it.name }.toSet()),
+            name = uniqueName(draft.name, existing.map { it.name }.toSet() + reservedPresetNames(context)),
             builtIn = false,
             adaptive = false,
             sunlight = false,
@@ -111,6 +112,12 @@ object SkinStore {
         saveCustom(context, imported)
         return imported
     }
+
+    /** 内置预设（尤其「跟随系统」）只读：自定义皮肤不能占用它们的名字，避免看起来像被替换。 */
+    private fun reservedPresetNames(context: Context): Set<String> =
+        Skins.builtIns.flatMap { preset ->
+            listOfNotNull(preset.name, builtInSkinNameRes(preset.id)?.let { context.getString(it) })
+        }.toSet()
 
     private fun newCustomId(used: Set<String>): String {
         var candidate: String

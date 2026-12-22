@@ -10,7 +10,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 跟随系统（Sys）配色回归：暗色分支是 Catppuccin Mocha，浅色分支是纸白黑字。
+ * 跟随系统（Sys）配色回归：暗色分支是 Catppuccin Mocha，浅色分支是白壳配纯黑终端。
  *
  * 锁三件事：
  * 1. Mocha 16 个 ANSI 色与规格逐色一致（Bright 与 Normal 多数同色是设计特点）；
@@ -72,22 +72,24 @@ class CatppuccinPaletteTest {
     }
 
     @Test
-    fun `only classic defines a fixed selection color`() {
+    fun `only classic and system define a fixed selection color`() {
         TerminalPrefs.Scheme.values().forEach { scheme ->
             when (scheme) {
                 TerminalPrefs.Scheme.CLASSIC -> assertEquals(0xFFDBEAFE.toInt(), scheme.selection)
+                TerminalPrefs.Scheme.SYSTEM -> assertEquals(0xFF334155.toInt(), scheme.selection)
                 else -> assertEquals("${scheme.id} 应保持反色选区（老行为）", 0, scheme.selection)
             }
         }
     }
 
     @Test
-    fun `light system branch uses paper colors`() {
+    fun `light system branch uses pure black terminal with bright text`() {
         TerminalPrefs.writeAdaptivePalette(system, systemDark = false)
         val p = palette()
-        assertEquals(0xFFF6F6F6.toInt(), p[TextStyle.COLOR_INDEX_BACKGROUND])
-        assertEquals(0xFF1A1A1A.toInt(), p[TextStyle.COLOR_INDEX_FOREGROUND])
-        assertEquals(0xFF666666.toInt(), p[TextStyle.COLOR_INDEX_CURSOR])
+        assertEquals(0xFF000000.toInt(), p[TextStyle.COLOR_INDEX_BACKGROUND])
+        assertEquals(0xFFF5F5F5.toInt(), p[TextStyle.COLOR_INDEX_FOREGROUND])
+        assertEquals(0xFFFFFFFF.toInt(), p[TextStyle.COLOR_INDEX_CURSOR])
+        assertEquals(0xFF334155.toInt(), p[TextStyle.COLOR_INDEX_SELECTION])
     }
 
     @Test

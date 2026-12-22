@@ -21,14 +21,31 @@ class SkinModelTest {
         assertEquals(0xFF4F8CFF.toInt(), classic.terminal.cursor)
 
         val systemLight = Skins.builtIn("system")!!
-        assertEquals(0xFFF6F6F6.toInt(), systemLight.terminal.background)
-        assertEquals(0xFF1A1A1A.toInt(), systemLight.terminal.foreground)
+        assertEquals("跟随系统浅色终端画布必须纯黑", 0xFF000000.toInt(), systemLight.terminal.background)
+        assertEquals("跟随系统浅色终端在纯黑底上用亮字", 0xFFF5F5F5.toInt(), systemLight.terminal.foreground)
+        assertEquals(0xFFFFFFFF.toInt(), systemLight.terminal.cursor)
+        assertEquals(0xFF334155.toInt(), systemLight.terminal.selection)
 
         val systemDark = Skins.effective(systemLight, systemDark = true, sunlight = false)
         assertEquals(0xFF1C1B18.toInt(), systemDark.terminal.background)
         assertEquals(0xFFEDE9DF.toInt(), systemDark.terminal.foreground)
         assertEquals(0xFF585B70.toInt(), systemDark.terminal.selection)
         assertEquals(0xFF89B4FA.toInt(), systemDark.shell.primary)
+    }
+
+    @Test
+    fun `follow system preset stays locked and switches with system`() {
+        val systemLight = Skins.builtIn("system")!!
+        assertTrue("跟随系统必须是内置预设", systemLight.builtIn)
+        assertTrue("跟随系统必须保留自适应标记", systemLight.adaptive)
+        assertEquals(Skins.ID_SYSTEM, systemLight.id)
+        assertFalse("浅色分支是白壳", systemLight.dark)
+        // 浅色系统下保持浅色壳 + 纯黑终端；不传系统暗色时不能被改写成暗色主题。
+        assertEquals(systemLight, Skins.effective(systemLight, systemDark = false, sunlight = false))
+        assertEquals(Skins.systemDark, Skins.effective(systemLight, systemDark = true, sunlight = false))
+        assertTrue("跟随系统暗色分支仍须为 Catppuccin Mocha 暗色", Skins.systemDark.dark)
+        assertEquals(Skins.ID_SYSTEM, Skins.systemDark.id)
+        assertEquals("跟随系统浅色壳仍为白底", 0xFFF6F6F6.toInt(), systemLight.shell.background)
     }
 
     @Test
