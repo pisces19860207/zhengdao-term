@@ -81,6 +81,7 @@ import androidx.compose.ui.unit.sp
 import com.example.zhengdao.core.ZhengdaoDirs
 import com.example.zhengdao.term.AppThemes
 import com.example.zhengdao.term.SkinStore
+import com.example.zhengdao.term.skinTextureBackground
 import com.example.zhengdao.terminal.AcpNative
 import com.example.zhengdao.terminal.ProotBinaries
 import com.example.zhengdao.terminal.ProotLaunchRules
@@ -144,15 +145,20 @@ class AcpSessionActivity : ComponentActivity() {
 private fun AcpSessionTheme(content: @Composable () -> Unit) {
     val context = LocalContext.current
     val systemDark = isSystemInDarkTheme()
+    val skin = SkinStore.effective(context, systemDark)
     MaterialTheme(
-        colorScheme = AppThemes.colorScheme(SkinStore.effective(context, systemDark), systemDark),
+        colorScheme = AppThemes.colorScheme(skin, systemDark),
         typography = AppThemes.typography(),
         shapes = AppThemes.shapes(),
         content = {
             Surface(
                 modifier = Modifier.fillMaxSize(),
                 color = MaterialTheme.colorScheme.background,
-            ) { content() }
+            ) {
+                Box(modifier = Modifier.fillMaxSize().skinTextureBackground(skin)) {
+                    content()
+                }
+            }
         },
     )
 }

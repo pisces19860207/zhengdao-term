@@ -65,6 +65,49 @@ class SkinModelTest {
     }
 
     @Test
+    fun `sunlight forces texture off while normal skin keeps it`() {
+        val textured = Skins.classic.copy(
+            texture = SkinTextureSpec(SkinTexturePattern.GRID, 0.12f),
+        )
+        assertEquals(
+            textured.texture,
+            Skins.effective(textured, systemDark = false, sunlight = false).texture,
+        )
+        val sun = Skins.effective(textured, systemDark = false, sunlight = true)
+        assertFalse("阳光模式必须关闭纹理", sun.texture.active)
+        assertEquals(SkinTexturePattern.NONE, sun.texture.pattern)
+        assertEquals(0f, sun.texture.opacity)
+
+        val grid = Skins.classic.copy(texture = SkinTextureSpec(SkinTexturePattern.GRID, 0f))
+        assertEquals(0f, Skins.effective(grid, false, false).texture.opacity)
+    }
+
+    @Test
+    fun `texture spec sanitizes opacity bounds`() {
+        assertEquals(0f, SkinTextureSpec(SkinTexturePattern.NONE, 0.18f).sanitized().opacity)
+        assertEquals(
+            SkinTextureSpec.MAX_OPACITY,
+            SkinTextureSpec(SkinTexturePattern.DOTS, 0.9f).sanitized().opacity,
+        )
+        assertEquals(0f, SkinTextureSpec(SkinTexturePattern.DOTS, -0.2f).sanitized().opacity)
+        assertTrue(SkinTextureSpec(SkinTexturePattern.GRID, 0.08f).active)
+        assertFalse(SkinTextureSpec(SkinTexturePattern.GRID, 0f).active)
+    }
+
+    @Test
+    fun `repair preserves manual ansi flag while fixing contrast`() {
+        val manual = Skins.classic.copy(
+            terminal = Skins.classic.terminal.copy(
+                ansi = List(16) { 0xFFEEEEEE.toInt() },
+                ansiManual = true,
+            ),
+        )
+        val fixed = SkinReadabilityCheck.repair(manual)
+        assertTrue("一键修正不应偷偷把自定义 ANSI 标记清掉", fixed.terminal.ansiManual)
+        assertEquals(ReadabilityLevel.EXCELLENT, SkinReadabilityCheck.evaluate(fixed).level)
+    }
+
+    @Test
     fun `repair fixes low contrast custom skin`() {
         val badTerminal = TerminalTokens(
             background = 0xFFFFFFFF.toInt(),

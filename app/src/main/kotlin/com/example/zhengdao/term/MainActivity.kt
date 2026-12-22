@@ -137,6 +137,7 @@ class MainActivity : ComponentActivity() {
                     Box(
                         Modifier
                             .fillMaxSize()
+                            .skinTextureBackground(scheme)
                             .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.ime)),
                     ) {
                         when {

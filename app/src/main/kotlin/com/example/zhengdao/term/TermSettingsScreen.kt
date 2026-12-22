@@ -4,6 +4,7 @@ package com.example.zhengdao.term
 import android.app.LocaleManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.LocaleList
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -63,6 +64,9 @@ import com.example.zhengdao.terminal.AppSkin
 import com.example.zhengdao.terminal.Skins
 import com.example.zhengdao.terminal.TerminalPrefs
 import com.example.zhengdao.ui.InstallFlow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 
 /**
  * 设置页（2026-12-21 UI/UX 改版）：固定顶栏 + 卡片分组（主题、环境、缓存、镜像、日志、关于）。
@@ -144,6 +148,64 @@ internal fun TermSettingsScreen(
             logBusy = false
             notice = if (ok) Notice(R.string.term_settings_log_exported)
             else Notice(R.string.term_settings_log_export_error, err.orEmpty())
+        }
+    }
+
+    // 皮肤导入导出（v2）：同样走 SAF，不申请存储权限；导入的文件先过 SkinCodec 校验。
+    var pendingExportSkin by remember { mutableStateOf<AppSkin?>(null) }
+    var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
+    val skinExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        val target = pendingExportSkin
+        pendingExportSkin = null
+        if (uri == null || target == null) return@rememberLauncherForActivityResult
+        val ok = runCatching {
+            val output = context.contentResolver.openOutputStream(uri, "wt") ?: error("open failed")
+            output.use { it.write(SkinCodec.encode(target).toByteArray(Charsets.UTF_8)) }
+        }.isSuccess
+        notice = if (ok) Notice(R.string.term_settings_theme_exported)
+        else Notice(R.string.term_settings_theme_export_error)
+    }
+    val skinImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        pendingImportUri = uri
+    }
+    LaunchedEffect(pendingImportUri) {
+        val uri = pendingImportUri ?: return@LaunchedEffect
+        try {
+            val raw = withContext(Dispatchers.IO) { readSkinFile(context, uri) }
+            if (raw == null) {
+                notice = Notice(R.string.term_settings_theme_import_error_read)
+                return@LaunchedEffect
+            }
+            when (val result = SkinCodec.decode(raw)) {
+                is SkinCodec.DecodeResult.Success -> {
+                    val imported = SkinStore.importCustom(context, result.skin)
+                    SkinStore.select(context, imported)
+                    skin = imported
+                    customSkins = SkinStore.customSkins(context)
+                    onSchemeChange(imported)
+                    notice = Notice(R.string.term_settings_theme_imported, imported.name)
+                }
+                is SkinCodec.DecodeResult.Failure -> {
+                    val resId = when (result.reason) {
+                        SkinCodec.Reason.EMPTY,
+                        SkinCodec.Reason.INVALID_JSON,
+                        SkinCodec.Reason.WRONG_FORMAT,
+                        -> R.string.term_settings_theme_import_error_format
+                        SkinCodec.Reason.TOO_LARGE -> R.string.term_settings_theme_import_error_size
+                        SkinCodec.Reason.BAD_COLOR -> R.string.term_settings_theme_import_error_color
+                        SkinCodec.Reason.BAD_ANSI -> R.string.term_settings_theme_import_error_ansi
+                        SkinCodec.Reason.BAD_TEXTURE -> R.string.term_settings_theme_import_error_texture
+                    }
+                    notice = Notice(resId)
+                }
+            }
+        } finally {
+            // 读完再清 URI：提前清空会改变 LaunchedEffect 的 key，把正在读文件的协程取消掉。
+            pendingImportUri = null
         }
     }
 
@@ -339,6 +401,42 @@ internal fun TermSettingsScreen(
                                 maxLines = 1,
                             )
                         }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { skinImportLauncher.launch(arrayOf("*/*")) },
+                        modifier = Modifier.weight(1f).height(44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.term_settings_theme_import),
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            pendingExportSkin = skin
+                            skinExportLauncher.launch(SkinCodec.exportFileName(skin.name))
+                        },
+                        modifier = Modifier.weight(1f).height(44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.term_settings_theme_export),
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
                 Row(
@@ -914,6 +1012,28 @@ private fun applyAppLanguage(context: Context, tag: String) {
         LocaleList.forLanguageTags(tag)
     }
 }
+
+/**
+ * 读取导入的皮肤文件：最多读 4×[SkinCodec.MAX_CHARS] 字节；
+ * 超出上限时截断出的字符串长度必然大于 MAX_CHARS，交给 [SkinCodec.decode] 报 TOO_LARGE。
+ */
+private fun readSkinFile(context: Context, uri: Uri): String? = runCatching {
+    val input = context.contentResolver.openInputStream(uri) ?: return null
+    input.use { stream ->
+        val limit = SkinCodec.MAX_CHARS * 4 + 4
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0
+        while (total < limit) {
+            val want = minOf(buffer.size, limit - total)
+            val read = stream.read(buffer, 0, want)
+            if (read <= 0) break
+            out.write(buffer, 0, read)
+            total += read
+        }
+        out.toString(Charsets.UTF_8.name())
+    }
+}.getOrNull()
 
 @Composable
 private fun LanguageOptionRow(

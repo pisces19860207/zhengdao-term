@@ -93,6 +93,37 @@ data class ShellTokens(
     }
 }
 
+/** 壳面透明纹理：内置程序化图案，不依赖图片/存储权限，低透明度叠加在背景上。 */
+enum class SkinTexturePattern(val id: String) {
+    NONE("none"),
+    DOTS("dots"),
+    GRID("grid"),
+    DIAGONAL("diagonal"),
+    PAPER("paper"),
+}
+
+data class SkinTextureSpec(
+    val pattern: SkinTexturePattern = SkinTexturePattern.NONE,
+    val opacity: Float = 0f,
+) {
+    /** 有效纹理；透明度上限 20%，保证只是氛围叠加，不压过正文对比度。 */
+    val active: Boolean
+        get() = pattern != SkinTexturePattern.NONE && opacity > 0f
+
+    fun sanitized(): SkinTextureSpec = copy(
+        opacity = if (pattern == SkinTexturePattern.NONE) 0f else opacity.coerceIn(0f, MAX_OPACITY),
+    )
+
+    companion object {
+        const val MAX_OPACITY = 0.20f
+        const val DEFAULT_OPACITY = 0.08f
+        val None = SkinTextureSpec()
+
+        fun pattern(id: String?): SkinTexturePattern? =
+            SkinTexturePattern.values().firstOrNull { it.id == id }
+    }
+}
+
 /** 终端令牌：画布底色、正文、光标、选区与 16 个 ANSI 色。 */
 data class TerminalTokens(
     val background: Int,
@@ -100,6 +131,8 @@ data class TerminalTokens(
     val cursor: Int,
     val selection: Int,
     val ansi: List<Int>,
+    /** true 表示 ANSI 已被用户精细调整；改终端底色时不再自动覆盖。 */
+    val ansiManual: Boolean = false,
 ) {
     fun withReadableAnsi(): TerminalTokens =
         copy(ansi = ansi.map { SkinColor.ensureContrast(it, background, 4.5) })
@@ -110,7 +143,8 @@ data class TerminalTokens(
  *
  * - [builtIn]：内置皮肤不可改名/删除，只能复制后编辑；
  * - [adaptive]：目前只有「跟随系统」使用，深浅切换由 [Skins.effective] 解析；
- * - [sunlight]：标记该对象本身就是高对比阳光变体（内置「日光」或派生结果）。
+ * - [sunlight]：标记该对象本身就是高对比阳光变体（内置「日光」或派生结果）；
+ * - [texture]：v2 壳面透明纹理（阳光变体自动关闭，保证强光可读）。
  */
 data class AppSkin(
     val id: String,
@@ -121,6 +155,7 @@ data class AppSkin(
     val sunlight: Boolean = false,
     val shell: ShellTokens,
     val terminal: TerminalTokens,
+    val texture: SkinTextureSpec = SkinTextureSpec.None,
 )
 
 enum class ReadabilityLevel { EXCELLENT, GOOD, NEEDS_ADJUST }
@@ -306,7 +341,7 @@ object SkinReadabilityCheck {
 object SkinMath {
 
     /**
-     * 阳光模式：浅底近黑字，正文/终端对比度 ≥12:1 的量级；关闭透明/纹理（v1 本身无纹理），
+     * 阳光模式：浅底近黑字，正文/终端对比度 ≥12:1 的量级；强制关闭透明纹理，
      * 加强光标与选区，保留原皮肤的主色倾向（压暗到对白底 ≥7:1 后作为强调色）。
      */
     fun sunlight(base: AppSkin): AppSkin {
@@ -340,6 +375,7 @@ object SkinMath {
             sunlight = true,
             shell = shell,
             terminal = terminal,
+            texture = SkinTextureSpec.None,
         )
     }
 }

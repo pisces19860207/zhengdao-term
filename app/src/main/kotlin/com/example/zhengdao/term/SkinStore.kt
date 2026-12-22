@@ -5,6 +5,8 @@ import android.content.Context
 import androidx.core.content.edit
 import com.example.zhengdao.terminal.AppSkin
 import com.example.zhengdao.terminal.ShellTokens
+import com.example.zhengdao.terminal.SkinTexturePattern
+import com.example.zhengdao.terminal.SkinTextureSpec
 import com.example.zhengdao.terminal.Skins
 import com.example.zhengdao.terminal.TerminalPrefs
 import com.example.zhengdao.terminal.TerminalTokens
@@ -80,25 +82,56 @@ object SkinStore {
 
     fun duplicate(context: Context, source: AppSkin, name: String): AppSkin {
         val existing = customSkins(context)
-        val used = existing.map { it.id }.toSet()
-        var candidate: String
-        var n = 0
-        do {
-            candidate = CUSTOM_PREFIX + System.currentTimeMillis().toString(36) + "_" + n
-            n++
-        } while (candidate in used)
         val copy = AppSkin(
-            id = candidate,
-            name = name,
+            id = newCustomId(existing.map { it.id }.toSet()),
+            name = uniqueName(name, existing.map { it.name }.toSet()),
             builtIn = false,
             dark = source.dark,
             adaptive = false,
             sunlight = false,
             shell = source.shell,
             terminal = source.terminal,
+            texture = source.texture.sanitized(),
         )
         saveCustom(context, copy)
         return copy
+    }
+
+    /** 导入一份皮肤草稿：忽略文件里的 id/内置标记，分配新 id 与不冲突的名字。 */
+    fun importCustom(context: Context, draft: AppSkin): AppSkin {
+        val existing = customSkins(context)
+        val imported = draft.copy(
+            id = newCustomId(existing.map { it.id }.toSet()),
+            name = uniqueName(draft.name, existing.map { it.name }.toSet()),
+            builtIn = false,
+            adaptive = false,
+            sunlight = false,
+            texture = draft.texture.sanitized(),
+        )
+        saveCustom(context, imported)
+        return imported
+    }
+
+    private fun newCustomId(used: Set<String>): String {
+        var candidate: String
+        var n = 0
+        do {
+            candidate = CUSTOM_PREFIX + System.currentTimeMillis().toString(36) + "_" + n
+            n++
+        } while (candidate in used)
+        return candidate
+    }
+
+    private fun uniqueName(raw: String, existing: Set<String>): String {
+        val base = raw.trim().filterNot { it.isISOControl() }.take(24).ifBlank { "Custom" }
+        if (base !in existing) return base
+        var i = 2
+        while (true) {
+            val suffix = " $i"
+            val candidate = base.take((24 - suffix.length).coerceAtLeast(1)) + suffix
+            if (candidate !in existing) return candidate
+            i++
+        }
     }
 
     /** 删除自定义皮肤；若删的是当前皮肤，返回 true 表示已回落到默认。 */
@@ -158,6 +191,7 @@ object SkinStore {
         put("dark", skin.dark)
         put("shell", shellToJson(skin.shell))
         put("terminal", terminalToJson(skin.terminal))
+        put("texture", textureToJson(skin.texture))
     }
 
     private fun shellToJson(shell: ShellTokens): JSONObject = JSONObject().apply {
@@ -193,6 +227,12 @@ object SkinStore {
         put("cursor", terminal.cursor)
         put("selection", terminal.selection)
         put("ansi", JSONArray().apply { terminal.ansi.forEach { put(it) } })
+        put("ansiManual", terminal.ansiManual)
+    }
+
+    private fun textureToJson(texture: SkinTextureSpec): JSONObject = JSONObject().apply {
+        put("pattern", texture.pattern.id)
+        put("opacity", texture.opacity.toDouble())
     }
 
     private fun parseSkins(raw: String?): List<AppSkin> {
@@ -206,7 +246,9 @@ object SkinStore {
                 if (!id.startsWith(CUSTOM_PREFIX)) continue
                 val shell = parseShell(obj.optJSONObject("shell") ?: continue) ?: continue
                 val terminal = parseTerminal(obj.optJSONObject("terminal") ?: continue) ?: continue
-                val name = obj.optString("name", "Custom").trim().take(24).ifBlank { "Custom" }
+                val texture = parseTexture(obj.optJSONObject("texture"))
+                val name = obj.optString("name", "Custom").trim().filterNot { it.isISOControl() }
+                    .take(24).ifBlank { "Custom" }
                 out.add(
                     AppSkin(
                         id = id,
@@ -217,6 +259,7 @@ object SkinStore {
                         sunlight = false,
                         shell = shell,
                         terminal = terminal,
+                        texture = texture,
                     ),
                 )
             }
@@ -266,6 +309,13 @@ object SkinStore {
             cursor = obj.optLong("cursor").toInt(),
             selection = obj.optLong("selection").toInt(),
             ansi = ansi,
+            ansiManual = obj.optBoolean("ansiManual", false),
         )
+    }
+
+    private fun parseTexture(obj: JSONObject?): SkinTextureSpec {
+        if (obj == null) return SkinTextureSpec.None
+        val pattern = SkinTextureSpec.pattern(obj.optString("pattern")) ?: SkinTexturePattern.NONE
+        return SkinTextureSpec(pattern, obj.optDouble("opacity", 0.0).toFloat()).sanitized()
     }
 }

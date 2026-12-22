@@ -33,6 +33,9 @@ class TermSettingsGateTest {
     private val settingsSources = listOf(
         "src/main/kotlin/com/example/zhengdao/term/TermSettingsScreen.kt",
         "src/main/kotlin/com/example/zhengdao/term/ThemeStudioScreen.kt",
+        "src/main/kotlin/com/example/zhengdao/term/SkinStore.kt",
+        "src/main/kotlin/com/example/zhengdao/term/SkinCodec.kt",
+        "src/main/kotlin/com/example/zhengdao/term/SkinTextureUi.kt",
         "src/main/kotlin/com/example/zhengdao/term/TermSettingsActions.kt",
         "src/main/kotlin/com/example/zhengdao/term/MainActivity.kt",
     )

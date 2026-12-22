@@ -26,6 +26,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -50,9 +51,12 @@ import com.example.zhengdao.terminal.ReadabilityLevel
 import com.example.zhengdao.terminal.ShellTokens
 import com.example.zhengdao.terminal.SkinColor
 import com.example.zhengdao.terminal.SkinReadabilityCheck
+import com.example.zhengdao.terminal.SkinTexturePattern
+import com.example.zhengdao.terminal.SkinTextureSpec
 import com.example.zhengdao.terminal.Skins
 import com.example.zhengdao.terminal.TerminalTokens
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /** 内置皮肤的资源名；自定义皮肤直接用用户起的名字。 */
 internal fun builtInSkinNameRes(id: String): Int? = when (id) {
@@ -128,6 +132,7 @@ internal fun SkinPreviewCard(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
                     .background(Color(shell.background))
+                    .skinTextureBackground(skin)
                     .padding(horizontal = 7.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -227,6 +232,7 @@ internal fun SkinEditorScreen(
     var skin by remember(initial) { mutableStateOf(initial) }
     var nameInput by remember(initial.id) { mutableStateOf(initial.name) }
     var tab by remember { mutableStateOf(0) }
+    var ansiIndex by remember(initial.id) { mutableStateOf(0) }
     var fixedOnce by remember(initial.id) { mutableStateOf(false) }
     val defaultName = stringResource(R.string.term_settings_theme_default_name)
     val readability = remember(skin) { SkinReadabilityCheck.evaluate(skin) }
@@ -373,6 +379,14 @@ internal fun SkinEditorScreen(
                             onClick = { skin = skin.copy(dark = true) },
                         )
                     }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                            .height(1.dp)
+                            .background(MaterialTheme.colorScheme.outlineVariant),
+                    )
+                    TextureEditor(skin = skin, onChange = { skin = it })
                 }
 
                 1 -> ZdCard {
@@ -427,21 +441,19 @@ internal fun SkinEditorScreen(
                             onChange = { skin = field.update(skin, it) },
                         )
                     }
-                    Row(
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        skin.terminal.ansi.forEach { argb ->
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(14.dp)
-                                    .background(Color(argb), RoundedCornerShape(2.dp)),
-                            )
-                        }
-                    }
+                            .padding(top = 4.dp)
+                            .height(1.dp)
+                            .background(MaterialTheme.colorScheme.outlineVariant),
+                    )
+                    AnsiPaletteEditor(
+                        skin = skin,
+                        selectedIndex = ansiIndex,
+                        onSelectIndex = { ansiIndex = it },
+                        onChange = { skin = it },
+                    )
                 }
             }
 
@@ -478,10 +490,11 @@ private fun SkinLargePreview(skin: AppSkin) {
         border = BorderStroke(1.dp, Color(shell.outlineVariant)),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        Box(modifier = Modifier.fillMaxWidth().skinTextureBackground(skin)) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "Aa",
@@ -588,6 +601,7 @@ private fun SkinLargePreview(skin: AppSkin) {
         }
     }
 }
+}
 
 @Composable
 private fun SkinPresetRow(
@@ -673,13 +687,178 @@ private fun StudioTabButton(
 }
 
 @Composable
+private fun TextureEditor(
+    skin: AppSkin,
+    onChange: (AppSkin) -> Unit,
+) {
+    Text(
+        text = stringResource(R.string.term_settings_theme_texture_title),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Text(
+        text = stringResource(R.string.term_settings_theme_texture_hint),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        TEXTURE_OPTIONS.forEach { (pattern, labelRes) ->
+            StudioTabButton(
+                text = stringResource(labelRes),
+                selected = skin.texture.pattern == pattern,
+                modifier = Modifier.width(66.dp),
+                onClick = {
+                    val opacity = when {
+                        pattern == SkinTexturePattern.NONE -> 0f
+                        skin.texture.opacity <= 0f -> SkinTextureSpec.DEFAULT_OPACITY
+                        else -> skin.texture.opacity
+                    }
+                    onChange(skin.copy(texture = SkinTextureSpec(pattern, opacity).sanitized()))
+                },
+            )
+        }
+    }
+    val percent = (skin.texture.opacity.coerceIn(0f, SkinTextureSpec.MAX_OPACITY) * 100f).roundToInt()
+    Text(
+        text = stringResource(R.string.term_settings_theme_texture_opacity, percent),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Slider(
+        value = skin.texture.opacity.coerceIn(0f, SkinTextureSpec.MAX_OPACITY),
+        onValueChange = { value ->
+            onChange(skin.copy(texture = skin.texture.copy(opacity = value).sanitized()))
+        },
+        valueRange = 0f..SkinTextureSpec.MAX_OPACITY,
+        enabled = skin.texture.pattern != SkinTexturePattern.NONE,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun AnsiPaletteEditor(
+    skin: AppSkin,
+    selectedIndex: Int,
+    onSelectIndex: (Int) -> Unit,
+    onChange: (AppSkin) -> Unit,
+) {
+    Text(
+        text = stringResource(R.string.term_settings_theme_ansi_title),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Text(
+        text = stringResource(
+            if (skin.terminal.ansiManual) {
+                R.string.term_settings_theme_ansi_manual_hint
+            } else {
+                R.string.term_settings_theme_terminal_auto_hint
+            },
+        ),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (row in 0 until 4) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (col in 0 until 4) {
+                    val index = row * 4 + col
+                    val argb = skin.terminal.ansi.getOrElse(index) { skin.terminal.foreground }
+                    val selected = index == selectedIndex
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                            .selectable(
+                                selected = selected,
+                                role = Role.RadioButton,
+                                onClick = { onSelectIndex(index) },
+                            ),
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color(argb),
+                        border = BorderStroke(
+                            if (selected) 2.dp else 1.dp,
+                            if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                            },
+                        ),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = index.toString().padStart(2, '0'),
+                                color = Color(SkinColor.contrastText(argb)),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+    val selectedColor = skin.terminal.ansi.getOrElse(selectedIndex) { skin.terminal.foreground }
+    ColorFieldRow(
+        label = stringResource(R.string.term_settings_theme_ansi_slot, selectedIndex),
+        color = selectedColor,
+        resetKey = selectedIndex to selectedColor,
+        onChange = { color ->
+            val updated = skin.terminal.ansi.toMutableList().also { list ->
+                if (selectedIndex in list.indices) list[selectedIndex] = color
+            }
+            onChange(
+                skin.copy(
+                    terminal = skin.terminal.copy(ansi = updated, ansiManual = true),
+                ),
+            )
+        },
+    )
+    if (skin.terminal.ansiManual) {
+        OutlinedButton(
+            onClick = {
+                val fixed = skin.terminal.ansi.map { argb ->
+                    SkinColor.ensureContrast(argb, skin.terminal.background, 4.5)
+                }
+                onChange(
+                    skin.copy(
+                        terminal = skin.terminal.copy(ansi = fixed, ansiManual = false),
+                    ),
+                )
+            },
+            modifier = Modifier.fillMaxWidth().height(42.dp),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            Text(stringResource(R.string.term_settings_theme_ansi_auto_reset))
+        }
+    }
+}
+
+private val TEXTURE_OPTIONS: List<Pair<SkinTexturePattern, Int>> = listOf(
+    SkinTexturePattern.NONE to R.string.term_settings_theme_texture_none,
+    SkinTexturePattern.DOTS to R.string.term_settings_theme_texture_dots,
+    SkinTexturePattern.GRID to R.string.term_settings_theme_texture_grid,
+    SkinTexturePattern.DIAGONAL to R.string.term_settings_theme_texture_diagonal,
+    SkinTexturePattern.PAPER to R.string.term_settings_theme_texture_paper,
+)
+
+@Composable
 private fun ColorFieldRow(
     label: String,
     color: Int,
+    resetKey: Any = color,
     onChange: (Int) -> Unit,
 ) {
-    var text by remember(color) { mutableStateOf(SkinColor.formatHex(color)) }
-    var touched by remember(color) { mutableStateOf(false) }
+    var text by remember(resetKey) { mutableStateOf(SkinColor.formatHex(color)) }
+    var touched by remember(resetKey) { mutableStateOf(false) }
     val valid = SkinColor.parseHex(text) != null
     val showError = touched && text.isNotEmpty() && !valid
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -762,7 +941,11 @@ private fun editShell(skin: AppSkin, block: (ShellTokens) -> ShellTokens): AppSk
 
 private fun editTerminalBackground(skin: AppSkin, color: Int): AppSkin {
     val terminal = skin.terminal
-    val ansi = terminal.ansi.map { SkinColor.ensureContrast(it, color, 4.5) }
+    val ansi = if (terminal.ansiManual) {
+        terminal.ansi
+    } else {
+        terminal.ansi.map { SkinColor.ensureContrast(it, color, 4.5) }
+    }
     return skin.copy(terminal = terminal.copy(background = color, ansi = ansi))
 }
 
