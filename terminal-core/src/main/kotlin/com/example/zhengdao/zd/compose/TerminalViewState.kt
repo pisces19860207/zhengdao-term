@@ -106,6 +106,8 @@ class TerminalViewState(
         private set
 
     private val inputLine = StringBuilder()
+    /** 输入前捕获的当前提示符（含提示符后的空格）；用于从屏幕提取真实命令行。 */
+    private var linePrompt: String? = null
     private var pendingDangerousSuffix: String = ""
 
     /** 确认执行待确认的高危命令（补发当初被拦下的回车与余下文本）。 */
@@ -117,6 +119,7 @@ class TerminalViewState(
         pendingDangerousReason = null
         pendingDangerousSuffix = ""
         inputLine.setLength(0)
+        linePrompt = null
         if (suffix.isNotEmpty()) {
             commitText(suffix)
         } else {
@@ -132,18 +135,49 @@ class TerminalViewState(
         pendingDangerousReason = null
         pendingDangerousSuffix = ""
         inputLine.setLength(0)
+        linePrompt = null
         writeRawSequence("\u0015")
+    }
+
+    /** 从终端屏幕提取提示符后的当前命令行；屏幕不可用时退回本地缓冲。 */
+    private fun currentCommandLine(): String {
+        val em = emulator
+        val prompt = linePrompt
+        if (em != null && prompt != null) {
+            val rows = ArrayList<String>(em.mRows)
+            for (r in 0 until em.mRows) {
+                val snap = em.screen.getRowSnapshot(r)
+                rows.add(String(snap.mText, 0, snap.spaceUsed.coerceAtMost(snap.mText.size)))
+            }
+            TerminalCommandLine.extract(rows, em.cursorRow, prompt)?.let { return it }
+        }
+        return inputLine.toString().trim()
+    }
+
+    /**
+     * 在用户第一次输入前记下提示符前缀（光标左侧文本）。之后 shell 的 readline
+     * 补全/方向键编辑只改屏幕，不再依赖 App 侧 `inputLine` 猜测。
+     */
+    private fun capturePromptIfNeeded() {
+        if (linePrompt != null) return
+        val em = emulator ?: return
+        if (em.isAlternateBufferActive) return
+        val row = em.cursorRow
+        val col = em.cursorCol
+        if (row !in 0 until em.mRows || col <= 0) return
+        val snap = em.screen.getRowSnapshot(row)
+        val end = snap.findStartOfColumn(col).coerceIn(0, snap.spaceUsed)
+        if (end <= 0) return
+        val prefix = String(snap.mText, 0, end)
+        if (prefix.isNotBlank()) linePrompt = prefix
     }
 
     /** 回车保护检查：返回 true 表示已拦下并进入待确认状态。 */
     private fun guardEnter(): Boolean {
-        if (!commandGuardEnabled) {
-            inputLine.setLength(0)
-            return false
-        }
-        val line = inputLine.toString().trim()
+        val line = if (commandGuardEnabled) currentCommandLine().trim() else ""
+        linePrompt = null
         inputLine.setLength(0)
-        if (line.isEmpty()) return false
+        if (!commandGuardEnabled || line.isEmpty()) return false
         val risk = com.example.zhengdao.terminal.WorkbenchNative.commandRisk(line)
         val msg = com.example.zhengdao.terminal.WorkbenchNative.riskMessage(risk) ?: return false
         pendingDangerousCommand = line
@@ -187,6 +221,8 @@ class TerminalViewState(
         appliedCellWidthPx = -1
         appliedCellHeightPx = -1
         session = newSession
+        linePrompt = null
+        inputLine.setLength(0)
         applyResize()
         title = emulator?.title ?: newSession.emulator?.title
         bump()
@@ -338,7 +374,10 @@ class TerminalViewState(
                 }
                 0x7f, 0x08 -> if (inputLine.isNotEmpty()) inputLine.setLength(inputLine.length - 1)
                 0x03 -> inputLine.setLength(0)
-                else -> if (codePoint >= 0x20) inputLine.appendCodePoint(codePoint)
+                else -> if (codePoint >= 0x20) {
+                    capturePromptIfNeeded()
+                    inputLine.appendCodePoint(codePoint)
+                }
             }
         } else if (controlDown && codePoint == 0x03) {
             inputLine.setLength(0)
@@ -363,6 +402,7 @@ class TerminalViewState(
 
         val shift = stickyShift
         if (stickyShift) stickyShift = false
+        if (inputLine.isEmpty()) capturePromptIfNeeded()
         val cps = TerminalInputRules.codePointsOf(text)
         for (index in cps.indices) {
             val rawCodePoint = cps[index]
@@ -461,6 +501,7 @@ class TerminalViewState(
     fun sendInterrupt() {
         KnowledgeBaseHints.clearLine()
         inputLine.setLength(0)
+        linePrompt = null
         writeRawSequence("\u0003")
     }
 
@@ -490,14 +531,23 @@ class TerminalViewState(
         bump()
     }
 
-    /** 改行语义的特殊键：清掉资料库线索与高风险命令行缓冲。 */
+    /** 改行/编辑语义的特殊键：清掉资料库线索；高危命令则从屏幕重新取当前命令行。 */
     private fun clearLineForSpecialKey(keyCode: Int) {
-        if (keyCode == KeyEvent.KEYCODE_ESCAPE ||
-            keyCode == KeyEvent.KEYCODE_DPAD_UP ||
-            keyCode == KeyEvent.KEYCODE_DPAD_DOWN
-        ) {
-            KnowledgeBaseHints.clearLine()
-            inputLine.setLength(0)
+        when (keyCode) {
+            KeyEvent.KEYCODE_ESCAPE,
+            KeyEvent.KEYCODE_DPAD_UP,
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                KnowledgeBaseHints.clearLine()
+                inputLine.setLength(0)
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_MOVE_HOME,
+            KeyEvent.KEYCODE_MOVE_END,
+            KeyEvent.KEYCODE_FORWARD_DEL,
+            KeyEvent.KEYCODE_TAB,
+            KeyEvent.KEYCODE_PAGE_UP,
+            KeyEvent.KEYCODE_PAGE_DOWN -> KnowledgeBaseHints.clearLine()
         }
     }
 

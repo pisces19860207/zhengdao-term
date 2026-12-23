@@ -966,27 +966,26 @@ class ComposeTerminalActivity : ComponentActivity() {
                     com.example.zhengdao.rootfs.RootfsCache.dir(appContext),
                     ProotLauncher.DEFAULT_ROOTFS_URL.substringAfterLast('/'),
                 )
-                val staging = File(archive.parentFile, archive.name + ".part")
+                val staging = File(archive.parentFile, archive.name + ".saf.part")
                 staging.delete()
                 try {
                     contentResolver.openInputStream(uri)?.use { input ->
                         staging.outputStream().use { input.copyTo(it) }
                     } ?: throw IllegalStateException("无法读取所选文件")
-                    if (!staging.renameTo(archive)) {
-                        staging.copyTo(archive, overwrite = true)
-                        staging.delete()
-                    }
-                } catch (t: Throwable) {
+                    installStatus("本地包读取完成（${staging.length() / (1024 * 1024)} MB），开始校验")
+                    // SAF 自选包没有同目录边车可读；只认验签索引或本机上次装成的记录（sidecar 传空）。
+                    // 用临时文件校验并只在校验通过后替换正式缓存名，拒绝时不动原有缓存包。
+                    installGatedLocalArchive(
+                        appContext,
+                        staging,
+                        sidecar = null,
+                        sidecarText = null,
+                        localName = archive.name,
+                        promoteTo = archive,
+                    )
+                } finally {
                     staging.delete()
-                    throw t
                 }
-                installStatus("本地包读取完成（${archive.length() / (1024 * 1024)} MB），开始解压")
-                RootfsInstaller.ensureFreeSpace(appContext, archive.length())
-                RootfsInstaller.install(appContext, archive) { }
-                com.example.zhengdao.rootfs.RootfsCache.pruneKeep(appContext)
-                com.example.zhengdao.ui.RootfsState.markInstalled()
-                finishInstall("安装完成！安装包已保留在缓存（重装免下载，本次未联网下载）")
-                relaunchDebian()
             } catch (t: Throwable) {
                 installFailed(t)
             } finally {
@@ -1019,54 +1018,79 @@ class ComposeTerminalActivity : ComponentActivity() {
                 val sidecarText = sidecar?.let { f ->
                     runCatching { f.readText() }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
                 }
-                val localGate = com.example.zhengdao.rootfs.IndexTrust.gateForLocal(
-                    result = RootfsIndexFetcher.fetch(),
-                    localName = archive.name,
-                    localSize = archive.length(),
-                    sidecar = sidecarText,
-                    remembered = rememberedArchiveSha(appContext),
-                )
-                if (localGate is com.example.zhengdao.rootfs.InstallGate.Deny) {
-                    installFailed("${localGate.title}：${localGate.hint}")
-                    return@Thread
-                }
-                val allow = localGate as com.example.zhengdao.rootfs.InstallGate.Allow
-                val idx = allow.index
-                allow.note?.let {
-                    RunLog.log("本地包安装：$it")
-                    installStatus(it)
-                }
-                val candidates = listOf(allow.sha256 to allow.source) + allow.alternates
-                val verified = candidates.firstOrNull { (sha, _) ->
-                    runCatching { RootfsDownloader.verifySha256(archive, sha) }.isSuccess
-                }
-                if (verified == null) {
-                    val tried = candidates.joinToString("、") { it.second }
-                    installFailed("安装包校验失败：试过「$tried」共 ${candidates.size} 个校验值，没有一个与这个包对得上。请重新下载安装包后重试。")
-                    return@Thread
-                }
-                val expectedSha = verified.first
-                installStatus("SHA256 校验通过（来源：${verified.second}）")
-                val sidecarFile = sidecar
-                if (verified.second == "索引" && sidecarFile != null && sidecarText != null &&
-                    !sidecarText.equals(expectedSha, ignoreCase = true)
-                ) {
-                    runCatching { sidecarFile.writeText("$expectedSha\n") }
-                }
-                installStatus("开始解压（约需几分钟，请勿离开）")
-                val envToWrite = RootfsInstaller.envForMarker(idx?.env, idx?.sha256, expectedSha)
-                RootfsInstaller.ensureFreeSpace(appContext, archive.length())
-                RootfsInstaller.install(appContext, archive, envToWrite, expectedSha) { }
-                com.example.zhengdao.rootfs.RootfsCache.pruneKeep(appContext)
-                com.example.zhengdao.ui.RootfsState.markInstalled()
-                finishInstall("安装完成！安装包已保留在缓存（重装免下载）")
-                relaunchDebian()
+                installGatedLocalArchive(appContext, archive, sidecar, sidecarText)
             } catch (t: Throwable) {
                 installFailed(t)
             } finally {
                 installing.set(false)
             }
         }, "zd-install-cache").apply { isDaemon = true }.start()
+    }
+
+    /**
+     * 本地缓存包 / SAF 自选包的统一信任门：先过 [IndexTrust.gateForLocal]
+     * （验签索引 / 同名 .sha256 / 本机上次装成的 sha 三者之一），再逐字节核对期望 SHA-256，
+     * 通过后才带 expectedSha 交给 [RootfsInstaller.install]。无校验值一律拒绝。
+     */
+    private fun installGatedLocalArchive(
+        appContext: Context,
+        archive: File,
+        sidecar: File?,
+        sidecarText: String?,
+        localName: String = archive.name,
+        promoteTo: File? = null,
+    ) {
+        val localGate = com.example.zhengdao.rootfs.IndexTrust.gateForLocal(
+            result = RootfsIndexFetcher.fetch(),
+            localName = localName,
+            localSize = archive.length(),
+            sidecar = sidecarText,
+            remembered = rememberedArchiveSha(appContext),
+        )
+        if (localGate is com.example.zhengdao.rootfs.InstallGate.Deny) {
+            installFailed("${localGate.title}：${localGate.hint}")
+            return
+        }
+        val allow = localGate as com.example.zhengdao.rootfs.InstallGate.Allow
+        val idx = allow.index
+        allow.note?.let {
+            RunLog.log("本地包安装：$it")
+            installStatus(it)
+        }
+        val candidates = listOf(allow.sha256 to allow.source) + allow.alternates
+        val verified = candidates.firstOrNull { (sha, _) ->
+            runCatching { RootfsDownloader.verifySha256(archive, sha) }.isSuccess
+        }
+        if (verified == null) {
+            val tried = candidates.joinToString("、") { it.second }
+            installFailed("安装包校验失败：试过「$tried」共 ${candidates.size} 个校验值，没有一个与这个包对得上。请重新下载安装包后重试。")
+            return
+        }
+        val expectedSha = verified.first
+        installStatus("SHA256 校验通过（来源：${verified.second}）")
+        if (verified.second == "索引" && sidecar != null && sidecarText != null &&
+            !sidecarText.equals(expectedSha, ignoreCase = true)
+        ) {
+            runCatching { sidecar.writeText("$expectedSha\n") }
+        }
+        installStatus("开始解压（约需几分钟，请勿离开）")
+        var installArchive = archive
+        if (promoteTo != null && promoteTo.canonicalPath != archive.canonicalPath) {
+            promoteTo.parentFile?.mkdirs()
+            if (promoteTo.exists()) promoteTo.delete()
+            if (!archive.renameTo(promoteTo)) {
+                archive.copyTo(promoteTo, overwrite = true)
+                archive.delete()
+            }
+            installArchive = promoteTo
+        }
+        val envToWrite = RootfsInstaller.envForMarker(idx?.env, idx?.sha256, expectedSha)
+        RootfsInstaller.ensureFreeSpace(appContext, installArchive.length())
+        RootfsInstaller.install(appContext, installArchive, envToWrite, expectedSha) { }
+        com.example.zhengdao.rootfs.RootfsCache.pruneKeep(appContext)
+        com.example.zhengdao.ui.RootfsState.markInstalled()
+        finishInstall("安装完成！安装包已保留在缓存（重装免下载）")
+        relaunchDebian()
     }
 
     private fun startInstall(url: String) {

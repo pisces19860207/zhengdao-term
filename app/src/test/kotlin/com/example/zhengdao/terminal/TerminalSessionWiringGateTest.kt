@@ -104,4 +104,34 @@ class TerminalSessionWiringGateTest {
             state.contains("val s = SessionManager.session ?: session")
         )
     }
+
+    @Test
+    fun `高危确认必须读取终端屏幕当前命令行`() {
+        val state = read("src/main/kotlin/com/example/zhengdao/zd/compose/TerminalViewState.kt")
+        assertTrue(
+            "guardEnter 必须从终端屏幕提取命令行（E1：方向键/TAB 补全不改 inputLine）",
+            state.contains("TerminalCommandLine.extract(rows, em.cursorRow, prompt)") &&
+                state.contains("capturePromptIfNeeded()") &&
+                !state.contains("val line = inputLine.toString().trim()")
+        )
+    }
+
+    @Test
+    fun `SAF 本地包必须走信任门与 SHA256 校验`() {
+        val activity = read("src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt")
+        assertTrue(
+            "installFromSafUri 必须走 installGatedLocalArchive（E2：无校验值不得直接安装）",
+            activity.contains("installGatedLocalArchive(") &&
+                activity.contains("localName = archive.name") &&
+                activity.contains("promoteTo = archive") &&
+                activity.contains("sidecar = null") &&
+                activity.contains("com.example.zhengdao.rootfs.IndexTrust.gateForLocal(") &&
+                activity.contains("RootfsDownloader.verifySha256(archive, sha)") &&
+                activity.contains("RootfsInstaller.install(appContext, installArchive, envToWrite, expectedSha)")
+        )
+        assertTrue(
+            "SAF 安装路径不得再出现无期望 SHA 的 RootfsInstaller.install(appContext, archive) 直装",
+            !activity.contains("RootfsInstaller.install(appContext, archive) { }")
+        )
+    }
 }
