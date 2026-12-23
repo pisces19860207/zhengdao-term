@@ -73,7 +73,7 @@
 | T23 | **内嵌 GUI 显示宿主（单应用全屏）**：单 APK 单 SurfaceView + 单 compositor + 单 GUI 进程组；Agent 页签启动 AppImage/.deb GUI，关闭回终端；动态已安装清单 + 事务式安装；ACP 原生会话入口下线 | 🔜 **方案定案，未实现**（2026-12-23，见 §七） | 用户定：不做桌面 / 多窗口 / 平铺 / 多显示器 / 多任务 / 标题栏拖拽；只支持 1 个 GUI 会话；AppImage/.deb 从管家 Agent 页签启动；安装成功删原包、失败保留；手机按 1–2 个 Agent 设计，每个约 0.5–2GB；优先零新增第三方依赖，Rust 边界与 unsafe 按 §7.9 执行 |
 | T24 | **终端快捷键条语义修复**：方向键/Home/End 跟随 DECCKM，粘滞 Ctrl/Shift/Alt 作用于特殊键并一次消费（SHIFT 不再残留大写锁定）；快捷键条特殊键与硬件键盘共用映射入口 | ✅ **已完成并真机验证（2026-12-23，`6ad781a`）** | 见 §6.24；单测、release 构建与 CI 均通过；未改版本号、未发版。~~已知未修：快捷键条编辑/补全不同步 `inputLine`，见 §6.5 E1~~（已由 T25 修复） |
 | T25 | **E1 高危确认命令行缓冲同步 + E2 SAF 本地包信任门**：高危确认改为从终端屏幕提取提示符后的当前命令行（覆盖快捷键条方向键/Home/End/DEL/TAB 补全与硬件 Ctrl 编辑）；SAF 自选包校验、归一临时包与缓存替换，走 `IndexTrust.gateForLocal` + SHA256 后才安装 | ✅ **已完成（2026-12-23，`d3cfa91`）** | 见 §6.25；单测与 release 构建通过；E1 在 PGT-AN10 真机验证 HOME+DEL 与 TAB 补全后弹窗均显示实际命令 `shutdown`；E2 由代码门禁与既有 Rust gate 单测覆盖，未清数据走首次安装 SAF UI |
-| T26 | **危险命令对话框主题化与按钮统一**：`ShellTokens` 新增 8 个对话框配色令牌并补齐经典/琥珀/复古绿/日光/苹果/跟随系统（含系统暗色）；危险命令确认框改用主题对话框底色、代码块、危险主按钮「仍然执行」与描边取消按钮「取消」，终端页其余弹窗同步收进紧凑按钮 | ✅ **已完成（2026-12-23，见 §6.26）** | 仅 Kotlin 改动，零新增依赖，无 Rust/`.so` 变化；本地 `:terminal-core:testDebugUnitTest :app:testDebugUnitTest` BUILD SUCCESSFUL；未改版本号、未发版 |
+| T26 | **危险命令对话框主题化与按钮统一**：`ShellTokens` 新增 8 个对话框配色令牌并补齐经典/琥珀/复古绿/日光/苹果/跟随系统（含系统暗色）；危险命令确认框改用主题对话框底色、代码块、危险主按钮「仍然执行」与描边取消按钮「取消」，终端页其余弹窗同步收进紧凑按钮 | ✅ **已完成并真机验证（2026-12-23，`ba03322`）** | 见 §6.26；仅 Kotlin 改动，零新增依赖，无 Rust/`.so` 变化；本地单测、release 构建、CI 与 PGT-AN10 真机验收（跟随系统浅色 / 琥珀暗色 / 苹果浅色）通过；未改版本号、未发版 |
 
 ## 四、决定了不做
 
@@ -590,7 +590,8 @@
 
 - **范围**：`ShellTokens` 新增 `dialogContainer`、`onDialog`、`onDialogMuted`、`dialogAction`、`onDialogAction`、`dialogCancel`、`onDialogCancel`、`dialogOutline` 八个令牌；六套内置预设（经典 / 琥珀 / 复古绿 / 日光 / 苹果 / 跟随系统）与跟随系统暗色变体逐套显式配色，自定义皮肤与阳光变体由核心色派生，旧版皮肤 JSON 缺少这些字段时自动派生补齐，存在但格式非法仍拒绝。
 - **对话框**：危险命令确认框改为主题化底色与圆角，顶部用 `errorContainer` 警示徽标，命令正文放入等宽代码块（`dialogCancel` 底 + `dialogOutline` 边），原因与「粗略提示」说明分层显示；「仍然执行」为填充式危险主按钮（`dialogAction`/`onDialogAction`），「取消」为带底色与描边的包裹按钮（`dialogCancel`/`onDialogCancel`/`dialogOutline`），不再使用裸 `TextButton`。终端页「复制历史」「顶部三个圆点」弹窗同步使用主题对话框色并改为 `ZdCompactButton`；`AppThemes` 将 `surfaceContainer*` 映射到皮肤，其他页面默认 Material 弹窗不再回落基线色。
-- **验证**：新增全预设对话框对比度测试（正文 ≥7:1、辅助文字 ≥4.5:1、按钮文字 ≥4.5:1、描边 ≥1.5:1，同时校验默认弹窗 `onSurface`/`onSurfaceVariant` 在对话框底色上可读）、旧皮肤缺字段回退与坏色拒绝测试、危险命令对话框接线源码门禁；本地 `:terminal-core:testDebugUnitTest :app:testDebugUnitTest` BUILD SUCCESSFUL；`git diff --check` 通过。本轮未做真机视觉验收（本机未配置 release 签名密码环境变量，未覆盖已装 0.2.4）。未改版本号、未发版。
+- **验证**：新增全预设对话框对比度测试（正文 ≥7:1、辅助文字 ≥4.5:1、按钮文字 ≥4.5:1、描边 ≥1.5:1，同时校验默认弹窗 `onSurface`/`onSurfaceVariant` 在对话框底色上可读）、旧皮肤缺字段回退与坏色拒绝测试、危险命令对话框接线源码门禁；本地 `:terminal-core:testDebugUnitTest :app:testDebugUnitTest` BUILD SUCCESSFUL；`git diff --check` 通过；CI run `51301367859` 的 `build` 与 `proot-integration-arm64` 均 success（仅既有 Node.js 20 deprecation warning）。
+- **真机验收**：用本机 release keystore 构建 APK（11,696,841 B）并覆盖安装 PGT-AN10（Android 17，0.2.4 数据保留）；在终端输入 `shutdown` 触发危险命令对话框，实测「跟随系统」浅色、「琥珀」暗色与「苹果」浅色三套主题：圆角对话框底色/文字/描边、危险徽标、等宽命令块、粗体原因、次要提示与两个包裹按钮均正确随主题切换；点「取消」后对话框关闭、提示符恢复且无残留命令；验收后恢复「跟随系统」主题。未改版本号、未发版。
 
 ---
 
