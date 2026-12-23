@@ -269,7 +269,7 @@
 - ~~**E1 快捷键条编辑/补全与高危确认行缓冲不同步**~~ **✅ 已修（2026-12-23，T25，`d3cfa91`）**：高危确认改由 `TerminalCommandLine.extract` 从终端屏幕提取提示符后的当前命令行，不再依赖 `inputLine`；快捷键条方向键/Home/End/DEL/TAB 等编辑键同时清空 `KnowledgeBaseHints` 旧行缓存。真机 PGT-AN10 验证 `xshutdown` + HOME + DEL 与 `shutd` + TAB 补全两种路径，弹窗均显示实际命令 `shutdown`。
 - ~~**E2 `installFromSafUri` 本地自选包无期望校验值**~~ **✅ 已修（2026-12-23，T25，`d3cfa91`）**：`installFromSafUri` 改走统一 `installGatedLocalArchive`，过 `IndexTrust.gateForLocal`（验签索引 / 本机上次装成的记录）并逐字节核对 SHA-256 后才安装；校验通过前只写 `.saf.part`，拒绝时不动已有缓存包。
 
-> **已完成/已关闭项**：A 中 5–8、B11、B14、E1–E2 已划掉并标 ✅；其余已完成事项见 §三 T1–T28 与 §六各节（2026-12-23 核对）。
+> **已完成/已关闭项**：A 中 5–8、B11、B14、TerminalLinkScanner 误报校准（§6.28）、E1–E2 已划掉并标 ✅；其余已完成事项见 §三 T1–T28 与 §六各节（2026-12-23 核对）。
 
 
 ### 6.6 ChatGPT 审查整改（2026-12-20，`4146bbd → fd6ac43` 批次）
@@ -599,11 +599,11 @@
 - **改动**：`ComposeTerminalActivity.kt` 顶栏共享标题 `Text` 在 `titleSmall` 基础上显式设 `fontSize = 18.sp`、`lineHeight = 24.sp`；Debian 标题「证道 - Debian $distroLabel」与回退系统 shell 标题「证道 - 系统 shell」共用同一居中标题槽和字阶，切换环境时字号与位置一致。仅 Kotlin UI 改动，无 Rust/`.so`/版本号变化。
 - **验证**：本地 `:app:testDebugUnitTest :app:assembleRelease` BUILD SUCCESSFUL；PGT-AN10 覆盖安装后终端顶栏截图确认标题为 18sp 且居中显示。
 
-### 6.28 B14/B11 与 TerminalLinkScanner 误报校准（2026-12-23，未发版）
+### 6.28 ✅ B14/B11 与 TerminalLinkScanner 误报校准（2026-12-23，未发版）
 
-- **B14 OAuth 统一 JSON AST**：`rust/core/src/zdhttp/oauth.rs` 删除手写 `json_get_string` / `json_get_u64`，改用 `providerstore::{parse_json, J}` 按顶层字段严格取 `access_token` / `refresh_token` / `token_type` / `expires_in` / `scope`；畸形 JSON、根节点非对象、错类型字段与空 `access_token` 明确报 `OAuthError::Protocol`，嵌套对象里的同名诱饵字段不再被误读；保留 `expires_in` 数字或数字字符串兼容。新增 `token_response_uses_top_level_json_ast_and_rejects_malformed`。
-- **B11 DoT 本地 TLS 测试服**：`zdhttp/mod.rs` 抽出私有 `open_conn_ex_tls` 与 `dot_exchange_with_tls`，仅测试可注入带本地自签根证书的 `ClientConfig`，生产 `dot_exchange` 仍走系统证书验证器；新增自签测试 fixture `rust/core/tests/fixtures/dot-localhost-{cert,key}.pem`（SAN `localhost`/`127.0.0.1`，仅测试用）与本地 rustls DoT 服务测试，验证 2 字节长度前缀收发、DNS 响应解析（203.0.113.9 / TTL 60）及零长度响应被拒绝；测试服保持连接至断言结束后释放，避免 Linux 下提前关闭触发 RST 竞态。
-- **TerminalLinkScanner 误报校准**：Rust `ops::scan_links` 与 Kotlin `TerminalLinkScanner` 同步新增三条过滤：① URL 起点紧贴路径/标识符拼接字符（ASCII 字母数字、`_`、`.`、`/`、`-`、`:`）不命中（拦 `/tmp/https://…`、`xhttps://…`）；② 源码/配置字符串字面量（前置引号且行前缀以 `=`、`:`、`(`、`,`、`=>`、`return` 结尾）不命中，保留 `git clone https://…`、`echo "https://…"` 与括号/方括号中链接；③ authority 主机必须非空、首尾非 `.`/`-` 且含字母数字（过滤 `https://...`、`https:///path`、`https://.bad/x`）。尾标点/闭合符与 UTF-16 坐标口径不变。
+- ✅ **B14 OAuth 统一 JSON AST**：`rust/core/src/zdhttp/oauth.rs` 删除手写 `json_get_string` / `json_get_u64`，改用 `providerstore::{parse_json, J}` 按顶层字段严格取 `access_token` / `refresh_token` / `token_type` / `expires_in` / `scope`；畸形 JSON、根节点非对象、错类型字段与空 `access_token` 明确报 `OAuthError::Protocol`，嵌套对象里的同名诱饵字段不再被误读；保留 `expires_in` 数字或数字字符串兼容。新增 `token_response_uses_top_level_json_ast_and_rejects_malformed`。
+- ✅ **B11 DoT 本地 TLS 测试服**：`zdhttp/mod.rs` 抽出私有 `open_conn_ex_tls` 与 `dot_exchange_with_tls`，仅测试可注入带本地自签根证书的 `ClientConfig`，生产 `dot_exchange` 仍走系统证书验证器；新增自签测试 fixture `rust/core/tests/fixtures/dot-localhost-{cert,key}.pem`（SAN `localhost`/`127.0.0.1`，仅测试用）与本地 rustls DoT 服务测试，验证 2 字节长度前缀收发、DNS 响应解析（203.0.113.9 / TTL 60）及零长度响应被拒绝；测试服保持连接至断言结束后释放，避免 Linux 下提前关闭触发 RST 竞态。
+- ✅ **TerminalLinkScanner 误报校准**：Rust `ops::scan_links` 与 Kotlin `TerminalLinkScanner` 同步新增三条过滤：① URL 起点紧贴路径/标识符拼接字符（ASCII 字母数字、`_`、`.`、`/`、`-`、`:`）不命中（拦 `/tmp/https://…`、`xhttps://…`）；② 源码/配置字符串字面量（前置引号且行前缀以 `=`、`:`、`(`、`,`、`=>`、`return` 结尾）不命中，保留 `git clone https://…`、`echo "https://…"` 与括号/方括号中链接；③ authority 主机必须非空、首尾非 `.`/`-` 且含字母数字（过滤 `https://...`、`https:///path`、`https://.bad/x`）。尾标点/闭合符与 UTF-16 坐标口径不变。
 - **验证**：Linux 上 `rust/core` 全量 `cargo test --locked` 通过（322 个 lib + 5 个 golden，3 个 live 测试按设计忽略），DoT 本地 TLS 用例 30 次连续复跑通过；Rust `cargo check --tests --target aarch64-linux-android --locked` 通过；Windows `:terminal-core:testDebugUnitTest :app:testDebugUnitTest` BUILD SUCCESSFUL（含新增 Kotlin 扫描器正负例）；NDK r27.2.12479018 重建 `libzd_jni.so` 13,967,456 B / `5dc2946ac3b017608fccaf9dfa8b94fc17eb13868af3bdde144777b5b07f010b`（4 个 PT_LOAD 均 0x4000 对齐），同步 `PROVENANCE.md` §4 与第 47 条；未改版本号、未发版。
 
 ---
