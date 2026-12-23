@@ -71,7 +71,8 @@
 | T22 | **运行时保真度与稳定性加固**：PRoot guest 身份（`hostname=zhengdao`、合成 `/proc/meminfo` 预算、`uname`/`sethostname`/`setdomainname`、`zdcap`）+ inotify 别名事件 + 软硬链能力探测；PTY leader 退出后同组后台回收、真实 `Ctrl+C`/`jobs` 作业控制回归与 200 轮 soak；VT 多码点 grapheme（ZWJ/肤色/RI/键帽）与回滚单元格预算 + fuzz；Kotlin painter 同步宽字符消费 | ✅ **已完成并真机验证（2026-12-22），未发版**（见 §6.20） | VM `core` 319 passed / 3 ignored、`session` 24 + soak 2 + ignored 1、`proot` 24+3；Windows `vt` 94 passed；静态门禁通过；NDK r27 重建 `libzd_jni.so` 13,962,816 B / `efc7788a…211d`、`libzd_proot.so` 702,216 B / `e71da66e…8ed1`（16KB 对齐），`ProotBinaries.PINNED`/`PROVENANCE.md` 已同步；PGT-AN10 真机实测提示符 `root@zhengdao`、`zdcap` 通过、`Ctrl+C` RC:130、`sleep 30 &`/`jobs`/`kill %1` 通过；未改版本号、不发版 |
 
 | T23 | **内嵌 GUI 显示宿主（单应用全屏）**：单 APK 单 SurfaceView + 单 compositor + 单 GUI 进程组；Agent 页签启动 AppImage/.deb GUI，关闭回终端；动态已安装清单 + 事务式安装；ACP 原生会话入口下线 | 🔜 **方案定案，未实现**（2026-12-23，见 §七） | 用户定：不做桌面 / 多窗口 / 平铺 / 多显示器 / 多任务 / 标题栏拖拽；只支持 1 个 GUI 会话；AppImage/.deb 从管家 Agent 页签启动；安装成功删原包、失败保留；手机按 1–2 个 Agent 设计，每个约 0.5–2GB；优先零新增第三方依赖，Rust 边界与 unsafe 按 §7.9 执行 |
-| T24 | **终端快捷键条语义修复**：方向键/Home/End 跟随 DECCKM，粘滞 Ctrl/Shift/Alt 作用于特殊键并一次消费（SHIFT 不再残留大写锁定）；快捷键条特殊键与硬件键盘共用映射入口 | ✅ **已完成并真机验证（2026-12-23，`6ad781a`）** | 见 §6.24；单测、release 构建与 CI 均通过；未改版本号、未发版。已知未修：快捷键条编辑/补全不同步 `inputLine`，见 §6.5 E1 |
+| T24 | **终端快捷键条语义修复**：方向键/Home/End 跟随 DECCKM，粘滞 Ctrl/Shift/Alt 作用于特殊键并一次消费（SHIFT 不再残留大写锁定）；快捷键条特殊键与硬件键盘共用映射入口 | ✅ **已完成并真机验证（2026-12-23，`6ad781a`）** | 见 §6.24；单测、release 构建与 CI 均通过；未改版本号、未发版。~~已知未修：快捷键条编辑/补全不同步 `inputLine`，见 §6.5 E1~~（已由 T25 修复） |
+| T25 | **E1 高危确认命令行缓冲同步 + E2 SAF 本地包信任门**：高危确认改为从终端屏幕提取提示符后的当前命令行（覆盖快捷键条方向键/Home/End/DEL/TAB 补全与硬件 Ctrl 编辑）；SAF 自选包校验、归一临时包与缓存替换，走 `IndexTrust.gateForLocal` + SHA256 后才安装 | ✅ **已完成（2026-12-23，`d3cfa91`）** | 见 §6.25；单测与 release 构建通过；E1 在 PGT-AN10 真机验证 HOME+DEL 与 TAB 补全后弹窗均显示实际命令 `shutdown`；E2 由代码门禁与既有 Rust gate 单测覆盖，未清数据走首次安装 SAF UI |
 
 ## 四、决定了不做
 
@@ -262,11 +263,11 @@
 **D. 已立项未实现**
 - **T23 内嵌 GUI 显示宿主**：方案定案（见 §七、§7.11 待实现清单），尚未开工；含单应用 Wayland compositor、`GuiSessionService`/`GuiActivity`、Agent 页签改造与安装器、ACP 入口下线。
 
-**E. 已知未修缺陷**
-- **E1 快捷键条编辑/补全与高危确认行缓冲不同步**（2026-12-23 登记）：快捷键条的方向键编辑、Home/End、DEL、TAB 补全等直接写 PTY，没有同步 `TerminalViewState.inputLine`（也没有同步 `KnowledgeBaseHints`）；高危命令确认弹窗读取 `inputLine`，可能与实际终端命令行不一致。需让快捷键条编辑/补全结果回写统一行缓冲，或让确认弹窗从当前终端状态取命令。
-- **E2 `installFromSafUri` 本地自选包无期望校验值**（旧欠账补登记）：`ComposeTerminalActivity.installFromSafUri` 把用户选择的包直接当缓存包安装，没有 SHA-256 可比对；不是某批引入，需另立单（要求提供 `.sha256`／仅允许索引内包／标记来源不明）。
+**E. 已修缺陷（原「已知未修」）**
+- ~~**E1 快捷键条编辑/补全与高危确认行缓冲不同步**~~ **✅ 已修（2026-12-23，T25，`d3cfa91`）**：高危确认改由 `TerminalCommandLine.extract` 从终端屏幕提取提示符后的当前命令行，不再依赖 `inputLine`；快捷键条方向键/Home/End/DEL/TAB 等编辑键同时清空 `KnowledgeBaseHints` 旧行缓存。真机 PGT-AN10 验证 `xshutdown` + HOME + DEL 与 `shutd` + TAB 补全两种路径，弹窗均显示实际命令 `shutdown`。
+- ~~**E2 `installFromSafUri` 本地自选包无期望校验值**~~ **✅ 已修（2026-12-23，T25，`d3cfa91`）**：`installFromSafUri` 改走统一 `installGatedLocalArchive`，过 `IndexTrust.gateForLocal`（验签索引 / 本机上次装成的记录）并逐字节核对 SHA-256 后才安装；校验通过前只写 `.saf.part`，拒绝时不动已有缓存包。
 
-> **已完成/已关闭项**：A 中 5–8 已划掉并标 ✅；其余已完成事项见 §三 T1–T24 与 §六各节（2026-12-23 核对）。
+> **已完成/已关闭项**：A 中 5–8、E1–E2 已划掉并标 ✅；其余已完成事项见 §三 T1–T25 与 §六各节（2026-12-23 核对）。
 
 
 ### 6.6 ChatGPT 审查整改（2026-12-20，`4146bbd → fd6ac43` 批次）
@@ -574,7 +575,15 @@
 - **提交**：`6ad781a fix(terminal): 快捷键条方向键遵循 DECCKM 并消费粘滞修饰`（5 个 Kotlin 源码/测试文件，零新增依赖，无 Rust/`.so` 变化，未改版本号、未发版）。
 - **修复**：`TerminalKeyMap.keyBarSequenceFor()` 统一生成快捷键条序列，方向键/Home/End 按 `emulator.isCursorKeysApplicationMode`（DECCKM）输出 `ESC O A/H/F/C` 或 `ESC [ A/H/F/C`，并合并粘滞 Ctrl/Shift/Alt 修饰；`TerminalViewState.sendKeyBarSpecialKey()` 一次发送并清空三个粘滞状态，`SHIFT` 在 `commitText`/`sendKeyBarInput` 后立即消费（不再像大写锁定）；快捷键条特殊键与硬件键盘共用映射入口。
 - **验证**：新增 `keyBarSequencesHonorCursorModeAndStickyModifiers` 与快捷键条接线源码门禁；Windows `:terminal-core:testDebugUnitTest :app:testDebugUnitTest` BUILD SUCCESSFUL；签名 release APK 覆盖安装 PGT-AN10 实测普通模式 ↑→`^[[A`，`tput smkx` 后 ↑/Home/End/→→`^[OA/^[OH/^[OF/^[OC`，Ctrl+↑→`^[[1;5A` 且后续 `x` 为小写，Shift+←→`^[[1;2D` 且后续 `ab` 为小写，Shift+Tab→`^[[Z` 且后续 `cd` 为小写，TAB 补全 `ec`→`echo`；CI run `51282494551` 的 `build` 与 `proot-integration-arm64` 均 success（仅既有 Node.js 20 deprecation warning）。
-- **已知未修**：快捷键条编辑/补全不同步 `TerminalViewState.inputLine`，已登记 §6.5 E1。
+- **已知未修**：~~快捷键条编辑/补全不同步 `TerminalViewState.inputLine`，已登记 §6.5 E1~~（已由 T25 修复，见 §6.25）。
+
+### 6.25 E1/E2 修复与真机验证（2026-12-23，`d3cfa91`，未发版）
+
+- **E1 高危确认读取真实命令行**：新增 `TerminalCommandLine.extract(rows, cursorRow, prompt)` 从终端可见屏幕提取提示符后的当前行；`TerminalViewState` 首次输入前捕获提示符前缀，回车时从屏幕取命令，屏幕不可用才退回 `inputLine`。方向键/Home/End/DEL/TAB 等编辑键清空 `KnowledgeBaseHints` 旧行缓存；`sendKeyBarSpecialKey` 语义修复保留。覆盖快捷键条 HOME+DEL、TAB 补全、硬件 Ctrl 编辑等修改 shell 行缓冲但 `inputLine` 不知情的路径。
+- **E2 SAF 自选包校验**：`ComposeTerminalActivity.installFromSafUri` 不再直接 `RootfsInstaller.install(appContext, archive)`；复制到 `.saf.part` 后走与本地缓存包共用的 `installGatedLocalArchive()`：`IndexTrust.gateForLocal`（签名索引/本机上次装成记录；SAF 无 sidecar 传空）→ `RootfsDownloader.verifySha256` 逐字节校验 → 通过后才替换正式缓存名并带 `expectedSha` 安装；拒绝时删除临时包且不动原缓存。
+- **文件**：`TerminalCommandLine.kt`（新增）、`TerminalViewState.kt`、`ComposeTerminalActivity.kt`、`TerminalCommandLineTest.kt`（新增 5 例）、`TerminalSessionWiringGateTest.kt`（新增 E1/E2 源码门禁 2 例）；仅 Kotlin 改动，零新增依赖，未触碰 Rust/`.so`，未改版本号、未发版。
+- **验证**：`:terminal-core:testDebugUnitTest :app:testDebugUnitTest` BUILD SUCCESSFUL；`:app:assembleRelease` 成功并覆盖安装 PGT-AN10。真机 E1：定义无害同名函数 `shutdown(){ echo SAFE_E1_BYPASS; }` 后，① 输入 `xshutdown` → 快捷键条 HOME → DEL → 回车，弹窗显示 `shutdown`（旧实现会显示/检测 `xshutdown`）；② 输入 `shutd` → 快捷键条 TAB 补全为 `shutdown ` → 回车，弹窗显示 `shutdown`；取消后提示符干净，已 `unset -f shutdown` 清理。E2 本轮只做源码门禁 + 既有 Rust `gate_for_local` 单测覆盖，未清数据触发首次安装 SAF UI，真机 SAF 选择路径待下次首次安装时复验。
+- **CI**：见推送后的 run（文档与代码提交后核对）。
 
 ---
 

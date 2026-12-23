@@ -38,4 +38,4 @@ CI 任务：Rust 单测属于 `.github/workflows/ci.yml` 的「Rust 核心单元
 ## 仍缺的真机/平台验证（不掩盖）
 
 - ~~TLS 系统 TrustManager 端到端正反例矩阵仍需要 Android 真机 instrumentation 或手工夹具验证~~ **✅ 已完成（2026-12-20，Android 17 / API 37 / PGT-AN10，证据见 `docs/FEATURE-LEDGER.md` §6.5 A7/§6.9）**：正确 CA/域名通过、错误域名边界、过期、尚未生效、不受信 CA、缺中间证书、仅 clientAuth EKU 被拒、CRL/装订 OCSP 与真实 GitHub 抓取均已在真机/设备探针实测；JVM 单测继续覆盖纯分类与 EKU。
-- 真实 OAuth provider 授权码交换与刷新、真实 ACP Agent 全流程（若 T23 下线 ACP 入口则不再补）、DoT 本地 TLS 服、zdhttp 三外网实测真机复跑，仍记在 `docs/FEATURE-LEDGER.md` §6.5 等待验收；新增快捷键条编辑/补全不同步行缓冲见 §6.5 E1。
+- 真实 OAuth provider 授权码交换与刷新、真实 ACP Agent 全流程（若 T23 下线 ACP 入口则不再补）、DoT 本地 TLS 服、zdhttp 三外网实测真机复跑，仍记在 `docs/FEATURE-LEDGER.md` §6.5 等待验收；~~新增快捷键条编辑/补全不同步行缓冲见 §6.5 E1~~ **✅ 已修（2026-12-23，T25，`d3cfa91`；见 §6.25）**。
