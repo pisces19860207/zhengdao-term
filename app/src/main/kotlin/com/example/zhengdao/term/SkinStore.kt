@@ -237,6 +237,14 @@ object SkinStore {
         put("onSurfaceVariant", shell.onSurfaceVariant)
         put("outline", shell.outline)
         put("outlineVariant", shell.outlineVariant)
+        put("dialogContainer", shell.dialogContainer)
+        put("onDialog", shell.onDialog)
+        put("onDialogMuted", shell.onDialogMuted)
+        put("dialogAction", shell.dialogAction)
+        put("onDialogAction", shell.onDialogAction)
+        put("dialogCancel", shell.dialogCancel)
+        put("onDialogCancel", shell.onDialogCancel)
+        put("dialogOutline", shell.dialogOutline)
     }
 
     private fun terminalToJson(terminal: TerminalTokens): JSONObject = JSONObject().apply {
@@ -301,7 +309,7 @@ object SkinStore {
 
     private fun parseShell(obj: JSONObject?): ShellTokens? {
         if (obj == null) return null
-        return ShellTokens(
+        val base = ShellTokens(
             background = obj.optLong("background").toInt(),
             surface = obj.optLong("surface").toInt(),
             surfaceVariant = obj.optLong("surfaceVariant").toInt(),
@@ -326,6 +334,16 @@ object SkinStore {
             onSurfaceVariant = obj.optLong("onSurfaceVariant").toInt(),
             outline = obj.optLong("outline").toInt(),
             outlineVariant = obj.optLong("outlineVariant").toInt(),
+        )
+        return base.copy(
+            dialogContainer = obj.optLong("dialogContainer", base.dialogContainer.toLong()).toInt(),
+            onDialog = obj.optLong("onDialog", base.onDialog.toLong()).toInt(),
+            onDialogMuted = obj.optLong("onDialogMuted", base.onDialogMuted.toLong()).toInt(),
+            dialogAction = obj.optLong("dialogAction", base.dialogAction.toLong()).toInt(),
+            onDialogAction = obj.optLong("onDialogAction", base.onDialogAction.toLong()).toInt(),
+            dialogCancel = obj.optLong("dialogCancel", base.dialogCancel.toLong()).toInt(),
+            onDialogCancel = obj.optLong("onDialogCancel", base.onDialogCancel.toLong()).toInt(),
+            dialogOutline = obj.optLong("dialogOutline", base.dialogOutline.toLong()).toInt(),
         )
     }
 

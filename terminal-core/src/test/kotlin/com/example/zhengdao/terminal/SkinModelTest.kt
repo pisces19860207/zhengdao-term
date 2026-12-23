@@ -253,6 +253,61 @@ class SkinModelTest {
     }
 
     @Test
+    fun `all built-in themes define a readable dialog palette`() {
+        val dialogContainers = mapOf(
+            "classic" to 0xFFF1F5FB.toInt(),
+            "amber" to 0xFF2A2115.toInt(),
+            "green" to 0xFF0B2416.toInt(),
+            "daylight" to 0xFFFFFFFF.toInt(),
+            "apple" to 0xFFFFFFFF.toInt(),
+            "system-light" to 0xFFFFFFFF.toInt(),
+            "system-dark" to 0xFF2B2823.toInt(),
+        )
+        val presets = listOf(
+            "classic" to Skins.classic,
+            "amber" to Skins.amber,
+            "green" to Skins.green,
+            "daylight" to Skins.daylight,
+            "apple" to Skins.apple,
+            "system-light" to Skins.systemLight,
+            "system-dark" to Skins.systemDark,
+        )
+        presets.forEach { (name, skin) ->
+            val sh = skin.shell
+            assertEquals("$name 对话框底色必须显式配好", dialogContainers[name], sh.dialogContainer)
+            assertTrue(
+                "$name 对话框正文对比度不足: ${SkinColor.contrast(sh.onDialog, sh.dialogContainer)}",
+                SkinColor.contrast(sh.onDialog, sh.dialogContainer) >= 7.0,
+            )
+            assertTrue(
+                "$name 对话框辅助文字对比度不足",
+                SkinColor.contrast(sh.onDialogMuted, sh.dialogContainer) >= 4.5,
+            )
+            assertTrue(
+                "$name 仍然执行按钮文字对比度不足",
+                SkinColor.contrast(sh.onDialogAction, sh.dialogAction) >= 4.5,
+            )
+            assertTrue(
+                "$name 取消按钮文字对比度不足",
+                SkinColor.contrast(sh.onDialogCancel, sh.dialogCancel) >= 7.0,
+            )
+            assertTrue(
+                "$name 对话框描边过淡",
+                SkinColor.contrast(sh.dialogOutline, sh.dialogContainer) >= 1.5,
+            )
+            // 非危险对话框默认也走 dialogContainer，原有正文/次要文字仍需可读。
+            assertTrue(
+                "$name 默认弹窗正文在对话框底色上对比度不足",
+                SkinColor.contrast(sh.onSurface, sh.dialogContainer) >= 7.0,
+            )
+            assertTrue(
+                "$name 默认弹窗次要文字在对话框底色上对比度不足",
+                SkinColor.contrast(sh.onSurfaceVariant, sh.dialogContainer) >= 4.5,
+            )
+        }
+    }
+
+    @Test
     fun `derived shell keeps button text readable`() {
         val shell = ShellTokens.derive(
             dark = false,

@@ -1,6 +1,7 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 package com.example.zhengdao.term
 
+import com.example.zhengdao.terminal.SkinColor
 import com.example.zhengdao.terminal.SkinTexturePattern
 import com.example.zhengdao.terminal.SkinTextureSpec
 import com.example.zhengdao.terminal.Skins
@@ -130,6 +131,33 @@ class SkinCodecTest {
         val legacy = (SkinCodec.decode(root.toString()) as SkinCodec.DecodeResult.Success).skin
         assertEquals(SkinTextureSpec.None, legacy.texture)
         assertTrue(legacy.terminal.ansiManual)
+    }
+
+    @Test
+    fun `decode accepts legacy shell missing dialog colors and rejects bad dialog color`() {
+        val root = JSONObject(SkinCodec.encode(sample()))
+        val shell = root.getJSONObject("shell")
+        listOf(
+            "dialogContainer", "onDialog", "onDialogMuted", "dialogAction",
+            "onDialogAction", "dialogCancel", "onDialogCancel", "dialogOutline",
+        ).forEach { shell.remove(it) }
+        val legacy = (SkinCodec.decode(root.toString()) as SkinCodec.DecodeResult.Success).skin
+        assertEquals(legacy.shell.error, legacy.shell.dialogAction)
+        assertTrue(
+            "旧皮肤缺少对话框色时应派生出可读正文",
+            SkinColor.contrast(legacy.shell.onDialog, legacy.shell.dialogContainer) >= 7.0,
+        )
+        assertTrue(
+            "旧皮肤缺少对话框色时应派生出可读按钮文字",
+            SkinColor.contrast(legacy.shell.onDialogAction, legacy.shell.dialogAction) >= 4.5,
+        )
+
+        val bad = JSONObject(SkinCodec.encode(sample()))
+        bad.getJSONObject("shell").put("dialogContainer", "#GGGGGG")
+        assertEquals(
+            SkinCodec.Reason.BAD_COLOR,
+            (SkinCodec.decode(bad.toString()) as SkinCodec.DecodeResult.Failure).reason,
+        )
     }
 
     @Test

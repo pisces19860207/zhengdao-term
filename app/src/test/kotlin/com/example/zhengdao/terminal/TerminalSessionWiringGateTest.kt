@@ -5,6 +5,7 @@ package com.example.zhengdao.terminal
 
 import com.example.zhengdao.SrcRoots
 
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -103,6 +104,37 @@ class TerminalSessionWiringGateTest {
             "writeToSession 必须优先 SessionManager.session（当前会话），旧对象仅作兜底",
             state.contains("val s = SessionManager.session ?: session")
         )
+    }
+
+    @Test
+    fun `危险命令对话框必须使用主题对话框色和包裹按钮`() {
+        val activity = read("src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt")
+        val start = activity.indexOf("if (pendingDanger != null && !managerOpen)")
+        val end = activity.indexOf("if (showHistory)", start)
+        assertTrue("找不到危险命令对话框代码块", start >= 0 && end > start)
+        val block = activity.substring(start, end)
+        assertTrue(
+            "危险命令对话框必须使用主题对话框底色/文字色",
+            block.contains("containerColor = Color(shell.dialogContainer)") &&
+                block.contains("titleContentColor = Color(shell.onDialog)") &&
+                block.contains("textContentColor = Color(shell.onDialog)"),
+        )
+        assertTrue(
+            "仍然执行按钮必须使用主题危险主按钮色",
+            block.contains("text = \"仍然执行\"") &&
+                block.contains("primary = true") &&
+                block.contains("danger = true") &&
+                block.contains("containerColor = Color(shell.dialogAction)") &&
+                block.contains("contentColor = Color(shell.onDialogAction)"),
+        )
+        assertTrue(
+            "取消按钮必须包裹并配主题取消色",
+            block.contains("text = \"取消\"") &&
+                block.contains("containerColor = Color(shell.dialogCancel)") &&
+                block.contains("contentColor = Color(shell.onDialogCancel)") &&
+                block.contains("borderColor = Color(shell.dialogOutline)"),
+        )
+        assertFalse("危险命令对话框不得再使用裸 TextButton", block.contains("TextButton("))
     }
 
     @Test

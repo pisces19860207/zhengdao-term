@@ -15,7 +15,8 @@ private val OPAQUE_WHITE = 0xFFFFFFFF.toInt()
  *
  * 颜色统一用不透明 ARGB Int 存储，不依赖 Compose，方便 :terminal-core 做纯 JVM 单测，
  * 也方便终端调色板直接写入。壳面的容器色与 onXxx 由核心令牌派生，避免改一个主色后
- * 按钮文字失去对比度；用户仍可在编辑页直接调正文 / 次要文字 / 描边。
+ * 按钮文字失去对比度；用户仍可在编辑页直接调正文 / 次要文字 / 描边。对话框另有一组
+ * 独立令牌（底色、正文、危险主按钮、取消按钮与描边），让危险命令确认框随皮肤切换。
  */
 data class ShellTokens(
     val background: Int,
@@ -42,9 +43,21 @@ data class ShellTokens(
     val onSurfaceVariant: Int,
     val outline: Int,
     val outlineVariant: Int,
+    val dialogContainer: Int = SkinColor.mix(error, surface, 0.08),
+    val onDialog: Int = SkinColor.ensureContrast(onSurface, dialogContainer, 7.0),
+    val onDialogMuted: Int = SkinColor.ensureContrast(onSurfaceVariant, dialogContainer, 4.5),
+    val dialogAction: Int = error,
+    val onDialogAction: Int = SkinColor.ensureContrast(SkinColor.contrastText(error), error, 4.5),
+    val dialogCancel: Int = SkinColor.mix(onSurface, dialogContainer, 0.10),
+    val onDialogCancel: Int = SkinColor.ensureContrast(onSurface, dialogCancel, 7.0),
+    val dialogOutline: Int = SkinColor.ensureContrast(
+        SkinColor.mix(error, outline, 0.25),
+        dialogContainer,
+        1.6,
+    ),
 ) {
     companion object {
-        /** 从 10 个核心壳面色派生完整 24 令牌（容器、反色与描边弱化色）。 */
+        /** 从 10 个核心壳面色派生完整壳面令牌（容器、反色、描边与对话框配色）。 */
         fun derive(
             dark: Boolean,
             background: Int,
@@ -63,6 +76,18 @@ data class ShellTokens(
             val secondaryContainer = SkinColor.mix(secondary, surface, mixRatio)
             val tertiaryContainer = SkinColor.mix(tertiary, surface, mixRatio)
             val errorContainer = SkinColor.mix(error, surface, mixRatio)
+            // 对话框独立成组：容器在壳面上抬一层，危险操作主按钮与取消按钮分别取错误色和中性抬升色。
+            val dialogContainer = SkinColor.mix(error, surface, if (dark) 0.10 else 0.04)
+            val onDialog = SkinColor.ensureContrast(onBackground, dialogContainer, 7.0)
+            val onDialogMuted = SkinColor.ensureContrast(onSurfaceVariant, dialogContainer, 4.5)
+            val onDialogAction = SkinColor.ensureContrast(SkinColor.contrastText(error), error, 4.5)
+            val dialogCancel = SkinColor.mix(onBackground, dialogContainer, if (dark) 0.14 else 0.08)
+            val onDialogCancel = SkinColor.ensureContrast(onBackground, dialogCancel, 7.0)
+            val dialogOutline = SkinColor.ensureContrast(
+                SkinColor.mix(error, outline, 0.25),
+                dialogContainer,
+                1.6,
+            )
             return ShellTokens(
                 background = background,
                 surface = surface,
@@ -88,6 +113,14 @@ data class ShellTokens(
                 onSurfaceVariant = onSurfaceVariant,
                 outline = outline,
                 outlineVariant = SkinColor.mix(outline, surface, 0.35),
+                dialogContainer = dialogContainer,
+                onDialog = onDialog,
+                onDialogMuted = onDialogMuted,
+                dialogAction = error,
+                onDialogAction = onDialogAction,
+                dialogCancel = dialogCancel,
+                onDialogCancel = onDialogCancel,
+                dialogOutline = dialogOutline,
             )
         }
     }
@@ -337,6 +370,12 @@ object SkinReadabilityCheck {
             onSurface = SkinColor.ensureContrast(sh.onSurface, sh.surface, 7.0),
             onSurfaceVariant = secondaryText,
             outline = SkinColor.ensureContrast(sh.outline, sh.background, 3.0),
+            dialogAction = error,
+            onDialog = SkinColor.ensureContrast(sh.onDialog, sh.dialogContainer, 7.0),
+            onDialogMuted = SkinColor.ensureContrast(sh.onDialogMuted, sh.dialogContainer, 4.5),
+            onDialogAction = SkinColor.ensureContrast(sh.onDialogAction, error, 4.5),
+            onDialogCancel = SkinColor.ensureContrast(sh.onDialogCancel, sh.dialogCancel, 7.0),
+            dialogOutline = SkinColor.ensureContrast(sh.dialogOutline, sh.dialogContainer, 1.6),
         )
 
         val tm = skin.terminal

@@ -168,6 +168,14 @@ object Skins {
         onSurfaceVariant = 0xFF5B6B80.toInt(),
         outline = 0xFF94A3B8.toInt(),
         outlineVariant = 0xFFDCE4EE.toInt(),
+        dialogContainer = 0xFFF1F5FB.toInt(),
+        onDialog = 0xFF172033.toInt(),
+        onDialogMuted = 0xFF4F6078.toInt(),
+        dialogAction = 0xFFDC2626.toInt(),
+        onDialogAction = 0xFFFFFFFF.toInt(),
+        dialogCancel = 0xFFE2EAF4.toInt(),
+        onDialogCancel = 0xFF172033.toInt(),
+        dialogOutline = 0xFFB9C8DC.toInt(),
     )
 
     private val amberShell = ShellTokens(
@@ -195,6 +203,14 @@ object Skins {
         onSurfaceVariant = 0xFFD0AE70.toInt(),
         outline = 0xFF80652E.toInt(),
         outlineVariant = 0xFF3A2C17.toInt(),
+        dialogContainer = 0xFF2A2115.toInt(),
+        onDialog = 0xFFFFE9C8.toInt(),
+        onDialogMuted = 0xFFCDAF7A.toInt(),
+        dialogAction = 0xFFFF7B72.toInt(),
+        onDialogAction = 0xFF2A0B08.toInt(),
+        dialogCancel = 0xFF3B2E1C.toInt(),
+        onDialogCancel = 0xFFFFE9C8.toInt(),
+        dialogOutline = 0xFF6B5330.toInt(),
     )
 
     private val greenShell = ShellTokens(
@@ -222,6 +238,14 @@ object Skins {
         onSurfaceVariant = 0xFF7DCB84.toInt(),
         outline = 0xFF3A7B48.toInt(),
         outlineVariant = 0xFF143C20.toInt(),
+        dialogContainer = 0xFF0B2416.toInt(),
+        onDialog = 0xFFC2FFC6.toInt(),
+        onDialogMuted = 0xFF8AD494.toInt(),
+        dialogAction = 0xFFFF7B72.toInt(),
+        onDialogAction = 0xFF2A0B08.toInt(),
+        dialogCancel = 0xFF173B25.toInt(),
+        onDialogCancel = 0xFFC2FFC6.toInt(),
+        dialogOutline = 0xFF2E6B45.toInt(),
     )
 
     private val appleShell = ShellTokens(
@@ -249,6 +273,14 @@ object Skins {
         onSurfaceVariant = 0xFF5F5F63.toInt(),
         outline = 0xFFC7C7CC.toInt(),
         outlineVariant = 0xFFDCDCE0.toInt(),
+        dialogContainer = 0xFFFFFFFF.toInt(),
+        onDialog = 0xFF1D1D1F.toInt(),
+        onDialogMuted = 0xFF5F5F63.toInt(),
+        dialogAction = 0xFFD70015.toInt(),
+        onDialogAction = 0xFFFFFFFF.toInt(),
+        dialogCancel = 0xFFF0F0F5.toInt(),
+        onDialogCancel = 0xFF1D1D1F.toInt(),
+        dialogOutline = 0xFFC7C7CC.toInt(),
     )
 
     private val systemLightShell = ShellTokens(
@@ -276,6 +308,14 @@ object Skins {
         onSurfaceVariant = 0xFF5F6368.toInt(),
         outline = 0xFF9A9FA4.toInt(),
         outlineVariant = 0xFFD8DADF.toInt(),
+        dialogContainer = 0xFFFFFFFF.toInt(),
+        onDialog = 0xFF1F1F1F.toInt(),
+        onDialogMuted = 0xFF5F6368.toInt(),
+        dialogAction = 0xFFB4432F.toInt(),
+        onDialogAction = 0xFFFFFFFF.toInt(),
+        dialogCancel = 0xFFECECEC.toInt(),
+        onDialogCancel = 0xFF1F1F1F.toInt(),
+        dialogOutline = 0xFFB8BCC2.toInt(),
     )
 
     private val systemDarkShell = ShellTokens(
@@ -303,6 +343,14 @@ object Skins {
         onSurfaceVariant = 0xFFB8B2A5.toInt(),
         outline = 0xFF767063.toInt(),
         outlineVariant = 0xFF45423A.toInt(),
+        dialogContainer = 0xFF2B2823.toInt(),
+        onDialog = 0xFFEDE9DF.toInt(),
+        onDialogMuted = 0xFFBDB6A8.toInt(),
+        dialogAction = 0xFFF38BA8.toInt(),
+        onDialogAction = 0xFF11111B.toInt(),
+        dialogCancel = 0xFF3B3730.toInt(),
+        onDialogCancel = 0xFFEDE9DF.toInt(),
+        dialogOutline = 0xFF5A5449.toInt(),
     )
 
     val classic: AppSkin = AppSkin(
@@ -390,6 +438,16 @@ object Skins {
             name = "日光",
             builtIn = true,
             adaptive = false,
+            shell = base.shell.copy(
+                dialogContainer = 0xFFFFFFFF.toInt(),
+                onDialog = 0xFF0A0A0A.toInt(),
+                onDialogMuted = 0xFF2F3742.toInt(),
+                dialogAction = 0xFFAD1E1E.toInt(),
+                onDialogAction = 0xFFFFFFFF.toInt(),
+                dialogCancel = 0xFFEEF2F6.toInt(),
+                onDialogCancel = 0xFF0A0A0A.toInt(),
+                dialogOutline = 0xFF8B98A8.toInt(),
+            ),
             terminal = base.terminal.copy(ansi = warmDaylight16),
         )
     }

@@ -135,6 +135,8 @@ fun ZdCard(
 /**
  * 紧凑按钮：把操作明确包进边框/填充里，替代裸 TextButton / 可点文字。
  * 主操作用 [primary]，删除/卸载等破坏性操作用 [danger]；[small] 用于列表行内操作。
+ * 传了 [containerColor]/[contentColor]/[borderColor] 时以调用方显式指定为准，
+ * 供对话框等需要独立配色的场景复用同一套按钮尺寸与圆角。
  */
 @Composable
 fun ZdCompactButton(
@@ -146,6 +148,9 @@ fun ZdCompactButton(
     enabled: Boolean = true,
     small: Boolean = false,
     height: Dp = if (small) 32.dp else 36.dp,
+    containerColor: Color? = null,
+    contentColor: Color? = null,
+    borderColor: Color? = null,
 ) {
     val c = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(10.dp)
@@ -160,22 +165,21 @@ fun ZdCompactButton(
         )
     }
     if (primary) {
+        val container = containerColor ?: if (danger) c.error else c.primary
+        val content = contentColor ?: if (danger) c.onError else c.onPrimary
         Button(
             onClick = onClick,
             enabled = enabled,
             modifier = modifier.height(height),
             shape = shape,
             contentPadding = padding,
-            colors = if (danger) {
-                ButtonDefaults.buttonColors(
-                    containerColor = c.error,
-                    contentColor = c.onError,
-                )
-            } else {
-                ButtonDefaults.buttonColors()
-            },
+            colors = ButtonDefaults.buttonColors(
+                containerColor = container,
+                contentColor = content,
+            ),
         ) { label() }
     } else {
+        val content = contentColor ?: if (danger) c.error else c.onSurface
         OutlinedButton(
             onClick = onClick,
             enabled = enabled,
@@ -183,12 +187,14 @@ fun ZdCompactButton(
             shape = shape,
             contentPadding = padding,
             colors = ButtonDefaults.outlinedButtonColors(
-                contentColor = if (danger) c.error else c.onSurface,
+                containerColor = containerColor ?: Color.Transparent,
+                contentColor = content,
+                disabledContainerColor = Color.Transparent,
                 disabledContentColor = c.onSurface.copy(alpha = 0.38f),
             ),
             border = BorderStroke(
                 1.dp,
-                when {
+                borderColor ?: when {
                     !enabled -> c.outlineVariant.copy(alpha = 0.5f)
                     danger -> c.error.copy(alpha = 0.55f)
                     else -> c.outlineVariant

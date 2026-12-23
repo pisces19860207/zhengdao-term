@@ -129,6 +129,14 @@ object SkinCodec {
         put("onSurfaceVariant", SkinColor.formatHex(shell.onSurfaceVariant))
         put("outline", SkinColor.formatHex(shell.outline))
         put("outlineVariant", SkinColor.formatHex(shell.outlineVariant))
+        put("dialogContainer", SkinColor.formatHex(shell.dialogContainer))
+        put("onDialog", SkinColor.formatHex(shell.onDialog))
+        put("onDialogMuted", SkinColor.formatHex(shell.onDialogMuted))
+        put("dialogAction", SkinColor.formatHex(shell.dialogAction))
+        put("onDialogAction", SkinColor.formatHex(shell.onDialogAction))
+        put("dialogCancel", SkinColor.formatHex(shell.dialogCancel))
+        put("onDialogCancel", SkinColor.formatHex(shell.onDialogCancel))
+        put("dialogOutline", SkinColor.formatHex(shell.dialogOutline))
     }
 
     private fun terminalToJson(terminal: TerminalTokens): JSONObject = JSONObject().apply {
@@ -147,7 +155,7 @@ object SkinCodec {
 
     private fun parseShell(obj: JSONObject?): ShellTokens {
         if (obj == null) throw InvalidSkin(Reason.BAD_COLOR)
-        return ShellTokens(
+        val base = ShellTokens(
             background = color(obj, "background"),
             surface = color(obj, "surface"),
             surfaceVariant = color(obj, "surfaceVariant"),
@@ -172,6 +180,17 @@ object SkinCodec {
             onSurfaceVariant = color(obj, "onSurfaceVariant"),
             outline = color(obj, "outline"),
             outlineVariant = color(obj, "outlineVariant"),
+        )
+        // 旧版 v2 导出没有对话框色：缺失时按核心色派生，存在但格式错误仍拒绝。
+        return base.copy(
+            dialogContainer = optionalColor(obj, "dialogContainer", base.dialogContainer),
+            onDialog = optionalColor(obj, "onDialog", base.onDialog),
+            onDialogMuted = optionalColor(obj, "onDialogMuted", base.onDialogMuted),
+            dialogAction = optionalColor(obj, "dialogAction", base.dialogAction),
+            onDialogAction = optionalColor(obj, "onDialogAction", base.onDialogAction),
+            dialogCancel = optionalColor(obj, "dialogCancel", base.dialogCancel),
+            onDialogCancel = optionalColor(obj, "onDialogCancel", base.onDialogCancel),
+            dialogOutline = optionalColor(obj, "dialogOutline", base.dialogOutline),
         )
     }
 
@@ -208,6 +227,9 @@ object SkinCodec {
 
     private fun color(obj: JSONObject, key: String): Int =
         parseColor(obj.opt(key)) ?: throw InvalidSkin(Reason.BAD_COLOR)
+
+    private fun optionalColor(obj: JSONObject, key: String, fallback: Int): Int =
+        if (obj.has(key)) color(obj, key) else fallback
 
     private fun parseColor(value: Any?): Int? = when (value) {
         is String -> SkinColor.parseHex(value)

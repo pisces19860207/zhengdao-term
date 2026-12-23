@@ -19,6 +19,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -52,7 +53,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -70,6 +70,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,6 +92,7 @@ import com.example.zhengdao.terminal.KnowledgeBaseHints
 import com.example.zhengdao.terminal.NetWatch
 import com.example.zhengdao.terminal.ProotLauncher
 import com.example.zhengdao.terminal.SessionManager
+import com.example.zhengdao.terminal.ShellTokens
 import com.example.zhengdao.terminal.TerminalBackgroundSpec
 import com.example.zhengdao.terminal.TerminalCopyHistory
 import com.example.zhengdao.terminal.TerminalLinkPolicy
@@ -104,6 +106,7 @@ import com.example.zhengdao.term.AppThemes
 import com.example.zhengdao.term.SkinStore
 import com.example.zhengdao.term.TerminalBackgroundSurface
 import com.example.zhengdao.term.TerminalManagerPanel
+import com.example.zhengdao.term.ZdCompactButton
 import com.example.zhengdao.ui.AppState
 import com.example.zhengdao.ui.InstallProgress
 import com.example.zhengdao.util.HumanizeError
@@ -347,6 +350,7 @@ class ComposeTerminalActivity : ComponentActivity() {
             ) {
                 ComposeTerminalScreen(
                     state = state,
+                    shell = scheme.shell,
                     canvasBg = canvasBg.intValue,
                     terminalBackgroundImage = canvasImage.value,
                     terminalBackgroundScrim = canvasScrim.floatValue,
@@ -1298,6 +1302,7 @@ private const val TRAFFIC_LIGHTS_HELP =
 @Composable
 private fun ComposeTerminalScreen(
     state: TerminalViewState,
+    shell: ShellTokens,
     canvasBg: Int,
     terminalBackgroundImage: String?,
     terminalBackgroundScrim: Float,
@@ -1346,19 +1351,86 @@ private fun ComposeTerminalScreen(
     if (pendingDanger != null && !managerOpen) {
         AlertDialog(
             onDismissRequest = { state.cancelDangerousCommand() },
-            title = { Text("危险命令提示") },
-            text = {
+            shape = MaterialTheme.shapes.large,
+            containerColor = Color(shell.dialogContainer),
+            tonalElevation = 0.dp,
+            titleContentColor = Color(shell.onDialog),
+            textContentColor = Color(shell.onDialog),
+            icon = {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .background(colors.errorContainer, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "!",
+                        color = colors.onErrorContainer,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            },
+            title = {
                 Text(
-                    "检测到高风险命令：\n\n$pendingDanger\n\n" +
-                        (state.pendingDangerousReason ?: "可能造成数据丢失") +
-                        "\n\n这是按命令文本做的粗略提示，不是完整的命令解析器（脚本、别名、变量拼接可能绕过）。确定要执行吗？",
+                    text = "危险命令提示",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
                 )
             },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "检测到高风险命令：",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color(shell.onDialog),
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(shell.dialogCancel),
+                        border = BorderStroke(1.dp, Color(shell.dialogOutline)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = pendingDanger,
+                            color = Color(shell.onDialog),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        )
+                    }
+                    Text(
+                        text = state.pendingDangerousReason ?: "可能造成数据丢失",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(shell.onDialog),
+                    )
+                    Text(
+                        text = "这是按命令文本做的粗略提示，不是完整的命令解析器（脚本、别名、变量拼接可能绕过）。确定要执行吗？",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(shell.onDialogMuted),
+                    )
+                }
+            },
             confirmButton = {
-                TextButton(onClick = { state.confirmDangerousCommand() }) { Text("仍然执行") }
+                ZdCompactButton(
+                    text = "仍然执行",
+                    primary = true,
+                    danger = true,
+                    containerColor = Color(shell.dialogAction),
+                    contentColor = Color(shell.onDialogAction),
+                    onClick = { state.confirmDangerousCommand() },
+                )
             },
             dismissButton = {
-                TextButton(onClick = { state.cancelDangerousCommand() }) { Text("取消") }
+                ZdCompactButton(
+                    text = "取消",
+                    containerColor = Color(shell.dialogCancel),
+                    contentColor = Color(shell.onDialogCancel),
+                    borderColor = Color(shell.dialogOutline),
+                    onClick = { state.cancelDangerousCommand() },
+                )
             },
         )
     }
@@ -1366,6 +1438,11 @@ private fun ComposeTerminalScreen(
     if (showHistory) {
         AlertDialog(
             onDismissRequest = { showHistory = false },
+            shape = MaterialTheme.shapes.large,
+            containerColor = Color(shell.dialogContainer),
+            tonalElevation = 0.dp,
+            titleContentColor = Color(shell.onDialog),
+            textContentColor = Color(shell.onDialogMuted),
             title = { Text("复制历史") },
             text = {
                 Column {
@@ -1390,22 +1467,27 @@ private fun ComposeTerminalScreen(
                                     .padding(vertical = 8.dp),
                             )
                         }
-                        Text(
+                        ZdCompactButton(
                             text = "清空历史",
-                            color = colors.error,
-                            fontSize = 13.sp,
-                            modifier = Modifier
-                                .clickable {
-                                    TerminalCopyHistory.clear(context)
-                                    historyItems = emptyList()
-                                }
-                                .padding(top = 8.dp, bottom = 4.dp),
+                            small = true,
+                            contentColor = Color(shell.dialogAction),
+                            borderColor = Color(shell.dialogAction).copy(alpha = 0.55f),
+                            modifier = Modifier.padding(top = 6.dp),
+                            onClick = {
+                                TerminalCopyHistory.clear(context)
+                                historyItems = emptyList()
+                            },
                         )
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showHistory = false }) { Text("关闭") }
+                ZdCompactButton(
+                    text = "关闭",
+                    contentColor = Color(shell.onDialog),
+                    borderColor = Color(shell.dialogOutline),
+                    onClick = { showHistory = false },
+                )
             },
         )
     }
@@ -1418,10 +1500,19 @@ private fun ComposeTerminalScreen(
     if (showTrafficHelp) {
         AlertDialog(
             onDismissRequest = { showTrafficHelp = false },
+            shape = MaterialTheme.shapes.large,
+            containerColor = Color(shell.dialogContainer),
+            tonalElevation = 0.dp,
+            titleContentColor = Color(shell.onDialog),
+            textContentColor = Color(shell.onDialogMuted),
             title = { Text("顶部三个圆点") },
             text = { Text(TRAFFIC_LIGHTS_HELP) },
             confirmButton = {
-                TextButton(onClick = { showTrafficHelp = false }) { Text("知道了") }
+                ZdCompactButton(
+                    text = "知道了",
+                    primary = true,
+                    onClick = { showTrafficHelp = false },
+                )
             },
         )
     }

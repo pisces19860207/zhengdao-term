@@ -20,8 +20,9 @@ import com.example.zhengdao.terminal.Skins
  *
  * v1 起主题不再写死四套 when 分支：壳页、设置页、工作台、终端顶栏与管家面板全部读取
  * MaterialTheme.colorScheme，任何内置或自定义皮肤（含阳光变体）都会同步驱动全盘。
- * 壳面 24 个令牌来自皮肤模型；经典 #F8FAFC 与跟随系统暗色 #1C1B18 的定义在
- * :terminal-core 的 `SkinPresets.kt`，默认口径不变。
+ * 壳面令牌来自皮肤模型；经典 #F8FAFC 与跟随系统暗色 #1C1B18 的定义在
+ * :terminal-core 的 `SkinPresets.kt`，默认口径不变。Material 的 `surfaceContainer*`
+ * 由皮肤派生，避免弹窗/底部面板回落到未配主题的 Material 基线色。
  */
 object AppThemes {
 
@@ -59,6 +60,13 @@ object AppThemes {
                 onSurfaceVariant = Color(c.onSurfaceVariant),
                 outline = Color(c.outline),
                 outlineVariant = Color(c.outlineVariant),
+                surfaceDim = Color(c.background),
+                surfaceBright = Color(c.surface),
+                surfaceContainerLowest = Color(c.surface),
+                surfaceContainerLow = Color(c.surface),
+                surfaceContainer = Color(c.surface),
+                surfaceContainerHigh = Color(c.dialogContainer),
+                surfaceContainerHighest = Color(c.dialogContainer),
             )
         } else {
             lightColorScheme(
@@ -86,6 +94,13 @@ object AppThemes {
                 onSurfaceVariant = Color(c.onSurfaceVariant),
                 outline = Color(c.outline),
                 outlineVariant = Color(c.outlineVariant),
+                surfaceDim = Color(c.background),
+                surfaceBright = Color(c.surface),
+                surfaceContainerLowest = Color(c.surface),
+                surfaceContainerLow = Color(c.surface),
+                surfaceContainer = Color(c.surface),
+                surfaceContainerHigh = Color(c.dialogContainer),
+                surfaceContainerHighest = Color(c.dialogContainer),
             )
         }
     }
