@@ -255,6 +255,7 @@
 12. **B12 zdhttp OAuth 真实 provider 联调**：仅本地 TCP 测试服与 PKCE/state 单测，未接真实 provider 走通授权码交换与刷新。
 - **B13 ProviderStore API Key 独立存储 / Android Keystore 主密钥评估**：仅完成列表脱敏与事务化，未做。
 - ~~**B14 OAuth token 响应改用统一 JSON AST**~~ **✅ 已完成（2026-12-23，T28）**：`oauth.rs` 删除手写 `json_get_string` / `json_get_u64`，改用 `providerstore::{parse_json, J}` 严格解析顶层字段，拒绝畸形 JSON、错类型字段与空 `access_token`，嵌套诱饵字段不再命中。
+- **B15 终端裸 URL 点击接入（可选 P2，以后再说）**：将 `TerminalLinkScanner` / `link.scan` 的裸 URL 识别接入终端点击命中链路（当前 `TerminalView.linkAt` 只认 OSC 8 超链接，`ComposeTerminalActivity.openLink` 已有 `ACTION_VIEW` 跳转能力）；接入后普通 `https://…` 可轻点打开系统浏览器，需与选字/滚屏互斥并沿用未滚动且位移小于 `touchSlop` 的点击判定。2026-12-23 用户定「以后再说」，暂不实现。
 
 **C. 冻结 / 有意保留（不算待办）**
 - **T5 3D 工作台后续**（正交相机、角色参数读档、Mali/PowerVR 兼容矩阵、长时发热曲线）处于冻结状态；用户 2026-12-18 定「3D 的事以后再说」，解冻前不做；工作台入口已随 T15 撤下，代码与资产保留。
