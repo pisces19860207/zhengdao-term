@@ -4,9 +4,10 @@
 
 它从 [证道](https://github.com/pisces19860207/zhengdao) 拆出，是一个独立 App：不依赖抱朴，也不由抱朴接管。
 
-> **当前状态（2026-12-22）**
+> **当前状态（2026-12-23）**
 >
-> - **`v0.2.4` 补丁版**：主题工坊新增终端背景图与遮罩；加入「苹果」预设主题、五套暖彩 ANSI 色板；运行时加固 PRoot guest 身份（hostname `zhengdao`、合成 `/proc/meminfo`、`uname`/`sethostname`、`zdcap`、inotify）、VT grapheme 与作业控制/PTY 回收；修复 busybox `/bin/sh` 的 shebang 解释器 `argv[0]`；并入 rootfs 开箱工具链脚本与约 300 MB 下载口径。`v0.2.3` 的皮肤主题、App 内 SD 卡文件管理、紧凑 UI 全部保留。
+> - **`v0.2.5` 更新**：快捷键条方向键遵循 DECCKM 并消费粘滞修饰；高风险命令确认改读终端屏幕实际命令行；通过 SAF 选择的本地环境包走统一信任门与 SHA-256 校验；危险命令对话框接入主题并统一按钮；终端顶栏标题统一 18sp；OAuth 响应解析统一 JSON AST、补齐本地 DoT TLS 测试并校准链接识别误报。
+> - **安装与许可**：新增 Obtainium / ObtainX 跟进 GitHub Releases 的更新说明与自建 F-Droid 源（含签名指纹）；第一方源码收紧为纯「保留所有权利」，官方安装包另给个人非商业使用许可（源码许可不放宽）。`v0.2.4` 的皮肤主题、文件管理、运行时加固全部保留。
 > - **自研为主的技术栈**：Kotlin / Compose 负责界面与 Android 平台接入，Rust 负责终端仿真、PTY、会话宿主、proot、能力探测、rootfs/运行时、网络与业务核心（`rust/scene3d` 冻结保留）；经 `rust/zdjni` 的单一 JNI 桥进入 App。生产路径不再保留 Kotlin 备用实现，原生核心不可用时明确失败（fail-closed）。
 > - **无第三方终端栈**：终端仿真 `zd_vt`、PTY `zd_pty`、会话宿主 `zd_session`、proot 引擎 `zd_proot` 均为第一方 Rust 实现；旧第三方终端、proot 套件、zstd-jni 及其兼容层均已清零。
 > - **无第三方 HTTP 客户端**：`zdhttp` 是 Rust 自研的 HTTP/1.1 客户端，TLS 使用 `rustls` + `rustls-platform-verifier`（复用 Android 系统证书库）；原 HTTP 依赖与对应的 MPL-2.0 文本已移除。
@@ -20,6 +21,11 @@
 - **原生分屏与保活**：`rust/session` 的 `zd_session` 直接持有 PTY master、双向 I/O、resize 与子进程组回收；支持一个主 pane + 一个分屏 pane，离开终端页不结束会话（前台服务保活）。App 进程被系统杀掉后会话结束，重进是全新会话。
 - **Compose 终端页**：`ComposeTerminalActivity` + `terminal-core/.../zd/compose/`；渲染、IME、选区、缩放、复制/粘贴、回滚搜索和状态栏适配都是第一方 Compose/Kotlin，仿真与缓冲由 `zd_vt` 提供。
 - **整屏快照**：每帧一次 JNI 调用取回整屏文本、样式和链接，不再逐行跨桥；终端顶栏保留三灯与完整标题。修复了软键盘弹收导致提示符重复写入回滚区的问题。
+
+### 输入与命令确认
+
+- **快捷键条**：提供 ESC / TAB / CTRL / SHIFT / 方向键 / Home / End / PgUp / PgDn / DEL 等按键；方向键遵循 DECCKM 模式，粘滞修饰键消费后清除，英文输入法联想不干扰终端输入。
+- **高风险命令确认**：对危险命令弹窗，提取终端屏幕提示符后的真实命令行展示，而不是只读输入框行缓冲；对话框跟随当前皮肤配色、按钮统一收口。通过 SAF 选择的本地环境包同样过统一信任门与 SHA-256 校验，校验通过前不改动已有缓存。
 
 ### 皮肤与主题
 
