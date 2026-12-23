@@ -5844,7 +5844,10 @@ mod live_tests {
         );
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let server = thread::spawn(move || {
+            // 保持连接直到测试客户端读完并断言结束，避免服务端先 close 触发 RST。
+            let mut held = Vec::new();
             for i in 0..2 {
                 let (tcp, _) = listener.accept().unwrap();
                 let conn = ServerConnection::new(server_cfg.clone()).unwrap();
@@ -5869,7 +5872,10 @@ mod live_tests {
                     tls.write_all(&[0, 0]).unwrap();
                     tls.flush().unwrap();
                 }
+                held.push(tls);
             }
+            let _ = release_rx.recv();
+            drop(held);
         });
         let mut roots = RootCertStore::empty();
         roots.add(cert).unwrap();
@@ -5901,6 +5907,7 @@ mod live_tests {
         )
         .unwrap_err();
         assert!(err.contains("DoT 响应长度非法：0"), "err={err}");
+        release_tx.send(()).unwrap();
         server.join().unwrap();
     }
 
