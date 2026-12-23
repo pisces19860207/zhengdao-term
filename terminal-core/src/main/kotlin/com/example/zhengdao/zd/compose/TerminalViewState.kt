@@ -362,6 +362,7 @@ class TerminalViewState(
         inputTick++
 
         val shift = stickyShift
+        if (stickyShift) stickyShift = false
         val cps = TerminalInputRules.codePointsOf(text)
         for (index in cps.indices) {
             val rawCodePoint = cps[index]
@@ -414,6 +415,7 @@ class TerminalViewState(
         externalImeResetEpoch++
         if (sequence.length == 1) {
             sendCodePoint(sequence[0].code)
+            if (stickyShift) stickyShift = false
         } else {
             if (sequence in LINE_CHANGING_SEQUENCES) {
                 KnowledgeBaseHints.clearLine()
@@ -424,6 +426,33 @@ class TerminalViewState(
                 return
             }
             if (sequence == "\u0003") inputLine.setLength(0)
+            writeRawSequence(sequence)
+        }
+    }
+
+    /**
+     * 快捷键条特殊键：按当前 DECCKM/DECKPAM 与粘滞 Ctrl/Shift/Alt 生成序列；
+     * 修饰键随本次按键一起消费，不再泄漏到下一个字符。
+     */
+    fun sendKeyBarSpecialKey(keyCode: Int) {
+        externalImeResetEpoch++
+        val em = emulator
+        val sequence = TerminalKeyMap.keyBarSequenceFor(
+            keyCode,
+            ctrl = stickyCtrl,
+            shift = stickyShift,
+            alt = stickyAlt,
+            cursorAppMode = em?.isCursorKeysApplicationMode ?: false,
+            keypadAppMode = em?.isKeypadApplicationMode ?: false,
+        )
+        stickyCtrl = false
+        stickyAlt = false
+        stickyShift = false
+        if (sequence == null) return
+        clearLineForSpecialKey(keyCode)
+        if (sequence.length == 1) {
+            sendCodePoint(sequence[0].code)
+        } else {
             writeRawSequence(sequence)
         }
     }
@@ -461,6 +490,17 @@ class TerminalViewState(
         bump()
     }
 
+    /** 改行语义的特殊键：清掉资料库线索与高风险命令行缓冲。 */
+    private fun clearLineForSpecialKey(keyCode: Int) {
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE ||
+            keyCode == KeyEvent.KEYCODE_DPAD_UP ||
+            keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+        ) {
+            KnowledgeBaseHints.clearLine()
+            inputLine.setLength(0)
+        }
+    }
+
     /** 发送特殊键的 xterm 转义序列（方向键/Home/End/PGUP/PGDN/Tab/Esc/功能键）。 */
     fun handleSpecialKey(keyCode: Int, metaState: Int = 0): Boolean {
         val em = emulator ?: return false
@@ -468,12 +508,7 @@ class TerminalViewState(
             keyCode, metaState,
             em.isCursorKeysApplicationMode, em.isKeypadApplicationMode,
         ) ?: return false
-        if (keyCode == KeyEvent.KEYCODE_ESCAPE ||
-            keyCode == KeyEvent.KEYCODE_DPAD_UP ||
-            keyCode == KeyEvent.KEYCODE_DPAD_DOWN
-        ) {
-            KnowledgeBaseHints.clearLine()
-        }
+        clearLineForSpecialKey(keyCode)
         writeRawSequence(sequence)
         return true
     }

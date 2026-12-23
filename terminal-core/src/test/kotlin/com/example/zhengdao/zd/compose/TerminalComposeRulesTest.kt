@@ -165,6 +165,29 @@ class TerminalComposeRulesTest {
     }
 
     @Test
+    fun keyBarSequencesHonorCursorModeAndStickyModifiers() {
+        // 快捷键条与硬件键盘共用同一套 xterm 口径：DECCKM 应用光标模式 + Ctrl/Shift 修饰位
+        assertEquals("\u001bOA", TerminalKeyMap.keyBarSequenceFor(KeyEvent.KEYCODE_DPAD_UP, cursorAppMode = true))
+        assertEquals("\u001bOH", TerminalKeyMap.keyBarSequenceFor(KeyEvent.KEYCODE_MOVE_HOME, cursorAppMode = true))
+        assertEquals("\u001b[1;5A", TerminalKeyMap.keyBarSequenceFor(
+            KeyEvent.KEYCODE_DPAD_UP, ctrl = true, cursorAppMode = true,
+        ))
+        assertEquals("\u001b[1;2D", TerminalKeyMap.keyBarSequenceFor(
+            KeyEvent.KEYCODE_DPAD_LEFT, shift = true,
+        ))
+        assertEquals("\u001b[5;5~", TerminalKeyMap.keyBarSequenceFor(
+            KeyEvent.KEYCODE_PAGE_UP, ctrl = true,
+        ))
+        assertEquals("\u001b[3;2~", TerminalKeyMap.keyBarSequenceFor(
+            KeyEvent.KEYCODE_FORWARD_DEL, shift = true,
+        ))
+        assertEquals("\u001b[Z", TerminalKeyMap.keyBarSequenceFor(KeyEvent.KEYCODE_TAB, shift = true))
+        assertEquals("\t", TerminalKeyMap.keyBarSequenceFor(KeyEvent.KEYCODE_TAB))
+        assertEquals("\u001b", TerminalKeyMap.keyBarSequenceFor(KeyEvent.KEYCODE_ESCAPE))
+        assertNull(TerminalKeyMap.keyBarSequenceFor(KeyEvent.KEYCODE_A))
+    }
+
+    @Test
     fun modifiedArrowsUseXtermModifierParameter() {
         val ctrl = KeyEvent.META_CTRL_ON
         assertEquals("\u001b[1;5A", TerminalKeyMap.sequenceFor(KeyEvent.KEYCODE_DPAD_UP, ctrl))

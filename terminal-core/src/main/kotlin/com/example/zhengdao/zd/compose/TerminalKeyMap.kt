@@ -31,6 +31,26 @@ object TerminalKeyMap {
     }
 
     /**
+     * 快捷键条特殊键：把快捷键条的粘滞修饰位并入 xterm 修饰参数，再复用 [sequenceFor]。
+     * 方向键与 Home/End 同样遵守 DECCKM，避免应用光标模式下和硬件键盘发不同序列。
+     */
+    @JvmStatic
+    fun keyBarSequenceFor(
+        keyCode: Int,
+        ctrl: Boolean = false,
+        shift: Boolean = false,
+        alt: Boolean = false,
+        cursorAppMode: Boolean = false,
+        keypadAppMode: Boolean = false,
+    ): String? {
+        var metaState = 0
+        if (shift) metaState = metaState or KeyEvent.META_SHIFT_ON
+        if (alt) metaState = metaState or KeyEvent.META_ALT_ON
+        if (ctrl) metaState = metaState or KeyEvent.META_CTRL_ON
+        return sequenceFor(keyCode, metaState, cursorAppMode, keypadAppMode)
+    }
+
+    /**
      * 生成特殊键的转义序列；非特殊键返回 null。
      *
      * @param cursorAppMode DECCKM（应用光标键模式）

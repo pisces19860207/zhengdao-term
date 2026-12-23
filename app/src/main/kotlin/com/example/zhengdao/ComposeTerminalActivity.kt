@@ -1715,18 +1715,11 @@ private fun ComposeTerminalScreen(
                     ComposeKey(
                         label = stringResource(R.string.term_key_esc),
                         modifier = Modifier.weight(1f).padding(end = 3.dp),
-                    ) { state.sendKeyBarInput("\u001b") }
+                    ) { state.sendKeyBarSpecialKey(KeyEvent.KEYCODE_ESCAPE) }
                     ComposeKey(
                         label = stringResource(R.string.term_key_tab),
                         modifier = Modifier.weight(1f).padding(end = 3.dp),
-                    ) {
-                        if (state.stickyShift) {
-                            state.stickyShift = false
-                            state.sendKeyBarInput("\u001b[Z")
-                        } else {
-                            state.sendKeyBarInput("\t")
-                        }
-                    }
+                    ) { state.sendKeyBarSpecialKey(KeyEvent.KEYCODE_TAB) }
                     ComposeKey(
                         label = stringResource(R.string.term_key_ctrl),
                         modifier = Modifier.weight(1f).padding(end = 3.dp),
@@ -1757,39 +1750,39 @@ private fun ComposeTerminalScreen(
                     ComposeKey(
                         label = stringResource(R.string.term_key_up),
                         modifier = Modifier.weight(1f).padding(end = 3.dp),
-                    ) { state.sendKeyBarInput("\u001b[A") }
+                    ) { state.sendKeyBarSpecialKey(KeyEvent.KEYCODE_DPAD_UP) }
                     ComposeKey(
                         label = stringResource(R.string.term_key_down),
                         modifier = Modifier.weight(1f).padding(end = 3.dp),
-                    ) { state.sendKeyBarInput("\u001b[B") }
+                    ) { state.sendKeyBarSpecialKey(KeyEvent.KEYCODE_DPAD_DOWN) }
                     ComposeKey(
                         label = stringResource(R.string.term_key_left),
                         modifier = Modifier.weight(1f).padding(end = 3.dp),
-                    ) { state.sendKeyBarInput("\u001b[D") }
+                    ) { state.sendKeyBarSpecialKey(KeyEvent.KEYCODE_DPAD_LEFT) }
                     ComposeKey(
                         label = stringResource(R.string.term_key_right),
                         modifier = Modifier.weight(1f).padding(end = 3.dp),
-                    ) { state.sendKeyBarInput("\u001b[C") }
+                    ) { state.sendKeyBarSpecialKey(KeyEvent.KEYCODE_DPAD_RIGHT) }
                     ComposeKey(
                         label = stringResource(R.string.term_key_pgup),
                         modifier = Modifier.weight(1.35f).padding(end = 3.dp),
                         fontSize = 8.sp,
-                    ) { state.sendKeyBarInput("\u001b[5~") }
+                    ) { state.sendKeyBarSpecialKey(KeyEvent.KEYCODE_PAGE_UP) }
                     ComposeKey(
                         label = stringResource(R.string.term_key_pgdn),
                         modifier = Modifier.weight(1.35f).padding(end = 3.dp),
                         fontSize = 8.sp,
-                    ) { state.sendKeyBarInput("\u001b[6~") }
+                    ) { state.sendKeyBarSpecialKey(KeyEvent.KEYCODE_PAGE_DOWN) }
                     ComposeKey(
                         label = stringResource(R.string.term_key_home),
                         modifier = Modifier.weight(1.35f).padding(end = 3.dp),
                         fontSize = 8.sp,
-                    ) { state.sendKeyBarInput("\u001b[H") }
+                    ) { state.sendKeyBarSpecialKey(KeyEvent.KEYCODE_MOVE_HOME) }
                     ComposeKey(
                         label = stringResource(R.string.term_key_end),
                         modifier = Modifier.weight(1.15f).padding(end = 3.dp),
                         fontSize = 9.sp,
-                    ) { state.sendKeyBarInput("\u001b[F") }
+                    ) { state.sendKeyBarSpecialKey(KeyEvent.KEYCODE_MOVE_END) }
                     ComposeKey(
                         label = stringResource(R.string.term_key_pipe),
                         modifier = Modifier.weight(1f).padding(end = 3.dp),
@@ -1806,7 +1799,7 @@ private fun ComposeTerminalScreen(
                         label = stringResource(R.string.term_key_del),
                         modifier = Modifier.weight(1f).padding(end = 3.dp),
                         fontSize = 9.sp,
-                    ) { state.sendKeyBarInput("\u001b[3~") }
+                    ) { state.sendKeyBarSpecialKey(KeyEvent.KEYCODE_FORWARD_DEL) }
                 }
                 }
             }

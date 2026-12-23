@@ -50,7 +50,7 @@ class TerminalSessionWiringGateTest {
         assertTrue(
             "改行键与 ^C 之后必须调 KnowledgeBaseHints.clearLine()",
             activity.contains("state.sendInterrupt()") &&
-                activity.contains("state.sendKeyBarInput(\"\\u001b\"")
+                activity.contains("state.sendKeyBarSpecialKey(KeyEvent.KEYCODE_ESCAPE)")
         )
         val state = read("src/main/kotlin/com/example/zhengdao/zd/compose/TerminalViewState.kt")
         assertTrue(
@@ -58,6 +58,31 @@ class TerminalSessionWiringGateTest {
             state.contains("KnowledgeBaseHints.clearLine()") &&
                 state.contains("LINE_CHANGING_SEQUENCES")
         )
+    }
+
+    @Test
+    fun `快捷键条特殊键必须走统一映射入口`() {
+        val activity = read("src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt")
+        val keyCodes = listOf(
+            "KEYCODE_ESCAPE", "KEYCODE_TAB", "KEYCODE_DPAD_UP", "KEYCODE_DPAD_DOWN",
+            "KEYCODE_DPAD_LEFT", "KEYCODE_DPAD_RIGHT", "KEYCODE_PAGE_UP", "KEYCODE_PAGE_DOWN",
+            "KEYCODE_MOVE_HOME", "KEYCODE_MOVE_END", "KEYCODE_FORWARD_DEL",
+        )
+        for (keyCode in keyCodes) {
+            assertTrue(
+                "快捷键条 $keyCode 必须走 sendKeyBarSpecialKey（否则不会跟随 DECCKM 与粘滞修饰）",
+                activity.contains("state.sendKeyBarSpecialKey(KeyEvent.$keyCode)")
+            )
+        }
+        for (literal in listOf(
+            "\"\\u001b[A\"", "\"\\u001b[B\"", "\"\\u001b[C\"", "\"\\u001b[D\"",
+            "\"\\u001b[H\"", "\"\\u001b[F\"", "\"\\u001b[5~\"", "\"\\u001b[6~\"", "\"\\u001b[3~\"",
+        )) {
+            assertTrue(
+                "快捷键条不得再硬编码普通模式序列 $literal",
+                !activity.contains("state.sendKeyBarInput($literal)")
+            )
+        }
     }
 
     @Test
