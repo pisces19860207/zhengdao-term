@@ -6,8 +6,8 @@ CI 任务：Rust 单测属于 `.github/workflows/ci.yml` 的「Rust 核心单元
 
 | 旧 Kotlin 测试 | 新 Rust 测试（file::test） | 覆盖边界条件 | CI 任务 | 真机验证 |
 | --- | --- | --- | --- | --- |
-| `AgentManifestIdGuardTest` | `agents.rs::parses_good_entries_and_sanitizes_fields` / `rejects_unsafe_ids_and_empty_required_fields` / `real_manifest_parses_four_factory_agents`；`ed25519.rs::真实agents清单_验签通过且篡改失败` | 非法 id、空必填字段、字段白名单、出厂 4 Agent 实清单解析、Ed25519 验签+篡改拒绝；`agents.fetch_verified` 缺 `.sig` 拉取失败/验签失败不返回正文 | Rust 核心单元测试 | 2026-12-20 Mock/真机刷新清单通过；4 卡片迁移待验（台账 §6.5 A5） |
-| `HermesEnvPruneTest` | `ops.rs::clone_tree_and_delete_relative` / `fs_delete_and_lengths` / `hermes_scripts_keep_key_anchors` / `hermes_uv_elf_wrapper_is_replaced_once_without_losing_real_binary` | 目录树计数删除、旧代清理不越界、repair 脚本关键锚点保留、uv ELF 真身挪 `uv.real` 后放 shim 并幂等 | Rust 核心单元测试 | 2026-12-20 真机 `hermes pm status` / 手动 repair 通过；App 内 `writeRepairScript` 调用点待补 |
+| `AgentManifestIdGuardTest` | `agents.rs::parses_good_entries_and_sanitizes_fields` / `rejects_unsafe_ids_and_empty_required_fields` / `real_manifest_parses_four_factory_agents`；`ed25519.rs::真实agents清单_验签通过且篡改失败` | 非法 id、空必填字段、字段白名单、出厂 4 Agent 实清单解析、Ed25519 验签+篡改拒绝；`agents.fetch_verified` 缺 `.sig` 拉取失败/验签失败不返回正文 | Rust 核心单元测试 | 2026-12-20 Mock/真机刷新清单通过；Hermes direct 卡片 2026-12-22 已真机安装/启动/卸载验收（台账 §6.15） |
+| `HermesEnvPruneTest` | `ops.rs::clone_tree_and_delete_relative` / `fs_delete_and_lengths` / `hermes_scripts_keep_key_anchors` / `hermes_uv_elf_wrapper_is_replaced_once_without_losing_real_binary` | 目录树计数删除、旧代清理不越界、repair 脚本关键锚点保留、uv ELF 真身挪 `uv.real` 后放 shim 并幂等 | Rust 核心单元测试 | 2026-12-20 真机 `hermes pm status` / 手动 repair 通过；App 内 `writeRepairScript` 调用点为可选后续、不挂账（台账 §6.5 A6） |
 | `AgentInstallerPy314Test` | `ops.rs::hermes_scripts_keep_key_anchors` + `tools/check-proot-matrix.py` 对安装脚本锚点门禁 | Python 3.14 安装脚本前缀/锚点未被 Kotlin 删除后丢失 | Rust 核心单元测试 + proot 矩阵脚本 | 真机 Hermes vgit.3158e07 / Python 3.14.9 已跑 |
 | `AgentInstallerStageLadderTest` | `ops.rs::hermes_scripts_keep_key_anchors` / `hermes_uv_elf_wrapper_is_replaced_once_without_losing_real_binary` | stage ladder 文本锚点与幂等；`agentstore.rs::record_roundtrip_update_and_preserve_other_ids` / `uninstall_only_removes_listed_paths_and_optional_configs` / `concurrent_record_put_and_delete_do_not_lose_updates` 覆盖安装记录与卸载 | Rust 核心单元测试 | 2026-12-20 安装记录/卸载路径真机数据既有；本次新增并发与路径安全仅 Linux 单测 |
 | `GitAccelTest` | `gitaccel.rs::merge_empty_and_idempotent` / `drops_legacy_known_mirror_keeps_user_config` / `wrapper_has_no_placeholder_and_no_tls_bypass` / `wrapper_bounds_slow_sources_before_hermes_timeout` | 不写全局 insteadOf、保留用户配置、wrapper 无占位符且不绕 TLS、慢源在 Hermes 超时前降级 | Rust 核心单元测试 | 2026-12-20 真机 Git 镜像/直连下载既有；本次未改 |
@@ -37,5 +37,5 @@ CI 任务：Rust 单测属于 `.github/workflows/ci.yml` 的「Rust 核心单元
 
 ## 仍缺的真机/平台验证（不掩盖）
 
-- TLS 系统 TrustManager 端到端正反例矩阵（正确 CA/域名通过、错误域名、过期、尚未生效、不受信 CA、吊销、链不完整、系统证书库变化）仍需要 Android 真机 instrumentation 或手工夹具验证；JVM 单测只覆盖纯分类与 EKU。
-- 真实 OAuth provider 授权码交换与刷新、真实 ACP Agent 全流程、DoT 本地 TLS 服、zdhttp 三外网实测真机复跑，仍记在 `docs/FEATURE-LEDGER.md` §6.5 等待验收。
+- ~~TLS 系统 TrustManager 端到端正反例矩阵仍需要 Android 真机 instrumentation 或手工夹具验证~~ **✅ 已完成（2026-12-20，Android 17 / API 37 / PGT-AN10，证据见 `docs/FEATURE-LEDGER.md` §6.5 A7/§6.9）**：正确 CA/域名通过、错误域名边界、过期、尚未生效、不受信 CA、缺中间证书、仅 clientAuth EKU 被拒、CRL/装订 OCSP 与真实 GitHub 抓取均已在真机/设备探针实测；JVM 单测继续覆盖纯分类与 EKU。
+- 真实 OAuth provider 授权码交换与刷新、真实 ACP Agent 全流程（若 T23 下线 ACP 入口则不再补）、DoT 本地 TLS 服、zdhttp 三外网实测真机复跑，仍记在 `docs/FEATURE-LEDGER.md` §6.5 等待验收；新增快捷键条编辑/补全不同步行缓冲见 §6.5 E1。

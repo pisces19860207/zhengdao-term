@@ -71,6 +71,7 @@
 | T22 | **运行时保真度与稳定性加固**：PRoot guest 身份（`hostname=zhengdao`、合成 `/proc/meminfo` 预算、`uname`/`sethostname`/`setdomainname`、`zdcap`）+ inotify 别名事件 + 软硬链能力探测；PTY leader 退出后同组后台回收、真实 `Ctrl+C`/`jobs` 作业控制回归与 200 轮 soak；VT 多码点 grapheme（ZWJ/肤色/RI/键帽）与回滚单元格预算 + fuzz；Kotlin painter 同步宽字符消费 | ✅ **已完成并真机验证（2026-12-22），未发版**（见 §6.20） | VM `core` 319 passed / 3 ignored、`session` 24 + soak 2 + ignored 1、`proot` 24+3；Windows `vt` 94 passed；静态门禁通过；NDK r27 重建 `libzd_jni.so` 13,962,816 B / `efc7788a…211d`、`libzd_proot.so` 702,216 B / `e71da66e…8ed1`（16KB 对齐），`ProotBinaries.PINNED`/`PROVENANCE.md` 已同步；PGT-AN10 真机实测提示符 `root@zhengdao`、`zdcap` 通过、`Ctrl+C` RC:130、`sleep 30 &`/`jobs`/`kill %1` 通过；未改版本号、不发版 |
 
 | T23 | **内嵌 GUI 显示宿主（单应用全屏）**：单 APK 单 SurfaceView + 单 compositor + 单 GUI 进程组；Agent 页签启动 AppImage/.deb GUI，关闭回终端；动态已安装清单 + 事务式安装；ACP 原生会话入口下线 | 🔜 **方案定案，未实现**（2026-12-23，见 §七） | 用户定：不做桌面 / 多窗口 / 平铺 / 多显示器 / 多任务 / 标题栏拖拽；只支持 1 个 GUI 会话；AppImage/.deb 从管家 Agent 页签启动；安装成功删原包、失败保留；手机按 1–2 个 Agent 设计，每个约 0.5–2GB；优先零新增第三方依赖，Rust 边界与 unsafe 按 §7.9 执行 |
+| T24 | **终端快捷键条语义修复**：方向键/Home/End 跟随 DECCKM，粘滞 Ctrl/Shift/Alt 作用于特殊键并一次消费（SHIFT 不再残留大写锁定）；快捷键条特殊键与硬件键盘共用映射入口 | ✅ **已完成并真机验证（2026-12-23，`6ad781a`）** | 见 §6.24；单测、release 构建与 CI 均通过；未改版本号、未发版。已知未修：快捷键条编辑/补全不同步 `inputLine`，见 §6.5 E1 |
 
 ## 四、决定了不做
 
@@ -229,29 +230,43 @@
 - **单测**：`zdhttp::` 43 项本地 TCP 测试在真机 aarch64 全过（含原 14 项下载加固测试零回归）；另有 3 项 `#[ignore]` 外网实测（GitHub / 公共 SSE / HF 直连与 hf-mirror）。外网实测读数（2026-12-20，Linux 云主机）：GitHub raw 13 B / sha256 `03ba204e…ab340` / 1.07 s；SSE `postman-echo.com/server-events/2` 2 事件 / 136 B / 4.19 s；HF 直连 631 B / sha256 `8feeb7fe…2faef` / 3.73 s，hf-mirror 631 B / 同 sha256 / 4.66 s。真机在 43 项单测通过后 adb 断开，3 项外网实测未能在真机复跑。**未做/可选**：HTTP/2（需求标注可选，未实现 ALPN）；DoT 仅有 wire/解析测试与真实 DoH 回退测试，未做本地 DoT TLS 测试服；OAuth 未与真实 provider 联调。
 - **产物**：`libzd_jni.so` 重编并同步 `PROVENANCE.md` §4（当轮 `versionCode`/`versionName` 未改；随后随 v0.2.0 发版，见 §6.13）。
 
-### 6.5 未完成 / 待验收清单（2026-12-20 汇总，2026-12-22 复核）
+### 6.5 未完成 / 待验收清单（2026-12-20 汇总，2026-12-23 复核）
 
 > 口径：只列「明确未做」或「已完成但还差真机/外部条件验收」的事项；已关闭条目里的单项测试覆盖说明仍留在原条目，不重复列。完成一项就在此划掉并回填证据。
+> **2026-12-23 核账**：已关闭项保持 ✅ 标注；补齐此前散落在旧报告/审计里的未挂账项（A9–A10、B13–B14、E1–E2）；核对 GitHub Releases 最新 rootfs 仍为 `rootfs-13.8-2026.12.19`，GitHub open issues/PR 为 0。
 
 **A. 等待设备 / 外部条件的验收**
 1. **zdhttp 真机外网实测**：`zdhttp::live_tests` 的 3 项 `#[ignore]` 实测（GitHub raw、公共 SSE、HF 直连＋hf-mirror）仅在 Linux 云主机通过；真机 43 项本地单测通过后 adb 断开，外网 3 项未在真机复跑。
 2. **T1 / T3 / T4 残余安全负例**：T1 设备读数与 0.1.5 回退复验；T3 索引验签真机实证（改一字节被拒／删 `.sig` 被拒／正确通过）；T4 增量更新端到端已复测通过（§三 T4），仍欠 rootfs 包内 `ShaMismatch`（正常链路会先被缓存命中校验或本地包验签挡下）与增量补丁 sha256 不符硬失败路径的真机实证。
 3. **T2 设置页三处真机复验**：清缓存读数、改字号生效、按下确认重装尚未拍满。
-4. **P4 第 19 / 20 / 21 项真实 ACP Agent 联调**：设备尚未安装真实 codex-acp / AGY 等 Agent；真实 Agent 的 initialize、工具/diff、fs/terminal、权限、模式切换、斜杠命令，以及 OAuth／设备码登录流程端到端真机联调待做（目前仅以 Mock ACP 验收；Hermes 终端 TUI 真机验收见 §6.15，但不属于 ACP）。
+4. **P4 第 19 / 20 / 21 项真实 ACP Agent 联调**：设备尚未安装真实 codex-acp / AGY 等 Agent；真实 Agent 的 initialize、工具/diff、fs/terminal、权限、模式切换、斜杠命令，以及 OAuth／设备码登录流程端到端真机联调待做（目前仅以 Mock ACP 验收；Hermes 终端 TUI 真机验收见 §6.15，但不属于 ACP）。**2026-12-23 口径**：T23 方案已定将下线 ACP 原生入口（§7.5），T23 落地前仍留账；T23 完成后随入口下线一并关闭，不再补真实 ACP Agent 联调。
 5. ~~**P2 第 16 项收尾**~~ **✅ 已关闭（2026-12-21，Hermes AppImage 路径收口）**：新签名 `rootfs/agents.json` 已发布（`c63365b`），App 清单刷新触发已修（`6408e10`）；Hermes AppImage `--appimage-extract` 直下解包代码已落地并写入 `docs/AGENTS-MANIFEST-RELEASE.md` §4（`75076f8`/`ba8ebfc`）。2026-12-21 下载并解包官方最新稳定版 `v1.0.8` linux-arm64 AppImage（`HermesBundled-1.0.8-linux-arm64.AppImage`，943,587,290 B，SHA-256 `4e8ac297420be73df7463d3df73a1fba2ae810f1b98c08a14b122da3bc64ac89`）：确认为 Electron 桌面 GUI 包（`AppRun` 启动 `Hermes Agent` GUI，内置 Chromium/Vulkan/SwiftShader，`resources/agent-payload` 虽含 `bin/hermes` CLI 但整体面向桌面/显示环境），不适合证道终端/PRoot 无头 CLI 形态。因此不直接采用官方 AppImage；后续 2026-12-22 以官方稳定版按 Debian 13 aarch64 / PRoot 无头 CLI 重打包为离线包并发布 `hermes-v1.0.8-linux-arm64`，签名清单与 App 出厂兜底均切 `direct`，已完成真机安装/启动/卸载验收，见 T16 与 §6.15。
 6. ~~**第 31 项设备遗留与可选后续**~~ **✅ 已关闭（2026-12-20，Android 17 / PGT-AN10 真机清理并复验）**：确认无 `hermes` 进程运行后，清理旧设备 12/19 中断 update 遗留：`/root/.local/state/hermes/gateway-locks/host-update-restart-8a4017c4cabfe15f.json`（pid 19101、expected_sha 364f65…，与当前代码 3158e07 不符）、`/root/.hermes/gateway.lock`（pid 7990 已不存在）与 `/root/.hermes/.hermes-update-in-progress.lock`；`hermes gateway status` 现 rc=0 且无旧 update 未重启 / stale `gateway_state.json` 告警，输出 `Gateway is not running`，Recent gateway health 仅保留自动启动 gateway idle 600s 的正常退出原因；`pgrep -af hermes` 无残留，`hermes --version` 仍为 `git.3158e07 / Python 3.14.9 / OpenAI SDK 2.54.0`。`HermesEnv.writeRepairScript` 尚无 App UI 调用点仍记为可选后续（不挂账、不阻断）；未验证前不删任何 Hermes 补丁。
 7. ~~**Android 系统 TrustManager 端到端矩阵**~~ **✅ 已关闭（2026-12-20，Android 17 / API 37 / PGT-AN10 真机，证据与读数见 §6.9）**：平台 `TrustManagerFactory(PKIX)` 实现为 `com.android.org.conscrypt.TrustManagerImpl`；以受控测试根/中间/叶证书与临时 `app_process` 探针（不入仓）实测：有效链通过并返回 leaf→intermediate→root 3 链；过期、尚未生效分别抛 `CertificateExpiredException` / `CertificateNotYetValidException`（嵌套在 `CertificateException: Chain validation failed` 内）；不受信任 CA、缺中间证书（新进程首次校验）均报 `Trust anchor for certification path not found`；仅 clientAuth EKU 被拒；无 CRL/无装订时系统 TrustManager 不主动检查吊销（已吊销证书仍通过）；显式调用平台 `PKIXRevocationChecker` 并经本地 HTTP 分发点加载 CRL 时，已吊销链抛 `CertificateRevokedException`、未吊销链通过。从设备已安装 APK 直接加载 `CertificateVerifier` 实测：真实 GitHub（Sectigo 3 链）`code=0`；`now` 在叶证书生效前/过期后返回 `code=2`；仅 clientAuth EKU `code=3`；自签测试链 `code=3`（Trust anchor not found）；空链/畸形 DER `code=5`；装订 OCSP 的 good/revoked/错配/过期由前一条设备探针与 JVM 7/7 覆盖。**边界（已写入桥注释）**：Android 17 系统 `X509TrustManagerExtensions.checkServerTrusted` 的 `host` 参数仅用于证书钉扎/按主机策略，不校验主机名（错误域名直接调 Kotlin 桥返回 `code=0`）；完整应用链路由 `rustls-platform-verifier 0.6.2` 在 `code=0` 后调用 `rustls::client::verify_server_name` 拒绝错配。系统 TrustManager 默认不做 CRL/无装订 OCSP 在线吊销检查，本桥只消费装订 OCSP；CRL 由平台 PKIXRevocationChecker 显式验证。
 8. ~~**云手机/真实 Android 设备完整回归记录**~~ **✅ 已关闭（2026-12-20，授权真机 Android 17 / API 37 / PGT-AN10 代替云手机完成，详见 §6.9）**：用与本机 release keystore 同签名的 `app-release.apk`（11,068,576 B，证书 SHA-256 `b93169f2…6ec2`，versionCode 20 / versionName 0.1.19）执行 `adb install -r` 覆盖安装成功，`firstInstallTime` 保持 `2026-12-16 13:02:18`、`lastUpdateTime` 更新为 `2026-12-20 20:36:34`，数据保留；冷启动进入首页，终端页标题 `证道 - Debian 13.8`。设备安装目录内 `libzd_jni.so` 13,306,960 B / `97d34b36…c2d06`、`libzd_proot.so` 700,200 B / `a6f69581…7c8a` 与 `PROVENANCE.md` §4 完全一致，运行中 `.so mmap` 43,520 KB。终端内实测：`echo JNI_OK` → `JNI_OK`；`cat /etc/debian_version` → `13.8`，`PRETTY_NAME="Debian GNU/Linux 13 (trixie)"`，`dpkg --print-architecture` → `arm64`；`uname -a` → `Linux localhost 5.15.194-android13-8-gd1cdcc28f0f7 … aarch64 GNU/Linux`；`tty` → `/dev/pts/0`，`stty size` → `18 49`（PTY 交互正常）；`id` → `uid=0(root)`、`gid=0(root)`；`which python3` → `/usr/bin/python3`。真实 Agent：`hermes --version` → `Hermes Agent vgit.3158e07 (2026.9.24) · stable · local 3158e0779add / Python 3.14.9 / OpenAI SDK 2.54.0`；`hermes chat -q hi` 成功启动真实 TUI（`deepseek-flash · 20 tools · provider: deepseek`），发送 `Reply with only OK` 收到守书人回复 `OK`（19.7s，read 2 skills），退出摘要 `Messages: 7 (2 user, 3 tool calls)`、`Duration: 19m24s`。设备遗留的 Hermes gateway/update 锁已于 2026-12-20 清理，`hermes gateway status` 现无 stale 告警，`Gateway is not running` 为正常停止状态（详见 A6）；真实 ACP Agent（codex-acp/AGY）仍未安装，A4 继续留账。
+9. **A9 T19 / T21 rootfs 包重建与签发**：T19 的 App 层修复与 T21 的 `rootfs/build-rootfs.sh` 脚本/文案已落地，但 2026-12-23 核对 GitHub Releases 最新 rootfs 仍是 `rootfs-13.8-2026.12.19`；需手动跑 `RootFS Build` 重建、签发并切 `RootfsIndex.kt` 的 tag 后才在用户环境包生效。
+10. **A10 运行时保真度真机遗留**：`Ctrl+Z`/`fg`/`bg` 与 vim/htop/less 全屏 TUI；双开/多会话 RSS 与 LMK；开启 phantom process killer 后的长跑（见 `docs/LINUX-RUNTIME-FIDELITY-AUDIT.md` §9.3/§9.5）。
 
 **B. 明确未实现的可选项**
-10. **zdhttp HTTP/2（ALPN）**：需求标注可选，未实现。
-11. **zdhttp DoT 本地 TLS 测试服**：现有 DNS wire/解析测试与真实 DoH 回退测试；DoT 传输缺本地 TLS 测试服。
-12. **zdhttp OAuth 真实 provider 联调**：仅本地 TCP 测试服与 PKCE/state 单测，未接真实 provider 走通授权码交换与刷新。
+10. **B10 zdhttp HTTP/2（ALPN）**：需求标注可选，未实现。
+11. **B11 zdhttp DoT 本地 TLS 测试服**：现有 DNS wire/解析测试与真实 DoH 回退测试；DoT 传输缺本地 TLS 测试服。
+12. **B12 zdhttp OAuth 真实 provider 联调**：仅本地 TCP 测试服与 PKCE/state 单测，未接真实 provider 走通授权码交换与刷新。
+- **B13 ProviderStore API Key 独立存储 / Android Keystore 主密钥评估**：仅完成列表脱敏与事务化，未做。
+- **B14 OAuth token 响应改用统一 JSON AST**：当前仍是手写字段提取（见 §6.6–§6.9 的未做说明）。
 
 **C. 冻结 / 有意保留（不算待办）**
 - **T5 3D 工作台后续**（正交相机、角色参数读档、Mali/PowerVR 兼容矩阵、长时发热曲线）处于冻结状态；用户 2026-12-18 定「3D 的事以后再说」，解冻前不做；工作台入口已随 T15 撤下，代码与资产保留。
 - Kotlin 薄门面（`CoreNative` / `ZdTermNative`）与 `HermesEnv` 的 `facts.json` 检查/宿主侧恢复编排为有意保留，不阻断。
 - **Hermes direct 增量更新**：首版/当前 direct 渠道只支持整包更新；文件级增量补丁与失败回退按用户 2026-12-22 口径暂缓，等上游发新稳定版后另开项，不挂当前待办。
+
+**D. 已立项未实现**
+- **T23 内嵌 GUI 显示宿主**：方案定案（见 §七、§7.11 待实现清单），尚未开工；含单应用 Wayland compositor、`GuiSessionService`/`GuiActivity`、Agent 页签改造与安装器、ACP 入口下线。
+
+**E. 已知未修缺陷**
+- **E1 快捷键条编辑/补全与高危确认行缓冲不同步**（2026-12-23 登记）：快捷键条的方向键编辑、Home/End、DEL、TAB 补全等直接写 PTY，没有同步 `TerminalViewState.inputLine`（也没有同步 `KnowledgeBaseHints`）；高危命令确认弹窗读取 `inputLine`，可能与实际终端命令行不一致。需让快捷键条编辑/补全结果回写统一行缓冲，或让确认弹窗从当前终端状态取命令。
+- **E2 `installFromSafUri` 本地自选包无期望校验值**（旧欠账补登记）：`ComposeTerminalActivity.installFromSafUri` 把用户选择的包直接当缓存包安装，没有 SHA-256 可比对；不是某批引入，需另立单（要求提供 `.sha256`／仅允许索引内包／标记来源不明）。
+
+> **已完成/已关闭项**：A 中 5–8 已划掉并标 ✅；其余已完成事项见 §三 T1–T24 与 §六各节（2026-12-23 核对）。
 
 
 ### 6.6 ChatGPT 审查整改（2026-12-20，`4146bbd → fd6ac43` 批次）
@@ -269,7 +284,7 @@
 - **P2-07 OAuth loopback**：严格 `/callback` 或 `/callback?` 路径；错误 state/缺 code/相似路径只回 400/404 并继续监听，累计 8 次无效请求才失败；单连接 3s 读写超时。回归：`loopback_ignores_wrong_state_and_accepts_valid_code`、`loopback_caps_invalid_state_attempts`。**未做**：token 响应手写字段提取改统一 JSON AST（当前仍自带解析器）。
 - **P2-02/03 ACP 生命周期与输出**：`Terminal` 用 Condvar 退出通知替代 20ms 轮询；同一 terminal 的 `wait_for_exit` 复用等待队列并上限 64，首个等待者才启动共享分发线程；`append_pipe` 溢出保留最新完整 UTF-8 尾部不再清空丢当前块；`spawn_acp_process`/`spawn_terminal` 的 `setpgid` 失败改为启动失败。回归：`pipe_overflow_keeps_latest_complete_utf8_tail`、`terminal_waiters_are_deduped_and_capped`。
 - **ProotExec 故障注入**：`setpgid` 失败改为启动错误；reader 线程创建失败回收子进程与另一 reader 并返回错误；超时/取消竞态与父退出后后台孙进程持管道由进程组 SIGKILL 回收。回归（Linux）：`prootexec::tests::spawn_faults::*` 4 项。
-- **TLS 桥**：`CertificateVerifier` 抽出 `classifyTrustFailure()` 并将系统 TrustManager 异常统一归档；新增 EKU 允许集合校验（`serverAuth` 等，叶证书无 EKU 扩展视为不限制）；JVM 单测覆盖错误归档与 EKU 限制。系统 TrustManager 端到端真机正反例矩阵仍待补（见 §6.5）。
+- **TLS 桥**：`CertificateVerifier` 抽出 `classifyTrustFailure()` 并将系统 TrustManager 异常统一归档；新增 EKU 允许集合校验（`serverAuth` 等，叶证书无 EKU 扩展视为不限制）；JVM 单测覆盖错误归档与 EKU 限制。~~系统 TrustManager 端到端真机正反例矩阵仍待补（见 §6.5）~~ **✅ 已于 2026-12-20 在 Android 17 / PGT-AN10 真机完成（见 §6.5 A7 / §6.9）**。
 - **测试迁移映射**：新增 `docs/TEST-MIGRATION.md`，逐项列出 10 个被删 Kotlin 测试对应的新 Rust 测试/边界/CI 任务/真机状态；补 `ops.rs` 的 DNS 自愈与 uv wrapper 幂等回归。
 
 验证读数（Linux 云主机，2026-12-20）：`cargo test --lib -p zhengdao_core` 共 220 项通过 / 0 失败 / 3 ignored（外网 live），原 43 项 zdhttp 测试全部保留通过；其余 6 个 Rust crate CI 循环通过；Windows 本机 `:app:testDebugUnitTest :terminal-core:testDebugUnitTest` 通过、`:app:assembleDebug` 成功；`check-purity-and-deps.py` / `check-unsafe.py`（199 处，acpfs/agentstore 目录句柄薄封装登记并按处 SAFETY）/ JNI 84 项 / proot 58 条矩阵门禁通过；`.so` 重编哈希见 `PROVENANCE.md` §4。真机验收与 §6.5 待验收项未在本轮假装完成（设备已连但现有安装为不同签名，未做破坏性卸载重装）。
@@ -553,6 +568,13 @@
 - **校验**：APK 11,683,853 B / SHA-256 `0615109278bf37c6e80133da9c2b25019386dff1e78219d9a7350392e4406e8f`；签名证书 SHA-256 `b93169f211c6b3d9fdae36b2c614c23bef28eae3582e4d8bca0657c27ac86ec2`；`libzd_jni.so` 13,962,816 B / `efc7788a…4ec211d`，`libzd_proot.so` 702,216 B / `e71da66e…e8d8ed1`。
 - **测试 / CI**：本地 `:app:testDebugUnitTest` 20 套件 / 149 例 / 0 失败（1 跳过）、`:terminal-core:testDebugUnitTest` 52 套件 / 403 例 / 0 失败（78 跳过，Windows native 相关 TestAssume）；CI run `51102933565`（`3f1923c`）`build` + `proot-integration-arm64` 均 success。
 - **真机**：PGT-AN10 覆盖安装成功，确认 `versionCode 25` / `versionName 0.2.4`。
+
+### 6.24 终端快捷键条语义修复（2026-12-23，未发版）
+
+- **提交**：`6ad781a fix(terminal): 快捷键条方向键遵循 DECCKM 并消费粘滞修饰`（5 个 Kotlin 源码/测试文件，零新增依赖，无 Rust/`.so` 变化，未改版本号、未发版）。
+- **修复**：`TerminalKeyMap.keyBarSequenceFor()` 统一生成快捷键条序列，方向键/Home/End 按 `emulator.isCursorKeysApplicationMode`（DECCKM）输出 `ESC O A/H/F/C` 或 `ESC [ A/H/F/C`，并合并粘滞 Ctrl/Shift/Alt 修饰；`TerminalViewState.sendKeyBarSpecialKey()` 一次发送并清空三个粘滞状态，`SHIFT` 在 `commitText`/`sendKeyBarInput` 后立即消费（不再像大写锁定）；快捷键条特殊键与硬件键盘共用映射入口。
+- **验证**：新增 `keyBarSequencesHonorCursorModeAndStickyModifiers` 与快捷键条接线源码门禁；Windows `:terminal-core:testDebugUnitTest :app:testDebugUnitTest` BUILD SUCCESSFUL；签名 release APK 覆盖安装 PGT-AN10 实测普通模式 ↑→`^[[A`，`tput smkx` 后 ↑/Home/End/→→`^[OA/^[OH/^[OF/^[OC`，Ctrl+↑→`^[[1;5A` 且后续 `x` 为小写，Shift+←→`^[[1;2D` 且后续 `ab` 为小写，Shift+Tab→`^[[Z` 且后续 `cd` 为小写，TAB 补全 `ec`→`echo`；CI run `51282494551` 的 `build` 与 `proot-integration-arm64` 均 success（仅既有 Node.js 20 deprecation warning）。
+- **已知未修**：快捷键条编辑/补全不同步 `TerminalViewState.inputLine`，已登记 §6.5 E1。
 
 ---
 
