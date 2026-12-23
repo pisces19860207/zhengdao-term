@@ -831,3 +831,10 @@ Compose UI / Android 壳（Kotlin）
 6. **首批 Agent 接入**：OpenCode、Hermes、ZCode 先跑通；再验证 Claude Desktop、ChatGPT、Antigravity、Kiro、Trae、Qoder 的 ARM64 包；记录每个包的真实大小、启动参数、GPU 回退和关闭行为。
 7. **ACP 入口下线**：隐藏/移除 `AcpSessionActivity` 入口；`acpsession` 代码是否删除另开清理项。
 8. **验收与文档**：真机矩阵报告写回本节；同步 README / PROVENANCE / AGENTS（若新增 `rust/gui` crate）/ CI 门禁；未改版本号、不发版。
+### 6.29 v0.2.5 稳定性与安全修复发版记录（2026-12-23）
+
+- **版本 / 提交**：`0.2.5` / `versionCode 26`，提交 `54c656e`（`release: v0.2.5`），tag `v0.2.5`；GitHub Release 已发布。
+- **内容**：快捷键条 DECCKM/粘滞修饰；高危确认读终端屏幕真实命令行；SAF 本地环境包信任门 + SHA-256；危险命令对话框主题 + 按钮收口；终端顶栏 18sp 统一；OAuth JSON AST、本地 DoT TLS 测试与链接误报校准；README 增加 Obtainium/ObtainX 与自建 F-Droid 源说明，许可改为第一方纯保留所有权利 + 官方安装包个人非商业使用许可。
+- **校验**：APK 11,700,309 B / SHA-256 `c29a3324c51f8d85b9df0e6c32555b5cfc1af83b58b0aee96023fafc6e3ea735`；签名证书 SHA-256 `b93169f211c6b3d9fdae36b2c614c23bef28eae3582e4d8bca0657c27ac86ec2`；`libzd_jni.so` 13,967,456 B / `5dc2946a…b07f010b`，`libzd_proot.so` 702,216 B / `e71da66e…8ed1`。
+- **测试 / CI**：本地 `:app:testDebugUnitTest` 20 套件 / 154 例 / 0 失败（1 跳过）、`:terminal-core:testDebugUnitTest` 53 套件 / 412 例 / 0 失败（78 跳过，Windows native TestAssume）；CI run `51357273912`（`54c656e`）`build` + `proot-integration-arm64` 均 success。
+- **真机**：PGT-AN10 覆盖安装成功，确认 `versionCode 26` / `versionName 0.2.5`。
