@@ -583,7 +583,7 @@
 - **E2 SAF 自选包校验**：`ComposeTerminalActivity.installFromSafUri` 不再直接 `RootfsInstaller.install(appContext, archive)`；复制到 `.saf.part` 后走与本地缓存包共用的 `installGatedLocalArchive()`：`IndexTrust.gateForLocal`（签名索引/本机上次装成记录；SAF 无 sidecar 传空）→ `RootfsDownloader.verifySha256` 逐字节校验 → 通过后才替换正式缓存名并带 `expectedSha` 安装；拒绝时删除临时包且不动原缓存。
 - **文件**：`TerminalCommandLine.kt`（新增）、`TerminalViewState.kt`、`ComposeTerminalActivity.kt`、`TerminalCommandLineTest.kt`（新增 5 例）、`TerminalSessionWiringGateTest.kt`（新增 E1/E2 源码门禁 2 例）；仅 Kotlin 改动，零新增依赖，未触碰 Rust/`.so`，未改版本号、未发版。
 - **验证**：`:terminal-core:testDebugUnitTest :app:testDebugUnitTest` BUILD SUCCESSFUL；`:app:assembleRelease` 成功并覆盖安装 PGT-AN10。真机 E1：定义无害同名函数 `shutdown(){ echo SAFE_E1_BYPASS; }` 后，① 输入 `xshutdown` → 快捷键条 HOME → DEL → 回车，弹窗显示 `shutdown`（旧实现会显示/检测 `xshutdown`）；② 输入 `shutd` → 快捷键条 TAB 补全为 `shutdown ` → 回车，弹窗显示 `shutdown`；取消后提示符干净，已 `unset -f shutdown` 清理。E2 本轮只做源码门禁 + 既有 Rust `gate_for_local` 单测覆盖，未清数据触发首次安装 SAF UI，真机 SAF 选择路径待下次首次安装时复验。
-- **CI**：见推送后的 run（文档与代码提交后核对）。
+- **CI**：run `51297805653`（`bdc646a`）的 `build` 与 `proot-integration-arm64` 均 success；仅既有 `actions/upload-artifact@v5` Node.js 20 deprecation warning（非本批引入）。
 
 ---
 
