@@ -70,6 +70,8 @@
 | T21 | **rootfs 开箱工具链补齐**：在 `python3-pip`/`python3-venv` 基础上预装 C/C++ 构建（`build-essential`/`pkg-config`/`python3-dev`/`libssl-dev`/`libffi-dev`/`zlib1g-dev`）、`openssh-client`/`rsync`、`zip`/`bzip2`/`tree`/`file`/`nano` 与 DNS/网络诊断工具（`bind9-dnsutils`/`netcat-openbsd`/`iputils-ping`）；构建末尾逐项断言并加 gcc 冒烟；包体积门禁调至 300MB（仍不含 tmux） | 🔜 **脚本与文案已更新（2026-12-22），待下次重建/签发 rootfs 生效** | 已核对 Debian trixie arm64 包索引全部包名存在，按包体估算新增约 70–80MB；`git diff --check` 通过；无 Rust/`.so` 变化、不改版本号、不发版 |
 | T22 | **运行时保真度与稳定性加固**：PRoot guest 身份（`hostname=zhengdao`、合成 `/proc/meminfo` 预算、`uname`/`sethostname`/`setdomainname`、`zdcap`）+ inotify 别名事件 + 软硬链能力探测；PTY leader 退出后同组后台回收、真实 `Ctrl+C`/`jobs` 作业控制回归与 200 轮 soak；VT 多码点 grapheme（ZWJ/肤色/RI/键帽）与回滚单元格预算 + fuzz；Kotlin painter 同步宽字符消费 | ✅ **已完成并真机验证（2026-12-22），未发版**（见 §6.20） | VM `core` 319 passed / 3 ignored、`session` 24 + soak 2 + ignored 1、`proot` 24+3；Windows `vt` 94 passed；静态门禁通过；NDK r27 重建 `libzd_jni.so` 13,962,816 B / `efc7788a…211d`、`libzd_proot.so` 702,216 B / `e71da66e…8ed1`（16KB 对齐），`ProotBinaries.PINNED`/`PROVENANCE.md` 已同步；PGT-AN10 真机实测提示符 `root@zhengdao`、`zdcap` 通过、`Ctrl+C` RC:130、`sleep 30 &`/`jobs`/`kill %1` 通过；未改版本号、不发版 |
 
+| T23 | **内嵌 GUI 显示宿主（单应用全屏）**：单 APK 单 SurfaceView + 单 compositor + 单 GUI 进程组；Agent 页签启动 AppImage/.deb GUI，关闭回终端；动态已安装清单 + 事务式安装；ACP 原生会话入口下线 | 🔜 **方案定案，未实现**（2026-12-23，见 §七） | 用户定：不做桌面 / 多窗口 / 平铺 / 多显示器 / 多任务 / 标题栏拖拽；只支持 1 个 GUI 会话；AppImage/.deb 从管家 Agent 页签启动；安装成功删原包、失败保留；手机按 1–2 个 Agent 设计，每个约 0.5–2GB；优先零新增第三方依赖，Rust 边界与 unsafe 按 §7.9 执行 |
+
 ## 四、决定了不做
 
 | 事 | 为什么 |
@@ -78,10 +80,11 @@
 | 云同步 / 账号 | 不做，纯本地 |
 | ~~多会话（分屏/多终端）~~ → 只做**单主会话 + 至多一个原生分屏 pane** | 任意多会话/多终端仍是刻意不做；分屏由 P0 自研会话宿主原生提供（两个 `TerminalView`），不再依赖 tmux |
 | egui 当图形界面 / 不用 egui | 管理面板直接用现有 Compose（零新依赖、零新许可证，IME/滚动现成）；数据与执行放 Rust 经 `zdjni` |
-| WebView / Web UI / 内置浏览器 / 本地端口 | 用户明确「不喜欢绕来绕去、不要开两个 App、不要弄端口」；ACP 走 stdio JSON-RPC，会话界面 Compose 原生 |
+| WebView / Web UI / 内置浏览器 / 本地端口（作为 Agent 主通道） | 用户明确「不喜欢绕来绕去、不要开两个 App、不要弄端口」；2026-12-23 起 GUI Agent 走内嵌 compositor 单应用全屏（§七），不再用 WebView/本地端口；ACP 原生会话入口随之下线（Rust 代码可暂留） |
 | tmux / Termux 及其任何兼容 | 用户 2026-12-19 定：**看到 tmux 和 termux 就头疼**；P0 用自研 Rust 会话宿主替换并删干净（不装、不检测、不降级、不模拟 `$PREFIX`/环境变量/API） |
 | npm 作为安装/更新渠道 | 旧版本太多；npm 包最多当静态 tgz 直下备选，Agent 装/更走 apt 源或直下包，脚本仅兜底 |
-| 自研 X server / Wayland compositor | 用户明确否决（路线③，成本太高） |
+| 桌面形态 / 多窗口 / 平铺 / 多显示器 / 多任务 / 标题栏拖拽 | 用户 2026-12-23 定：不做；只做单 GUI 应用全屏会话，关闭后回终端界面 |
+| 桌面级 X server / 通用 Wayland compositor | 不做；2026-12-23 改订：只做单 GUI 应用内嵌 Wayland compositor（见 §七），不做桌面 / 窗口管理 / 多任务（原 §四「自研 X server / Wayland compositor 否决」收窄为不做桌面级方案） |
 | CC Switch 等外部桌面配置工具 | 不装；面板「模型」页签做等价功能（读写各家配置文件） |
 | ~~自动更新 rootfs~~ → 改为**签名索引驱动的按需更新** | 原先登记「冻结在 13.7、不做自动更新」；现况是：索引钉**具体 tag**（不跟 `latest`）、App 每次比对 `env` 值，有新版就下 base 或增量 patch ——**没有后台定时任务，也没有静默覆盖**（2026-12-18 随 13.8 发布链闭合改订） |
 | rar/7z 解包 | 只需 zip/tar 系列（打包解包能力在主仓抱朴里做） |
@@ -110,10 +113,10 @@
 - **技术栈**：第一方 Kotlin/Compose（UI 与交互）＋ 第一方 Rust（`zd_vt` / `zd_pty` / `zd_proot` / `zd_probe` / `zd_core` / `zdjni`，新增**会话宿主**）经 `zdjni` 进 App 进程；**不引入新第三方组件、不新增许可证**（尽量少引）。
 - **能不用 JVM 就不用，逻辑优先全 Rust（2026-12-19 用户定，长期红线）**：新功能默认用 Rust 写，Kotlin 只保留 Compose UI、Android 平台接口（Activity/Service/通知/权限/SAF/剪贴板/SharedPreferences/生命周期）和薄 JNI 转发；**不许在 Kotlin/JVM 侧另写一份备用/兼容实现**（`mkdirs()`、字面量默认值、`MessageDigest`、zip/xml 解析之类的兜底一律不留）。Rust 不可用或出错就返回 null/抛错，由调用点明确失败（fail-closed）；JVM 单测里 Rust 不可用时应断言失败路径，而不是给 Kotlin 留回退。**先例**（照这个方式做）：① `/tmp` 管理——`rust/core/src/tmpmanager.rs` 是唯一实现，`GuestTmp.kt` 只拼参数解析 9 列统计，删掉 `isRustAvailable()` 的 `mkdirs()` 与 `envEntry()` 字面量兜底，`ProotLauncher` 把 `GuestTmp.ensure(...)` 提出 `runCatching`、失败落日志并阻断启动（commit `4146bbd`）；② proot `link_fallback`——SELinux 拒 `linkat` 后的降级链也在 Rust 内闭环（同目录临时文件 → `renameat2(RENAME_NOREPLACE)` 原子发布 → 独占复制兜底 → 清理临时文件），不借 Kotlin 层（commit `a98a4b5`）。与 P5 第 25 项同一口径，后续所有阶段（P1–P5）新增代码都按此执行。**语言门禁（已排入 P5 第 22 项收尾）**：CI 增加检查——`app` / `terminal-core` / `core` / `native-core` 的 `src/main` 只允许 `.kt`（Compose/Android 壳）和资源；`rust/` 只允许 `.rs`；生产源集出现 `.java` / `.py` / `.go` / `.c` / `.cpp` / `.h` 等新文件即红；Gradle 依赖与 `Cargo.toml` 新增第三方依赖须在提交说明里写明理由，否则审查打回。其他语言只允许出现在 `tools/` 构建脚本、测试夹具或 rootfs 内 guest 侧工具里，不得进入 App 实现。
 - **不用 egui**：管理面板直接用现有 Compose（零新依赖，IME/滚动/无障碍现成）。
-- **无 WebView / 无浏览器 / 无 Web UI / 不开本地端口**：Agent 走终端 TUI 或 ACP 原生会话，ACP 用 stdio JSON-RPC。
+- **无 WebView / 无浏览器 / 无 Web UI / 不开本地端口（作为 Agent 主通道）**：Agent 走终端 TUI，GUI Agent 走内嵌 compositor 单应用全屏（§七）；ACP 原生会话入口下线（Rust 代码可暂留）。
 - **不支持任何 tmux / Termux 的东西**：不装、不检测、不降级、不模拟 `$PREFIX` / 环境变量 / API；用户脚本自己调 `tmux` 即 command not found，不兜底。
 - **不走 npm 安装渠道**（旧版本问题；npm 包最多当静态 tgz 直下备选）。
-- **不做自研 X server / Wayland compositor**（已否决）。
+- ~~**不做自研 X server / Wayland compositor**~~（2026-12-23 改订：不做桌面级 compositor；只做单 GUI 应用内嵌 Wayland compositor，见 §七）。
 - **单主会话 + 至多一个分屏 pane**：原生分屏替代 tmux split；会话保活仍靠前台服务（宿主与 App 同进程，App 被杀一起没，与现状一致）。
 - **不装 CC Switch**：面板「模型」页签做等价功能。
 
@@ -550,3 +553,229 @@
 - **校验**：APK 11,683,853 B / SHA-256 `0615109278bf37c6e80133da9c2b25019386dff1e78219d9a7350392e4406e8f`；签名证书 SHA-256 `b93169f211c6b3d9fdae36b2c614c23bef28eae3582e4d8bca0657c27ac86ec2`；`libzd_jni.so` 13,962,816 B / `efc7788a…4ec211d`，`libzd_proot.so` 702,216 B / `e71da66e…e8d8ed1`。
 - **测试 / CI**：本地 `:app:testDebugUnitTest` 20 套件 / 149 例 / 0 失败（1 跳过）、`:terminal-core:testDebugUnitTest` 52 套件 / 403 例 / 0 失败（78 跳过，Windows native 相关 TestAssume）；CI run `51102933565`（`3f1923c`）`build` + `proot-integration-arm64` 均 success。
 - **真机**：PGT-AN10 覆盖安装成功，确认 `versionCode 25` / `versionName 0.2.4`。
+
+---
+
+## 七、内嵌 GUI 显示宿主方案（2026-12-23 定案，未实现）
+
+> 用户 2026-12-23 定：证道终端内置 GUI 显示宿主，单 APK、单 GUI 应用全屏、无桌面；只做单应用内嵌 Wayland compositor，不做桌面级 compositor。
+> 本节取代 §四 / §6.0 中“否决一切 Wayland compositor”的旧口径；**当前仅定案与调研，尚未落代码**。手机按“最多一两个 Agent”设计，单个装好后约 0.5–2GB。
+
+### 7.1 产品边界（硬约束）
+
+- **单 APK**：APK 内置显示宿主（Android Surface + Rust compositor）；rootfs 只负责跑 Linux 应用，不把显示服务塞进 rootfs。
+- **单 GUI 应用全屏会话**：同一时间只允许 1 个 GUI 应用；不支持第二个、第三个并存。
+- **不做桌面**：不做多窗口、平铺、标题栏拖拽、多显示器、多任务、窗口自由缩放；不提供桌面形态。
+- **显示方向**：输出分辨率跟手机，旋转和缩放跟随 Android Activity 方向。
+- **后台保活**：GUI 应用退到后台时不能被系统杀；由前台服务 `GuiSessionService` 持有会话和进程组。实际仍受 Android 系统边界约束（强停、系统回收、覆盖安装、默认开启的 phantom process killer 不承诺永不被杀，参见 `docs/LINUX-RUNTIME-FIDELITY-AUDIT.md` §9.5）。
+- **入口与出口**：从“管家 → Agent 页签”的“启动”进入；关闭 GUI 应用或退出后 kill 进程组，回到终端界面，而不是桌面。
+- **Agent 页签**：只动态显示已安装 Agent；沿用现有“启动 / 卸载”按钮；未安装不出现；右上角“＋ 添加 Agent”进入目录页安装，不让用户进终端敲命令。
+- **包管理**：安装成功后自动删除原包；只有安装失败才保留原包供重试；`.deb` 优先 `dpkg-deb -x` 解包，AppImage 在 proot 无 FUSE，走解包运行。
+- **ACP 下线**：现有 ACP 原生会话入口下线；GUI Agent 自带界面，控制面 harness 也只走自己的 GUI 启动 CLI，不需要证道做 ACP 宿主。Rust `acpsession`/`acpfs`/`acpterm` 代码可暂留但不再暴露 UI。
+- **依赖与许可证口径**：依赖尽量少；不引入第三方源码、不新增第三方代码与许可证义务，依赖除外；架构参考只读文档、不复制代码。
+
+### 7.2 总体架构
+
+```
+Compose UI / Android 壳（Kotlin）
+  管家 Agent 页签 / ＋添加 Agent / 详情与进度
+  GuiActivity（单 SurfaceView）/ GuiSessionService（前台服务）
+                 │
+            rust/zdjni（单一 JNI 桥，禁止双实现）
+                 │
+  Rust（静态编入 libzd_jni.so）
+   rust/gui：最小 Wayland compositor 数据面 + Surface/EGL + 输入队列
+   rust/core：agentstore / 安装器 / prootexec / zdhttp / manifest 校验
+   rust/session：进程组与生命周期
+                 │
+        zd_proot（rootfs 运行环境）
+                 │
+  Debian 13.8 guest：单个 GUI 应用（AppImage / .deb）
+  Wayland / XWayland + Turnip/PanVK + Mesa Zink + wl_shm
+```
+
+| 层 | 负责 | 明确不做 |
+|---|---|---|
+| Kotlin / Compose | 管家 Agent 页签、目录页、安装进度、`GuiSessionService` / `GuiActivity`、Surface 生命周期、通知、权限、触摸/键盘事件采集、旋转配置变化、剪贴板桥 | 不写 compositor 逻辑、协议解析、安装校验、进程组管理；不留 Kotlin 备用实现 |
+| Rust `rust/gui`（建议新建，纯 rlib 静态编入 `libzd_jni.so`，不新增 `.so`） | 最小 Wayland 服务端、`wl_shm` 缓冲与合成、单应用全屏输出、输入事件转发、输出 transform、帧同步；Android Surface/EGL 仅放薄 `sys` 模块 | 不引 Smithay / winit / egui 整套框架；不复制第三方 compositor 源码；不做窗口管理、任务栈、标题栏、多输出 |
+| Rust `rust/core` | `agentstore`、目录 manifest 解析/验签、事务式安装器（下载/校验/staging/原子切换/删原包）、`prootexec`、启动计划、卸载清理 | 不把 `dpkg`/`apt`/可执行脚本暴露给 UI 当命令执行；不执行 `.deb` 的任意 maintainer scripts |
+| `zd_proot` + Debian 13.8 rootfs | 承载单个 GUI 应用及其依赖、Wayland/XWayland、字体、输入法、GPU 用户态驱动 | 不承载桌面环境；不跑 systemd；不承诺 FUSE / 嵌套 ptrace / 真 root |
+
+**Rust 边界约定**：新逻辑默认 Rust；Kotlin 只留 Compose UI、Activity/Service/通知、权限、Surface 生命周期和薄 JNI 转发；Rust 出错由调用点明确失败（fail-closed），不静默回退 Kotlin。
+
+### 7.3 底层显示、输入与图形栈
+
+- **显示路径**：`GuiActivity` 仅 1 个 `SurfaceView` → Surface/EGL → Rust compositor → guest Wayland/XWayland 应用。一个 GUI 会话 = 一个 Surface + 一个 compositor + 一个 GUI 进程组。
+- **单应用合成**：只合成当前应用；应用自己的子窗口/模态对话框仍合成到同一个 Surface，不映射成新的 Android Task；不实现窗口装饰、任务切换、平铺。
+- **缓冲路径**：优先 `wl_shm`（CPU 共享内存）→ EGL 纹理 → Surface；首版优先正确与兼容，damage/零拷贝/三缓冲按实测再优化。`MESA_VK_WSI_DEBUG=sw` 让 Mesa Zink 走软件 WSI 输出到 `wl_shm`，避免 Vulkan WSI 直接抢 Android Surface。
+- **GPU 路径**：
+  - 高通 Adreno 6xx+：Turnip KGSL + Mesa Zink；
+  - Mali：PanVK-kbase（Mali v10+）+ Mesa Zink；
+  - 非高通/不可用：VirGL → lavapipe → llvmpipe 逐级回退；
+  - 启动前用 `vulkaninfo` / `eglinfo` / 设备节点探测，探测失败不硬闯硬件路径。
+- **XWayland 分阶段**：先原生 Wayland；Electron/X11 应用先走 rootful XWayland 兜底；rootless + XWM 视实际应用兼容性后补，不作为首版目标。
+- **输入**：Android 触摸/鼠标、硬键盘、软键盘、剪贴板 → Wayland `wl_seat` / pointer / keyboard / touch / text-input → guest；中文输入法需验证 rootfs 内 fcitx5（Wayland text-input / XWayland XIM）链路。
+- **旋转与缩放**：Activity 配置变化 → Surface 尺寸变化 → compositor 更新输出尺寸/transform → guest 收到输出变化；不提供应用内自由缩放和拖拽窗口。
+- **音频（可选）**：PipeWire → AAudio；首版不阻塞 GUI 主链路。
+- **帧同步**：保留 vsync + 基本 frame pacing/双缓冲；单应用全屏不需要多窗口 FramePacer 调度器。
+
+### 7.4 进程模型与关键流程
+
+**服务与状态**
+
+- `GuiSessionService`：前台服务，唯一会话 owner；通知常驻，提供“返回 GUI / 关闭会话”。
+- `GuiSession` 状态：`idle → starting → running → stopping → idle`；同一时刻只允许一个 `running`。
+- 进程组：GUI 应用与子进程统一放入独立进程组；记录 `pgid`；关闭时对整组 `SIGTERM → 超时 → SIGKILL`，回收所有子进程。
+
+**启动流程**
+
+1. Agent 页签点“启动” → 检查 installed manifest、包目录、入口可执行。
+2. 启动 `GuiSessionService` 前台服务 → 校验系统门槛（Debian/glibc/KVM 等）→ 生成启动计划（proot 参数、env、`XDG_*`、Wayland socket、rootfs bind）。
+3. 启动 compositor（`rust/gui`）并创建 Wayland socket；启动 guest GUI 进程组。
+4. `GuiActivity` 绑定 SurfaceView → compositor 输出到 Surface → 应用全屏显示。
+5. 启动失败：清理进程组和 socket、停止服务、回 Agent 页签给出错误原因（不留下半启动状态）。
+
+**后台与关闭**
+
+- 用户切后台：Activity 可销毁/重建，服务与 GUI 进程组继续运行；前台通知保活；必要时按现有逻辑申请电池优化白名单。
+- 用户返回：Activity 重新绑定同一 Surface 输出，不重启应用。
+- 用户关闭/退出：发关闭请求 → 终止整个 GUI 进程组 → compositor 清理 Wayland socket/缓冲 → 停止前台服务 → 回到终端界面。
+- 应用崩溃：guest 进程组退出 → 服务检测到 leader 退出 → 清理整组、停止服务；不假装恢复。
+- 第二个 GUI 启动请求：直接拒绝并提示“先关闭当前 GUI 应用”，不做多会话排队。
+
+### 7.5 安装、Agent 页签与存储
+
+**Agent 页签（复用现有 UI）**
+
+- 主列表只列已安装 Agent；保留“启动 / 卸载”。
+- 右上角“＋ 添加 Agent” → 目录页（内置 `agents-catalog.json` 兜底 + 启动时从证道 HTTPS 拉最新目录；沿用现有 Ed25519 验签/HTTPS + 包 SHA-256 校验思路）。
+- 目录条目字段：`id` / 名称 / 厂商 / 分类（自带 Agent、控制面 harness、IDE）/ 版本 / 包格式（`.deb` / AppImage）/ 架构（arm64）/ 下载 URL / SHA-256 / 下载大小 / 安装后预计占用 / `minDebian` / `minGlibc` / `requiresKvm` / 入口 / 卸载清理项。
+- 详情页显示大小、占用、系统门槛、来源；不满足门槛按钮置灰并写明原因。
+
+**安装事务（成功删原包，失败保留）**
+
+1. 下载到 App 私有临时目录（记录进度、可取消；下载源用厂商官方地址，不把安装包塞进 APK）。
+2. 校验 SHA-256 / 包类型。
+3. 解到 `staging`：`.deb` 用 `dpkg-deb -x`（不跑 maintainer scripts）；AppImage 用 `--appimage-extract`（或 `APPIMAGE_EXTRACT_AND_RUN=1`），proot 无 FUSE 时不走 FUSE。
+4. 验证入口（`AppRun` 可执行、`.desktop` 的 `Exec` 可解析、目录无越界软链）。
+5. 原子 rename 切换为正式安装目录；写 installed manifest；**成功后删除临时原包和 staging 残留**。
+6. 失败：不写 manifest、不破坏旧版本、**保留原包**供“重试”；更新时新包装到新 staging，成功后切新删旧，失败保留旧版本与新包。
+7. 卸载：删除安装目录 + manifest + 该 Agent 的 XDG 数据/缓存（用户项目目录不动；用户配置是否清理可在卸载确认框选择）。
+
+**存储口径**
+
+- 共享同一个 rootfs，不为每个 Agent 建独立 rootfs；每个 Agent 只占自己的安装目录 + `~/.config` / `~/.local/share` / `~/.cache`。
+- 手机按 1–2 个 Agent 设计：单个 0.5–2GB 常见，两个 2–4GB；AppImage 解包后约为原包 2 倍左右，必须只留一份。
+- Hermes Agent Desktop 只有 AppImage，首次启动会解 payload 到 `$XDG_DATA_HOME/hermes/bundles`，启动前保证该目录可写。
+- 低存储设备建议一次只留一个；安装前展示预计占用；不保留历史版本。
+
+**ACP 入口**
+
+- `AgentCardsScreen` 中 ACP 原生会话入口移除或隐藏；`AcpSessionActivity` 不再作为用户路径。
+- Rust `acpsession` / `acpfs` / `acpterm` 可暂留（是否删除另开清理项）；GUI 应用内部的 ACP（如 Zed/Kiro 等）不属于证道 ACP 宿主。
+
+### 7.6 Agent 清单（2026-12-23 口径）
+
+> 用户 2026-12-23 定：**Hermes Agent、OpenCode 保留**；上一轮“小公司/个人项目全剔除”的口径放宽为保留这两个；其余仍以主流大厂 + 少量保留项目为主；本地模型/通用聊天类（LM Studio、Jan、AnythingLLM、Cherry Studio、Chatbox 等）不考虑。
+
+| 产品 | 归属 | ARM64 Linux 包 | 备注 |
+|---|---|---|---|
+| **Claude Desktop Linux** | Anthropic | 官方 `.deb`；社区 AppImage | Ubuntu 22.04+/Debian 12+；Cowork 依赖 QEMU/KVM，proot 内禁用/隐藏；Chat / Claude Code 可用 |
+| **ChatGPT Desktop（含 Codex）** | OpenAI | `.deb` / `.rpm` | Ubuntu 24.04/26.04 或 Debian 13；Linux preview；无 AppImage |
+| **Google Antigravity** | Google | `.deb`/APT + AppImage + tar.gz | glibc 2.28+；大厂里目前唯一同时有 ARM64 `.deb` 和 AppImage 的 |
+| **Kiro IDE** | AWS | `.deb` / tar.gz | Ubuntu 24+/Debian 13+；无 AppImage；Amazon Q Developer IDE 插件已进入 EOL 流程 |
+| **Trae** | 字节跳动 | `.deb` / `.rpm` | Ubuntu 20.04+/Debian 10+；无 AppImage |
+| **Qoder** | 阿里 | `.deb` / `.rpm` | arm64；无 AppImage |
+| **VS Code + GitHub Copilot** | Microsoft | `.deb` / `.rpm` / tar.gz | 可选，IDE + Agents 窗口形态，不是独立 Agent 客户端 |
+| **OpenCode Desktop** | 保留 | `.deb` / `.rpm` / AppImage | ARM64 齐全；v2.6.x 已迁到 Rust/Rune 原生桌面；Linux 需 glibc 2.31+ |
+| **Hermes Agent Desktop** | 保留 | AppImage（无 `.deb`） | ARM64；官方要求 Ubuntu 24.04 / Debian 13（glibc 2.39）+ FUSE；proot 必须解包运行；v1.0.8 AppImage 实测约 943MB；首次启动解 payload 到 XDG 目录 |
+| **ZCode** | 智谱 / Z.ai（可留） | `.deb` / `.rpm` / AppImage | ARM64 齐全；v4.2.1，Electron 44 / Chromium 152；官方推荐 Debian/Ubuntu 用 `.deb`；AppImage 需 `libfuse2`；登录 Z.ai 或 API Key |
+| **DSH（DeepSeek Harness）** | DeepSeek | ❌ 无 Linux 桌面安装包 | 目前只有 `npx @deepseek-ai/dsh web` 本地 Web UI、headless CLI、SDK；Node 24+；developer preview，有 breaking changes。暂不按原生 Linux GUI 进清单；若以后支持 Web Agent 模式再单独接 |
+
+**排除**：小公司/个人/社区 harness（Emdash、CodeAgentSwarm、T3 Code、Orca、Pane、Paneflow、Ultralytics Lite、Mixdog、cc-haha 等）；x64-only/无 Linux 安装包（OpenHands、Paseo、Parallel Code、Jan、Witsy、Windsurf/Devin Desktop、UI-TARS 等）；本地模型/通用聊天类（LM Studio、Jan、AnythingLLM、Cherry Studio、Chatbox 等）。
+
+### 7.7 方案来源与架构来源（2026-12-23 核对）
+
+> **使用原则**：以下只作公开架构/安装信息参考，**不复制第三方源码、不把参考项目代码/二进制 vendoring 进仓、不引入其许可证义务**；需要依赖时只允许正式声明的最小依赖并登记许可证。
+
+**A. 显示宿主与图形栈参考**
+
+| 来源 | 链接 | 参考点 / 本仓取舍 |
+|---|---|---|
+| Omalauncher 架构文档（master，2026-12-23 核对） | https://raw.githubusercontent.com/SimonSchubert/omalauncher/master/docs/ARCHITECTURE.md | Compose + Proot + App 内 Wayland server；单窗口渲染线程、FramePacer 60fps、damage、三缓冲；`wl_shm`；Turnip KGSL（Adreno 6xx+）/ PanVK-kbase（Mali v10+）+ 修补版 Mesa Zink；`MESA_VK_WSI_DEBUG=sw`；`vulkaninfo`/`eglinfo` 探测失败回退 lavapipe/llvmpipe。**本仓只取单应用全屏路径，不做多窗口/每窗一个 Android Task。** |
+| Local Desktop 文档与博客 | https://localdesktop.github.io/ ；https://localdesktop.github.io/docs/user/getting-started/ ；https://localdesktop.github.io/blog/ | Rust NativeActivity + Smithay Wayland compositor、Proot、XWayland、Turnip+Zink、PipeWire→AAudio、Phantom Process Killer 处理、Presentation 外接屏。**本仓不采用外接屏/桌面/Xfce；只参考 Rust compositor、音频与保活边界。** |
+| TAWC（Tess 的 Android Wayland compositor）报道 | https://brevfeed.com/cluster/tess-s-android-wayland-compositor-tawc-enables-running-linux ；https://maidanchyk.com.ua/d/320-tawc-linux-na-android-bez-root-cerez-wayland-kompozitor-sophie-winter | Rust/Smithay + tawcroot + libhybris fork + XWayland；Android 10+；无 desktop GL。**参考轻量 compositor 与 XWayland 路径，不复制代码。** |
+| Tessera | https://daryandev.me/tessera-linux/ | 每应用独立 X server（Termux:X11 fork），X 窗口映射独立 Android 任务，Turnip+Zink。**参考单应用隔离；不采用每窗一个 Android Task。** |
+| Termux:X11 | https://platform.beeknoee.com/github/termux/termux-x11 | Android 8+，APK + 配套包，sharedUid APK 规避后台 CPU 限速；GPL-3.0。**仅读文档参考后台/输入经验，不引源码、不链接其库；许可证不作为本仓依赖。** |
+| XWayland 文档 / Xwayland 26.1（2026-12-16） | https://wayland.freedesktop.org/docs/book/Xwayland.html ；https://news.tuxmachines.org/n/2026/12/16/Xwayland_26_1_X11_Compatibility_Layer_for_Wayland_Released_as_a_Standalone_Project.shtml | rootful/rootless XWayland 模式与 X11 兼容层现状。本仓先原生 Wayland，Electron/X11 用 rootful XWayland 兜底。 |
+| Droidspaces GPU 文档 | https://www.droidspaces.org/docs/graphics-and-audio.html | llvmpipe / VirGL / Turnip 与 GPU 节点、容器内图形栈参考；用于 GPU 探测与回退顺序。 |
+| FluxLinux（F-Droid 页面） | https://linsui.gitlab.io/fdroid-website/en/packages/com.ivarna.fluxlinux/ | 单 APK 内嵌终端 + libXlorie X11、PRoot/Chroot、Turnip/PanVK/VirGL 参考；说明单 APK 内嵌显示可行。 |
+| 本仓运行时审计 | `docs/LINUX-RUNTIME-FIDELITY-AUDIT.md` §9.5（2026-12-22 真机） | 后台 FGS / proot 子进程在电池白名单、phantom killer 关闭的设备上存活 20+ 分钟；强停/系统回收/覆盖安装会杀会话且不可恢复；不能承诺永不被杀。 |
+
+**B. Agent 官方安装与版本来源（2026-12-23 核对）**
+
+- OpenCode Desktop：https://opencode.ai/zh/desktop ；https://opencode.ai/changelog/v2.6.0 ；https://opencode.ai/docs/
+- Hermes Agent：https://hermes-agent.nousresearch.com/docs/getting-started/installation ；https://releasebot.io/updates/nousresearch/hermes-agent
+- ZCode：https://zcode.z.ai/cn/docs/install ；https://zcode.z.ai/en/docs/linux-wsl ；https://zcode.z.ai/cn/docs/agents ；占用参考 https://www.bitdoze.com/zcode-ai-review/
+- Claude Desktop Linux：https://code.claude.com/docs/en/desktop-linux ；社区 AppImage 参考 https://patrickjaja.github.io/claude-desktop-bin/
+- ChatGPT Desktop Linux preview：https://parallelcode.app/blog/ai-coding-agents-on-linux/ （第三方汇总，落地前以 OpenAI 官方页复核）
+- Google Antigravity：https://antigravity.google/download/ ；https://antigravity.google/docs/getting-started/ ；Homebrew cask 跟踪 https://raw.githubusercontent.com/Homebrew/homebrew-cask/master/Casks/a/antigravity.rb
+- Kiro：https://kiro.dev/docs/getting-started/installation/ ；Amazon Q 过渡说明 https://aws.amazon.com/blogs/devops/amazon-q-developer-end-of-support-announcement/
+- Trae：https://docs.trae.ai/ide/get-started-with-trae-desktop ；https://docs.volcengine.com/docs/trae-cn/system-requirements?lang=zh
+- Qoder：https://docs.qoder.com/qoder/install-linux ；https://qoder.com/en/download
+- VS Code + Copilot：https://code.visualstudio.com/updates/v1_150 ；https://code.visualstudio.com/updates/v1_146
+- DSH（暂不进原生 GUI 清单）：https://dshai.org/ ；https://zicode.com/blog/dsh-practical-guide/ ；https://www.eesel.ai/blog/deepseek-harness
+
+### 7.8 优化方向
+
+1. **单应用 compositor 极简化**：只实现单输出、单应用、全屏；不写窗口管理器、任务栈、标题栏、多输出调度；应用子窗口直接合成到同一 Surface。
+2. **协议最小集**：只实现单应用所需 Wayland 接口（`wl_registry` / `wl_compositor` / `wl_surface` / `wl_shm` / `wl_seat` / `wl_pointer` / `wl_keyboard` / `wl_touch` / `xdg_wm_base` / `wl_data_device` / text-input 等）；优先第一方最小实现，不引整套 compositor 框架。
+3. **缓冲路径**：首版 `wl_shm` 保证兼容；后续再评估 damage、局部更新、三缓冲、EGLImage/硬件缓冲零拷贝；避免为优化把首版复杂度拉爆。
+4. **GPU 探测与回退**：Turnip/PanVK + Zink 优先，`MESA_VK_WSI_DEBUG=sw` 强制 `wl_shm`；按 `vulkaninfo`/`eglinfo` 探测回退 VirGL/lavapipe/llvmpipe；不在启动失败时反复重试必然失败的路径。
+5. **XWayland 惰性启动**：只有检测到应用需要 X11 时才启动 rootful XWayland，避免纯 Wayland 应用多起一套 X 服务；rootless/XWM 后置。
+6. **安装器单一事务**：下载/校验/staging/验证/原子切换/删原包一条状态机；`.deb` 优先 `dpkg-deb -x`，AppImage 解包后删原包；不跑 `.deb` maintainer scripts，不在 UI 暴露 shell 命令。
+7. **Agent 页签轻量化**：只列已安装；目录页独立；显示大小和门槛；不预装多个；不保留历史版本；一个 Agent 卸载干净。
+8. **保活与省电**：前台服务 + 通知 + 进程组；按需 WakeLock，不常驻；后台只保持当前会话，不做后台多 Agent 并行；退出即停服务。
+9. **JNI 低往返**：Surface 帧、输入事件、合成状态只走二进制数组/DirectByteBuffer 或最小 op；低频安装/进度才用 JSON；不在每帧 JNI 里创建大量对象。
+10. **可观测**：安装、启动、合成、GPU 回退、进程组回收写结构化日志（脱敏、不记录 API Key）；真机 gfxinfo / 帧率 / 内存 / 退出耗时留验收读数。
+
+### 7.9 Rust 边界、`unsafe` 与依赖 / 许可证红线
+
+**边界**
+
+- 新增 GUI 逻辑放 Rust；Kotlin 只做 Compose UI、Activity/Service/通知、Surface 生命周期、输入事件原样转发、权限和薄 JNI；不写 Kotlin 备用合成/安装逻辑。
+- **建议新增 `rust/gui` crate**（纯 rlib，静态编入 `libzd_jni.so`，不新增 jniLibs 产物；落地时同步 `AGENTS.md` §1 crate 列表、`rust/zdjni/Cargo.toml`、`rust/build-android.sh` 与 `PROVENANCE.md`）。纯协议/状态/队列模块 `#![forbid(unsafe_code)]`；Android Surface/EGL 与 syscall 封装放专用 `sys` 模块。
+- JNI 出口统一走 `rust/zdjni`：新增导出登记 `tools/jni-bridge.tsv`，跑 `tools/jni_bridge_manifest.py --check` / `tools/check_jni_signatures.py`；不引 UniFFI 等第三方绑定层。
+- 业务层禁止直接 `unsafe`；`unsafe` 只允许在 `tools/check-unsafe.py` 的 `ALLOWED_PREFIXES` 登记薄封装模块内，每处必须有 `// SAFETY:` 说明不变式；新增模块同步 `docs/UNSAFE-AUDIT.md` 与 `tools/unsafe-baseline.tsv`；不引 `cargo geiger` 等第三方门禁工具。
+- 所有从 Android/guest 来的路径、长度、尺寸、字符串按不可信输入处理：`checked_*`、上限预算、`O_NOFOLLOW`、拒绝 `..`/NUL/越界软链；失败 fail-closed。
+
+**依赖与许可证**
+
+- **目标零新增第三方依赖**；Wayland 协议若确需依赖，只允许单个最小协议绑定 crate（MIT/Apache-2.0 等），必须在 `Cargo.toml` / `Cargo.lock`、`THIRD-PARTY-LICENSES.md`、`PROVENANCE.md` 登记并说明理由；不引 Smithay/winit/egui/完整 Wayland 工具链。
+- **不引入第三方源码/预编译二进制**：Omalauncher、Local Desktop、TAWC、Tessera、Termux:X11、FluxLinux 等只读文档与架构，不复制代码、不 vendoring、不链接 GPL/AGPL 项目。
+- **不新增第三方代码与许可证义务**：第一方代码继续按根 `LICENSE` 专有；依赖除外（AndroidX/Compose/Kotlin、现有 Rust crates 等按原登记）；APK 内不塞入第三方 Agent 源码或二进制；运行时由用户安装的 Claude/ChatGPT/Hermes/ZCode 等属于用户安装的第三方应用，不随 APK 分发、不入仓。
+- 动 Rust / Cargo.toml / Cargo.lock / JNI 后按 `AGENTS.md`：用 NDK `27.2.12479018` 重编 `libzd_jni.so`（及如动 proot 则重编 `libzd_proot.so`），同步 `PROVENANCE.md` §4 / `ProotBinaries.PINNED`，保持 16KB 页对齐；禁止只改 Rust 不更新 `.so`。
+
+### 7.10 注意事项与验收门禁
+
+- **Android 后台不是绝对**：`docs/LINUX-RUNTIME-FIDELITY-AUDIT.md` §9.5 已实测 FGS 在电池白名单 + phantom killer 关闭的设备上可存活 20+ 分钟；默认开启 phantom process killer 的机型、Doze、强停、覆盖安装、系统回收仍会杀会话；不承诺永不被杀，强停/回收后不假装恢复。
+- **系统门槛过滤**：Claude Desktop 需 Debian 12+ 且 Cowork 需 KVM（proot 内隐藏/禁用）；ChatGPT Desktop、Kiro 需 Debian 13 / Ubuntu 24.04+；Hermes 需 Debian 13 / glibc 2.39；Antigravity 需 glibc 2.28+；Trae 需 Ubuntu 20.04+/Debian 10+；目录页必须按实际 rootfs 版本过滤，不能列出起不来的项。
+- **AppImage**：proot 无 `/dev/fuse`，一律解包；解包后删原包；Hermes 首次启动写 `$XDG_DATA_HOME/hermes/bundles`，需确保目录可写；ZCode/Electron 应用可能需 `--no-sandbox` / 软件渲染兜底，按实测配置。
+- **`.deb`**：`dpkg-deb -x` 解包到私有目录，不执行 maintainer scripts；需要 postinst 才能用的应用必须由 Catalog 提供第一方受控的 postInstall 步骤，不执行包内任意脚本。
+- **单会话**：第二个 GUI 启动请求必须拒绝；关闭时 kill 整个进程组（含子进程）；清理 Wayland socket、EGL 资源、通知、服务；避免残留端口/socket/进程。
+- **窗口与输入**：应用自己弹的子窗口/对话框仍合到同一 Surface；不创建第二个 Android Task；旋转/尺寸变化要通知 guest；IME/剪贴板需真机验证。
+- **存储**：单 Agent 0.5–2GB 常见；AppImage 解包后可能翻倍；只留一份；卸载清安装目录 + XDG 数据/缓存，不动用户项目目录；低存储提示一次只留一个。
+- **安全**：Catalog 与包校验（HTTPS + SHA-256/Ed25519）不可省；不执行未知脚本；不把 `sudo`/root 暴露给 UI；proot 不是安全沙箱（README 既有口径不变）。
+- **测试/门禁**：Rust `cargo test --quiet --locked`；Kotlin `:app:testDebugUnitTest :terminal-core:testDebugUnitTest`；`python3 tools/check_jni_signatures.py`；`python3 tools/check-purity-and-deps.py`；`python3 tools/check-unsafe.py`；`python3 tools/jni_bridge_manifest.py --check`；CI 的 `build` + `proot-integration-arm64`；真机矩阵覆盖 Turnip / llvmpipe、旋转、前后台、关闭回收、安装失败重试、卸载清理。
+- **发布边界**：不擅自改 `versionCode` / `versionName`、不打 tag、不发 Release；按用户约定验收提交推送 `main`，发版等明确指令。
+
+### 7.11 待实现清单（建议顺序）
+
+1. **可行性探针（真机）**：SurfaceView + EGL 最小渲染；Wayland socket 最小 echo；`vulkaninfo`/`eglinfo` 在 Adreno / Mali 真机读数；proot 内启动一个最小 Wayland 客户端 / XWayland 应用。
+2. **`rust/gui` 最小 compositor**：单输出、`wl_shm`、`wl_surface`、`wl_seat`、`xdg_wm_base`；先跑通一个全屏 Wayland 客户端；再接 XWayland rootful。
+3. **`GuiSessionService` + `GuiActivity`**：单 SurfaceView、前台服务、启动/关闭/进程组回收、旋转与前后台；先用手动启动验证，不接 Agent 页签。
+4. **安装器**：目录 manifest 解析/验签、下载/SHA-256/staging/入口校验/原子切换/成功后删原包/失败保留；`.deb` 与 AppImage 两条路径。
+5. **Agent 页签改造**：复用启动/卸载；只列已安装；新增“＋ 添加 Agent”目录页与详情/进度/失败重试；按 Debian/glibc/KVM 门槛过滤。
+6. **首批 Agent 接入**：OpenCode、Hermes、ZCode 先跑通；再验证 Claude Desktop、ChatGPT、Antigravity、Kiro、Trae、Qoder 的 ARM64 包；记录每个包的真实大小、启动参数、GPU 回退和关闭行为。
+7. **ACP 入口下线**：隐藏/移除 `AcpSessionActivity` 入口；`acpsession` 代码是否删除另开清理项。
+8. **验收与文档**：真机矩阵报告写回本节；同步 README / PROVENANCE / AGENTS（若新增 `rust/gui` crate）/ CI 门禁；未改版本号、不发版。
