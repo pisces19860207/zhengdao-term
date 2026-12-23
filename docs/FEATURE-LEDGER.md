@@ -251,10 +251,10 @@
 
 **B. 明确未实现的可选项**
 10. **B10 zdhttp HTTP/2（ALPN）**：需求标注可选，未实现。
-11. **B11 zdhttp DoT 本地 TLS 测试服**：现有 DNS wire/解析测试与真实 DoH 回退测试；DoT 传输缺本地 TLS 测试服。
+11. ~~**B11 zdhttp DoT 本地 TLS 测试服**~~ **✅ 已完成（2026-12-23，T28）**：`zdhttp/mod.rs` 抽出内部 `open_conn_ex_tls` / `dot_exchange_with_tls` 仅供测试注入受信根证书；新增 `rust/core/tests/fixtures/dot-localhost-{cert,key}.pem` 与本地 rustls DoT 测试服，覆盖 2 字节长度前缀回包、DNS 解析结果与零长度响应拒绝，生产路径仍走系统证书验证器。
 12. **B12 zdhttp OAuth 真实 provider 联调**：仅本地 TCP 测试服与 PKCE/state 单测，未接真实 provider 走通授权码交换与刷新。
 - **B13 ProviderStore API Key 独立存储 / Android Keystore 主密钥评估**：仅完成列表脱敏与事务化，未做。
-- **B14 OAuth token 响应改用统一 JSON AST**：当前仍是手写字段提取（见 §6.6–§6.9 的未做说明）。
+- ~~**B14 OAuth token 响应改用统一 JSON AST**~~ **✅ 已完成（2026-12-23，T28）**：`oauth.rs` 删除手写 `json_get_string` / `json_get_u64`，改用 `providerstore::{parse_json, J}` 严格解析顶层字段，拒绝畸形 JSON、错类型字段与空 `access_token`，嵌套诱饵字段不再命中。
 
 **C. 冻结 / 有意保留（不算待办）**
 - **T5 3D 工作台后续**（正交相机、角色参数读档、Mali/PowerVR 兼容矩阵、长时发热曲线）处于冻结状态；用户 2026-12-18 定「3D 的事以后再说」，解冻前不做；工作台入口已随 T15 撤下，代码与资产保留。
@@ -268,7 +268,7 @@
 - ~~**E1 快捷键条编辑/补全与高危确认行缓冲不同步**~~ **✅ 已修（2026-12-23，T25，`d3cfa91`）**：高危确认改由 `TerminalCommandLine.extract` 从终端屏幕提取提示符后的当前命令行，不再依赖 `inputLine`；快捷键条方向键/Home/End/DEL/TAB 等编辑键同时清空 `KnowledgeBaseHints` 旧行缓存。真机 PGT-AN10 验证 `xshutdown` + HOME + DEL 与 `shutd` + TAB 补全两种路径，弹窗均显示实际命令 `shutdown`。
 - ~~**E2 `installFromSafUri` 本地自选包无期望校验值**~~ **✅ 已修（2026-12-23，T25，`d3cfa91`）**：`installFromSafUri` 改走统一 `installGatedLocalArchive`，过 `IndexTrust.gateForLocal`（验签索引 / 本机上次装成的记录）并逐字节核对 SHA-256 后才安装；校验通过前只写 `.saf.part`，拒绝时不动已有缓存包。
 
-> **已完成/已关闭项**：A 中 5–8、E1–E2 已划掉并标 ✅；其余已完成事项见 §三 T1–T25 与 §六各节（2026-12-23 核对）。
+> **已完成/已关闭项**：A 中 5–8、B11、B14、E1–E2 已划掉并标 ✅；其余已完成事项见 §三 T1–T28 与 §六各节（2026-12-23 核对）。
 
 
 ### 6.6 ChatGPT 审查整改（2026-12-20，`4146bbd → fd6ac43` 批次）
@@ -283,7 +283,7 @@
 - **AGENT-001 卸载路径安全**： `/usr`、`/usr/bin`、`/etc`、`/var`、`/bin`、`/lib`、`/opt` 等共享系统目录禁止进入卸载目标；目录只允许空目录 `rmdir`（不再 `remove_dir_all`）；父目录经 home/rootfs fd 逐段 `O_NOFOLLOW` 打开，`unlinkat`/`AT_REMOVEDIR` 删除；解包目标拒绝软链。回归：`uninstall_never_recursively_deletes_dirs_or_follows_parent_symlink`。
 - **AGENT-002 安装记录并发**：`record_put`/`record_delete` 全局互斥；临时文件改用 `create_new` 唯一名、`sync_all` 后 rename。回归：`concurrent_record_put_and_delete_do_not_lose_updates`。
 - **PROVIDER-001 多文件事务与凭据脱敏**：`provider_switch()` 两阶段（备份 → 全部写同目录临时文件 → 写 journal → 逐个提交），任一失败/最终 `save_profiles()` 失败按备份回滚；启动操作前 `recover_switch_journal()` 处理崩溃残留；`provider_list()` 的 `api_key` 改掩码（`****`+末 4 位）。回归：`provider_list_redacts_api_keys`、`switch_transaction_rollback_and_journal_recovery_restore_old_config`、`staged_commit_failure_leaves_no_temp_and_rollback_restores`。**未做**：API Key 独立存储/Android Keystore 主密钥评估，仅完成列表脱敏与事务化。
-- **P2-07 OAuth loopback**：严格 `/callback` 或 `/callback?` 路径；错误 state/缺 code/相似路径只回 400/404 并继续监听，累计 8 次无效请求才失败；单连接 3s 读写超时。回归：`loopback_ignores_wrong_state_and_accepts_valid_code`、`loopback_caps_invalid_state_attempts`。**未做**：token 响应手写字段提取改统一 JSON AST（当前仍自带解析器）。
+- **P2-07 OAuth loopback**：严格 `/callback` 或 `/callback?` 路径；错误 state/缺 code/相似路径只回 400/404 并继续监听，累计 8 次无效请求才失败；单连接 3s 读写超时。回归：`loopback_ignores_wrong_state_and_accepts_valid_code`、`loopback_caps_invalid_state_attempts`。**未做**：~~token 响应手写字段提取改统一 JSON AST（当前仍自带解析器）~~ **✅ 已完成（2026-12-23，T28；`oauth.rs` 改用 `providerstore::{parse_json, J}`，见 §6.28）**。
 - **P2-02/03 ACP 生命周期与输出**：`Terminal` 用 Condvar 退出通知替代 20ms 轮询；同一 terminal 的 `wait_for_exit` 复用等待队列并上限 64，首个等待者才启动共享分发线程；`append_pipe` 溢出保留最新完整 UTF-8 尾部不再清空丢当前块；`spawn_acp_process`/`spawn_terminal` 的 `setpgid` 失败改为启动失败。回归：`pipe_overflow_keeps_latest_complete_utf8_tail`、`terminal_waiters_are_deduped_and_capped`。
 - **ProotExec 故障注入**：`setpgid` 失败改为启动错误；reader 线程创建失败回收子进程与另一 reader 并返回错误；超时/取消竞态与父退出后后台孙进程持管道由进程组 SIGKILL 回收。回归（Linux）：`prootexec::tests::spawn_faults::*` 4 项。
 - **TLS 桥**：`CertificateVerifier` 抽出 `classifyTrustFailure()` 并将系统 TrustManager 异常统一归档；新增 EKU 允许集合校验（`serverAuth` 等，叶证书无 EKU 扩展视为不限制）；JVM 单测覆盖错误归档与 EKU 限制。~~系统 TrustManager 端到端真机正反例矩阵仍待补（见 §6.5）~~ **✅ 已于 2026-12-20 在 Android 17 / PGT-AN10 真机完成（见 §6.5 A7 / §6.9）**。
@@ -597,6 +597,13 @@
 
 - **改动**：`ComposeTerminalActivity.kt` 顶栏共享标题 `Text` 在 `titleSmall` 基础上显式设 `fontSize = 18.sp`、`lineHeight = 24.sp`；Debian 标题「证道 - Debian $distroLabel」与回退系统 shell 标题「证道 - 系统 shell」共用同一居中标题槽和字阶，切换环境时字号与位置一致。仅 Kotlin UI 改动，无 Rust/`.so`/版本号变化。
 - **验证**：本地 `:app:testDebugUnitTest :app:assembleRelease` BUILD SUCCESSFUL；PGT-AN10 覆盖安装后终端顶栏截图确认标题为 18sp 且居中显示。
+
+### 6.28 B14/B11 与 TerminalLinkScanner 误报校准（2026-12-23，未发版）
+
+- **B14 OAuth 统一 JSON AST**：`rust/core/src/zdhttp/oauth.rs` 删除手写 `json_get_string` / `json_get_u64`，改用 `providerstore::{parse_json, J}` 按顶层字段严格取 `access_token` / `refresh_token` / `token_type` / `expires_in` / `scope`；畸形 JSON、根节点非对象、错类型字段与空 `access_token` 明确报 `OAuthError::Protocol`，嵌套对象里的同名诱饵字段不再被误读；保留 `expires_in` 数字或数字字符串兼容。新增 `token_response_uses_top_level_json_ast_and_rejects_malformed`。
+- **B11 DoT 本地 TLS 测试服**：`zdhttp/mod.rs` 抽出私有 `open_conn_ex_tls` 与 `dot_exchange_with_tls`，仅测试可注入带本地自签根证书的 `ClientConfig`，生产 `dot_exchange` 仍走系统证书验证器；新增自签测试 fixture `rust/core/tests/fixtures/dot-localhost-{cert,key}.pem`（SAN `localhost`/`127.0.0.1`，仅测试用）与本地 rustls DoT 服务测试，验证 2 字节长度前缀收发、DNS 响应解析（203.0.113.9 / TTL 60）及零长度响应被拒绝。
+- **TerminalLinkScanner 误报校准**：Rust `ops::scan_links` 与 Kotlin `TerminalLinkScanner` 同步新增三条过滤：① URL 起点紧贴路径/标识符拼接字符（ASCII 字母数字、`_`、`.`、`/`、`-`、`:`）不命中（拦 `/tmp/https://…`、`xhttps://…`）；② 源码/配置字符串字面量（前置引号且行前缀以 `=`、`:`、`(`、`,`、`=>`、`return` 结尾）不命中，保留 `git clone https://…`、`echo "https://…"` 与括号/方括号中链接；③ authority 主机必须非空、首尾非 `.`/`-` 且含字母数字（过滤 `https://...`、`https:///path`、`https://.bad/x`）。尾标点/闭合符与 UTF-16 坐标口径不变。
+- **验证**：Rust `cargo check --tests --target aarch64-linux-android --locked` 通过（含新增 OAuth/DoT/link 单测编译；Windows 无 Linux 运行环境，Rust 单测由 CI 执行）；Windows `:terminal-core:testDebugUnitTest :app:testDebugUnitTest` BUILD SUCCESSFUL（含新增 Kotlin 扫描器正负例）；NDK r27.2.12479018 重建 `libzd_jni.so` 13,967,408 B / `85251a1fbc83ba3ef45771c4068d706ebeeb0575bbe8a5dfe6efe18a530c9258`（4 个 PT_LOAD 均 0x4000 对齐），同步 `PROVENANCE.md` §4 与第 47 条；未改版本号、未发版。
 
 ---
 

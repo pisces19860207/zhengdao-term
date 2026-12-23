@@ -17,19 +17,21 @@ import com.example.zhengdao.rust.CoreNative
  * 扫所在行命中。两条路共用同一套打开策略（[TerminalLinkPolicy]）；本仓无内置浏览器，
  * `OPEN_IN_APP` 的实际落点是系统浏览器，见 `TerminalActivity.openInBrowser`。
  *
- * 已知风险（③ 待实测）：代码里的 URL 字符串/路径可能被误判；尾部标点误吞；
- * 组合字符下列→字符索引映射精度。真机读数归蓝总管采。
+ * 误报校准（2026-12-23）：源码/配置字符串字面量里的 URL（赋值、JSON 字段、函数实参）、
+ * 紧贴路径/标识符的伪 URL（`/tmp/https://…`、`xhttps://…`）与畸形/占位主机
+ * （`https://...`、`https:///path`）不再命中；规则与 Rust `ops::scan_links` 保持一致。
+ * 真机样本仍归蓝总管采。
  */
 object TerminalLinkScanner {
 
     /** 一次链接命中：[start, end) 为行内**字符索引**区间（非列——列→索引映射由调用方用 findStartOfColumn 做），[url] 为目标地址。 */
     data class LinkMatch(val start: Int, val end: Int, val url: String)
 
-    /**
-     * http(s) URL 模式：遇空白/常见闭合符即止。
-     * TODO(阶段1.5 之后)：真机样本校准误报（源码行/路径）；尾部标点已由 §B 顺序 30 处理。
-     */
+    /** http(s) URL 模式：遇空白/常见闭合符即止。 */
     private val URL_PATTERN = Regex("""https?://[^\s<>"'`)\]}，。；！""]+""")
+
+    /** URL 起点前若是这些字符，说明它是路径/标识符拼接的一部分（如 `/tmp/https://…`）。 */
+    private const val URL_PREFIX_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./:-"
 
     /**
      * 尾部句读标点（ASCII）——**只在它后面是空白、行尾或闭合符时才裁**（§B 顺序 30，
@@ -76,8 +78,54 @@ object TerminalLinkScanner {
                 val next = line.getOrNull(rawEnd)
                 if (next != null && !next.isWhitespace() && next !in CLOSING_PUNCT) end = rawEnd
             }
-            if (end <= start) null else LinkMatch(start, end, line.substring(start, end))
+            if (end <= start) return@mapNotNull null
+            if (!boundaryOk(line, start) || !hostOk(line, start, rawEnd) || sourceLiteral(line, start, rawEnd)) {
+                return@mapNotNull null
+            }
+            LinkMatch(start, end, line.substring(start, end))
         }.toList()
+    }
+
+    private fun boundaryOk(line: String, start: Int): Boolean {
+        if (start == 0) return true
+        return line[start - 1] !in URL_PREFIX_CHARS
+    }
+
+    private fun hostOk(line: String, start: Int, rawEnd: Int): Boolean {
+        val schemeLen = if (line.getOrNull(start + 4) == 's') 8 else 7
+        val hostStart = start + schemeLen
+        if (hostStart >= rawEnd) return false
+        var authEnd = rawEnd
+        for (i in hostStart until rawEnd) {
+            if (line[i] in "/?#") {
+                authEnd = i
+                break
+            }
+        }
+        val authority = line.substring(hostStart, authEnd)
+        val hostPort = authority.substringAfterLast('@')
+        val host = if (hostPort.startsWith("[")) {
+            val close = hostPort.indexOf(']')
+            if (close < 0) return false
+            hostPort.substring(1, close)
+        } else {
+            hostPort.substringBefore(':')
+        }
+        if (host.isEmpty() || host.startsWith('.') || host.endsWith('.') ||
+            host.startsWith('-') || host.endsWith('-')
+        ) {
+            return false
+        }
+        return host.any { it.isLetterOrDigit() }
+    }
+
+    private fun sourceLiteral(line: String, start: Int, rawEnd: Int): Boolean {
+        if (start == 0 || rawEnd >= line.length) return false
+        val quote = line[start - 1]
+        if ((quote != '"' && quote != '\'') || line[rawEnd] != quote) return false
+        val prefix = line.substring(0, start - 1).trimEnd()
+        return prefix.endsWith("=") || prefix.endsWith(":") || prefix.endsWith("(") ||
+            prefix.endsWith(",") || prefix.endsWith("=>") || prefix.endsWith("return")
     }
 
     /**

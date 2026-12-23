@@ -705,6 +705,18 @@ fn open_conn_ex(
     read_timeout: Duration,
     bypass_dns: bool,
 ) -> Result<Conn, String> {
+    open_conn_ex_tls(url, proxy, connect_timeout, read_timeout, bypass_dns, None)
+}
+
+/// `tls_override` 仅供本地 TLS 测试服注入受信根证书；生产路径传 `None` 走系统证书验证器。
+fn open_conn_ex_tls(
+    url: &Url,
+    proxy: Option<&Proxy>,
+    connect_timeout: Duration,
+    read_timeout: Duration,
+    bypass_dns: bool,
+    tls_override: Option<Arc<ClientConfig>>,
+) -> Result<Conn, String> {
     let (host, port) = match proxy {
         Some(p) => (p.host.as_str(), p.port),
         None => (url.host.as_str(), url.port),
@@ -726,7 +738,10 @@ fn open_conn_ex(
         }
     }
     if url.scheme == "https" {
-        let config = tls_config()?;
+        let config = match tls_override {
+            Some(c) => c,
+            None => tls_config()?,
+        };
         let server_name = ServerName::try_from(url.host.clone())
             .map_err(|e| format!("TLS 主机名非法 {}: {e}", url.host))?;
         let mut conn = ClientConnection::new(config, server_name)
@@ -2179,11 +2194,21 @@ pub mod sse;
 
 /// DoT（RFC 7858）交换一个 DNS 报文：TLS 到解析器 853，2 字节长度前缀。仅供 dns 模块调用。
 pub(crate) fn dot_exchange(host: &str, port: u16, packet: &[u8], timeout: Duration) -> Result<Vec<u8>, String> {
+    dot_exchange_with_tls(host, port, packet, timeout, None)
+}
+
+fn dot_exchange_with_tls(
+    host: &str,
+    port: u16,
+    packet: &[u8],
+    timeout: Duration,
+    tls_override: Option<Arc<ClientConfig>>,
+) -> Result<Vec<u8>, String> {
     if packet.len() > u16::MAX as usize {
         return Err("DoT 查询报文过长".into());
     }
     let url = Url { scheme: "https".into(), host: host.to_string(), port, path: "/".into() };
-    let mut conn = open_conn_ex(&url, None, timeout, timeout, true)?;
+    let mut conn = open_conn_ex_tls(&url, None, timeout, timeout, true, tls_override)?;
     let mut framed = Vec::with_capacity(packet.len() + 2);
     framed.extend_from_slice(&(packet.len() as u16).to_be_bytes());
     framed.extend_from_slice(packet);
@@ -5785,6 +5810,98 @@ mod live_tests {
             }
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn pem_fixture_der(pem: &str) -> Vec<u8> {
+        let body: String = pem
+            .lines()
+            .filter(|l| !l.starts_with("-----"))
+            .map(str::trim)
+            .collect();
+        crate::acpfs::b64_decode(&body, 1 << 20).expect("测试证书 PEM base64 解码失败")
+    }
+
+    #[test]
+    fn dot_exchange_local_tls_framing_and_bad_length() {
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use rustls::{RootCertStore, ServerConfig, ServerConnection};
+        use std::net::{IpAddr, Ipv4Addr, TcpListener};
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let cert = CertificateDer::from(pem_fixture_der(include_str!(
+            "../../tests/fixtures/dot-localhost-cert.pem"
+        )));
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pem_fixture_der(include_str!(
+            "../../tests/fixtures/dot-localhost-key.pem"
+        ))));
+        let server_cfg = Arc::new(
+            ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert.clone()], key)
+                .unwrap(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            for i in 0..2 {
+                let (tcp, _) = listener.accept().unwrap();
+                let conn = ServerConnection::new(server_cfg.clone()).unwrap();
+                let mut tls = StreamOwned::new(conn, tcp);
+                if i == 0 {
+                    let mut len_buf = [0u8; 2];
+                    tls.read_exact(&mut len_buf).unwrap();
+                    let mut query = vec![0u8; u16::from_be_bytes(len_buf) as usize];
+                    tls.read_exact(&mut query).unwrap();
+                    let mut resp = query.clone();
+                    resp[2] = 0x81;
+                    resp[3] = 0x80;
+                    resp[6] = 0;
+                    resp[7] = 1;
+                    resp.extend_from_slice(&[
+                        0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0, 0, 0, 60, 0, 4, 203, 0, 113, 9,
+                    ]);
+                    tls.write_all(&(resp.len() as u16).to_be_bytes()).unwrap();
+                    tls.write_all(&resp).unwrap();
+                    tls.flush().unwrap();
+                } else {
+                    tls.write_all(&[0, 0]).unwrap();
+                    tls.flush().unwrap();
+                }
+            }
+        });
+        let mut roots = RootCertStore::empty();
+        roots.add(cert).unwrap();
+        let client_cfg = Arc::new(
+            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        );
+        let query = dns::build_query(0x4242, "dns.test", 1).unwrap();
+        let resp = dot_exchange_with_tls(
+            "127.0.0.1",
+            port,
+            &query,
+            Duration::from_secs(5),
+            Some(client_cfg.clone()),
+        )
+        .unwrap();
+        let (ips, ttl) = dns::parse_response(&resp, 0x4242).unwrap();
+        assert_eq!(ips, vec![IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9))]);
+        assert_eq!(ttl, 60);
+        let err = dot_exchange_with_tls(
+            "127.0.0.1",
+            port,
+            &query,
+            Duration::from_secs(5),
+            Some(client_cfg),
+        )
+        .unwrap_err();
+        assert!(err.contains("DoT 响应长度非法：0"), "err={err}");
+        server.join().unwrap();
     }
 
 }

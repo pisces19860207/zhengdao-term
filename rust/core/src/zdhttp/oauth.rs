@@ -444,69 +444,53 @@ pub fn classify_oauth_error(status: u16, retry_after: Option<&str>) -> OAuthErro
     }
 }
 
-/// 极简 JSON 字段提取（只取顶层字符串/数字，够 OAuth token 响应使用）。
-pub fn json_get_string(body: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let mut from = 0usize;
-    while let Some(i) = body[from..].find(&needle) {
-        let start = from + i + needle.len();
-        let rest = body[start..].trim_start();
-        if let Some(rest) = rest.strip_prefix(':') {
-            let rest = rest.trim_start();
-            if let Some(rest) = rest.strip_prefix('"') {
-                let mut out = String::new();
-                let mut chars = rest.chars();
-                while let Some(c) = chars.next() {
-                    match c {
-                        '"' => return Some(out),
-                        '\\' => {
-                            if let Some(n) = chars.next() {
-                                match n {
-                                    'n' => out.push('\n'),
-                                    't' => out.push('\t'),
-                                    'r' => out.push('\r'),
-                                    'u' => {
-                                        let hex: String = chars.by_ref().take(4).collect();
-                                        if let Ok(v) = u32::from_str_radix(&hex, 16) {
-                                            if let Some(ch) = char::from_u32(v) {
-                                                out.push(ch);
-                                            }
-                                        }
-                                    }
-                                    other => out.push(other),
-                                }
-                            }
-                        }
-                        c => out.push(c),
-                    }
-                }
-            }
-        }
-        from = start;
-    }
-    None
+/// 取顶层 JSON 对象字段（重复键按解析器口径取最后一个值）。
+fn token_field<'a>(pairs: &'a [(String, crate::providerstore::J)], key: &str) -> Option<&'a crate::providerstore::J> {
+    pairs.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v)
 }
 
-pub fn json_get_u64(body: &str, key: &str) -> Option<u64> {
-    let needle = format!("\"{key}\"");
-    let i = body.find(&needle)?;
-    let rest = body[i + needle.len()..].trim_start();
-    let rest = rest.strip_prefix(':')?.trim_start();
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits.parse().ok()
+fn token_string_field(
+    pairs: &[(String, crate::providerstore::J)],
+    key: &str,
+) -> Result<Option<String>, OAuthError> {
+    use crate::providerstore::J;
+    match token_field(pairs, key) {
+        None | Some(J::Null) => Ok(None),
+        Some(J::Str(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(OAuthError::Protocol(format!("token 响应字段 {key} 类型非法"))),
+    }
 }
 
 fn parse_token_set(body: &str) -> Result<TokenSet, OAuthError> {
-    let access_token = json_get_string(body, "access_token")
+    use crate::providerstore::{parse_json, J};
+    let root = parse_json(body, "OAuth token 响应").map_err(OAuthError::Protocol)?;
+    let J::Obj(pairs) = root else {
+        return Err(OAuthError::Protocol("token 响应根节点必须是 JSON 对象".into()));
+    };
+    let access_token = token_string_field(&pairs, "access_token")?
         .filter(|s| !s.is_empty())
         .ok_or_else(|| OAuthError::Protocol("token 响应缺少 access_token".into()))?;
-    let token_type = json_get_string(body, "token_type").unwrap_or_else(|| "Bearer".into());
+    let token_type = token_string_field(&pairs, "token_type")?
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Bearer".into());
+    let expires_in = match token_field(&pairs, "expires_in") {
+        None | Some(J::Null) => None,
+        Some(J::Num(n)) => Some(
+            n.parse::<u64>()
+                .map_err(|_| OAuthError::Protocol("token 响应字段 expires_in 非法".into()))?,
+        ),
+        Some(J::Str(s)) => Some(
+            s.parse::<u64>()
+                .map_err(|_| OAuthError::Protocol("token 响应字段 expires_in 非法".into()))?,
+        ),
+        Some(_) => return Err(OAuthError::Protocol("token 响应字段 expires_in 类型非法".into())),
+    };
     Ok(TokenSet {
         access_token,
-        refresh_token: json_get_string(body, "refresh_token").filter(|s| !s.is_empty()),
+        refresh_token: token_string_field(&pairs, "refresh_token")?.filter(|s| !s.is_empty()),
         token_type,
-        expires_in: json_get_u64(body, "expires_in"),
-        scope: json_get_string(body, "scope"),
+        expires_in,
+        scope: token_string_field(&pairs, "scope")?,
     })
 }
 
@@ -752,6 +736,35 @@ mod tests {
         assert!(!dbg.contains("secret-access-xyz"));
         assert!(!dbg.contains("secret-refresh-xyz"));
         assert!(dbg.contains("<redacted>"));
+    }
+
+    #[test]
+    fn token_response_uses_top_level_json_ast_and_rejects_malformed() {
+        let nested_decoy = r#"{
+            "error": {"access_token":"nested-evil","expires_in":1},
+            "access_token":"tok\u002d1",
+            "refresh_token":"",
+            "expires_in":"7200",
+            "scope":"read write"
+        }"#;
+        let t = parse_token_set(nested_decoy).unwrap();
+        assert_eq!(t.access_token, "tok-1");
+        assert_eq!(t.refresh_token, None);
+        assert_eq!(t.token_type, "Bearer");
+        assert_eq!(t.expires_in, Some(7200));
+        assert_eq!(t.scope.as_deref(), Some("read write"));
+
+        for bad in [
+            "not json",
+            r#"["access_token"]"#,
+            r#"{"access_token":123}"#,
+            r#"{"access_token":"ok","expires_in":-1}"#,
+            r#"{"access_token":"ok","expires_in":"soon"}"#,
+            r#"{"access_token":"ok","token_type":1}"#,
+            r#"{"access_token":""}"#,
+        ] {
+            assert!(matches!(parse_token_set(bad), Err(OAuthError::Protocol(_))), "bad={bad}");
+        }
     }
 
     #[test]

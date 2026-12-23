@@ -74,7 +74,7 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 | 文件 | 模块/来源 | 字节 | SHA256（小写） |
 |---|---|---|---|
 | `terminal-core/.../libzd_proot.so` | `rust/proot` | 702216 | `e71da66ec4d18eff977e6e826fa36cc83e1be83c962adc9a6e6504951e8d8ed1` |
-| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d` + `rust/session`） | 13962816 | `efc7788a7e2b1bd5fd0f0c65c0daf6cb32d52bb77c608db8db1ca590a4ec211d` |
+| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d` + `rust/session`） | 13967408 | `85251a1fbc83ba3ef45771c4068d706ebeeb0575bbe8a5dfe6efe18a530c9258` |
 
 > **P3/P4（2026-12-17）**：原 Termux proot 四件套（GPL-2.0/LGPL-3.0/BSD-3）与 `libzstd-jni` 已整体删除。
 > `rust/core` 的 zstd 解码改为纯 Rust `ruzstd`（不再有 zstd crate / 静态 C libzstd）；
@@ -256,3 +256,5 @@ git 历史留在主仓；原 `zd/terminal` 下的上游改写已于 2026-12-18 �
 45. **终端快捷键条语义修复（2026-12-23，`6ad781a`，未发版）**：`TerminalKeyMap.keyBarSequenceFor()` 让快捷键条方向键/Home/End 跟随 DECCKM 并合并粘滞 Ctrl/Shift/Alt；`TerminalViewState.sendKeyBarSpecialKey()` 一次消费粘滞修饰，`SHIFT` 不再残留大写锁定；`ComposeTerminalActivity.kt` 快捷键条特殊键改走共用入口，`TerminalComposeRulesTest` 与 `TerminalSessionWiringGateTest` 更新。仅 Kotlin 源码/测试改动，未触碰 Rust/`.so`、`versionCode`/`versionName` 未改、未发版；真机 PGT-AN10 验证与 CI run `51282494551` 全绿，详见 `docs/FEATURE-LEDGER.md` §6.24。~~已知未修：快捷键条编辑/补全不同步 `inputLine`，记 §6.5 E1~~（已由下文第 46 条修复）。
 
 46. **E1/E2 修复：高危确认读屏 + SAF 本地包校验（2026-12-23，`d3cfa91`，未发版）**：新增 `TerminalCommandLine.kt` 从终端屏幕提取提示符后的当前命令行；`TerminalViewState.guardEnter()` 改读屏幕命令（首次输入前捕获提示符，屏幕不可用退回 `inputLine`），快捷键条方向键/Home/End/DEL/TAB 清空 `KnowledgeBaseHints` 旧行缓存；`ComposeTerminalActivity.installFromSafUri` 改走 `installGatedLocalArchive`，经 `IndexTrust.gateForLocal` + `RootfsDownloader.verifySha256` 后才替换缓存并安装。仅 Kotlin 改动，未触碰 Rust/`.so`、未改版本号、未发版；单测、release 构建、真机 PGT-AN10（HOME+DEL 与 TAB 补全后弹窗均显示实际命令 `shutdown`）与 CI 见 `docs/FEATURE-LEDGER.md` §6.25。
+
+47. **B14/B11 与终端链接误报校准（2026-12-23，未发版）**：`rust/core/src/zdhttp/oauth.rs` 删除手写字段提取，改用 `providerstore::{parse_json, J}` 统一 JSON AST 按顶层字段解析 token 响应，拒绝畸形 JSON、错类型字段与空 `access_token`（嵌套诱饵字段不再命中）；`zdhttp/mod.rs` 抽出内部 `open_conn_ex_tls` / `dot_exchange_with_tls` 仅测试注入受信根证书，新增 `rust/core/tests/fixtures/dot-localhost-{cert,key}.pem` 自签测试证书与本地 rustls DoT 测试服，验证 2 字节长度前缀回包、解析结果与零长度响应拒绝；`rust/core/src/ops.rs` 的 `scan_links` 与 Kotlin `TerminalLinkScanner` 同步校准，过滤紧贴路径/标识符拼接（`/tmp/https://…`、`xhttps://…`）、源码/配置字符串字面量（赋值、JSON 字段、函数实参）与畸形/占位主机（`https://...`、`https:///path`），保留 `git clone`、`echo "…"`、括号/方括号中裸 URL 与既有尾标点规则。零新增第三方依赖；Windows NDK r27.2.12479018 重建 `libzd_jni.so` 为 13,967,408 B / `85251a1fbc83ba3ef45771c4068d706ebeeb0575bbe8a5dfe6efe18a530c9258`（4 个 PT_LOAD 均 0x4000 对齐）；`versionCode`/`versionName` 未改，未发版；验证见 `docs/FEATURE-LEDGER.md` §6.28。

@@ -135,4 +135,38 @@ class TerminalLinkScannerTest {
         assertEquals("https://example.com/trailing-test", TerminalLinkScanner.findLinkCovering(line, 5))
         assertNull("逗号处（索引 33）不该再命中链接", TerminalLinkScanner.findLinkCovering(line, 33))
     }
+
+    // ── 误报校准（2026-12-23）：源码/配置字面量、路径拼接与畸形主机 ──────────
+
+    @Test
+    fun `源码配置字面量与路径拼接不误报`() {
+        listOf(
+            "xhttps://example.com/a",
+            "/tmp/https://example.com/a",
+            "const url = \"https://example.com/api\";",
+            "\"url\": \"https://api.example.com/v1\",",
+            "open(\"https://example.com/x\")",
+            "https://...",
+            "https:///path",
+            "https://.bad/x",
+        ).forEach { line ->
+            assertEquals("应过滤: $line", 0, TerminalLinkScanner.findLinks(line).size)
+        }
+    }
+
+    @Test
+    fun `正常终端场景链接仍可点`() {
+        assertEquals(
+            "https://example.com/repo.git",
+            TerminalLinkScanner.findLinks("git clone https://example.com/repo.git").single().url,
+        )
+        assertEquals(
+            "https://example.com/a",
+            TerminalLinkScanner.findLinks("echo \"https://example.com/a\"").single().url,
+        )
+        val link = TerminalLinkScanner.findLinks("见 [https://example.com/a]").single()
+        assertEquals(3, link.start)
+        assertEquals(24, link.end)
+        assertEquals("https://example.com/a", link.url)
+    }
 }

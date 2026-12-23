@@ -1307,13 +1307,84 @@ fn scan_links(line: &str) -> Vec<(usize, usize, String)> {
         if end > start {
             let seg: Vec<u16> = units[start..end].to_vec();
             let url = String::from_utf16_lossy(&seg);
-            out.push((start, end, url));
+            if scan_link_boundary_ok(&units, start)
+                && scan_link_host_ok(&units, start, raw_end)
+                && !scan_link_source_literal(&units, start, raw_end)
+            {
+                out.push((start, end, url));
+            }
             i = end;
-        } else {
-            i = start + 1;
+            continue;
         }
+        i = start + 1;
     }
     out
+}
+
+/// URL 起点不得紧贴路径/标识符拼接字符（如 `/tmp/https://…`、`xhttps://…`）。
+fn scan_link_boundary_ok(units: &[u16], start: usize) -> bool {
+    let Some(&prev) = start.checked_sub(1).and_then(|i| units.get(i)) else {
+        return true;
+    };
+    !matches!(prev, 0x30..=0x39 | 0x41..=0x5a | 0x61..=0x7a | 0x5f | 0x2e | 0x2f | 0x2d | 0x3a)
+}
+
+/// 校验 authority 主机部分，过滤 `https://...`、`https:///path` 等占位符/畸形串。
+fn scan_link_host_ok(units: &[u16], start: usize, raw_end: usize) -> bool {
+    let scheme_len = if units.get(start + 4) == Some(&0x73) { 8 } else { 7 };
+    let host_start = start + scheme_len;
+    if host_start >= raw_end {
+        return false;
+    }
+    let mut auth_end = raw_end;
+    for (idx, &c) in units[host_start..raw_end].iter().enumerate() {
+        if matches!(c, 0x2f | 0x3f | 0x23) {
+            auth_end = host_start + idx;
+            break;
+        }
+    }
+    let authority: Vec<u16> = units[host_start..auth_end].to_vec();
+    let authority = String::from_utf16_lossy(&authority);
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((inside, _)) => inside,
+            None => return false,
+        }
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.starts_with('-')
+        || host.ends_with('-')
+    {
+        return false;
+    }
+    host.chars().any(|c| c.is_alphanumeric())
+}
+
+/// 源码/配置中的字符串字面量赋值（`url = "https://…"`、`"url": "https://…"`、`f("https://…")`）。
+fn scan_link_source_literal(units: &[u16], start: usize, raw_end: usize) -> bool {
+    let Some(&quote) = start.checked_sub(1).and_then(|i| units.get(i)) else {
+        return false;
+    };
+    if quote != 0x22 && quote != 0x27 {
+        return false;
+    }
+    if units.get(raw_end) != Some(&quote) {
+        return false;
+    }
+    let prefix: Vec<u16> = units[..start - 1].to_vec();
+    let prefix = String::from_utf16_lossy(&prefix);
+    let trimmed = prefix.trim_end();
+    trimmed.ends_with('=')
+        || trimmed.ends_with(':')
+        || trimmed.ends_with('(')
+        || trimmed.ends_with(',')
+        || trimmed.ends_with("=>")
+        || trimmed.ends_with("return")
 }
 
 fn find_ascii(units: &[u16], from: usize, needle: &str) -> Option<usize> {
@@ -2212,6 +2283,32 @@ mod tests {
         assert_eq!(host_of("https://u@Host:443/x"), Some("Host".into()));
         let links = scan_links("see https://example.com/a, now");
         assert_eq!(links, vec![(4, 25, "https://example.com/a".to_string())]);
+    }
+
+    #[test]
+    fn link_scan_filters_source_paths_and_bad_hosts() {
+        for line in [
+            "xhttps://example.com/a",
+            "/tmp/https://example.com/a",
+            "const url = \"https://example.com/api\";",
+            "\"url\": \"https://api.example.com/v1\",",
+            "open(\"https://example.com/x\")",
+            "https://...",
+            "https:///path",
+            "https://.bad/x",
+        ] {
+            assert!(scan_links(line).is_empty(), "应过滤: {line}");
+        }
+        assert_eq!(
+            scan_links("git clone https://example.com/repo.git").len(),
+            1
+        );
+        assert_eq!(
+            scan_links("echo \"https://example.com/a\"").len(),
+            1
+        );
+        let links = scan_links("见 [https://example.com/a]");
+        assert_eq!(links, vec![(3, 24, "https://example.com/a".to_string())]);
     }
 
     #[test]
