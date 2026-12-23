@@ -1549,10 +1549,13 @@ private fun ComposeTerminalScreen(
                         .padding(end = 4.dp),
                     contentAlignment = Alignment.Center,
                 ) {
+                    // Debian 与回退系统 shell 共用同一个居中标题槽和字阶，避免切换环境时字号/位置跳动。
                     Text(
                         text = title,
                         color = colors.onSurface,
                         style = MaterialTheme.typography.titleSmall,
+                        fontSize = 18.sp,
+                        lineHeight = 24.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

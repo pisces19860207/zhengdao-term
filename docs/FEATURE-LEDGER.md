@@ -593,6 +593,11 @@
 - **验证**：新增全预设对话框对比度测试（正文 ≥7:1、辅助文字 ≥4.5:1、按钮文字 ≥4.5:1、描边 ≥1.5:1，同时校验默认弹窗 `onSurface`/`onSurfaceVariant` 在对话框底色上可读）、旧皮肤缺字段回退与坏色拒绝测试、危险命令对话框接线源码门禁；本地 `:terminal-core:testDebugUnitTest :app:testDebugUnitTest` BUILD SUCCESSFUL；`git diff --check` 通过；CI run `51301367859` 的 `build` 与 `proot-integration-arm64` 均 success（仅既有 Node.js 20 deprecation warning）。
 - **真机验收**：用本机 release keystore 构建 APK（11,696,841 B）并覆盖安装 PGT-AN10（Android 17，0.2.4 数据保留）；在终端输入 `shutdown` 触发危险命令对话框，实测「跟随系统」浅色、「琥珀」暗色与「苹果」浅色三套主题：圆角对话框底色/文字/描边、危险徽标、等宽命令块、粗体原因、次要提示与两个包裹按钮均正确随主题切换；点「取消」后对话框关闭、提示符恢复且无残留命令；验收后恢复「跟随系统」主题。未改版本号、未发版。
 
+### 6.27 终端顶栏标题字号统一（2026-12-23，未发版）
+
+- **改动**：`ComposeTerminalActivity.kt` 顶栏共享标题 `Text` 在 `titleSmall` 基础上显式设 `fontSize = 18.sp`、`lineHeight = 24.sp`；Debian 标题「证道 - Debian $distroLabel」与回退系统 shell 标题「证道 - 系统 shell」共用同一居中标题槽和字阶，切换环境时字号与位置一致。仅 Kotlin UI 改动，无 Rust/`.so`/版本号变化。
+- **验证**：本地 `:app:testDebugUnitTest :app:assembleRelease` BUILD SUCCESSFUL；PGT-AN10 覆盖安装后终端顶栏截图确认标题为 18sp 且居中显示。
+
 ---
 
 ## 七、内嵌 GUI 显示宿主方案（2026-12-23 定案，未实现）
