@@ -301,6 +301,14 @@ object TermSettingsActions {
     private fun skelProfile(ctx: Context): String? =
         readTextOrNull(File(rootfsDir(ctx), "etc/skel/.profile"))
 
+    /** 许可阅读页的分页清单，顺序与 [LICENSE_ASSETS] 一致。 */
+    fun licenseAssets(): List<String> = LICENSE_ASSETS
+
+    /** 读取单份随包许可正文；读不到返回 null。 */
+    fun licenseDocument(ctx: Context, asset: String): String? = runCatching {
+        ctx.assets.open(asset).bufferedReader(Charsets.UTF_8).use { it.readText() }
+    }.getOrNull()
+
     /** 随包许可证完整正文（第一方 LICENSE + 第三方清单 + 许可证文本 + NOTICE + 字体 OFL）；任一份读不到返回 null。 */
     fun licenseText(ctx: Context): String? = runCatching {
         LICENSE_ASSETS.joinToString("\n\n") { asset ->

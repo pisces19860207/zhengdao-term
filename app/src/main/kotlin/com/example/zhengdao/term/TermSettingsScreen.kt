@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -924,35 +925,64 @@ internal fun TermSettingsScreen(
 private fun LicenseScreen(onBack: () -> Unit) {
     BackHandler { onBack() }
     val context = LocalContext.current
-    val text = remember { TermSettingsActions.licenseText(context) }
+    val assets = remember { TermSettingsActions.licenseAssets() }
+    val labels = listOf(
+        stringResource(R.string.term_settings_license_tab_first),
+        stringResource(R.string.term_settings_license_tab_third),
+        stringResource(R.string.term_settings_license_tab_apache),
+        stringResource(R.string.term_settings_license_tab_unicode),
+        stringResource(R.string.term_settings_license_tab_notices),
+        stringResource(R.string.term_settings_license_tab_font),
+    )
+    val docs = assets.zip(labels).take(minOf(assets.size, labels.size))
+    var selected by remember { mutableStateOf(docs.firstOrNull()?.first.orEmpty()) }
+    var cache by remember { mutableStateOf(mapOf<String, String>()) }
+    val missing = stringResource(R.string.term_settings_license_missing)
+    val loading = stringResource(R.string.term_settings_license_loading)
+    LaunchedEffect(selected) {
+        if (selected.isNotEmpty() && selected !in cache) {
+            val text = TermSettingsActions.licenseDocument(context, selected) ?: missing
+            cache = cache + (selected to text)
+        }
+    }
+    // 版式与微澜许可页一致：整页滚动 + 分页 tabs + 单份正文卡片，不再把全部许可拼成一页长文。
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp),
     ) {
         ZdTopBar(
             title = stringResource(R.string.term_settings_license_title),
+            subtitle = stringResource(R.string.term_settings_license_subtitle),
             onBack = onBack,
             backLabel = stringResource(R.string.term_settings_back),
         )
-        Surface(
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth().weight(1f),
+        Spacer(Modifier.height(4.dp))
+        ZdSegmentedTabs(
+            options = docs,
+            selected = selected,
+            onSelect = { selected = it },
+            perRow = 3,
+        )
+        Spacer(Modifier.height(10.dp))
+        ZdCard(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(0.dp),
         ) {
-            Text(
-                text = text ?: stringResource(R.string.term_settings_license_missing),
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = FontFamily.Monospace,
-                textAlign = TextAlign.Start,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(14.dp),
-            )
+            SelectionContainer {
+                Text(
+                    text = if (selected.isEmpty()) missing else cache[selected] ?: loading,
+                    fontSize = 12.sp,
+                    lineHeight = 19.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                )
+            }
         }
+        Spacer(Modifier.height(28.dp))
     }
 }
 

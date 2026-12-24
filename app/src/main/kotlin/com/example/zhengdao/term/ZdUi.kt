@@ -2,7 +2,10 @@
 package com.example.zhengdao.term
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,7 +16,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.IconButton
@@ -25,10 +30,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -201,6 +208,61 @@ fun ZdCompactButton(
                 },
             ),
         ) { label() }
+    }
+}
+
+/** 等宽分段 tabs（与微澜许可页同一版式）；超过 [perRow] 项时自动换行，避免横向滚动藏住入口。 */
+@Composable
+fun ZdSegmentedTabs(
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    perRow: Int = options.size.coerceAtLeast(1),
+) {
+    val c = MaterialTheme.colorScheme
+    val containerShape = RoundedCornerShape(14.dp)
+    val itemShape = RoundedCornerShape(11.dp)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(containerShape)
+            .background(c.surfaceVariant)
+            .border(1.dp, c.outlineVariant, containerShape)
+            .padding(3.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        options.chunked(perRow).forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                rowItems.forEach { (key, label) ->
+                    val active = selected == key
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(itemShape)
+                            .background(if (active) c.surface else Color.Transparent)
+                            .selectable(selected = active, role = Role.Tab, onClick = { onSelect(key) })
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                            color = if (active) c.primary else c.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                repeat(perRow - rowItems.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
     }
 }
 

@@ -113,6 +113,16 @@ class TermSettingsGateTest {
         )
     }
 
+    @Test
+    fun `随包许可证阅读页必须分页展示单份正文`() {
+        val screen = read("src/main/kotlin/com/example/zhengdao/term/TermSettingsScreen.kt")
+        val block = Regex("private fun LicenseScreen\\([\\s\\S]*?\\n}\\n").find(screen)?.value
+            ?: error("TermSettingsScreen.kt 里找不到 LicenseScreen")
+        assertTrue("许可页必须用分段 tabs 按文件分页", block.contains("ZdSegmentedTabs"))
+        assertTrue("许可页必须按所选文件读取单份正文", block.contains("TermSettingsActions.licenseDocument"))
+        assertFalse("许可页不得再把所有许可拼成一页长文", block.contains("TermSettingsActions.licenseText"))
+    }
+
     // ── 负例①：桌面图标必须仍然只有一个 ──────────────────────────────────
 
     @Test

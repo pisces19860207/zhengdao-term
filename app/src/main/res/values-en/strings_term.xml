@@ -234,7 +234,15 @@
     <string name="term_settings_about_license">First-party code: all rights reserved. Third-party components, licenses and provenance are listed in the bundled LICENSE, THIRD-PARTY-LICENSES.md and the repository PROVENANCE.md.</string>
     <string name="term_settings_about_license_open">View bundled licenses</string>
     <string name="term_settings_license_title">Bundled licenses</string>
+    <string name="term_settings_license_subtitle">License texts bundled with the app, readable on-device</string>
     <string name="term_settings_license_missing">The bundled license copy can\'t be read</string>
+    <string name="term_settings_license_loading">Loading license text…</string>
+    <string name="term_settings_license_tab_first">First-party</string>
+    <string name="term_settings_license_tab_third">Third-party</string>
+    <string name="term_settings_license_tab_apache">Apache-2.0</string>
+    <string name="term_settings_license_tab_unicode">Unicode</string>
+    <string name="term_settings_license_tab_notices">NOTICES</string>
+    <string name="term_settings_license_tab_font">Font OFL</string>
 
     <string name="term_compose_title">Zhengdao Terminal · Compose</string>
     <string name="term_compose_entry">Open Compose terminal (new view layer preview)</string>
