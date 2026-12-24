@@ -1,9 +1,13 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 package com.example.zhengdao.term
 
+import android.Manifest
+import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
@@ -11,6 +15,7 @@ import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -49,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,7 +96,7 @@ import java.util.Locale
 
 /**
  * 通用工作台（2026-12-21 UI/UX 改版，2026-12-22 撤下 3D 页签）：面向所有用户的工具箱，不绑定某个 Agent。
- * - 任务：会话保活开关 + 电池优化白名单
+ * - 任务：权限申请（通知 → 所有文件访问 → 电池优化白名单）+ 会话保活开关
  * - 环境：环境快照/自检 + 配置快照导出/导入（设置、字号、配色、镜像覆盖）
  * - 文件/服务：SD 卡文件管理（App 内浏览/打开/重命名/删除/新建文件夹/导出）+ 本机监听端口
  * - 文档：md/txt 阅读、编辑与保存
@@ -174,10 +180,12 @@ fun WorkbenchScreen(
 @Composable
 private fun TaskCenterTab() {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var running by remember { mutableStateOf(SessionService.running) }
     var keepAlive by remember { mutableStateOf(SessionService.keepAliveOn) }
     var sessionAlive by remember { mutableStateOf(SessionManager.isAlive()) }
+    var notifGranted by remember { mutableStateOf(hasNotificationPermission(context)) }
+    var notifAskOnce by rememberSaveable { mutableStateOf(false) }
+    var allFilesGranted by remember { mutableStateOf(EnvironmentScope.hasAllFilesAccess(context)) }
     var batteryWhite by remember {
         mutableStateOf(
             runCatching {
@@ -187,16 +195,28 @@ private fun TaskCenterTab() {
         )
     }
 
-    fun refresh() {
-        scope.launch {
-            running = SessionService.running
-            keepAlive = SessionService.keepAliveOn
-            sessionAlive = SessionManager.isAlive()
-            batteryWhite = runCatching {
-                (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
-                    .isIgnoringBatteryOptimizations(context.packageName)
-            }.getOrDefault(false)
+    val notifLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        notifGranted = granted
+        if (granted) {
+            SessionService.refresh(context)
+        } else {
+            Toast.makeText(context, "通知权限未开启，可在「通知设置」里允许", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    fun refresh() {
+        running = SessionService.running
+        keepAlive = SessionService.keepAliveOn
+        sessionAlive = SessionManager.isAlive()
+        notifGranted = hasNotificationPermission(context)
+        allFilesGranted = EnvironmentScope.hasAllFilesAccess(context)
+        batteryWhite = runCatching {
+            (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
+                .isIgnoringBatteryOptimizations(context.packageName)
+        }.getOrDefault(false)
+        if (notifGranted && running) SessionService.refresh(context)
     }
 
     val owner = LocalLifecycleOwner.current
@@ -204,6 +224,17 @@ private fun TaskCenterTab() {
         val obs = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) refresh() }
         owner.lifecycle.addObserver(obs)
         onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+
+    val activity = context.findActivity()
+    val canAskNotification = !notifGranted && (
+        !notifAskOnce ||
+            activity?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true
+        )
+    val notifActionLabel = when {
+        notifGranted -> "通知设置"
+        canAskNotification -> "允许通知"
+        else -> "前往通知设置"
     }
 
     Column(
@@ -215,6 +246,72 @@ private fun TaskCenterTab() {
     ) {
         ZdCard {
             ZdSectionHeader(
+                title = "权限申请",
+                subtitle = "新装默认未授予；请按顺序逐项允许，未授权时对应能力会受限",
+            )
+            PermissionItem(
+                title = "通知权限",
+                summary = if (notifGranted) {
+                    "已允许：前台会话可在通知栏常驻，并可直接从通知栏停止会话"
+                } else {
+                    "未允许：前台服务仍会运行，但通知栏看不到会话通知和「停止会话」入口"
+                },
+                granted = notifGranted,
+                grantedText = "已允许",
+                deniedText = "未允许",
+                actionLabel = notifActionLabel,
+                onAction = {
+                    if (notifGranted) {
+                        openNotificationSettings(context)
+                    } else if (canAskNotification) {
+                        notifAskOnce = true
+                        notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        openNotificationSettings(context)
+                    }
+                },
+            )
+            PermissionItem(
+                title = "所有文件访问",
+                summary = if (allFilesGranted) {
+                    "已允许：终端可读写 Download/证道 等共享目录"
+                } else {
+                    "未允许：终端只能访问 App 私有目录，共享存储里的文件读写会失败"
+                },
+                granted = allFilesGranted,
+                grantedText = "已允许",
+                deniedText = "未允许",
+                actionLabel = if (allFilesGranted) "权限设置" else "去授权",
+                onAction = { openAllFilesAccessPage(context) },
+            )
+            PermissionItem(
+                title = "电池优化白名单",
+                summary = if (batteryWhite) {
+                    "已加入：锁屏或切后台时系统较少限制终端会话"
+                } else {
+                    "未加入：锁屏或长时间后台运行可能被系统限制；建议最后再允许"
+                },
+                granted = batteryWhite,
+                grantedText = "已加入",
+                deniedText = "未加入",
+                actionLabel = if (batteryWhite) "电池优化设置" else "加入白名单",
+                onAction = {
+                    val intent = if (batteryWhite) {
+                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                    } else {
+                        Intent(
+                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            Uri.parse("package:${context.packageName}"),
+                        )
+                    }
+                    runCatching { context.startActivity(intent) }
+                        .onFailure { Toast.makeText(context, "无法打开系统电池优化设置", Toast.LENGTH_SHORT).show() }
+                },
+            )
+        }
+
+        ZdCard {
+            ZdSectionHeader(
                 title = "会话与后台保活",
                 subtitle = "终端在前台或后台运行时的保活状态",
             )
@@ -223,9 +320,8 @@ private fun TaskCenterTab() {
                 if (running) "运行中" + if (keepAlive) "（保活开）" else "（保活已暂停）" else "未运行",
             )
             InfoLine("终端会话", if (sessionAlive) "存活（PID ${SessionManager.session?.pid ?: "?"}）" else "当前没有活动会话")
-            InfoLine("电池优化白名单", if (batteryWhite) "已加入" else "未加入（后台可能被系统限制）")
             Text(
-                text = "进程列表已收口到终端顶栏「管家」面板；这里只保留会话保活与电池白名单。",
+                text = "进程列表已收口到终端顶栏「管家」面板；这里只保留权限申请与会话保活。",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 2.dp),
@@ -233,50 +329,123 @@ private fun TaskCenterTab() {
         }
 
         ZdCard(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        if (running) {
-                            runCatching {
-                                context.startService(
-                                    Intent(context, SessionService::class.java)
-                                        .setAction(SessionService.ACTION_TOGGLE_KEEPALIVE),
-                                )
-                            }
-                            Toast.makeText(context, "已切换保活开关", Toast.LENGTH_SHORT).show()
-                            refresh()
-                        } else {
-                            Toast.makeText(context, "会话服务还没启动：先打开一次终端", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    modifier = Modifier.weight(1f).height(36.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) { Text(if (!running) "先打开终端" else if (keepAlive) "暂停保活" else "恢复保活", fontSize = 12.sp, maxLines = 1) }
-                OutlinedButton(
-                    onClick = {
-                        val intent = if (batteryWhite) {
-                            Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                        } else {
-                            Intent(
-                                android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                Uri.parse("package:${context.packageName}"),
+            OutlinedButton(
+                onClick = {
+                    if (running) {
+                        runCatching {
+                            context.startService(
+                                Intent(context, SessionService::class.java)
+                                    .setAction(SessionService.ACTION_TOGGLE_KEEPALIVE),
                             )
                         }
-                        runCatching { context.startActivity(intent) }
-                            .onFailure { Toast.makeText(context, "无法打开系统电池优化设置", Toast.LENGTH_SHORT).show() }
-                    },
-                    modifier = Modifier.weight(1f).height(36.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) { Text(if (batteryWhite) "电池优化设置" else "加入白名单", fontSize = 12.sp, maxLines = 1) }
+                        Toast.makeText(context, "已切换保活开关", Toast.LENGTH_SHORT).show()
+                        refresh()
+                    } else {
+                        Toast.makeText(context, "会话服务还没启动：先打开一次终端", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(36.dp),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Text(
+                    if (!running) "先打开终端" else if (keepAlive) "暂停保活" else "恢复保活",
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun PermissionItem(
+    title: String,
+    summary: String,
+    granted: Boolean,
+    grantedText: String,
+    deniedText: String,
+    actionLabel: String,
+    onAction: () -> Unit,
+) {
+    val c = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = c.surfaceVariant,
+        border = BorderStroke(1.dp, c.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = c.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                ZdStatusPill(
+                    text = if (granted) grantedText else deniedText,
+                    tone = if (granted) ZdTone.OK else ZdTone.WARN,
+                )
+            }
+            Text(
+                text = summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = c.onSurfaceVariant,
+            )
+            ZdCompactButton(
+                text = actionLabel,
+                onClick = onAction,
+                primary = !granted,
+                modifier = Modifier.fillMaxWidth(),
+                height = 36.dp,
+            )
+        }
+    }
+}
+
+private fun hasNotificationPermission(context: Context): Boolean =
+    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+        PackageManager.PERMISSION_GRANTED
+
+private fun Context.findActivity(): Activity? {
+    var current: Context = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return null
+}
+
+private fun openNotificationSettings(context: Context) {
+    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+    runCatching { context.startActivity(intent) }.onFailure {
+        val fallback = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${context.packageName}"),
+        )
+        runCatching { context.startActivity(fallback) }
+            .onFailure { Toast.makeText(context, "无法打开通知设置", Toast.LENGTH_SHORT).show() }
+    }
+}
+
+private fun openAllFilesAccessPage(context: Context) {
+    val intent = Intent(
+        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+        Uri.parse("package:${context.packageName}"),
+    )
+    runCatching { context.startActivity(intent) }.onFailure {
+        runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+            .onFailure { Toast.makeText(context, "无法打开所有文件访问设置", Toast.LENGTH_SHORT).show() }
     }
 }
 
@@ -600,13 +769,7 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
     }
 
     fun openAllFilesAccessSettings() {
-        val intent = Intent(
-            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-            Uri.parse("package:${context.packageName}"),
-        )
-        runCatching { context.startActivity(intent) }.onFailure {
-            runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
-        }
+        openAllFilesAccessPage(context)
     }
 
     fun openWithSystem(f: File) {

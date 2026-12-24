@@ -57,6 +57,7 @@ class SessionService : Service() {
         private const val NOTIF_ID = 42
         const val ACTION_TOGGLE_KEEPALIVE = "zhengdao.toggle_keepalive"
         const val ACTION_STOP_SESSION = "zhengdao.stop_session"
+        const val ACTION_REFRESH_NOTIFICATION = "zhengdao.refresh_session_notification"
 
         // ── PendingIntent 请求码（P2-12，第六十批）────────────────────────────
         //
@@ -111,6 +112,20 @@ class SessionService : Service() {
                 .onFailure {
                     fail(it, "前台服务没停干净", "前台服务停止失败（stopService 抛异常）")
                 }
+        }
+
+        /**
+         * 重新贴一次常驻通知：用户在工作台刚授予通知权限、或从系统设置回来时调用，
+         * 避免已经运行的服务因为权限后授予而不立即出现在通知栏。
+         * 只在服务已经存活时发刷新动作，绝不因为刷新而拉起一个新服务。
+         */
+        fun refresh(context: Context) {
+            if (!running) return
+            runCatching {
+                context.startService(
+                    Intent(context, SessionService::class.java).setAction(ACTION_REFRESH_NOTIFICATION),
+                )
+            }
         }
 
         /**
@@ -175,8 +190,10 @@ class SessionService : Service() {
         super.onCreate()
         running = true
         createNotificationChannel()
-        // targetSdk 28 ≤ 32：Android 13+ 上 POST_NOTIFICATIONS 对旧 target 应用默认授予，
-        // 无需运行时请求；用户手动关闭通知时 FGS 仍存活但通知不可见（降级体验，可接受）
+        // targetSdk 36（Android 16）：Android 13 引入的 POST_NOTIFICATIONS 运行时权限仍然生效，
+        // 新装默认未授予，必须由界面显式申请。
+        // 未授权时前台服务仍可启动，但通知不会进入通知栏（系统只在任务管理器里列活动应用）；
+        // 授权入口在工作台「任务 → 权限申请」，授权后由 [refresh] 立即补贴这条通知。
         startForeground(NOTIF_ID, buildNotification())
         acquireWakeLockIfActive()
         handler.postDelayed(monitorTick, 30_000L)
@@ -220,6 +237,9 @@ class SessionService : Service() {
                 SessionManager.kill(this)
                 stopSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_REFRESH_NOTIFICATION -> {
+                updateNotification()
             }
         }
         return START_STICKY
@@ -398,6 +418,9 @@ class SessionService : Service() {
             .setContentTitle(notifTitle())
             .setContentText("已运行 $runtime · 内存 $memText$warn$idleText$keepText")
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(contentIntent)
             .addAction(0, "停止会话", stopIntent)
             .addAction(0, if (keepAlive) "暂停保活" else "保持运行", keepIntent)

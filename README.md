@@ -129,12 +129,14 @@ Compose UI / Android 平台接入（Kotlin）
 
 ## 权限（为什么需要）
 
+工作台「任务 → 权限申请」集中展示通知、所有文件访问、电池优化白名单三项状态与申请入口（按此顺序）；**新装默认未授予**，不会假设已有权限。未授予通知权限时前台保活服务仍可运行，但通知不会出现在通知栏。
+
 | 权限 | 用途 |
 |---|---|
 | `INTERNET` / `ACCESS_NETWORK_STATE` | 下载 rootfs 与 Agent、`apt` 与终端内命令联网、判断网络状态 |
 | `MANAGE_EXTERNAL_STORAGE`（所有文件访问） | 终端进程读写共享目录（如 `Download/证道`）；不授予只能在 App 私有目录工作 |
 | `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_SPECIAL_USE` | 长会话保活：离开终端页后会话继续运行 |
-| `POST_NOTIFICATIONS` | 保活通知；不给则通知不可见 |
+| `POST_NOTIFICATIONS` | 保活通知（常驻会话状态、停止会话入口）；新装默认关闭，未授权时通知不可见 |
 | `WAKE_LOCK` | 前台服务持 `PARTIAL_WAKE_LOCK`，屏幕熄灭时避免 CPU 休眠掐断会话（空闲时自动释放） |
 | `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | 在用户确认后跳转电池优化白名单 |
 

@@ -75,7 +75,7 @@
 | T25 | **E1 高危确认命令行缓冲同步 + E2 SAF 本地包信任门**：高危确认改为从终端屏幕提取提示符后的当前命令行（覆盖快捷键条方向键/Home/End/DEL/TAB 补全与硬件 Ctrl 编辑）；SAF 自选包校验、归一临时包与缓存替换，走 `IndexTrust.gateForLocal` + SHA256 后才安装 | ✅ **已完成（2026-12-23，`d3cfa91`）** | 见 §6.25；单测与 release 构建通过；E1 在 PGT-AN10 真机验证 HOME+DEL 与 TAB 补全后弹窗均显示实际命令 `shutdown`；E2 由代码门禁与既有 Rust gate 单测覆盖，未清数据走首次安装 SAF UI |
 | T26 | **危险命令对话框主题化与按钮统一**：`ShellTokens` 新增 8 个对话框配色令牌并补齐经典/琥珀/复古绿/日光/苹果/跟随系统（含系统暗色）；危险命令确认框改用主题对话框底色、代码块、危险主按钮「仍然执行」与描边取消按钮「取消」，终端页其余弹窗同步收进紧凑按钮 | ✅ **已完成并真机验证（2026-12-23，`ba03322`）** | 见 §6.26；仅 Kotlin 改动，零新增依赖，无 Rust/`.so` 变化；本地单测、release 构建、CI 与 PGT-AN10 真机验收（跟随系统浅色 / 琥珀暗色 / 苹果浅色）通过；未改版本号、未发版 |
 | T27 | **许可阅读页版式对齐微澜**：`LicenseScreen` 从「全部许可拼成一页」改为顶栏副标题 + 6 项分段 tabs（3×2）+ 单份正文卡片；整页滚动、正文可长按选择，默认首项仍为第一方 LICENSE；新增 `ZdSegmentedTabs` 公共组件与中英文文案 | ✅ **已完成（2026-12-24，未发版）** | 见 §6.30；仅 Kotlin / strings / 测试改动，零新增依赖，无 Rust/`.so` 变化；本地 `:app:testDebugUnitTest :app:assembleRelease` 通过；PGT-AN10 覆盖安装实测首项「第一方许可」与切换「第三方声明」正文更新、6 项分段 tabs 版式正常 |
-| T28 | **权限申请集中显化（先记，暂不开工）**：把用户需要处理的各种权限/特殊访问集中显化状态与申请入口，排在工作台「任务」页电池优化白名单之前；明确**新装默认不授予**，尤其新用户下载安装后首次进入就要显化并逐项引导申请，不假设默认已有；至少覆盖通知权限（`POST_NOTIFICATIONS`）、所有文件访问权限（`MANAGE_EXTERNAL_STORAGE`，旧系统存储权限按版本处理）、电池优化白名单（`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`，排最后） | 📝 **已记录，暂不开工**（2026-12-24 用户定） | 见 §6.31；后续开工时再定 UI 文案与具体接入位置，本轮不动代码 |
+| T28 | **权限申请集中显化 + 终端常驻通知**：工作台「任务」页新增「权限申请」卡，按 通知权限 → 所有文件访问 → 电池优化白名单 排序逐项显示真实状态与申请/去设置按钮；明确**新装默认不授予**，首次进入即可逐项申请，不假设默认已有。通知权限走运行时申请，拒绝后转系统通知设置；会话常驻通知补贴并支持通知栏「停止会话」 | ✅ **已完成并真机验证（2026-12-24，未发版）** | 见 §6.31；新增 `PermissionsVisibilityGateTest`；本地单测与 release 构建通过；PGT-AN10 实测新装通知权限 `granted=false` → 卡片「未允许」→ 系统弹窗允许 → 状态变「已允许」→ 终端通知栏出现「证道 · 会话运行中」及「停止会话 / 暂停保活」 |
 
 ## 四、决定了不做
 
@@ -266,7 +266,7 @@
 
 **D. 已立项未实现**
 - **T23 内嵌 GUI 显示宿主**：方案定案（见 §七、§7.11 待实现清单），尚未开工；含单应用 Wayland compositor、`GuiSessionService`/`GuiActivity`、Agent 页签改造与安装器、ACP 入口下线。
-- **T28 权限申请集中显化（2026-12-24 用户定，先记不急着开工）**：在工作台「任务」页把各权限/特殊访问的当前状态与申请入口逐项显化，排序放在电池优化白名单之前；**新装默认不授予，新用户下载安装后首次进入就要显化并逐项引导申请**，不假设默认已有。计划覆盖通知权限（`POST_NOTIFICATIONS`）、所有文件访问权限（`MANAGE_EXTERNAL_STORAGE`，旧系统存储权限按 Android 版本兼容）、电池优化白名单（`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`，排最后）。不动现有电池优化逻辑，等明确开工指令再做。
+- ~~**T28 权限申请集中显化（2026-12-24 用户定，先记不急着开工）**~~：已改为正式开工并完成（2026-12-24，见 §6.31）。在工作台「任务」页把通知、所有文件访问、电池优化白名单三项按顺序显化并逐项提供申请/去设置入口；新装默认未授予。
 
 **E. 已修缺陷（原「已知未修」）**
 - ~~**E1 快捷键条编辑/补全与高危确认行缓冲不同步**~~ **✅ 已修（2026-12-23，T25，`d3cfa91`）**：高危确认改由 `TerminalCommandLine.extract` 从终端屏幕提取提示符后的当前命令行，不再依赖 `inputLine`；快捷键条方向键/Home/End/DEL/TAB 等编辑键同时清空 `KnowledgeBaseHints` 旧行缓存。真机 PGT-AN10 验证 `xshutdown` + HOME + DEL 与 `shutd` + TAB 补全两种路径，弹窗均显示实际命令 `shutdown`。
@@ -847,8 +847,13 @@ Compose UI / Android 壳（Kotlin）
 - **数据**：`TermSettingsActions` 新增 `licenseAssets()` 与 `licenseDocument(ctx, asset)` 单份读取；`LICENSE_ASSETS` 顺序不变，既有 `licenseText` 保留、阅读页不再调用。
 - **验证**：新增门禁 `随包许可证阅读页必须分页展示单份正文`（禁止回退拼接 `licenseText`）；本地 `:app:testDebugUnitTest :app:assembleRelease` BUILD SUCCESSFUL（单测通过、release 包生成）；PGT-AN10 覆盖安装真机验收：许可页默认展示第一方许可，6 项 3×2 分段 tabs 与单份正文卡片版式正常，点「第三方声明」正文切换为第三方组件清单，返回箭头可回设置页。
 
-### 6.31 权限申请集中显化（2026-12-24 记录，暂不开工）
+### 6.31 权限申请集中显化 + 终端常驻通知（2026-12-24，已完成，未发版）
 
-- **用户口径**：把各种权限的申请显化，排在工作台「任务」页电池优化白名单前面；先记入账本，不急着开工。权限**不默认授予**，新用户下载安装 App 后首次进入就要逐项显化并引导申请。
-- **范围（待开工时细化）**：通知权限（Android 13+ `POST_NOTIFICATIONS`）、所有文件访问权限（`MANAGE_EXTERNAL_STORAGE`，旧系统存储权限按版本兼容）、电池优化白名单（`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`，放最后）；每项显示当前状态与明确的申请/去设置按钮，未授权原因写清楚；不假设新装已有任何权限。
-- **状态**：仅记录，不改代码、不改 Manifest、不构建。
+- **用户口径**：把各种权限的申请显化，排在工作台「任务」页电池优化白名单前面；权限**不默认授予**，新用户下载安装 App 后首次进入就要逐项显化并引导申请；作为终端 App，通知栏尽量仿 Termux 的常驻会话入口。
+- **实现（`WorkbenchScreen.kt`）**：任务页首张卡改为「权限申请」，按 通知权限 → 所有文件访问 → 电池优化白名单 三项逐项展示真实状态（已允许/未允许或已加入/未加入）、影响说明和操作按钮。
+  - 通知权限：用 `ContextCompat.checkSelfPermission(POST_NOTIFICATIONS)` 初始化，未授予时 `ActivityResultContracts.RequestPermission()` 走系统运行时申请；拒绝后转 `Settings.ACTION_APP_NOTIFICATION_SETTINGS`，授权回来自动刷新。
+  - 所有文件访问：`EnvironmentScope.hasAllFilesAccess(context)`；未授权时跳 `ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`（失败回退全量管理页）。
+  - 电池优化白名单：`isIgnoringBatteryOptimizations`；未加入时跳 `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`，已加入时跳设置页。三项均随 `ON_RESUME` 重读真实状态，不写死默认已授权。
+- **终端常驻通知（`SessionService.kt`）**：前台会话通知继续保持 ongoing、点击回终端（`open_terminal` 额外参数）、动作「停止会话 / 暂停保活（或保持运行）」；补充 `FOREGROUND_SERVICE_IMMEDIATE`、`ONLY_ALERT_ONCE`、`CATEGORY_SERVICE`，避免 30 秒巡检刷新重复提醒；新增 `ACTION_REFRESH_NOTIFICATION` / `SessionService.refresh(context)`，在用户刚授予通知权限且服务已运行时立即补贴通知，不因刷新拉起新服务。`InstallNotifier` 权限注释同步改为 targetSdk 36 口径。
+- **测试**：新增 `PermissionsVisibilityGateTest`（权限顺序、未授权初始化、三项入口、停止会话动作、刷新补贴）；本地 `:app:testDebugUnitTest :terminal-core:testDebugUnitTest` BUILD SUCCESSFUL。
+- **构建与真机**：`:app:assembleRelease` 成功，APK 11,752,997 B / SHA-256 `3c818fa553a880e3f984607770dc357a4471fd7826a6435033e1328783d5ac52`；PGT-AN10（Android 17 / API 37）覆盖安装。真机核对：覆盖安装后 `POST_NOTIFICATIONS: granted=false`，任务页显示「通知权限 未允许」+「允许通知」；点击后弹出系统权限框，允许后权限变 `granted=true`，卡片变「已允许」+「通知设置」。进入终端后 `dumpsys notification` 出现 id=42 常驻通知：`flags=ONGOING_EVENT|ONLY_ALERT_ONCE|NO_CLEAR|FOREGROUND_SERVICE`、标题「证道 · 会话运行中」、动作「停止会话」「暂停保活」；通知栏截图确认展示正常。所有文件访问/电池优化在本机此前已授权，仅验证已授权态与入口；未清数据复测未授权路径（代码路径与门禁覆盖）。未改版本号、未发版。

@@ -23,8 +23,8 @@ import com.example.zhengdao.core.notify.AppNotifications
  * 交互：点通知进终端页（与保活通知同一个 `open_terminal` extra）；安装结束即撤下
  * （成功/失败都改发一条可划掉的短通知，让"最后一眼"留在通知栏）。
  *
- * 权限：manifest 未声明 POST_NOTIFICATIONS，targetSdk ≤ 32 ⇒ Android 13+ 默认授予
- * （依据见 SessionService 里同一条注释），因此这里不需要额外申请。
+ * 权限：targetSdk 36（Android 16）仍受 Android 13 引入的 POST_NOTIFICATIONS 运行时权限约束；
+ * 由工作台「任务 → 权限申请」显式申请，新装默认未授予，未授权时安装通知不会进入通知栏。
  */
 object InstallNotifier {
 
