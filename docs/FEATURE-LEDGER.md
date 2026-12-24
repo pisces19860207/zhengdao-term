@@ -74,7 +74,7 @@
 | T24 | **终端快捷键条语义修复**：方向键/Home/End 跟随 DECCKM，粘滞 Ctrl/Shift/Alt 作用于特殊键并一次消费（SHIFT 不再残留大写锁定）；快捷键条特殊键与硬件键盘共用映射入口 | ✅ **已完成并真机验证（2026-12-23，`6ad781a`）** | 见 §6.24；单测、release 构建与 CI 均通过；未改版本号、未发版。~~已知未修：快捷键条编辑/补全不同步 `inputLine`，见 §6.5 E1~~（已由 T25 修复） |
 | T25 | **E1 高危确认命令行缓冲同步 + E2 SAF 本地包信任门**：高危确认改为从终端屏幕提取提示符后的当前命令行（覆盖快捷键条方向键/Home/End/DEL/TAB 补全与硬件 Ctrl 编辑）；SAF 自选包校验、归一临时包与缓存替换，走 `IndexTrust.gateForLocal` + SHA256 后才安装 | ✅ **已完成（2026-12-23，`d3cfa91`）** | 见 §6.25；单测与 release 构建通过；E1 在 PGT-AN10 真机验证 HOME+DEL 与 TAB 补全后弹窗均显示实际命令 `shutdown`；E2 由代码门禁与既有 Rust gate 单测覆盖，未清数据走首次安装 SAF UI |
 | T26 | **危险命令对话框主题化与按钮统一**：`ShellTokens` 新增 8 个对话框配色令牌并补齐经典/琥珀/复古绿/日光/苹果/跟随系统（含系统暗色）；危险命令确认框改用主题对话框底色、代码块、危险主按钮「仍然执行」与描边取消按钮「取消」，终端页其余弹窗同步收进紧凑按钮 | ✅ **已完成并真机验证（2026-12-23，`ba03322`）** | 见 §6.26；仅 Kotlin 改动，零新增依赖，无 Rust/`.so` 变化；本地单测、release 构建、CI 与 PGT-AN10 真机验收（跟随系统浅色 / 琥珀暗色 / 苹果浅色）通过；未改版本号、未发版 |
-| T27 | **许可阅读页版式对齐微澜**：`LicenseScreen` 从「全部许可拼成一页」改为顶栏副标题 + 6 项分段 tabs（3×2）+ 单份正文卡片；整页滚动、正文可长按选择，默认首项仍为第一方 LICENSE；新增 `ZdSegmentedTabs` 公共组件与中英文文案 | ✅ **已完成（2026-12-24，未发版）** | 见 §6.30；仅 Kotlin / strings / 测试改动，零新增依赖，无 Rust/`.so` 变化；本地 `:app:testDebugUnitTest :app:assembleRelease` 通过；真机当前未连接，未做真机截图 |
+| T27 | **许可阅读页版式对齐微澜**：`LicenseScreen` 从「全部许可拼成一页」改为顶栏副标题 + 6 项分段 tabs（3×2）+ 单份正文卡片；整页滚动、正文可长按选择，默认首项仍为第一方 LICENSE；新增 `ZdSegmentedTabs` 公共组件与中英文文案 | ✅ **已完成（2026-12-24，未发版）** | 见 §6.30；仅 Kotlin / strings / 测试改动，零新增依赖，无 Rust/`.so` 变化；本地 `:app:testDebugUnitTest :app:assembleRelease` 通过；PGT-AN10 覆盖安装实测首项「第一方许可」与切换「第三方声明」正文更新、6 项分段 tabs 版式正常 |
 
 ## 四、决定了不做
 
@@ -843,4 +843,4 @@ Compose UI / Android 壳（Kotlin）
 
 - **范围**：`TermSettingsScreen.kt` 的 `LicenseScreen` 与微澜许可页同版式：外层整页滚动 + 顶栏标题/副标题 + 分段 tabs（6 项按 3×2 等宽排布）+ 单份正文卡片（12sp / 19sp、14dp 内边距、可长按选择复制）；不再把 6 份许可拼成一页长文。默认仍展示第一方 `licenses/LICENSE.txt`，其余 5 项各占一页；分段 tabs 抽为 `ZdUi.kt` 的 `ZdSegmentedTabs`（沿用微澜 14dp 外圆角 / 11dp 内圆角 / 1dp 描边 / 选中项 surface 底与 primary 文字，全部取自 Material 主题色，6 套皮肤自动跟随）。
 - **数据**：`TermSettingsActions` 新增 `licenseAssets()` 与 `licenseDocument(ctx, asset)` 单份读取；`LICENSE_ASSETS` 顺序不变，既有 `licenseText` 保留、阅读页不再调用。
-- **验证**：新增门禁 `随包许可证阅读页必须分页展示单份正文`（禁止回退拼接 `licenseText`）；本地 `:app:testDebugUnitTest :app:assembleRelease` BUILD SUCCESSFUL（单测通过、release 包生成）；真机本轮未连接，未做覆盖安装与截图验收。
+- **验证**：新增门禁 `随包许可证阅读页必须分页展示单份正文`（禁止回退拼接 `licenseText`）；本地 `:app:testDebugUnitTest :app:assembleRelease` BUILD SUCCESSFUL（单测通过、release 包生成）；PGT-AN10 覆盖安装真机验收：许可页默认展示第一方许可，6 项 3×2 分段 tabs 与单份正文卡片版式正常，点「第三方声明」正文切换为第三方组件清单，返回箭头可回设置页。
