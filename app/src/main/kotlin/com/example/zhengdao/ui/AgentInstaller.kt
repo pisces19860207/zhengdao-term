@@ -8,8 +8,12 @@ import android.os.Looper
 import com.example.zhengdao.core.RunLog
 import com.example.zhengdao.core.ZhengdaoDirs
 import com.example.zhengdao.rootfs.RootfsDownloader
-import java.io.File
+import com.example.zhengdao.rust.CoreNative
 import com.example.zhengdao.terminal.Workspace
+import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * AgentInstaller（M3 骨架 §3 简化版）：安装脚本本地化 + 安装前清障。
@@ -24,10 +28,11 @@ import com.example.zhengdao.terminal.Workspace
  *
  * ⚠️ **公共区只当缓存，不当执行源**（P3-2，2026-10-10）：脚本缓存在
  *   `Download/证道/agents/scripts/` 里，那是**共享存储**——任何拿到「所有文件访问权限」的
- *   App 都能改它。所以每次安装都**重新下载**一份干净的，而真正交给 `bash` 的是复制到
- *   `filesDir/home/.zhengdao/scripts/`（guest 内 `/root/.zhengdao/scripts`）的**私有副本**，
- *   复制后逐字节校验（见 [AgentInstaller.copyToPrivateScripts]）。落盘失败 ⇒ 退回官方
- *   `curl|bash`（HTTPS 直取），绝不执行共享存储里那份来路不明的字节。
+ *   App 都能改它。所以每次安装都**重新下载**一份干净的，而真正交给 `bash` 的是**直接由
+ *   内存中刚下载文本**写入 `filesDir/home/.zhengdao/scripts/`（guest 内 `/root/.zhengdao/scripts`）
+ *   的私有副本：先写临时文件，再以内存文本的 SHA-256 校验落地字节，最后原子改名为正式脚本
+ *   （见 [AgentInstaller.writePrivateScripts]）。落盘失败 ⇒ 退回官方 `curl|bash`（HTTPS 直取），
+ *   绝不执行共享存储里那份来路不明的字节。
  *   （2026-10-14 用户拍板：取消"本地缓存复用"这类便利，脚本一律重下。）
  *
  * ⚠️ 为什么 Agent 的**可执行文件**（`~/.local/bin`，agy 实测 201 MB）不搬公共区：
@@ -90,6 +95,7 @@ object AgentInstaller {
         // 下载失败 ⇒ ok=false ⇒ 退回官方 curl|bash（HTTPS 直取），行为与从前一致。
         val tmp = File(dir, "${agent.id}-install.sh.part")
         var why: String? = null
+        var downloaded: String? = null
         ok = runCatching {
             val text = RootfsDownloader.fetchText(scriptUrl, trimEnds = false)
                 ?: throw IllegalStateException("脚本下载失败")
@@ -98,6 +104,7 @@ object AgentInstaller {
             if (!AgentInstallPrep.looksUsableScript(text)) {
                 throw IllegalStateException("下载到的内容不像安装脚本（${text.length} 字符，疑似代理拦截页）")
             }
+            downloaded = text
             tmp.writeText(text)
             if (!tmp.renameTo(script)) {
                 tmp.copyTo(script, overwrite = true)
@@ -107,8 +114,9 @@ object AgentInstaller {
         if (!ok) com.example.zhengdao.core.RunLog.log(
             "AgentInstaller: ${agent.id} 安装脚本下载失败（${why ?: "未知原因"}），退回 curl|bash 通道"
         )
-        // ── P3-2（2026-10-10）：执行的是**私有副本**，不是公共区那份 ────────────────────
-        val privateScript = if (ok && script.isFile) copyToPrivateScripts(ctx, agent.id, script) else null
+        // ── P3-2（2026-10-10）：执行的是私有副本；字节直接来自内存中的下载文本，
+        // 共享存储里的 script 文件只当缓存，绝不作为私有副本的复制/校验来源。──────
+        val privateScript = if (ok) downloaded?.let { writePrivateScripts(ctx, agent.id, it) } else null
         val effectiveCmd = if (privateScript != null) {
             // guest 内 /root/.zhengdao/scripts（= filesDir/home/.zhengdao/scripts，
             // ProotLauncher 把 home 绑成 /root），以本地文件执行、不走网络
@@ -119,38 +127,63 @@ object AgentInstaller {
         return buildCommand(ctx, agent, effectiveCmd)
     }
 
-    // ── P3-2 的两个小工具：指纹计算 + 私有副本落盘 ────────────────────────────────
-
-    /** 文件 sha256（小写）；算不出来（读不动 / 核心不可用）返回 null —— 调用方按"不可信"处理。 */
-    private fun fingerprintOf(f: File): String? =
-        runCatching { RootfsDownloader.sha256Of(f).trim().lowercase() }.getOrNull()?.takeIf { it.isNotEmpty() }
+    // ── P3-2 的私有可执行副本落盘 ──────────────────────────────────────────────
 
     /**
-     * 把**已核对的**脚本复制成私有执行副本，返回副本；复制/复核失败返回 null（调用方退回 curl|bash）。
-     *
-     * 复制完成后再核一次指纹：落地字节必须与源一致（复制途中被杀、存储写满都会留下半截文件）。
+     * 把**内存里刚下载并核对过的文本**写成私有执行副本，返回副本；落盘失败返回 null
+     * （调用方退回 curl|bash）。
      */
-    private fun copyToPrivateScripts(ctx: Context, agentId: String, source: File): File? = runCatching {
+    private fun writePrivateScripts(ctx: Context, agentId: String, text: String): File? = runCatching {
         val dir = ZhengdaoDirs.hostPrivateScriptsDir(ctx)
-        if (!dir.isDirectory && !dir.mkdirs()) throw IllegalStateException("私有脚本目录建不出来：$dir")
-        val dst = File(dir, "${agentId}-install.sh")
-        // R-28（审计第 2 期）：这里原先直接 copyTo 到**执行副本的正式名** —— 中途被杀 / 写满
-        // 会在正式名下留半截，而 buildCommand 随后就用 `bash <该副本>` 执行它。改成与本文件
-        // 下载脚本那段（tmp `.part` → renameTo）同一范式：正式名只有"完整副本"或"旧副本"两态。
-        val tmp = File(dir, "${agentId}-install.sh.part")
-        source.copyTo(tmp, overwrite = true)
-        if (!tmp.renameTo(dst)) {
-            tmp.copyTo(dst, overwrite = true)
-            tmp.delete()
-        }
-        if (fingerprintOf(dst) != fingerprintOf(source)) throw IllegalStateException("私有副本与源不一致")
-        dst
+        writePrivateScript(dir, agentId, text) { CoreNative.sha256Hex(it) }
     }.onFailure {
         com.example.zhengdao.core.RunLog.log(
             "AgentInstaller: $agentId 私有执行副本落盘失败（${it.message ?: it::class.java.simpleName}），" +
                 "退回官方 curl|bash"
         )
     }.getOrNull()
+
+    /**
+     * 私有脚本唯一落盘实现（可注入摘要函数便于 JVM 单测）：
+     * 1. 以**内存文本字节**的 SHA-256 作为唯一基准；
+     * 2. 先写同目录临时文件，再回读临时文件核对摘要；
+     * 3. 校验通过后原子改名成正式脚本，失败绝不直接覆盖正式名或留下半截文件。
+     */
+    internal fun writePrivateScript(
+        dir: File,
+        agentId: String,
+        text: String,
+        hashBytes: (ByteArray) -> String,
+    ): File {
+        if (!dir.isDirectory && !dir.mkdirs()) {
+            throw IllegalStateException("私有脚本目录建不出来：$dir")
+        }
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        val expected = hashBytes(bytes).trim().lowercase()
+        if (expected.isEmpty()) throw IllegalStateException("下载脚本摘要为空，拒绝落盘")
+        val dst = File(dir, "${agentId}-install.sh")
+        val tmp = Files.createTempFile(dir.toPath(), ".$agentId-install.", ".part")
+        try {
+            Files.write(tmp, bytes)
+            val actual = hashBytes(Files.readAllBytes(tmp)).trim().lowercase()
+            if (actual != expected) {
+                throw IllegalStateException("私有副本校验失败（落地字节与内存下载内容不一致）")
+            }
+            try {
+                Files.move(
+                    tmp,
+                    dst.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp, dst.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            return dst
+        } finally {
+            runCatching { Files.deleteIfExists(tmp) }
+        }
+    }
 
     /**
      * 组合命令：清上一轮残锁（坑 #12，E-059 扩面）→ copy 模式 → 安装 → 自动启动。

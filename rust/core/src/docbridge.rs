@@ -1142,28 +1142,35 @@ mod unix_bridge {
     pub(super) fn start(config_json: &str) -> Result<String, String> {
         let cfg = build_config(config_json)?;
         let socket = cfg.socket.clone();
-        if socket.is_dir() {
-            return Err("zd.sock 位置被目录占用".to_string());
-        }
-        if socket.exists() {
-            fs::remove_file(&socket).map_err(|e| format!("清理旧 zd.sock 失败：{e}"))?;
+        let mut guard = bridge_slot().lock().unwrap_or_else(|p| p.into_inner());
+        // 先停旧桥并删掉旧 socket，再绑定新 socket。反过来的话，旧句柄退出时
+        // `stop_bridge_locked` 会把刚绑定的同一个路径删掉，留下“线程在听、socket 不在”的死桥。
+        stop_bridge_locked(&mut guard);
+
+        match fs::symlink_metadata(&socket) {
+            Ok(meta) if meta.is_dir() => return Err("zd.sock 位置被目录占用".to_string()),
+            Ok(_) => {
+                fs::remove_file(&socket).map_err(|e| format!("清理旧 zd.sock 失败：{e}"))?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("检查旧 zd.sock 失败：{e}")),
         }
         let listener = UnixListener::bind(&socket).map_err(|e| format!("监听 zd.sock 失败：{e}"))?;
-        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("设置 zd.sock 权限失败：{e}"))?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|e| format!("设置监听非阻塞失败：{e}"))?;
-
-        let mut guard = bridge_slot().lock().unwrap_or_else(|p| p.into_inner());
-        stop_bridge_locked(&mut guard);
+        if let Err(e) = fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)) {
+            let _ = fs::remove_file(&socket);
+            return Err(format!("设置 zd.sock 权限失败：{e}"));
+        }
+        if let Err(e) = listener.set_nonblocking(true) {
+            let _ = fs::remove_file(&socket);
+            return Err(format!("设置监听非阻塞失败：{e}"));
+        }
 
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = stop.clone();
         let cfg = Arc::new(cfg);
         let cfg_thread = cfg.clone();
         let active = Arc::new(AtomicUsize::new(0));
-        let join = std::thread::Builder::new()
+        let join = match std::thread::Builder::new()
             .name("zd-doc-uds".to_string())
             .spawn(move || {
                 while !stop_thread.load(Ordering::SeqCst) {
@@ -1200,8 +1207,13 @@ mod unix_bridge {
                         }
                     }
                 }
-            })
-            .map_err(|e| format!("启动 zd-doc-uds 线程失败：{e}"))?;
+            }) {
+            Ok(join) => join,
+            Err(e) => {
+                let _ = fs::remove_file(&socket);
+                return Err(format!("启动 zd-doc-uds 线程失败：{e}"));
+            }
+        };
         *guard = Some(BridgeHandle {
             stop,
             join: Some(join),
@@ -1321,6 +1333,16 @@ mod tests {
         let pending = take_pending_open().unwrap();
         assert!(pending.contains("\"pending\":true"), "{pending}");
         assert!(pending.contains("demo.md"), "{pending}");
+
+        // 重启（如共享存储授权变化）：停旧桥时必须先于新 bind，绝不能把新 socket 文件删掉。
+        let restarted = bridge_start(&cfg).unwrap();
+        assert!(restarted.contains("\"status\":\"listening\""), "{restarted}");
+        assert!(socket.exists(), "重启后 zd.sock 必须仍然存在");
+        let list_after_restart = http_post(&socket, r#"{"op":"list"}"#);
+        assert!(
+            list_after_restart.contains("/workspace/demo.md"),
+            "重启后新监听必须可用：{list_after_restart}"
+        );
 
         let stopped = bridge_stop().unwrap();
         assert!(stopped.contains("\"status\":\"stopped\""), "{stopped}");
