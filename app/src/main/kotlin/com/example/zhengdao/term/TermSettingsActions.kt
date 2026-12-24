@@ -3,6 +3,7 @@ package com.example.zhengdao.term
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.edit
@@ -57,6 +58,7 @@ object TermSettingsActions {
         val distro: String?,
         val env: String?,
         val installedAt: String?,
+        val arch: String?,
         val rootfsBytes: Long,
         val archive: File?,
         val archiveBytes: Long,
@@ -93,6 +95,7 @@ object TermSettingsActions {
             distro = marker?.distro,
             env = marker?.env,
             installedAt = marker?.installedAt,
+            arch = Build.SUPPORTED_ABIS.firstOrNull(),
             rootfsBytes = CachePlan.dirBytes(rootfs),
             archive = archive,
             archiveBytes = archive?.length() ?: 0L,

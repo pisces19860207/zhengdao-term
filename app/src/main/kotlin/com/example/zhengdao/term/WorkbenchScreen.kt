@@ -470,9 +470,8 @@ private fun EnvironmentTab(
                 }.getOrNull()
                 val hashOk = pinned != null && actual != null && actual == pinned
                 val lines = buildList {
-                    add(if (snap.installed) "✓ 运行环境已安装：${snap.distro ?: "debian"} / ${snap.env ?: "未知环境"}"
+                    add(if (snap.installed) "✓ 运行环境已安装：${snap.distro ?: "debian"}"
                     else "✗ 运行环境未安装")
-                    if (snap.installedAt != null) add("  安装时间：${snap.installedAt}")
                     add("  rootfs 占用：${formatMb(snap.rootfsBytes / 1024)}")
                     add(if (proot.isFile && hashOk) "✓ 自研 proot 引擎存在且哈希一致"
                     else if (proot.isFile) "! proot 引擎存在，但哈希未校验通过"
@@ -579,7 +578,8 @@ private fun EnvironmentTab(
                 subtitle = "发行版、proot 引擎与权限状态一眼看清",
             )
             InfoLine("发行版", snapshot.distro ?: "未安装")
-            InfoLine("环境", snapshot.env ?: "—")
+            InfoLine("时间", snapshot.installedAt ?: "—")
+            InfoLine("架构", snapshot.arch ?: "—")
             InfoLine("rootfs 占用", formatMb(snapshot.rootfsBytes / 1024))
             InfoLine("可清理缓存", formatMb(clearable / 1024))
             Spacer(Modifier.height(2.dp))
