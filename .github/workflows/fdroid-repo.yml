@@ -40,6 +40,17 @@ jobs:
           ref: main
           fetch-depth: 0
 
+      - name: 确认 JDK 工具链
+        run: |
+          set -euo pipefail
+          for tool in java jar jarsigner; do
+            if ! command -v "$tool" >/dev/null; then
+              echo "::error::缺少 $tool，无法重签索引 jar"
+              exit 1
+            fi
+          done
+          java -version 2>&1 | head -n1
+
       - name: 解析目标 tag
         id: rel
         env:
