@@ -75,6 +75,7 @@
 | T25 | **E1 高危确认命令行缓冲同步 + E2 SAF 本地包信任门**：高危确认改为从终端屏幕提取提示符后的当前命令行（覆盖快捷键条方向键/Home/End/DEL/TAB 补全与硬件 Ctrl 编辑）；SAF 自选包校验、归一临时包与缓存替换，走 `IndexTrust.gateForLocal` + SHA256 后才安装 | ✅ **已完成（2026-12-23，`d3cfa91`）** | 见 §6.25；单测与 release 构建通过；E1 在 PGT-AN10 真机验证 HOME+DEL 与 TAB 补全后弹窗均显示实际命令 `shutdown`；E2 由代码门禁与既有 Rust gate 单测覆盖，未清数据走首次安装 SAF UI |
 | T26 | **危险命令对话框主题化与按钮统一**：`ShellTokens` 新增 8 个对话框配色令牌并补齐经典/琥珀/复古绿/日光/苹果/跟随系统（含系统暗色）；危险命令确认框改用主题对话框底色、代码块、危险主按钮「仍然执行」与描边取消按钮「取消」，终端页其余弹窗同步收进紧凑按钮 | ✅ **已完成并真机验证（2026-12-23，`ba03322`）** | 见 §6.26；仅 Kotlin 改动，零新增依赖，无 Rust/`.so` 变化；本地单测、release 构建、CI 与 PGT-AN10 真机验收（跟随系统浅色 / 琥珀暗色 / 苹果浅色）通过；未改版本号、未发版 |
 | T27 | **许可阅读页版式对齐微澜**：`LicenseScreen` 从「全部许可拼成一页」改为顶栏副标题 + 6 项分段 tabs（3×2）+ 单份正文卡片；整页滚动、正文可长按选择，默认首项仍为第一方 LICENSE；新增 `ZdSegmentedTabs` 公共组件与中英文文案 | ✅ **已完成（2026-12-24，未发版）** | 见 §6.30；仅 Kotlin / strings / 测试改动，零新增依赖，无 Rust/`.so` 变化；本地 `:app:testDebugUnitTest :app:assembleRelease` 通过；PGT-AN10 覆盖安装实测首项「第一方许可」与切换「第三方声明」正文更新、6 项分段 tabs 版式正常 |
+| T28 | **权限申请集中显化（先记，暂不开工）**：把用户需要处理的各种权限/特殊访问集中显化状态与申请入口，排在工作台「任务」页电池优化白名单之前；至少覆盖通知权限（`POST_NOTIFICATIONS`）、所有文件访问权限（`MANAGE_EXTERNAL_STORAGE`，旧系统存储权限按版本处理）、电池优化白名单（`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`，排最后） | 📝 **已记录，暂不开工**（2026-12-24 用户定） | 见 §6.31；后续开工时再定 UI 文案与具体接入位置，本轮不动代码 |
 
 ## 四、决定了不做
 
@@ -265,6 +266,7 @@
 
 **D. 已立项未实现**
 - **T23 内嵌 GUI 显示宿主**：方案定案（见 §七、§7.11 待实现清单），尚未开工；含单应用 Wayland compositor、`GuiSessionService`/`GuiActivity`、Agent 页签改造与安装器、ACP 入口下线。
+- **T28 权限申请集中显化（2026-12-24 用户定，先记不急着开工）**：在工作台「任务」页把各权限/特殊访问的当前状态与申请入口逐项显化，排序放在电池优化白名单之前；计划覆盖通知权限（`POST_NOTIFICATIONS`）、所有文件访问权限（`MANAGE_EXTERNAL_STORAGE`，旧系统存储权限按 Android 版本兼容）、电池优化白名单（`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`，排最后）。不动现有电池优化逻辑，等明确开工指令再做。
 
 **E. 已修缺陷（原「已知未修」）**
 - ~~**E1 快捷键条编辑/补全与高危确认行缓冲不同步**~~ **✅ 已修（2026-12-23，T25，`d3cfa91`）**：高危确认改由 `TerminalCommandLine.extract` 从终端屏幕提取提示符后的当前命令行，不再依赖 `inputLine`；快捷键条方向键/Home/End/DEL/TAB 等编辑键同时清空 `KnowledgeBaseHints` 旧行缓存。真机 PGT-AN10 验证 `xshutdown` + HOME + DEL 与 `shutd` + TAB 补全两种路径，弹窗均显示实际命令 `shutdown`。
@@ -844,3 +846,9 @@ Compose UI / Android 壳（Kotlin）
 - **范围**：`TermSettingsScreen.kt` 的 `LicenseScreen` 与微澜许可页同版式：外层整页滚动 + 顶栏标题/副标题 + 分段 tabs（6 项按 3×2 等宽排布）+ 单份正文卡片（12sp / 19sp、14dp 内边距、可长按选择复制）；不再把 6 份许可拼成一页长文。默认仍展示第一方 `licenses/LICENSE.txt`，其余 5 项各占一页；分段 tabs 抽为 `ZdUi.kt` 的 `ZdSegmentedTabs`（沿用微澜 14dp 外圆角 / 11dp 内圆角 / 1dp 描边 / 选中项 surface 底与 primary 文字，全部取自 Material 主题色，6 套皮肤自动跟随）。
 - **数据**：`TermSettingsActions` 新增 `licenseAssets()` 与 `licenseDocument(ctx, asset)` 单份读取；`LICENSE_ASSETS` 顺序不变，既有 `licenseText` 保留、阅读页不再调用。
 - **验证**：新增门禁 `随包许可证阅读页必须分页展示单份正文`（禁止回退拼接 `licenseText`）；本地 `:app:testDebugUnitTest :app:assembleRelease` BUILD SUCCESSFUL（单测通过、release 包生成）；PGT-AN10 覆盖安装真机验收：许可页默认展示第一方许可，6 项 3×2 分段 tabs 与单份正文卡片版式正常，点「第三方声明」正文切换为第三方组件清单，返回箭头可回设置页。
+
+### 6.31 权限申请集中显化（2026-12-24 记录，暂不开工）
+
+- **用户口径**：把各种权限的申请显化，排在工作台「任务」页电池优化白名单前面；先记入账本，不急着开工。
+- **范围（待开工时细化）**：通知权限（Android 13+ `POST_NOTIFICATIONS`）、所有文件访问权限（`MANAGE_EXTERNAL_STORAGE`，旧系统存储权限按版本兼容）、电池优化白名单（`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`，放最后）；每项显示当前状态与明确的申请/去设置按钮，未授权原因写清楚。
+- **状态**：仅记录，不改代码、不改 Manifest、不构建。
