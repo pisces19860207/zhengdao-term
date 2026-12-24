@@ -877,3 +877,13 @@ Compose UI / Android 壳（Kotlin）
 - **文案**：设置「关于」摘要、README 工作台章节同步为五页签职责；3D 保持冻结，不新增/恢复任何入口。
 - **测试**：新增 `WorkbenchUiConsistencyGateTest`（五页签与职责、复用组件、无裸按钮、旧 `AgentToolsTab`/旧文案清除、外链卡主题令牌、六套预设令牌完整）；本地 `:app:testDebugUnitTest :terminal-core:testDebugUnitTest` BUILD SUCCESSFUL（app 23 套件 / 164 例 / 0 失败 / 1 跳过；terminal-core 53 套件 / 416 例 / 0 失败 / 94 跳过）；`:app:assembleRelease` 成功。
 - **真机**：PGT-AN10（Android 17 / API 37）覆盖安装最终签名包（11,751,853 B / SHA-256 `0a69fc7988be4751c3f28450de1d871d81cd063ff6ffa22c8144becd1422da86`）；核对五个工作台页签与副标题、文件页按钮、文档页空状态、随包许可证 3×2 tabs 与正文卡片、复古绿深色预设下工作台令牌跟随，随后恢复原「跟随系统」皮肤。未改版本号、未发版。
+
+### 6.34 CI 安全门禁固化（2026-12-24，未发版）
+
+- **新增 `tools/check-security-gates.py`**：把高风险自研边界固化成静态门禁，代替反复人肉审计。覆盖四类：
+  1. `AndroidManifest.xml`：强制 `allowBackup=false`、禁止 `debuggable=true`、仅 `.MainActivity`（MAIN/LAUNCHER）可导出、所有组件显式声明 `android:exported`、只允许不导出的 `androidx.core.content.FileProvider` 且 authority 跟随 `${applicationId}`。
+  2. 原生产物与来源：`jniLibs` 只允许 `native-core/.../libzd_jni.so` 与 `terminal-core/.../libzd_proot.so` 两个第一方 aarch64 `.so`；`PROVENANCE.md §4` 的字节数与 SHA-256 必须与磁盘一致；`ProotBinaries.PINNED` 必须同步 `libzd_proot.so`；`libzd_jni.so` 内嵌 `zd-jni-source:<sha256>` 必须匹配当前 Rust 源码（与 `rust/zdjni/build.rs`、CI 同口径，按 LF 归一化）。
+  3. Kotlin 宿主边界：生产 Kotlin 禁止 `Runtime.exec` / `ProcessBuilder` / 动态 DEX 加载 / `System.load(` / WebView 相关导入与危险配置；显式 `Intent.ACTION_VIEW` 只允许 `ExternalLinkOpener.kt`（链接策略网关）与 `WorkbenchScreen.kt`（受控 127.0.0.1 端口与 FileProvider 选择器），其余新增入口必须在审查后同步白名单。
+  4. 密钥与 CI 自身：扫描源码中的真实 PEM 私钥块（头 + base64 正文）与 GitHub token；禁止 `app/build.gradle.kts` 的 `storePassword`/`keyPassword` 写字符串字面量；要求 `.github/workflows/ci.yml` 顶层 `permissions: contents: read`、禁用 `pull_request_target`、且实际调用本门禁。
+- **CI 收口（`.github/workflows/ci.yml`）**：顶层新增 `permissions: contents: read`，在 JNI 描述符门禁后新增「安全边界门禁」步骤；同步更新 `AGENTS.md`、`README.md` 门禁列表与 `PROVENANCE.md` 说明。
+- **验证**：在干净 HEAD 工作树中 `python tools/check-security-gates.py` 四类检查全通过（本地主工作树当时存在并发任务未提交的 `rust/core/src/docbridge.rs` 改动，故该工作树直接跑会按设计报 JNI 源码指纹待重编；仅提交本任务文件）。未改 Rust / `.so` / 版本号，未发版。

@@ -111,7 +111,8 @@ git 历史留在主仓；原 `zd/terminal` 下的上游改写已于 2026-12-18 �
 2. ~~proot / libtalloc 的源码获取方式~~（P3 已随四件套移除而消失：现用自研 `zd_proot`）。
 3. `libzd_proot.so` 的 sha256 由 `ProotBinaries.PINNED` 钉住（启动时校验），CI 还做
    **16KB 页对齐**硬判（`.github/workflows/ci.yml` 的「入库 .so 门禁」步骤，
-   `PT_LOAD.p_align >= 0x4000`）。
+   `PT_LOAD.p_align >= 0x4000`），并由 `tools/check-security-gates.py` 校验
+   `PROVENANCE.md §4` / `ProotBinaries.PINNED` / 入库文件三方一致。
 
 4. **环境包的发布链现在是断的**（2026-10-28 实测，第二百六十批登记；**本节末尾「改订三」已于
    2026-12-18 闭合此条，下面原文保留作过程记录**）：主仓 `d698ea03`（08:31）把「本次要不要

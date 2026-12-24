@@ -19,7 +19,7 @@
   ```bash
   ANDROID_NDK_HOME=/path/to/ndk/27.2.12479018 bash rust/build-android.sh
   ```
-- 本机缺 NDK / 无法重编时，**不要**先提交或推送 Rust 改动硬闯 CI；停在本地并明确告知阻塞，等能重编后再交。CI 校验的是 `zd-jni-source:<sha256>` 指纹、ZdJni 导出符号、JNI 描述符与 16 KB 页对齐，漏重编必红。
+- 本机缺 NDK / 无法重编时，**不要**先提交或推送 Rust 改动硬闯 CI；停在本地并明确告知阻塞，等能重编后再交。CI 校验的是 `zd-jni-source:<sha256>` 指纹、ZdJni 导出符号、JNI 描述符、16 KB 页对齐，以及 `tools/check-security-gates.py` 的 PROVENANCE/PINNED/JNI 源码指纹一致性，漏重编必红。
 
 ## 2. 提交前门禁
 
@@ -27,6 +27,7 @@
 - Kotlin 改动：跑受影响模块的单元测试，例如
   `./gradlew :app:testDebugUnitTest :terminal-core:testDebugUnitTest`。
 - JNI 声明改动：跑 `python3 tools/check_jni_signatures.py`。
+- 提交前跑 `python3 tools/check-security-gates.py`：锁 Manifest 导出面、jniLibs/PROVENANCE/PINNED 一致性、Kotlin 宿主执行/WebView/ACTION_VIEW 边界、密钥泄漏与 CI 只读权限。
 - 提交前用 `git diff --cached --stat` / `git status` 自查：只提交本次任务文件，不夹带日志、构建目录或别人的 WIP。
 - 工作区里不属于本次任务的未提交改动（用户或其他任务的 WIP）不要 stage、commit、revert 或覆盖；无法确认归属时先问。
 
