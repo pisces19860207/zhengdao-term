@@ -857,3 +857,11 @@ Compose UI / Android 壳（Kotlin）
 - **终端常驻通知（`SessionService.kt`）**：前台会话通知继续保持 ongoing、点击回终端（`open_terminal` 额外参数）、动作「停止会话 / 暂停保活（或保持运行）」；补充 `FOREGROUND_SERVICE_IMMEDIATE`、`ONLY_ALERT_ONCE`、`CATEGORY_SERVICE`，避免 30 秒巡检刷新重复提醒；新增 `ACTION_REFRESH_NOTIFICATION` / `SessionService.refresh(context)`，在用户刚授予通知权限且服务已运行时立即补贴通知，不因刷新拉起新服务。`InstallNotifier` 权限注释同步改为 targetSdk 36 口径。
 - **测试**：新增 `PermissionsVisibilityGateTest`（权限顺序、未授权初始化、三项入口、停止会话动作、刷新补贴）；本地 `:app:testDebugUnitTest :terminal-core:testDebugUnitTest` BUILD SUCCESSFUL。
 - **构建与真机**：`:app:assembleRelease` 成功，APK 11,752,997 B / SHA-256 `3c818fa553a880e3f984607770dc357a4471fd7826a6435033e1328783d5ac52`；PGT-AN10（Android 17 / API 37）覆盖安装。真机核对：覆盖安装后 `POST_NOTIFICATIONS: granted=false`，任务页显示「通知权限 未允许」+「允许通知」；点击后弹出系统权限框，允许后权限变 `granted=true`，卡片变「已允许」+「通知设置」。进入终端后 `dumpsys notification` 出现 id=42 常驻通知：`flags=ONGOING_EVENT|ONLY_ALERT_ONCE|NO_CLEAR|FOREGROUND_SERVICE`、标题「证道 · 会话运行中」、动作「停止会话」「暂停保活」；通知栏截图确认展示正常。所有文件访问/电池优化在本机此前已授权，仅验证已授权态与入口；未清数据复测未授权路径（代码路径与门禁覆盖）。未改版本号、未发版。
+
+### 6.32 外部链接安全收口：终端 OSC 8 / ACP 链接（2026-12-24，未发版）
+
+- **P1 修复**：`ComposeTerminalActivity.openLink()` 不再直接 `ACTION_VIEW` 终端 OSC 8 URI，先经 `TerminalLinkPolicy.classify(uri, trustedLinkHosts)` 分类；`CONFIRM` 与 `OPEN_SYSTEM` 弹 `ExternalLinkConfirmDialog` 展示完整 URL，确认后才打开；http/https 打开成功后才把 host 记入会话信任簿（上限 64，LRU 淘汰），`REJECT` 只提示拦截。
+- **P2 修复**：`AcpSessionActivity.openUrl()`、登录链接与 `ResourceLink` 非 `file://` 分支统一走 `TerminalLinkPolicy` + `ExternalLinkOpener`；去掉 `startsWith("http")` 宽松判断和裸 `ACTION_VIEW`。`ExternalLinkOpener` 为本项目自研，不引第三方浏览器库；只使用系统 `ACTION_VIEW`/`ACTION_DIAL`，web 链接加 `CATEGORY_BROWSABLE` 并对 `Uri.host` 与策略 host 再做一致性校验，歧义即拒绝。
+- **解析加固**：`TerminalLinkPolicy` 改为单一严格解析，不再委托 JNI 的 `link.classify/link.host/link.scheme`；拒绝控制字符、空白、反斜杠、双向控制/零宽字符、非 ASCII host、空标签/前后点/连续点、非法端口与未加括号 IPv6；`intent/file/content/android-app` 与未知 scheme 一律拒绝。`mailto/tel/sms/geo` 也必须确认后交系统应用（`tel` 走 `ACTION_DIAL`）。
+- **测试**：新增 `ExternalLinkWiringGateTest` 锁定终端/ACP 必须经过策略与确认弹窗、禁止裸 `ACTION_VIEW` 回归；`TerminalLinkPolicyTest` 新增反斜杠/控制字符/畸形域名端口/Unicode 混淆/信任簿下危险链接仍拒等用例。本地 `:terminal-core:testDebugUnitTest :app:testDebugUnitTest` BUILD SUCCESSFUL。
+- **真机**：release 签名包覆盖安装 `AD3J023824001723`；终端内打印 OSC 8 `https://example.com` 链接，点击弹出「要打开这个链接吗」并展示完整 URL；点「打开」跳转 Chrome；返回终端再次点击同一链接直接打开 Chrome（信任簿生效）。ACP 登录/资源链接路径由统一策略与门禁测试覆盖，未在真机触发 Agent 登录流程。未改版本号、未发版。

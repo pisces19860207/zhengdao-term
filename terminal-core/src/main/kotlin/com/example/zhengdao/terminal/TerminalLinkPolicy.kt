@@ -3,7 +3,7 @@
 
 package com.example.zhengdao.terminal
 
-import com.example.zhengdao.rust.CoreNative
+import java.util.Locale
 
 /**
  * 终端链接打开策略（scheme allowlist ＋ 安全确认）—— §4.6 安全层。
@@ -55,6 +55,9 @@ object TerminalLinkPolicy {
     /** 信任簿域名数上限（会话内记忆；调用方负责裁切，本 object 只给口径）。 */
     const val MAX_TRUSTED = 64
 
+    /** 链接原文长度上限（OSC 8 自身有更小上限；这里防止异常超长输入拖慢解析）。 */
+    private const val MAX_URL_LENGTH = 8192
+
     /**
      * 分类 verdict（**纯函数**；判据本体，[needsConfirm] 也调它）。
      *
@@ -62,9 +65,8 @@ object TerminalLinkPolicy {
      * @param trusted 已信任域名簿（host，建议小写；比较时统一小写，大小写不敏感）
      */
     fun classify(url: String, trusted: Set<String> = emptySet()): Verdict {
-        CoreNative.op("link.classify", url, trusted.joinToString("\n"))?.let { name ->
-            Verdict.entries.firstOrNull { it.name == name }?.let { return it }
-        }
+        // 安全判定只走本文件的严格解析：不委托 JNI 的第二套 host 口径，避免两边对
+        // 反斜杠 / 控制字符 / 畸形 authority 得出不同 host（解析差异 = 钓鱼入口）。
         return verdictFor(url, trusted)
     }
 
@@ -82,8 +84,8 @@ object TerminalLinkPolicy {
         val scheme = schemeOf(url) ?: return Verdict.REJECT // 无 scheme 的不是有效链接
         return when (scheme) {
             "http", "https" -> {
-                val host = hostOf(url)?.lowercase() ?: return Verdict.REJECT // http 无 host ⇒ 不可信
-                if (trusted.any { it.lowercase() == host }) Verdict.OPEN_IN_APP else Verdict.CONFIRM
+                val host = hostOf(url)?.lowercase(Locale.ROOT) ?: return Verdict.REJECT // http 无 host ⇒ 不可信
+                if (trusted.any { it.lowercase(Locale.ROOT) == host }) Verdict.OPEN_IN_APP else Verdict.CONFIRM
             }
             in SYSTEM_HANDLED -> Verdict.OPEN_SYSTEM
             in DENIED -> Verdict.REJECT
@@ -91,19 +93,30 @@ object TerminalLinkPolicy {
         }
     }
 
+    /** 明确禁止出现在链接里的字符：控制字符、空白、反斜杠、双向控制/零宽字符。 */
+    private fun hasUnsafeUrlChars(url: String): Boolean {
+        if (url.isEmpty() || url.length > MAX_URL_LENGTH) return true
+        for (ch in url) {
+            if (ch.isISOControl() || ch.isWhitespace() || ch == '\\') return true
+            if (ch in '\u202A'..'\u202E' || ch in '\u2066'..'\u2069') return true
+            if (ch == '\u200E' || ch == '\u200F' || ch == '\uFEFF') return true
+        }
+        return false
+    }
+
     /**
-     * scheme 纯解析（RFC 3986：字母开头，后接字母/数字/`+`/`-`/`.`）。
+     * scheme 纯解析（RFC 3986：ASCII 字母开头，后接 ASCII 字母/数字/`+`/`-`/`.`）。
      *
      * 不碰 `android.net.Uri`：那个是 Android stub，JVM 单测里 `scheme` 拿不到值。
      */
     fun schemeOf(url: String): String? {
-        CoreNative.op("link.scheme", url)?.let { return it.ifEmpty { null } }
+        if (hasUnsafeUrlChars(url)) return null
         val i = url.indexOf(':')
         if (i <= 0) return null
         val s = url.substring(0, i)
-        if (!s.first().isLetter()) return null
-        if (!s.all { it.isLetterOrDigit() || it in "+-." }) return null
-        return s.lowercase()
+        if (!isAsciiLetter(s.first())) return null
+        if (!s.all { isAsciiLetterOrDigit(it) || it == '+' || it == '-' || it == '.' }) return null
+        return s.lowercase(Locale.ROOT)
     }
 
     /**
@@ -111,12 +124,19 @@ object TerminalLinkPolicy {
      *
      * 覆盖：`host` / `host:port` / `user@host:port` / `[::1]:8080`；没有 `://`
      * authorities 的形态返回 null（调用方按 REJECT 处理）。
+     *
+     * 严格拒绝：控制字符/空白/反斜杠/双向控制字符、非 ASCII host、空标签、
+     * 前后点、连续点、非法端口、畸形 IPv6 字面量。宁可拒绝让用户复制地址，
+     * 也不接受宿主与系统浏览器解析不一致的 URL。
      */
     fun hostOf(url: String): String? {
-        CoreNative.op("link.host", url)?.let { return it.ifEmpty { null } }
+        if (hasUnsafeUrlChars(url)) return null
         val marker = "://"
         val start = url.indexOf(marker)
         if (start < 0) return null
+        // `://` 前必须是合法 scheme，且不能把后面的 `://` 当 authority 起点。
+        schemeOf(url) ?: return null
+        if (url.indexOf(':') != start) return null
         var authority = url.substring(start + marker.length)
         val end = authority.indexOfFirst { it in "/?#" }
         if (end >= 0) authority = authority.substring(0, end)
@@ -125,15 +145,56 @@ object TerminalLinkPolicy {
         val at = authority.lastIndexOf('@')
         if (at >= 0) authority = authority.substring(at + 1)
         if (authority.isEmpty()) return null
-        // IPv6 字面量：[::1]:8080 ⇒ ::1（括号剥掉，端口不管）
+        // IPv6 字面量：[::1]:8080 ⇒ ::1
         if (authority.startsWith("[")) {
             val close = authority.indexOf(']')
-            if (close < 0) return null
-            return authority.substring(1, close)
+            if (close <= 1) return null
+            val host = authority.substring(1, close)
+            if (!isValidIpv6Host(host)) return null
+            val rest = authority.substring(close + 1)
+            if (rest.isNotEmpty() && !isValidPort(rest)) return null
+            return host
         }
-        // 裸 host[:port]：第一个冒号起是端口
+        // 裸 host[:port]：只接受一个冒号（未加括号的 IPv6 一律拒绝）
         val colon = authority.indexOf(':')
-        if (colon >= 0) authority = authority.substring(0, colon)
-        return authority.takeIf { it.isNotEmpty() }
+        if (colon >= 0) {
+            if (authority.indexOf(':', colon + 1) >= 0) return null
+            if (!isValidPort(authority.substring(colon))) return null
+            authority = authority.substring(0, colon)
+        }
+        if (!isValidHostname(authority)) return null
+        return authority
+    }
+
+    private fun isAsciiLetter(ch: Char): Boolean = ch in 'a'..'z' || ch in 'A'..'Z'
+
+    private fun isAsciiLetterOrDigit(ch: Char): Boolean = isAsciiLetter(ch) || ch in '0'..'9'
+
+    private fun isValidPort(part: String): Boolean {
+        if (!part.startsWith(':') || part.length !in 2..6) return false
+        val digits = part.substring(1)
+        if (digits.any { it !in '0'..'9' }) return false
+        val port = digits.toIntOrNull() ?: return false
+        return port in 1..65535
+    }
+
+    private fun isValidHostname(host: String): Boolean {
+        if (host.isEmpty() || host.length > 253) return false
+        if (host.startsWith('.') || host.endsWith('.') || host.contains("..")) return false
+        val labels = host.split('.')
+        if (labels.any { it.isEmpty() || it.length > 63 }) return false
+        if (labels.any { label ->
+                !label.all { isAsciiLetterOrDigit(it) || it == '-' } ||
+                    label.startsWith('-') || label.endsWith('-')
+            }
+        ) return false
+        return true
+    }
+
+    private fun isValidIpv6Host(host: String): Boolean {
+        if (host.isEmpty() || host.length > 45 || !host.contains(':')) return false
+        return host.all {
+            it in '0'..'9' || it.lowercaseChar() in 'a'..'f' || it == ':' || it == '.'
+        }
     }
 }

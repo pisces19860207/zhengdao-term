@@ -77,7 +77,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.TextUnit
-import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import com.example.zhengdao.core.RunLog
 import com.example.zhengdao.rootfs.EnvUpdatePolicy
@@ -252,6 +251,7 @@ class ComposeTerminalActivity : ComponentActivity() {
     private val autoInstallTried = AtomicBoolean(false)
     private val installing = AtomicBoolean(false)
     private val trustedLinkHosts = mutableSetOf<String>()
+    private val pendingLinkConfirm = mutableStateOf<String?>(null)
     private val netWatch = NetWatch()
     private var netProbeScheduled = false
     private val netProbeRunnable = Runnable {
@@ -382,6 +382,13 @@ class ComposeTerminalActivity : ComponentActivity() {
                         }
                     },
                 )
+                pendingLinkConfirm.value?.let { url ->
+                    ExternalLinkConfirmDialog(
+                        url = url,
+                        onConfirm = ::confirmPendingLink,
+                        onDismiss = { pendingLinkConfirm.value = null },
+                    )
+                }
             }
         }
     }
@@ -528,9 +535,48 @@ class ComposeTerminalActivity : ComponentActivity() {
     }
 
     private fun openLink(uri: String): Boolean {
-        val ok = runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri.toUri())) }.isSuccess
-        if (!ok) Toast.makeText(this, getString(R.string.term_browser_failed, ""), Toast.LENGTH_SHORT).show()
-        return ok
+        val verdict = TerminalLinkPolicy.classify(uri, trustedLinkHosts)
+        return when (verdict) {
+            TerminalLinkPolicy.Verdict.REJECT -> {
+                Toast.makeText(this, getString(R.string.term_link_blocked), Toast.LENGTH_SHORT).show()
+                true
+            }
+            TerminalLinkPolicy.Verdict.CONFIRM,
+            TerminalLinkPolicy.Verdict.OPEN_SYSTEM -> {
+                pendingLinkConfirm.value = uri
+                true
+            }
+            TerminalLinkPolicy.Verdict.OPEN_IN_APP -> {
+                openTrustedLink(uri, verdict)
+                true
+            }
+        }
+    }
+
+    private fun confirmPendingLink() {
+        val uri = pendingLinkConfirm.value ?: return
+        pendingLinkConfirm.value = null
+        val verdict = TerminalLinkPolicy.classify(uri, trustedLinkHosts)
+        openTrustedLink(uri, verdict)
+    }
+
+    private fun openTrustedLink(uri: String, verdict: TerminalLinkPolicy.Verdict) {
+        val ok = when (verdict) {
+            TerminalLinkPolicy.Verdict.OPEN_IN_APP,
+            TerminalLinkPolicy.Verdict.CONFIRM -> ExternalLinkOpener.openWeb(this, uri).also { opened ->
+                if (opened) ExternalLinkOpener.rememberHost(trustedLinkHosts, uri)
+            }
+            TerminalLinkPolicy.Verdict.OPEN_SYSTEM -> ExternalLinkOpener.openSystem(this, uri)
+            TerminalLinkPolicy.Verdict.REJECT -> false
+        }
+        if (!ok) {
+            val msg = if (verdict == TerminalLinkPolicy.Verdict.REJECT) {
+                getString(R.string.term_link_blocked)
+            } else {
+                "无法打开链接"
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+        }
     }
 
     /** 顶部「复制」：整屏可见区快拷（与旧 TerminalActivity 的 btn_copy_top 同口径）。 */

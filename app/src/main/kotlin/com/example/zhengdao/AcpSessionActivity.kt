@@ -80,12 +80,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.zhengdao.core.ZhengdaoDirs
 import com.example.zhengdao.term.AppThemes
+import com.example.zhengdao.term.R
 import com.example.zhengdao.term.SkinStore
 import com.example.zhengdao.term.skinTextureBackground
 import com.example.zhengdao.terminal.AcpNative
 import com.example.zhengdao.terminal.ProotBinaries
 import com.example.zhengdao.terminal.ProotLaunchRules
 import com.example.zhengdao.terminal.ProotLauncher
+import com.example.zhengdao.terminal.TerminalLinkPolicy
 import com.example.zhengdao.terminal.TerminalPrefs
 import com.example.zhengdao.terminal.Workspace
 import com.example.zhengdao.ui.AgentRepository
@@ -803,6 +805,8 @@ private fun AcpSessionView(
     val pendingAttachments = remember { mutableStateListOf<PendingAttachment>() }
     var pendingPreview by remember { mutableStateOf<PendingAttachment?>(null) }
     var filePreview by remember { mutableStateOf<FilePreviewState?>(null) }
+    val trustedLinkHosts = remember { mutableSetOf<String>() }
+    var pendingLinkConfirm by remember { mutableStateOf<String?>(null) }
 
     val chat = remember { mutableStateListOf<ChatEntry>() }
     val pendingPermissions = remember { mutableStateListOf<AcpNative.Event.PermissionRequest>() }
@@ -861,11 +865,33 @@ private fun AcpSessionView(
         scope.launch(Dispatchers.IO) { AcpNative.loginSet(home, appId, payload) }
     }
 
-    fun openUrl(url: String) {
-        runCatching {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        }.onFailure {
-            Toast.makeText(context, "无法打开浏览器：${it.message}", Toast.LENGTH_SHORT).show()
+    fun openUrl(url: String, confirmed: Boolean = false) {
+        val verdict = TerminalLinkPolicy.classify(url, trustedLinkHosts)
+        when (verdict) {
+            TerminalLinkPolicy.Verdict.REJECT -> {
+                Toast.makeText(context, context.getString(R.string.term_link_blocked), Toast.LENGTH_SHORT).show()
+            }
+            TerminalLinkPolicy.Verdict.CONFIRM,
+            TerminalLinkPolicy.Verdict.OPEN_SYSTEM -> {
+                if (!confirmed) {
+                    pendingLinkConfirm = url
+                } else {
+                    val ok = if (verdict == TerminalLinkPolicy.Verdict.OPEN_SYSTEM) {
+                        ExternalLinkOpener.openSystem(context, url)
+                    } else {
+                        ExternalLinkOpener.openWeb(context, url).also { opened ->
+                            if (opened) ExternalLinkOpener.rememberHost(trustedLinkHosts, url)
+                        }
+                    }
+                    if (!ok) Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
+                }
+            }
+            TerminalLinkPolicy.Verdict.OPEN_IN_APP -> {
+                val ok = ExternalLinkOpener.openWeb(context, url).also { opened ->
+                    if (opened) ExternalLinkOpener.rememberHost(trustedLinkHosts, url)
+                }
+                if (!ok) Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -1326,6 +1352,7 @@ private fun AcpSessionView(
                                 handle = handle,
                                 item = media,
                                 onPreviewLocation = { path, line -> filePreview = FilePreviewState(path, line) },
+                                onOpenUrl = { url -> openUrl(url) },
                             )
                         }
                     }
@@ -1338,12 +1365,14 @@ private fun AcpSessionView(
                         handle = handle,
                         item = item,
                         onPreviewLocation = { path, line -> filePreview = FilePreviewState(path, line) },
+                        onOpenUrl = { url -> openUrl(url) },
                     )
                     is ChatEntry.Plan -> PlanCard(item.entries)
                     is ChatEntry.Media -> ContentItemView(
                         handle = handle,
                         item = item.item,
                         onPreviewLocation = { path, line -> filePreview = FilePreviewState(path, line) },
+                        onOpenUrl = { url -> openUrl(url) },
                     )
                     is ChatEntry.System -> Text(
                         text = item.text,
@@ -1854,6 +1883,17 @@ private fun AcpSessionView(
             },
         )
     }
+
+    pendingLinkConfirm?.let { url ->
+        ExternalLinkConfirmDialog(
+            url = url,
+            onConfirm = {
+                pendingLinkConfirm = null
+                openUrl(url, confirmed = true)
+            },
+            onDismiss = { pendingLinkConfirm = null },
+        )
+    }
 }
 
 @Composable
@@ -1974,6 +2014,7 @@ private fun ToolCallCard(
     handle: Long,
     item: ChatEntry.Tool,
     onPreviewLocation: (String, Int?) -> Unit,
+    onOpenUrl: (String) -> Unit,
 ) {
     var expanded by remember(item.id) { mutableStateOf(true) }
     var showRawInput by remember(item.id) { mutableStateOf(false) }
@@ -2037,6 +2078,7 @@ private fun ToolCallCard(
                             handle = handle,
                             item = c,
                             onPreviewLocation = onPreviewLocation,
+                            onOpenUrl = onOpenUrl,
                         )
                     }
                 }
@@ -2101,8 +2143,8 @@ private fun ContentItemView(
     handle: Long,
     item: AcpNative.ContentItem,
     onPreviewLocation: (String, Int?) -> Unit,
+    onOpenUrl: (String) -> Unit,
 ) {
-    val context = LocalContext.current
     when (item) {
         is AcpNative.ContentItem.Text -> {
             if (item.text.isNotEmpty()) {
@@ -2142,9 +2184,7 @@ private fun ContentItemView(
                     .clickable {
                         when {
                             item.uri.startsWith("file://") && guestPath.startsWith("/") -> onPreviewLocation(guestPath, null)
-                            item.uri.startsWith("http") -> runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.uri)))
-                            }
+                            else -> onOpenUrl(item.uri)
                         }
                     },
             ) {

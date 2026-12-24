@@ -170,6 +170,74 @@ class TerminalLinkPolicyTest {
     }
 
     @Test
+    fun `host解析_拒绝反斜杠控制字符与空白`() {
+        listOf(
+            "https://trusted.com\\@evil.com",
+            "https://trusted.com/path\\@evil.com",
+            "https://trusted.com\u0000.evil.com",
+            "https://trusted.com\n.evil.com",
+            "https://trusted.com\t.evil.com",
+            "https://trusted.com /x",
+            "https://trusted.com\u202E.evil.com",
+        ).forEach { url ->
+            assertNull("危险字符必须拒绝：${url.replace("\n", "\\n")}", TerminalLinkPolicy.hostOf(url))
+        }
+    }
+
+    @Test
+    fun `host解析_拒绝畸形域名与端口`() {
+        listOf(
+            "https://.evil.com/x",
+            "https://evil..com/x",
+            "https://evil.com./x",
+            "https://-evil.com/x",
+            "https://evil-.com/x",
+            "https://evil_host/x",
+            "https://example.com%2f.evil/x",
+            "https://example.com:abc/x",
+            "https://example.com:/x",
+            "https://example.com:0/x",
+            "https://example.com:65536/x",
+            "https://2001:db8::1/x",
+        ).forEach { url ->
+            assertNull("畸形 authority 必须拒绝：$url", TerminalLinkPolicy.hostOf(url))
+        }
+        assertEquals("example.com", TerminalLinkPolicy.hostOf("https://example.com:443/x"))
+        assertEquals("::1", TerminalLinkPolicy.hostOf("http://[::1]:8080/x"))
+    }
+
+    @Test
+    fun `host解析_拒绝Unicode混淆与非法scheme`() {
+        assertNull(TerminalLinkPolicy.hostOf("https://例子.com/x"))
+        assertNull(TerminalLinkPolicy.hostOf("https://ｅxample.com/x"))
+        assertNull("非 ASCII scheme 必须拒绝", TerminalLinkPolicy.schemeOf("hТtp://x"))
+        assertNull("反斜杠 URL 没有合法 scheme", TerminalLinkPolicy.schemeOf("https:\\\\example.com"))
+    }
+
+    @Test
+    fun `危险链接即使域名在信任簿也必须拒`() {
+        val trusted = setOf("trusted.com")
+        listOf(
+            "https://trusted.com\\@evil.com",
+            "https://trusted.com\u0000.evil.com",
+            "https://trusted.com\n.evil.com",
+            "https://trusted.com:99999/x",
+            "https://trusted.com./x",
+            "https://trusted.com%2f.evil/x",
+        ).forEach { url ->
+            assertEquals(
+                "危险/歧义链接不能因信任域名被放行：$url",
+                TerminalLinkPolicy.Verdict.REJECT,
+                TerminalLinkPolicy.classify(url, trusted),
+            )
+        }
+        assertEquals(
+            TerminalLinkPolicy.Verdict.OPEN_IN_APP,
+            TerminalLinkPolicy.classify("https://trusted.com/x", trusted),
+        )
+    }
+
+    @Test
     fun `scheme解析_RFC3986形状`() {
         assertEquals("https", TerminalLinkPolicy.schemeOf("HTTPS://EXAMPLE.COM"))
         assertEquals("mailto", TerminalLinkPolicy.schemeOf("mailto:a@b.com"))
