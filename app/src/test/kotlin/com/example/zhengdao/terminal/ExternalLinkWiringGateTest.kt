@@ -74,4 +74,15 @@ class ExternalLinkWiringGateTest {
         assertTrue("系统 scheme 必须先过策略", opener.contains("TerminalLinkPolicy.Verdict.OPEN_SYSTEM"))
         assertFalse("项目规矩：不引第三方浏览器库", opener.contains("androidx.browser"))
     }
+
+    @Test
+    fun `链接策略只维护 Rust 一套解析`() {
+        val policy = read("src/main/kotlin/com/example/zhengdao/terminal/TerminalLinkPolicy.kt")
+        assertTrue("classify 必须走 Rust link.classify", policy.contains("CoreNative.op(\"link.classify\""))
+        assertTrue("scheme 必须走 Rust link.scheme", policy.contains("CoreNative.op(\"link.scheme\""))
+        assertTrue("host 必须走 Rust link.host", policy.contains("CoreNative.op(\"link.host\""))
+        assertFalse("Kotlin 不得再保留第二套 host 解析", policy.contains("hasUnsafeUrlChars"))
+        assertFalse("Kotlin 不得再保留第二套域名校验", policy.contains("isValidHostname"))
+        assertFalse("Kotlin 不得再手写 authority 截断", policy.contains("indexOf(\"://\")"))
+    }
 }

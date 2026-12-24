@@ -1193,27 +1193,106 @@ pub(crate) fn ensure_hermes_uv_wrappers(home: &Path, script: &str) -> Result<boo
 
 // ═══════════════════════════ 链接策略 / 扫描 ═══════════════════════════
 
+/// 链接原文长度上限（OSC 8 自身有更小上限；按 UTF-16 code unit 计，与 Kotlin 侧一致）。
+const MAX_URL_LENGTH: usize = 8192;
+
+/// 明确禁止出现在链接里的字符：控制字符、空白、反斜杠、双向控制/零宽字符。
+fn has_unsafe_url_chars(url: &str) -> bool {
+    if url.is_empty() || url.encode_utf16().count() > MAX_URL_LENGTH {
+        return true;
+    }
+    url.chars().any(|ch| {
+        ch.is_control()
+            || ch.is_whitespace()
+            || ch == '\\'
+            || matches!(
+                ch,
+                '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{FEFF}'
+            )
+    })
+}
+
+/// scheme 纯解析（RFC 3986：ASCII 字母开头，后接 ASCII 字母/数字/`+`/`-`/`.`）。
 fn scheme_of(url: &str) -> Option<String> {
+    if has_unsafe_url_chars(url) {
+        return None;
+    }
     let i = url.find(':')?;
     if i == 0 {
         return None;
     }
     let s = &url[..i];
-    let mut chars = s.chars();
-    let first = chars.next()?;
-    if !first.is_alphabetic() {
+    let bytes = s.as_bytes();
+    let first = *bytes.first()?;
+    if !first.is_ascii_alphabetic() {
         return None;
     }
-    if !s.chars().all(|c| c.is_alphanumeric() || c == '+' || c == '-' || c == '.') {
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(*b, b'+' | b'-' | b'.'))
+    {
         return None;
     }
     Some(s.to_ascii_lowercase())
 }
 
+fn valid_port(part: &str) -> bool {
+    let Some(digits) = part.strip_prefix(':') else {
+        return false;
+    };
+    if digits.is_empty() || digits.len() > 5 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    matches!(digits.parse::<u32>(), Ok(1..=65535))
+}
+
+fn valid_hostname(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    if host.starts_with('.') || host.ends_with('.') || host.contains("..") {
+        return false;
+    }
+    host.split('.').all(|label| {
+        let bytes = label.as_bytes();
+        !bytes.is_empty()
+            && bytes.len() <= 63
+            && bytes
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+            && bytes[0] != b'-'
+            && bytes[bytes.len() - 1] != b'-'
+    })
+}
+
+fn valid_ipv6_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 45 || !host.contains(':') {
+        return false;
+    }
+    host.bytes()
+        .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+}
+
+/// host 纯解析（不含端口、不含 userinfo；信任簿按 host 记，端口不影响信任）。
+///
+/// 覆盖 `host` / `host:port` / `user@host:port` / `[::1]:8080`；严格拒绝控制字符、
+/// 空白、反斜杠、双向控制字符、非 ASCII host、空标签、前后点、连续点、非法端口与
+/// 畸形 IPv6 字面量。宁可拒绝让用户复制地址，也不接受宿主与系统浏览器解析不一致的 URL。
 fn host_of(url: &str) -> Option<String> {
+    if has_unsafe_url_chars(url) {
+        return None;
+    }
     let marker = "://";
-    let start = url.find(marker)? + marker.len();
-    let mut authority = &url[start..];
+    let start = url.find(marker)?;
+    scheme_of(url)?;
+    if url.find(':') != Some(start) {
+        return None;
+    }
+    let mut authority = &url[start + marker.len()..];
     if let Some(end) = authority.find(|c| c == '/' || c == '?' || c == '#') {
         authority = &authority[..end];
     }
@@ -1228,16 +1307,32 @@ fn host_of(url: &str) -> Option<String> {
     }
     if authority.starts_with('[') {
         let close = authority.find(']')?;
-        return Some(authority[1..close].to_string());
+        if close <= 1 {
+            return None;
+        }
+        let host = &authority[1..close];
+        if !valid_ipv6_host(host) {
+            return None;
+        }
+        let rest = &authority[close + 1..];
+        if !rest.is_empty() && !valid_port(rest) {
+            return None;
+        }
+        return Some(host.to_string());
     }
     if let Some(colon) = authority.find(':') {
+        if authority[colon + 1..].contains(':') {
+            return None;
+        }
+        if !valid_port(&authority[colon..]) {
+            return None;
+        }
         authority = &authority[..colon];
     }
-    if authority.is_empty() {
-        None
-    } else {
-        Some(authority.to_string())
+    if !valid_hostname(authority) {
+        return None;
     }
+    Some(authority.to_string())
 }
 
 fn classify_link(url: &str, trusted_nl: &str) -> &'static str {
@@ -2283,6 +2378,94 @@ mod tests {
         assert_eq!(host_of("https://u@Host:443/x"), Some("Host".into()));
         let links = scan_links("see https://example.com/a, now");
         assert_eq!(links, vec![(4, 25, "https://example.com/a".to_string())]);
+    }
+
+    #[test]
+    fn link_host_strict_parsing() {
+        // 正常形态：去端口、去 userinfo、保留 host 大小写（信任比较时统一小写）
+        assert_eq!(host_of("https://example.com/a?b#c"), Some("example.com".into()));
+        assert_eq!(host_of("https://example.com:8443/a"), Some("example.com".into()));
+        assert_eq!(host_of("https://example.com:443/x"), Some("example.com".into()));
+        assert_eq!(host_of("https://user:pw@example.com:8443/a"), Some("example.com".into()));
+        assert_eq!(host_of("https://a@b@example.com/x"), Some("example.com".into()));
+        assert_eq!(host_of("https://u@Host:443/x"), Some("Host".into()));
+        assert_eq!(host_of("http://[::1]:8080/x"), Some("::1".into()));
+        assert_eq!(host_of("http://[2001:db8::1]/x"), Some("2001:db8::1".into()));
+
+        // 无 authorities / 危险字符 / 畸形域名与端口
+        for url in [
+            "mailto:a@b.com",
+            "no-scheme-here",
+            "https:///only/path",
+            "https://trusted.com\\@evil.com",
+            "https://trusted.com/path\\@evil.com",
+            "https://trusted.com\u{0}.evil.com",
+            "https://trusted.com\n.evil.com",
+            "https://trusted.com\t.evil.com",
+            "https://trusted.com /x",
+            "https://trusted.com\u{202E}.evil.com",
+            "https://.evil.com/x",
+            "https://evil..com/x",
+            "https://evil.com./x",
+            "https://-evil.com/x",
+            "https://evil-.com/x",
+            "https://evil_host/x",
+            "https://example.com%2f.evil/x",
+            "https://example.com:abc/x",
+            "https://example.com:/x",
+            "https://example.com:0/x",
+            "https://example.com:65536/x",
+            "https://2001:db8::1/x",
+            "https://例子.com/x",
+            "https://ｅxample.com/x",
+            "http://[::1/x",
+        ] {
+            assert_eq!(host_of(url), None, "应拒绝畸形 host: {url:?}");
+        }
+
+        // scheme 严格 RFC 3986 ASCII 形状
+        assert_eq!(scheme_of("HTTPS://EXAMPLE.COM"), Some("https".into()));
+        assert_eq!(scheme_of("mailto:a@b.com"), Some("mailto".into()));
+        assert_eq!(scheme_of("a+b-c.d://x"), Some("a+b-c.d".into()));
+        assert_eq!(scheme_of("hТtp://x"), None);
+        assert_eq!(scheme_of("https:\\\\example.com"), None);
+        assert_eq!(scheme_of("1http://x"), None);
+        assert_eq!(scheme_of("plain text"), None);
+        assert_eq!(scheme_of(":x"), None);
+        assert_eq!(scheme_of("ht tp://x"), None);
+    }
+
+    #[test]
+    fn link_policy_rejects_dangerous_inputs_even_trusted() {
+        for url in [
+            "https://trusted.com\\@evil.com",
+            "https://trusted.com\u{0}.evil.com",
+            "https://trusted.com\n.evil.com",
+            "https://trusted.com:99999/x",
+            "https://trusted.com./x",
+            "https://trusted.com%2f.evil/x",
+        ] {
+            assert_eq!(
+                classify_link(url, "trusted.com"),
+                "REJECT",
+                "危险/歧义链接不能因信任域名放行: {url:?}"
+            );
+        }
+        assert_eq!(classify_link("https://trusted.com/x", "trusted.com"), "OPEN_IN_APP");
+        assert_eq!(classify_link("https://GITHUB.com/x", "github.com"), "OPEN_IN_APP");
+        assert_eq!(classify_link("https://github.com/x", "GitHub.COM"), "OPEN_IN_APP");
+        for url in [
+            "file://evil.com/x",
+            "intent://evil.com/x#Intent;end",
+            "content://evil.com/x",
+            "android-app://evil.com",
+        ] {
+            assert_eq!(classify_link(url, "evil.com\nlocalhost"), "REJECT");
+        }
+        for url in ["https://", "http://", "https:///path"] {
+            assert_eq!(classify_link(url, ""), "REJECT");
+        }
+        assert_eq!(classify_link("tel:10086", "10086"), "OPEN_SYSTEM");
     }
 
     #[test]

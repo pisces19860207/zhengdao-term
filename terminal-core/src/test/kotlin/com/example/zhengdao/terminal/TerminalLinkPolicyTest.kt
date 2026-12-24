@@ -1,10 +1,13 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 package com.example.zhengdao.terminal
 
+import com.example.zhengdao.rust.CoreNative
+import com.example.zhengdao.testkit.TestAssume
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 /**
@@ -31,6 +34,14 @@ import org.junit.Test
 class TerminalLinkPolicyTest {
 
     private val empty: Set<String> = emptySet()
+
+    @Before
+    fun requireRustLinkPolicy() {
+        TestAssume.assume(
+            CoreNative.isRustAvailable(),
+            "需 Rust link.classify/host/scheme 可用；同一批解析用例在 rust/core/src/ops.rs",
+        )
+    }
 
     // ── J1：needsConfirm 与 classify 同源 ────────────────────────────────────
 
