@@ -19,7 +19,6 @@ import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,13 +39,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -64,7 +60,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -73,7 +68,6 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.zhengdao.ComposeTerminalActivity
 import com.example.zhengdao.core.EnvironmentScope
 import com.example.zhengdao.core.ZhengdaoDirs
 import com.example.zhengdao.terminal.AppSkin
@@ -82,7 +76,6 @@ import com.example.zhengdao.terminal.SessionManager
 import com.example.zhengdao.terminal.SessionService
 import com.example.zhengdao.terminal.TerminalPrefs
 import com.example.zhengdao.terminal.WorkbenchNative
-import com.example.zhengdao.ui.AppState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -95,14 +88,15 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 通用工作台（2026-12-21 UI/UX 改版，2026-12-22 撤下 3D 页签）：面向所有用户的工具箱，不绑定某个 Agent。
- * - 任务：权限申请（通知 → 所有文件访问 → 电池优化白名单）+ 会话保活开关
- * - 环境：环境快照/自检 + 配置快照导出/导入（设置、字号、配色、镜像覆盖）
- * - 文件/服务：SD 卡文件管理（App 内浏览/打开/重命名/删除/新建文件夹/导出）+ 本机监听端口
+ * 通用工作台：面向所有用户的工具箱，按职责拆成五个页签。
+ * - 权限：权限申请（通知 → 所有文件访问 → 电池优化白名单）
+ * - 会话：会话与后台保活状态、保活开关
+ * - 环境：环境体检 + 配置快照 + 本机监听端口
+ * - 文件：SD 卡文件管理（App 内浏览/打开/重命名/删除/新建文件夹/导出）
  * - 文档：md/txt 阅读、编辑与保存
  *
- * 视觉：固定顶栏 + 可横向滚动的胶囊页签（4 个页签在窄屏不再互相挤扁）+ 卡片化内容；
- * 逻辑/采集/权限判断保持原样，只改布局与样式。
+ * 视觉：顶栏副标题 + 等宽分段页签，与「随包许可证」页共用 ZdTopBar / ZdSegmentedTabs；
+ * 逻辑/采集/权限判断保持原样，只调整信息架构与版式。
  */
 @Composable
 fun WorkbenchScreen(
@@ -110,9 +104,15 @@ fun WorkbenchScreen(
     onOpenSettings: () -> Unit,
     onSchemeChange: (AppSkin) -> Unit = {},
 ) {
-    var tab by remember { mutableStateOf(0) }
+    var tab by rememberSaveable { mutableStateOf(0) }
     var pendingDocPath by remember { mutableStateOf<String?>(null) }
-    val tabs = listOf("任务", "环境", "文件/服务", "文档")
+    val tabs = listOf(
+        "权限" to "权限申请与电池优化白名单",
+        "会话" to "会话状态与后台保活",
+        "环境" to "环境体检、配置快照与本机端口",
+        "文件" to "SD 卡文件管理",
+        "文档" to "txt / md 阅读与编辑",
+    )
 
     Column(
         modifier = Modifier
@@ -121,50 +121,26 @@ fun WorkbenchScreen(
     ) {
         ZdTopBar(
             title = "工作台",
+            subtitle = tabs[tab].second,
             onBack = onBack,
         )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(start = 10.dp, end = 10.dp, bottom = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            tabs.forEachIndexed { index, label ->
-                val selected = tab == index
-                Surface(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable { tab = index },
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (selected) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(
-                        1.dp,
-                        if (selected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.outlineVariant,
-                    ),
-                    tonalElevation = if (selected) 0.dp else 1.dp,
-                ) {
-                    Text(
-                        text = label,
-                        color = if (selected) MaterialTheme.colorScheme.onPrimary
-                        else MaterialTheme.colorScheme.onSurface,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
-                }
-            }
-        }
+        Spacer(Modifier.height(4.dp))
+        ZdSegmentedTabs(
+            options = tabs.mapIndexed { index, item -> index.toString() to item.first },
+            selected = tab.toString(),
+            onSelect = { tab = it.toInt() },
+            perRow = tabs.size,
+            modifier = Modifier.padding(horizontal = 14.dp),
+        )
+        Spacer(Modifier.height(8.dp))
         when (tab) {
-            0 -> TaskCenterTab()
-            1 -> EnvironmentTab(onOpenSettings = onOpenSettings, onSchemeChange = onSchemeChange)
-            2 -> FilesAndServicesTab(
+            0 -> PermissionsTab()
+            1 -> SessionTab()
+            2 -> EnvironmentTab(onOpenSettings = onOpenSettings, onSchemeChange = onSchemeChange)
+            3 -> FilesTab(
                 onOpenDoc = { file ->
                     pendingDocPath = file.absolutePath
-                    tab = 3
+                    tab = 4
                 },
             )
             else -> DocTab(
@@ -175,14 +151,11 @@ fun WorkbenchScreen(
     }
 }
 
-// ───────────────────────────── 任务中心 ─────────────────────────────
+// ───────────────────────────── 权限申请 ─────────────────────────────
 
 @Composable
-private fun TaskCenterTab() {
+private fun PermissionsTab() {
     val context = LocalContext.current
-    var running by remember { mutableStateOf(SessionService.running) }
-    var keepAlive by remember { mutableStateOf(SessionService.keepAliveOn) }
-    var sessionAlive by remember { mutableStateOf(SessionManager.isAlive()) }
     var notifGranted by remember { mutableStateOf(hasNotificationPermission(context)) }
     var notifAskOnce by rememberSaveable { mutableStateOf(false) }
     var allFilesGranted by remember { mutableStateOf(EnvironmentScope.hasAllFilesAccess(context)) }
@@ -207,16 +180,13 @@ private fun TaskCenterTab() {
     }
 
     fun refresh() {
-        running = SessionService.running
-        keepAlive = SessionService.keepAliveOn
-        sessionAlive = SessionManager.isAlive()
         notifGranted = hasNotificationPermission(context)
         allFilesGranted = EnvironmentScope.hasAllFilesAccess(context)
         batteryWhite = runCatching {
             (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
                 .isIgnoringBatteryOptimizations(context.packageName)
         }.getOrDefault(false)
-        if (notifGranted && running) SessionService.refresh(context)
+        if (notifGranted && SessionService.running) SessionService.refresh(context)
     }
 
     val owner = LocalLifecycleOwner.current
@@ -241,7 +211,7 @@ private fun TaskCenterTab() {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 2.dp),
+            .padding(horizontal = 14.dp, vertical = 2.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         ZdCard {
@@ -309,7 +279,38 @@ private fun TaskCenterTab() {
                 },
             )
         }
+    }
+}
 
+// ───────────────────────────── 会话保活 ─────────────────────────────
+
+@Composable
+private fun SessionTab() {
+    val context = LocalContext.current
+    var running by remember { mutableStateOf(SessionService.running) }
+    var keepAlive by remember { mutableStateOf(SessionService.keepAliveOn) }
+    var sessionAlive by remember { mutableStateOf(SessionManager.isAlive()) }
+
+    fun refresh() {
+        running = SessionService.running
+        keepAlive = SessionService.keepAliveOn
+        sessionAlive = SessionManager.isAlive()
+    }
+
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        val obs = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) refresh() }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         ZdCard {
             ZdSectionHeader(
                 title = "会话与后台保活",
@@ -320,16 +321,8 @@ private fun TaskCenterTab() {
                 if (running) "运行中" + if (keepAlive) "（保活开）" else "（保活已暂停）" else "未运行",
             )
             InfoLine("终端会话", if (sessionAlive) "存活（PID ${SessionManager.session?.pid ?: "?"}）" else "当前没有活动会话")
-            Text(
-                text = "进程列表已收口到终端顶栏「管家」面板；这里只保留权限申请与会话保活。",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-        }
-
-        ZdCard(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
-            OutlinedButton(
+            ZdCompactButton(
+                text = if (!running) "先打开终端" else if (keepAlive) "暂停保活" else "恢复保活",
                 onClick = {
                     if (running) {
                         runCatching {
@@ -344,17 +337,16 @@ private fun TaskCenterTab() {
                         Toast.makeText(context, "会话服务还没启动：先打开一次终端", Toast.LENGTH_SHORT).show()
                     }
                 },
-                modifier = Modifier.fillMaxWidth().height(36.dp),
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-                Text(
-                    if (!running) "先打开终端" else if (keepAlive) "暂停保活" else "恢复保活",
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                )
-            }
+                modifier = Modifier.fillMaxWidth(),
+                primary = running && !keepAlive,
+                height = 36.dp,
+            )
+            Text(
+                text = "进程列表已收口到终端顶栏「管家」面板；本页只负责会话与后台保活。",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 2.dp),
+            )
         }
     }
 }
@@ -372,7 +364,7 @@ private fun PermissionItem(
     val c = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = MaterialTheme.shapes.medium,
         color = c.surfaceVariant,
         border = BorderStroke(1.dp, c.outlineVariant),
     ) {
@@ -463,6 +455,8 @@ private fun EnvironmentTab(
     var checks by remember { mutableStateOf<List<String>>(emptyList()) }
     var resultText by remember { mutableStateOf<String?>(null) }
     var pendingExportFile by remember { mutableStateOf<File?>(null) }
+    var ports by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var portText by remember { mutableStateOf("") }
 
     fun refresh() {
         scope.launch {
@@ -508,6 +502,19 @@ private fun EnvironmentTab(
         val obs = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) refresh() }
         owner.lifecycle.addObserver(obs)
         onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+    LaunchedEffect(owner) {
+        while (true) {
+            // 端口扫描跟生命周期走：后台不扫，省电也省 /proc。
+            if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                ports = withContext(Dispatchers.IO) {
+                    runCatching { WorkbenchNative.listeningPorts() }.getOrDefault(emptyList())
+                }
+                delay(5000)
+            } else {
+                delay(15_000)
+            }
+        }
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -563,7 +570,7 @@ private fun EnvironmentTab(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 2.dp),
+            .padding(horizontal = 14.dp, vertical = 2.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         ZdCard {
@@ -606,19 +613,19 @@ private fun EnvironmentTab(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            OutlinedButton(
+            ZdCompactButton(
+                text = "刷新自检",
                 onClick = { refresh() },
-                modifier = Modifier.weight(1f).height(36.dp),
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) { Text("刷新自检", fontSize = 12.sp, maxLines = 1) }
-            Button(
+                modifier = Modifier.weight(1f),
+                height = 36.dp,
+            )
+            ZdCompactButton(
+                text = "环境维护与更新",
                 onClick = onOpenSettings,
-                modifier = Modifier.weight(1f).height(36.dp),
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-            ) { Text("环境维护与更新", fontSize = 12.sp, maxLines = 1) }
+                modifier = Modifier.weight(1f),
+                primary = true,
+                height = 36.dp,
+            )
         }
 
         ZdCard {
@@ -630,7 +637,8 @@ private fun EnvironmentTab(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedButton(
+                ZdCompactButton(
+                    text = "导出快照",
                     onClick = {
                         scope.launch {
                             val file = withContext(Dispatchers.IO) {
@@ -652,18 +660,15 @@ private fun EnvironmentTab(
                             exportLauncher.launch("zhengdao-snapshot.json")
                         }
                     },
-                    modifier = Modifier.weight(1f).height(36.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) { Text("导出快照", fontSize = 12.sp, maxLines = 1) }
-                OutlinedButton(
+                    modifier = Modifier.weight(1f),
+                    height = 36.dp,
+                )
+                ZdCompactButton(
+                    text = "导入快照",
                     onClick = { importLauncher.launch(arrayOf("*/*")) },
-                    modifier = Modifier.weight(1f).height(36.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) { Text("导入快照", fontSize = 12.sp, maxLines = 1) }
+                    modifier = Modifier.weight(1f),
+                    height = 36.dp,
+                )
             }
             resultText?.let {
                 Row(
@@ -688,10 +693,90 @@ private fun EnvironmentTab(
                 }
             }
         }
+
+        ZdCard {
+            ZdSectionHeader(
+                title = "本机监听端口（127.0.0.1）",
+                subtitle = if (ports.isEmpty()) "当前没有检测到监听端口（在终端里起个服务再回来看）"
+                else "共 ${ports.size} 个：点击复制地址，或输入端口用浏览器打开",
+            )
+            ports.take(24).forEach { p ->
+                val url = "http://127.0.0.1:$p"
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("url", url))
+                            Toast.makeText(context, "已复制 $url", Toast.LENGTH_SHORT).show()
+                        },
+                ) {
+                    Text(
+                        text = url,
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 11.dp)) {
+                        if (portText.isEmpty()) {
+                            Text(
+                                "输入端口号，如 8080",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        BasicTextField(
+                            value = portText,
+                            onValueChange = { portText = it.filter(Char::isDigit).take(5) },
+                            singleLine = true,
+                            textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+                ZdCompactButton(
+                    text = "打开",
+                    onClick = {
+                        val port = portText.toIntOrNull()
+                        if (port == null || port !in 1..65535) {
+                            Toast.makeText(context, "端口号要在 1~65535 之间", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val url = "http://127.0.0.1:$port"
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }.onFailure {
+                                Toast.makeText(context, "没有可用的浏览器打开 $url", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    modifier = Modifier.padding(start = 8.dp),
+                    primary = true,
+                    height = 38.dp,
+                )
+            }
+        }
     }
 }
 
-// ───────────────────────────── 文件与服务 ─────────────────────────────
+// ───────────────────────────── 文件管理 ─────────────────────────────
 
 private const val WORKBENCH_SD_ROOT = "/storage/emulated/0"
 
@@ -733,7 +818,7 @@ private fun copyPrivateEntry(src: File, destDir: File): File {
 }
 
 @Composable
-private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
+private fun FilesTab(onOpenDoc: (File) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val owner = LocalLifecycleOwner.current
@@ -744,8 +829,6 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
     var loading by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableStateOf(0) }
     var notice by remember { mutableStateOf<String?>(null) }
-    var ports by remember { mutableStateOf<List<Int>>(emptyList()) }
-    var portText by remember { mutableStateOf("") }
     var pendingExport by remember { mutableStateOf<File?>(null) }
     var actionTarget by remember { mutableStateOf<File?>(null) }
     var newFolderOpen by remember { mutableStateOf(false) }
@@ -846,20 +929,6 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
         }
     }
 
-    LaunchedEffect(owner) {
-        while (true) {
-            // 端口扫描同样跟生命周期走：后台不扫，省电也省 /proc。
-            if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                ports = withContext(Dispatchers.IO) {
-                    runCatching { WorkbenchNative.listeningPorts() }.getOrDefault(emptyList())
-                }
-                delay(5000)
-            } else {
-                delay(15_000)
-            }
-        }
-    }
-
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("*/*"),
     ) { uri ->
@@ -933,7 +1002,7 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 2.dp),
+            .padding(horizontal = 14.dp, vertical = 2.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         ZdCard {
@@ -948,12 +1017,11 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Spacer(Modifier.height(8.dp))
-                Button(
+                ZdCompactButton(
+                    text = "去授权",
+                    primary = true,
                     onClick = { openAllFilesAccessSettings() },
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                    modifier = Modifier.height(36.dp),
-                ) { Text("去授权", fontSize = 12.sp) }
+                )
             } else {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -971,7 +1039,10 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    OutlinedButton(
+                    ZdCompactButton(
+                        text = "上级",
+                        modifier = Modifier.weight(1f),
+                        enabled = runCatching { currentDir.canonicalPath != root.canonicalPath }.getOrDefault(true),
                         onClick = {
                             val parent = currentDir.parentFile
                             if (parent != null && isUnderSdRoot(root, parent)) {
@@ -979,35 +1050,26 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
                                 notice = null
                             }
                         },
-                        enabled = runCatching { currentDir.canonicalPath != root.canonicalPath }.getOrDefault(true),
-                        modifier = Modifier.weight(1f).height(36.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) { Text("上级", fontSize = 12.sp, maxLines = 1) }
-                    OutlinedButton(
+                    )
+                    ZdCompactButton(
+                        text = "新建文件夹",
+                        modifier = Modifier.weight(1f),
                         onClick = {
                             newFolderName = ""
                             newFolderError = null
                             newFolderOpen = true
                         },
-                        modifier = Modifier.weight(1f).height(36.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                    ) { Text("新建文件夹", fontSize = 12.sp, maxLines = 1) }
-                    OutlinedButton(
+                    )
+                    ZdCompactButton(
+                        text = "从私有导入",
+                        modifier = Modifier.weight(1f),
                         onClick = {
                             privateDir = privateRoot
                             privateNotice = null
                             privateTick++
                             privateOpen = true
                         },
-                        modifier = Modifier.weight(1f).height(36.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                    ) { Text("从私有导入", fontSize = 12.sp, maxLines = 1) }
+                    )
                 }
                 notice?.let {
                     Text(
@@ -1084,85 +1146,6 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
-            }
-        }
-
-        ZdCard {
-            ZdSectionHeader(
-                title = "本机监听端口（127.0.0.1）",
-                subtitle = if (ports.isEmpty()) "当前没有检测到监听端口（在终端里起个服务再回来看）"
-                else "共 ${ports.size} 个：点击复制地址，或输入端口用浏览器打开",
-            )
-            ports.take(24).forEach { p ->
-                val url = "http://127.0.0.1:$p"
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(android.content.ClipData.newPlainText("url", url))
-                            Toast.makeText(context, "已复制 $url", Toast.LENGTH_SHORT).show()
-                        },
-                ) {
-                    Text(
-                        text = url,
-                        color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
-                }
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 11.dp)) {
-                        if (portText.isEmpty()) {
-                            Text(
-                                "输入端口号，如 8080",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 12.sp,
-                            )
-                        }
-                        BasicTextField(
-                            value = portText,
-                            onValueChange = { portText = it.filter(Char::isDigit).take(5) },
-                            singleLine = true,
-                            textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-                Button(
-                    onClick = {
-                        val port = portText.toIntOrNull()
-                        if (port == null || port !in 1..65535) {
-                            Toast.makeText(context, "端口号要在 1~65535 之间", Toast.LENGTH_SHORT).show()
-                        } else {
-                            val url = "http://127.0.0.1:$port"
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                            }.onFailure {
-                                Toast.makeText(context, "没有可用的浏览器打开 $url", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                    modifier = Modifier.padding(start = 8.dp).height(38.dp),
-                ) { Text("打开", fontSize = 12.sp) }
             }
         }
     }
@@ -1544,95 +1527,6 @@ private fun FilesAndServicesTab(onOpenDoc: (File) -> Unit) {
                 )
             },
         )
-    }
-}
-
-// ───────────────────────────── Agent 与 AI 工具 ─────────────────────────────
-
-@Composable
-private fun AgentToolsTab() {
-    val context = LocalContext.current
-    val owner = LocalLifecycleOwner.current
-    var tick by remember { mutableStateOf(0) }
-    DisposableEffect(owner) {
-        val obs = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) tick++ }
-        owner.lifecycle.addObserver(obs)
-        onDispose { owner.lifecycle.removeObserver(obs) }
-    }
-    val agents = remember(tick) { AppState.agents(context) }
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        ZdCard {
-            ZdSectionHeader(
-                title = "Agent（只保留打开入口）",
-                subtitle = "安装、更新与卸载已收口到终端「管家」面板；工作台这里只保留打开入口。",
-            )
-            agents.forEach { agent ->
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = agent.name.trim().take(1).uppercase(Locale.ROOT).ifBlank { "A" },
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = agent.name,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (agent.desc.isNotBlank()) {
-                                Text(
-                                    text = agent.desc,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(top = 2.dp),
-                                )
-                            }
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Button(
-                            onClick = {
-                                val intent = Intent(context, ComposeTerminalActivity::class.java).apply {
-                                    putExtra("agent_id", agent.id)
-                                    if (!agent.launchCmd.isNullOrBlank()) putExtra("autocmd", agent.launchCmd)
-                                }
-                                context.startActivity(intent)
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                        ) { Text("打开", fontSize = 13.sp) }
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(12.dp))
     }
 }
 

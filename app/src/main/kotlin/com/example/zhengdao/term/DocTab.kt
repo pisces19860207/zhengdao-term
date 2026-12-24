@@ -1174,7 +1174,7 @@ fun DocTab(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
@@ -1332,41 +1332,6 @@ fun DocTab(
                             .remove("last_page")
                             .remove("last_cursor")
                             .apply()
-                    }
-                },
-                onOpenFiles = {
-                    if (busy) return@DocHome
-                    scope.launch {
-                        busy = true
-                        try {
-                            refreshFileList()
-                            showFiles = true
-                        } finally {
-                            busy = false
-                        }
-                    }
-                },
-                onNew = {
-                    if (busy) return@DocHome
-                    scope.launch {
-                        busy = true
-                        try {
-                            val res = withContext(Dispatchers.IO) { DocBridge.call("doc.create") }
-                            if (res.optBoolean("ok")) {
-                                docId = res.optString("docId", "")
-                                safUri = null
-                                safSize = -1L
-                                safFingerprint = null
-                                hostPath = ""
-                                docName = "未命名"
-                                applyPageJson(res, resetEditor = true)
-                                docName = "未命名"
-                            } else {
-                                message = res.optString("error", "新建失败")
-                            }
-                        } finally {
-                            busy = false
-                        }
                     }
                 },
             )
@@ -1843,7 +1808,7 @@ fun DocTab(
                                                     sdNotice = ""
                                                     sdDir = f
                                                 } else if (!DocBridge.isValidDocName(f.name)) {
-                                                    sdNotice = "这里只打开 .txt / .md；其他文件可在「文件/服务」打开或导出"
+                                                    sdNotice = "这里只打开 .txt / .md；其他文件可在「文件」页打开或导出"
                                                 } else if (!busy) {
                                                     scope.launch {
                                                         busy = true
@@ -2034,8 +1999,6 @@ private fun DocHome(
     recent: List<RecentDoc>,
     onOpenRecent: (RecentDoc) -> Unit,
     onDeleteRecent: (RecentDoc) -> Unit,
-    onOpenFiles: () -> Unit,
-    onNew: () -> Unit,
 ) {
     var pendingDelete by remember { mutableStateOf<RecentDoc?>(null) }
     pendingDelete?.let { doomed ->
@@ -2065,33 +2028,19 @@ private fun DocHome(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text("证道文档", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "txt / md 分页阅读与编辑：全文和分页由 Rust TextDocument 持有，只把当前页交给界面；" +
-                        "翻页/保存/查找替换通过增量接口，支持 20MB 小说级文件（上限 50MB）。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ZdCompactButton(text = "新建文档", onClick = onNew, primary = true)
-                    ZdCompactButton(text = "浏览文件", onClick = onOpenFiles)
-                }
-                Text(
-                    "guest 内可用 `zd doc list/read/search/replace/open/save/status` 读写同一批文档。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+        ZdCard {
+            Text("证道文档", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "txt / md 分页阅读与编辑：全文和分页由 Rust TextDocument 持有，只把当前页交给界面；" +
+                    "翻页/保存/查找替换通过增量接口，支持 20MB 小说级文件（上限 50MB）。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "新建、打开与 SD 卡文件都在上方工具栏；guest 内可用 `zd doc list/read/search/replace/open/save/status` 读写同一批文档。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         if (recent.isNotEmpty()) {
             Text("最近打开", style = MaterialTheme.typography.titleSmall)

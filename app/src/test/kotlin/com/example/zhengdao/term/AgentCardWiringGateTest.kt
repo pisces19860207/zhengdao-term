@@ -28,13 +28,15 @@ class AgentCardWiringGateTest {
     }
 
     @Test
-    fun `入口页经工作台进入 Agent 安装卡`() {
+    fun `入口页经工作台进入终端管家的 Agent 安装卡`() {
         val main = read("src/main/kotlin/com/example/zhengdao/term/MainActivity.kt")
         val workbench = read("src/main/kotlin/com/example/zhengdao/term/WorkbenchScreen.kt")
+        val manager = read("src/main/kotlin/com/example/zhengdao/term/TerminalManagerPanel.kt")
         assertTrue("入口页必须渲染 WorkbenchScreen", main.contains("WorkbenchScreen("))
-        // P1 工作台收敛：Agent 页只保留「打开」入口，安装卡不再嵌在工作台里（后续由管家 Agent 页接管）。
-        assertTrue("工作台 Agent 页应只保留打开入口", workbench.contains("Agent（只保留打开入口）"))
-        assertFalse("工作台不应再嵌入 AgentCardsContent", workbench.contains("AgentCardsContent("))
+        // 工作台已收敛为 权限/会话/环境/文件/文档 五个职责页；Agent 安装卡收口在终端顶栏「管家」的 Agent 页。
+        assertFalse("工作台不应再承载 Agent 页或嵌入 AgentCardsContent",
+            workbench.contains("AgentToolsTab") || workbench.contains("AgentCardsContent("))
+        assertTrue("终端管家的 Agent 页必须承载 AgentCardsContent", manager.contains("AgentCardsContent()"))
         assertTrue("AgentCardsScreen 必须提供可嵌入内容", read("src/main/kotlin/com/example/zhengdao/term/AgentCardsScreen.kt").contains("fun AgentCardsContent("))
         assertTrue("Agent 安装卡不能做成第二个 Activity", !main.contains("AgentCardsActivity"))
     }

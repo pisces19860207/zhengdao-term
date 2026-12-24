@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 工作台「任务 → 权限申请」与终端常驻通知的门禁（2026-12-24，T28）。
+ * 工作台「权限 → 权限申请」与终端常驻通知的门禁（2026-12-24，T28）。
  *
  * 背景：targetSdk 36 下新装 App 的通知权限默认关闭；只在 Manifest 声明
  * POST_NOTIFICATIONS 不够，界面必须显式读取当前状态并提供运行期申请入口。

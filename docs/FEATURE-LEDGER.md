@@ -862,6 +862,18 @@ Compose UI / Android 壳（Kotlin）
 
 - **P1 修复**：`ComposeTerminalActivity.openLink()` 不再直接 `ACTION_VIEW` 终端 OSC 8 URI，先经 `TerminalLinkPolicy.classify(uri, trustedLinkHosts)` 分类；`CONFIRM` 与 `OPEN_SYSTEM` 弹 `ExternalLinkConfirmDialog` 展示完整 URL，确认后才打开；http/https 打开成功后才把 host 记入会话信任簿（上限 64，LRU 淘汰），`REJECT` 只提示拦截。
 - **P2 修复**：`AcpSessionActivity.openUrl()`、登录链接与 `ResourceLink` 非 `file://` 分支统一走 `TerminalLinkPolicy` + `ExternalLinkOpener`；去掉 `startsWith("http")` 宽松判断和裸 `ACTION_VIEW`。`ExternalLinkOpener` 为本项目自研，不引第三方浏览器库；只使用系统 `ACTION_VIEW`/`ACTION_DIAL`，web 链接加 `CATEGORY_BROWSABLE` 并对 `Uri.host` 与策略 host 再做一致性校验，歧义即拒绝。
-- **解析加固**：`TerminalLinkPolicy` 改为单一严格解析，不再委托 JNI 的 `link.classify/link.host/link.scheme`；拒绝控制字符、空白、反斜杠、双向控制/零宽字符、非 ASCII host、空标签/前后点/连续点、非法端口与未加括号 IPv6；`intent/file/content/android-app` 与未知 scheme 一律拒绝。`mailto/tel/sms/geo` 也必须确认后交系统应用（`tel` 走 `ACTION_DIAL`）。
-- **测试**：新增 `ExternalLinkWiringGateTest` 锁定终端/ACP 必须经过策略与确认弹窗、禁止裸 `ACTION_VIEW` 回归；`TerminalLinkPolicyTest` 新增反斜杠/控制字符/畸形域名端口/Unicode 混淆/信任簿下危险链接仍拒等用例。本地 `:terminal-core:testDebugUnitTest :app:testDebugUnitTest` BUILD SUCCESSFUL。
+- **解析加固**：scheme/host/classify 的纯规则只在 Rust `rust/core/src/ops.rs` 维护一份；Kotlin `TerminalLinkPolicy` 只是 JNI 薄封装（`link.classify/link.host/link.scheme`，原生不可用或未知值 fail-closed），不再保留第二套 Kotlin 解析。解析拒绝控制字符、空白、反斜杠、双向控制/零宽字符、非 ASCII host、空标签/前后点/连续点、非法端口与未加括号 IPv6；`intent/file/content/android-app` 与未知 scheme 一律拒绝。`mailto/tel/sms/geo` 也必须确认后交系统应用（`tel` 走 `ACTION_DIAL`）。
+- **测试**：新增 `ExternalLinkWiringGateTest` 锁定终端/ACP 必须经过策略与确认弹窗、禁止裸 `ACTION_VIEW` 回归，并锁定 `TerminalLinkPolicy` 只调用 Rust 三个 op、Kotlin 不再手写 host/scheme 解析；Rust `ops.rs` 新增严格解析/危险输入/信任簿单测，Android 真机运行 `zhengdao_core` 链接相关 12 项单测通过。本地 `:terminal-core:testDebugUnitTest :app:testDebugUnitTest` BUILD SUCCESSFUL。Windows NDK 重建 `libzd_jni.so` 为 13,970,960 B / `58cfff06bb1e7386811f2accc71f72074a74151346df939d35d0d326cbe77aed`（4 个 PT_LOAD 均 0x4000 对齐）。
 - **真机**：release 签名包覆盖安装 `AD3J023824001723`；终端内打印 OSC 8 `https://example.com` 链接，点击弹出「要打开这个链接吗」并展示完整 URL；点「打开」跳转 Chrome；返回终端再次点击同一链接直接打开 Chrome（信任簿生效）。ACP 登录/资源链接路径由统一策略与门禁测试覆盖，未在真机触发 Agent 登录流程。未改版本号、未发版。
+
+### 6.33 工作台职责重整 + 许可证/外链卡/六套预设界面统一（2026-12-24，未发版）
+
+- **工作台信息架构（`WorkbenchScreen.kt`）**：由旧 4 页签「任务 / 环境 / 文件/服务 / 文档」改为五个 2 字职责页签 **权限 / 会话 / 环境 / 文件 / 文档**，顶栏用 `ZdTopBar` 副标题说明当前页职责，页签与许可证页共用 `ZdSegmentedTabs(perRow = 5)`。
+  - 权限：只承载权限申请（通知权限 → 所有文件访问 → 电池优化白名单）；会话：前台保活服务/终端会话状态与保活开关，不伪造任务队列，提示进程列表已收口到终端「管家」；环境：环境体检 + 配置快照导入导出 + 本机监听端口（127.0.0.1）；文件：只保留 SD 卡文件管理；文档：只承载 txt/md 文档。
+  - 删除未挂载的旧 `AgentToolsTab` 死代码，Agent 安装卡继续由终端「管家」的 Agent 页承载；`AgentCardWiringGateTest` 同步为管家入口门禁。
+  - 工作台内所有裸 `Button` / `OutlinedButton` 收口为 `ZdCompactButton`；五页根列水平内边距统一 14dp；`DocTab` 空状态卡片改用 `ZdCard`，移除与上方工具栏重复的「新建文档 / 浏览文件」按钮，过期文案「文件/服务」改为「文件」页。
+- **随包许可证（`TermSettingsScreen.kt`）**：继续 `ZdSegmentedTabs(perRow = 3)` + 单份正文卡片；tabs 到正文间距 8dp，正文卡片改回 `ZdCard` 默认内边距，页面 gutter 与工作台同为 14dp。
+- **终端外链确认卡（`ExternalLinkOpener.kt`）**：`ExternalLinkConfirmDialog` 改用 `SkinStore.effective(...).shell` 的对话框底色/正文/代码块/取消色/描边令牌，确认与取消按钮改用 `ZdCompactButton`，移除裸 `Button` / `TextButton`；六套预设通过既有 `ShellTokens` 对话框令牌自动跟随。
+- **文案**：设置「关于」摘要、README 工作台章节同步为五页签职责；3D 保持冻结，不新增/恢复任何入口。
+- **测试**：新增 `WorkbenchUiConsistencyGateTest`（五页签与职责、复用组件、无裸按钮、旧 `AgentToolsTab`/旧文案清除、外链卡主题令牌、六套预设令牌完整）；本地 `:app:testDebugUnitTest :terminal-core:testDebugUnitTest` BUILD SUCCESSFUL（app 23 套件 / 164 例 / 0 失败 / 1 跳过；terminal-core 53 套件 / 416 例 / 0 失败 / 94 跳过）；`:app:assembleRelease` 成功。
+- **真机**：PGT-AN10（Android 17 / API 37）覆盖安装最终签名包（11,751,853 B / SHA-256 `0a69fc7988be4751c3f28450de1d871d81cd063ff6ffa22c8144becd1422da86`）；核对五个工作台页签与副标题、文件页按钮、文档页空状态、随包许可证 3×2 tabs 与正文卡片、复古绿深色预设下工作台令牌跟随，随后恢复原「跟随系统」皮肤。未改版本号、未发版。

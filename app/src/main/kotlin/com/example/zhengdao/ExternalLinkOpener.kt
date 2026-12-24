@@ -5,7 +5,10 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -13,18 +16,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.isSystemInDarkTheme
 import com.example.zhengdao.term.R
+import com.example.zhengdao.term.SkinStore
+import com.example.zhengdao.term.ZdCompactButton
 import com.example.zhengdao.terminal.TerminalLinkPolicy
 import java.util.Locale
 
@@ -102,21 +109,35 @@ fun ExternalLinkConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val shell = SkinStore.effective(context, isSystemInDarkTheme()).shell
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.term_link_confirm_title)) },
+        shape = MaterialTheme.shapes.large,
+        containerColor = Color(shell.dialogContainer),
+        tonalElevation = 0.dp,
+        titleContentColor = Color(shell.onDialog),
+        textContentColor = Color(shell.onDialog),
+        title = {
+            Text(
+                text = stringResource(R.string.term_link_confirm_title),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+        },
         text = {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "终端或 Agent 给出的链接可以伪装文字和目标地址，请核对完整 URL：",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = Color(shell.onDialogMuted),
                 )
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(shell.dialogCancel),
+                    border = BorderStroke(1.dp, Color(shell.dialogOutline)),
                     modifier = Modifier
-                        .padding(top = 8.dp)
+                        .fillMaxWidth()
                         .heightIn(max = 220.dp),
                 ) {
                     SelectionContainer {
@@ -125,7 +146,7 @@ fun ExternalLinkConfirmDialog(
                             fontFamily = FontFamily.Monospace,
                             fontSize = 12.sp,
                             lineHeight = 17.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = Color(shell.onDialog),
                             modifier = Modifier
                                 .verticalScroll(rememberScrollState())
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -135,20 +156,27 @@ fun ExternalLinkConfirmDialog(
                 Text(
                     text = "只会用浏览器打开 http/https；mailto、tel、sms、geo 交系统应用；其他 scheme 一律拒绝。",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp),
+                    color = Color(shell.onDialogMuted),
                 )
             }
         },
         confirmButton = {
-            Button(onClick = onConfirm) {
-                Text(stringResource(R.string.term_link_confirm_open))
-            }
+            ZdCompactButton(
+                text = stringResource(R.string.term_link_confirm_open),
+                primary = true,
+                containerColor = Color(shell.primary),
+                contentColor = Color(shell.onPrimary),
+                onClick = onConfirm,
+            )
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.common_cancel))
-            }
+            ZdCompactButton(
+                text = stringResource(R.string.common_cancel),
+                containerColor = Color(shell.dialogCancel),
+                contentColor = Color(shell.onDialogCancel),
+                borderColor = Color(shell.dialogOutline),
+                onClick = onDismiss,
+            )
         },
     )
 }

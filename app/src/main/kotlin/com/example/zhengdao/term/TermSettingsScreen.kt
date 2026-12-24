@@ -965,20 +965,15 @@ private fun LicenseScreen(onBack: () -> Unit) {
             onSelect = { selected = it },
             perRow = 3,
         )
-        Spacer(Modifier.height(10.dp))
-        ZdCard(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(0.dp),
-        ) {
+        Spacer(Modifier.height(8.dp))
+        ZdCard(modifier = Modifier.fillMaxWidth()) {
             SelectionContainer {
                 Text(
                     text = if (selected.isEmpty()) missing else cache[selected] ?: loading,
                     fontSize = 12.sp,
                     lineHeight = 19.sp,
                     color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
