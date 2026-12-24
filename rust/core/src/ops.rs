@@ -721,6 +721,7 @@ pub(crate) fn proot_startup_script(kind: &str, arg: Option<&str>) -> Result<Stri
         ),
         "local_bin_path" => Ok("export PATH=\"/root/.local/bin:$PATH\"\n".to_string()),
         "colors" => Ok(PROOT_COLORS_SCRIPT.to_string()),
+        "osc133" => Ok(PROOT_OSC133_SCRIPT.to_string()),
         "banner" => Ok(PROOT_BANNER_SCRIPT.to_string()),
         "banner_text" => {
             let notice = arg.unwrap_or("").trim();
@@ -768,6 +769,55 @@ alias fgrep='fgrep --color=auto'
 alias diff='diff --color=auto'
 export GREP_COLORS='mt=01;31:fn=35:ln=32:se=36'
 export CLICOLOR=1
+"#;
+
+pub const PROOT_OSC133_SCRIPT: &str = r#"# 证道终端：bash OSC 133 / FinalTerm shell integration（App 启动时注入，按内容比对重写）
+# 仅提示符/命令生命周期提示，不参与安全判定；保留用户已有 PROMPT_COMMAND 与 PS1 主题。
+if [ -n "${__ZD_OSC133_LOADED:-}" ]; then
+  return 0 2>/dev/null || exit 0
+fi
+__ZD_OSC133_LOADED=1
+case "$-" in
+  *i*) ;;
+  *) return 0 2>/dev/null || exit 0 ;;
+esac
+if [ -z "${BASH_VERSION:-}" ]; then
+  return 0 2>/dev/null || exit 0
+fi
+
+__zd_osc133_status=0
+
+__zd_osc133_precmd() {
+  local __zd_st=$?
+  __zd_osc133_status=$__zd_st
+  printf '\033]133;D;%d\007\033]133;A\007' "$__zd_st"
+  return "$__zd_st"
+}
+
+__zd_osc133_postcmd() {
+  local __zd_major=${BASH_VERSINFO[0]:-0}
+  local __zd_minor=${BASH_VERSINFO[1]:-0}
+  # PS0 需要 bash 4.4+；旧版只发 A/B/D，宿主对缺少 C 的 D 会自动忽略。
+  if [ "$__zd_major" -gt 4 ] || { [ "$__zd_major" -eq 4 ] && [ "$__zd_minor" -ge 4 ]; }; then
+    case "${PS0-}" in
+      *"133;C"*) ;;
+      *) PS0='\[\e]133;C\a\]'"${PS0-}" ;;
+    esac
+  fi
+  case "${PS1-}" in
+    *"133;B"*) ;;
+    *) PS1="${PS1-}\[\e]133;B\a\]" ;;
+  esac
+  return "${__zd_osc133_status:-0}"
+}
+
+if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
+  PROMPT_COMMAND=( __zd_osc133_precmd "${PROMPT_COMMAND[@]}" __zd_osc133_postcmd )
+elif [ -n "${PROMPT_COMMAND-}" ]; then
+  PROMPT_COMMAND="__zd_osc133_precmd; ${PROMPT_COMMAND}; __zd_osc133_postcmd"
+else
+  PROMPT_COMMAND="__zd_osc133_precmd; __zd_osc133_postcmd"
+fi
 "#;
 
 pub const PROOT_BANNER_SCRIPT: &str = r#"# 证道启动横幅：首个 shell 打印即删

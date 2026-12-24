@@ -3,6 +3,7 @@ package com.example.zhengdao.term
 
 import android.app.Application
 import com.example.zhengdao.rust.CoreNative
+import com.example.zhengdao.terminal.AppVisibility
 import com.example.zhengdao.terminal.DocBridge
 import com.example.zhengdao.terminal.NetworkMonitor
 import com.example.zhengdao.ui.AgentManifest
@@ -22,5 +23,7 @@ class ZhengdaoApp : Application() {
         runCatching { DocBridge.start(this) }
         // 启动时按 TTL 刷新签名 Agent 清单；验签通过才写缓存，失败沿旧缓存/出厂版。
         AgentManifest.refresh(this)
+        // 命令完成通知只在 App 不在前台时发（OSC 133 后台通知）。
+        AppVisibility.register(this)
     }
 }

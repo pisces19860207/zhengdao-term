@@ -28,6 +28,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
@@ -49,7 +50,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.zhengdao.terminal.ProotExec
 import com.example.zhengdao.terminal.SessionManager
 import com.example.zhengdao.terminal.SoftwareNative
+import com.example.zhengdao.terminal.TerminalCommandNotifier
 import com.example.zhengdao.terminal.WorkbenchNative
+import java.text.SimpleDateFormat
+import java.util.Date
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -103,12 +107,13 @@ private val PanelError: Color
 
 /**
  * 终端顶栏「管家」展开的全屏管理面板（覆盖顶栏以下的终端区域，不新建 Activity）。
- * 四个页签：进程（P1 全功能）/ 软件（P1 骨架，查询走 Rust ProotExec）/ Agent、模型（占位）。
+ * 五个页签：进程（P1 全功能）/ 命令（OSC 133 时间线）/ 软件（查询走 Rust ProotExec）/
+ * Agent、模型（占位）。
  */
 @Composable
 internal fun TerminalManagerPanel(onClose: () -> Unit) {
     var tab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("进程", "软件", "Agent", "模型")
+    val tabs = listOf("进程", "命令", "软件", "Agent", "模型")
 
     Column(
         modifier = Modifier
@@ -166,10 +171,130 @@ internal fun TerminalManagerPanel(onClose: () -> Unit) {
         Spacer(Modifier.height(4.dp))
         when (tab) {
             0 -> ProcessTab()
-            1 -> SoftwareTab()
-            2 -> AgentManagerTab()
+            1 -> CommandTab()
+            2 -> SoftwareTab()
+            3 -> AgentManagerTab()
             else -> ModelProviderTab()
         }
+    }
+}
+
+@Composable
+private fun CommandTab() {
+    val context = LocalContext.current
+    val timeline = SessionManager.commandTimeline
+    var entries by remember { mutableStateOf(timeline.snapshot()) }
+    val timeFormat = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+    DisposableEffect(timeline) {
+        val remove = timeline.addListener { entries = it }
+        entries = timeline.snapshot()
+        onDispose { remove() }
+    }
+
+    fun copyCommand(command: String) {
+        runCatching {
+            val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("command", command))
+        }
+        Toast.makeText(context, "已复制命令", Toast.LENGTH_SHORT).show()
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "最近 ${entries.size} 条 · 点击命令可复制 · 最多保留 100 条",
+                color = PanelInk2,
+                fontSize = 11.sp,
+                modifier = Modifier.weight(1f),
+            )
+            ZdCompactButton(
+                text = "清空",
+                onClick = {
+                    timeline.clear()
+                    Toast.makeText(context, "已清空命令时间线", Toast.LENGTH_SHORT).show()
+                },
+                enabled = entries.isNotEmpty(),
+                small = true,
+                height = 28.dp,
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        if (entries.isEmpty()) {
+            Text(
+                text = "还没有命令记录。终端 shell 通过 OSC 133 标记提示符与命令结束；" +
+                    "执行命令后会显示在这里：主屏/分屏、运行中/退出码、耗时、开始时间，点一条即可复制。",
+                color = PanelInk2,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(vertical = 12.dp),
+            )
+        }
+        entries.forEach { entry ->
+            val paneLabel = if (entry.paneId == 2) "分屏" else "主屏"
+            val failed = entry.exitCode != null && entry.exitCode != 0
+            val statusText = when {
+                entry.running -> "运行中"
+                entry.exitCode != null -> "退出码 ${entry.exitCode}"
+                else -> "已结束"
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 3.dp)
+                    .background(PanelCard, RoundedCornerShape(6.dp))
+                    .border(1.dp, PanelOutline, RoundedCornerShape(6.dp))
+                    .clickable { copyCommand(entry.command) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "$paneLabel · ${timeFormat.format(Date(entry.startedAtMs))}",
+                        color = PanelInk2,
+                        fontSize = 10.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = statusText,
+                        color = when {
+                            entry.running -> PanelAccent
+                            failed -> PanelError
+                            else -> PanelInk2
+                        },
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = entry.command,
+                    color = PanelInk1,
+                    fontSize = 13.sp,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val meta = buildString {
+                    if (entry.running) {
+                        append("开始于 ")
+                        append(timeFormat.format(Date(entry.startedAtMs)))
+                    } else {
+                        entry.durationMs?.let { append("用时 ${TerminalCommandNotifier.formatDuration(it)}") }
+                        if (entry.exitCode != null) {
+                            if (isNotEmpty()) append(" · ")
+                            append("退出码 ${entry.exitCode}")
+                        }
+                    }
+                }
+                if (meta.isNotEmpty()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(text = meta, color = PanelInk2, fontSize = 10.sp)
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
     }
 }
 

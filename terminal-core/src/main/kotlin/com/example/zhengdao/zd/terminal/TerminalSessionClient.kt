@@ -18,6 +18,9 @@ interface TerminalSessionClient {
 
     fun onColorsChanged(session: TerminalSession)
 
+    /** OSC 133 语义标记（ASCII `'A'..'D'`）；默认空实现，兼容没有 shell 集成的会话。 */
+    fun onSemanticMark(session: TerminalSession, mark: Int, exitCode: Int) {}
+
     fun onTerminalCursorStateChange(state: Boolean)
 
     fun setTerminalShellPid(session: TerminalSession, pid: Int)

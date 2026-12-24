@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::emulator::{Emulator, Output, SessionClient};
+use crate::emulator::{Emulator, Output, SemanticMark, SessionClient};
 use crate::style;
 
 // ── 测试替身 ──────────────────────────────────────────────────────
@@ -17,6 +17,7 @@ struct Capture {
     colors_changed: u32,
     cursor_states: Vec<bool>,
     preferred_style: Option<i32>,
+    semantic_marks: Vec<(SemanticMark, Option<i32>)>,
 }
 
 struct TestOutput(Arc<Mutex<Capture>>);
@@ -42,6 +43,9 @@ impl Output for TestOutput {
     }
     fn colors_changed(&mut self) {
         self.0.lock().unwrap().colors_changed += 1;
+    }
+    fn semantic_mark(&mut self, mark: SemanticMark, exit_code: Option<i32>) {
+        self.0.lock().unwrap().semantic_marks.push((mark, exit_code));
     }
 }
 
@@ -867,6 +871,53 @@ fn osc_8_hyperlink_spans_and_query() {
     let long = format!("\x1b]8;;{}\x1b\\x", "h".repeat(4096));
     h.feed(&long);
     assert_eq!(h.emu.link_at(0, 7), None);
+}
+
+#[test]
+fn osc_133_semantic_marks_and_exit_codes() {
+    let mut h = Harness::new(20, 2);
+    h.feed("\x1b]133;A\x07\x1b]133;B\x07");
+    h.feed("\x1b]133;C;cmdline_url=echo%20hi\x07");
+    h.feed("\x1b]133;D;7;aid=42\x07");
+    // 没有退出码的 D、未知子标记、带 BEL/ST 两种终止符
+    h.feed("\x1b]133;D\x1b\\");
+    h.feed("\x1b]133;Z;ignored\x07");
+    // 第一次提示符前就可能只有 D（由宿主状态机自行忽略）
+    h.feed("\x1b]133;D;0\x07");
+    let marks = h.cap.lock().unwrap().semantic_marks.clone();
+    assert_eq!(
+        marks,
+        vec![
+            (SemanticMark::PromptStart, None),
+            (SemanticMark::PromptEnd, None),
+            (SemanticMark::CommandStart, None),
+            (SemanticMark::CommandEnd, Some(7)),
+            (SemanticMark::CommandEnd, None),
+            (SemanticMark::CommandEnd, Some(0)),
+        ]
+    );
+    // 控制序列不得泄漏到屏幕可见文本
+    assert_eq!(h.row(0), "");
+    assert_eq!(h.row(1), "");
+}
+
+#[test]
+fn osc_133_survives_split_chunks_without_screen_leak() {
+    let mut h = Harness::new(20, 2);
+    for chunk in ["\x1b]13", "3;A\x07\x1b]133;", "B\x07\x1b]133;C", "\x07\x1b]133;D;0\x07"] {
+        h.feed(chunk);
+    }
+    let marks = h.cap.lock().unwrap().semantic_marks.clone();
+    assert_eq!(
+        marks,
+        vec![
+            (SemanticMark::PromptStart, None),
+            (SemanticMark::PromptEnd, None),
+            (SemanticMark::CommandStart, None),
+            (SemanticMark::CommandEnd, Some(0)),
+        ]
+    );
+    assert_eq!(h.row(0), "");
 }
 
 #[test]

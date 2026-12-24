@@ -6,7 +6,9 @@ import android.os.Handler
 import android.os.Looper
 import androidx.core.content.edit
 import com.example.zhengdao.core.RunLog
+import com.example.zhengdao.zd.terminal.SemanticCommandTracker
 import com.example.zhengdao.zd.terminal.SessionHostNative
+import com.example.zhengdao.zd.terminal.TerminalCommandTimeline
 import com.example.zhengdao.zd.terminal.TerminalSession
 import com.example.zhengdao.zd.terminal.TerminalSessionClient
 
@@ -120,6 +122,17 @@ object SessionManager {
     var onCopyText: ((String) -> Unit)? = null
     /** 粘贴请求转发（ACTION_PASTE → 宿主实现读剪贴板写入会话） */
     var onPasteRequest: (() -> Unit)? = null
+
+    /** OSC 133 命令时间线：终端管理面板「命令」页签读取并订阅。 */
+    val commandTimeline = TerminalCommandTimeline()
+
+    /** OSC 133 语义标记状态机（按 pane 记命令开始/结束）。 */
+    private val semanticTracker = SemanticCommandTracker()
+
+    /** 回到终端页时撤下后台命令完成通知。 */
+    fun dismissCommandNotification() {
+        appContext?.let { TerminalCommandNotifier.cancel(it) }
+    }
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -389,6 +402,8 @@ object SessionManager {
         secondarySession = null
         startedAtMs = 0L
         isFallback = false
+        semanticTracker.reset()
+        commandTimeline.clear()
         // 宿主 Drop 会 kill 全部 pane 的进程组并回收线程；先销毁宿主，再清残留会话对象。
         destroyHostLocked()
         s?.finishIfRunning()
@@ -439,6 +454,8 @@ object SessionManager {
                     }
                 }
                 RunLog.log("副 pane 退出 pane=$paneId code=$code")
+                semanticTracker.forgetPane(paneId)
+                commandTimeline.abandonPane(paneId)
                 onSplitChanged?.invoke(false)
                 return@post
             }
@@ -446,6 +463,7 @@ object SessionManager {
             if (!finished.isRunning) {
                 session = null
                 secondarySession = null
+                semanticTracker.reset()
                 destroyHostLocked()
                 startedAtMs = 0L
                 // 会话是「自己结束」的（用户敲了 exit / 宿主 pane 被关闭），
@@ -478,6 +496,24 @@ object SessionManager {
         }
         override fun onBell(session: TerminalSession) {}
         override fun onColorsChanged(session: TerminalSession) {}
+        override fun onSemanticMark(session: TerminalSession, mark: Int, exitCode: Int) {
+            val paneId = paneIdOf(session)
+            when (val event = semanticTracker.onMark(mark, paneId, session.semanticCommand, exitCode)) {
+                is SemanticCommandTracker.Event.CommandStarted -> {
+                    commandTimeline.start(event.paneId, event.command, event.startedAtMs)
+                }
+                is SemanticCommandTracker.Event.CommandFinished -> {
+                    commandTimeline.finish(
+                        event.paneId,
+                        event.endedAtMs,
+                        event.durationMs,
+                        event.exitCode,
+                    )
+                    appContext?.let { TerminalCommandNotifier.onCommandFinished(it, event) }
+                }
+                null -> {}
+            }
+        }
         override fun onTerminalCursorStateChange(state: Boolean) {}
         override fun setTerminalShellPid(session: TerminalSession, pid: Int) {}
         // §B-补-49 🟢4（2026-10-14）：改传 BAR（细竖线，值 2）——用户明确要求"光标细一点"。
@@ -495,6 +531,12 @@ object SessionManager {
         override fun logStackTrace(tag: String, e: Exception) {
             RunLog.log("E: ${e.message}")
         }
+    }
+
+    private fun paneIdOf(session: TerminalSession): Int {
+        val id = session.hostPaneId
+        if (id > 0) return id
+        return if (session === secondarySession) 2 else 1
     }
 
     private const val INITIAL_COLS = 80

@@ -1110,6 +1110,12 @@ fn run_prepare(inp: &Input) -> Outcome {
             Ok(_) => {}
             Err(e) => events.push(Event::Log(format!("写入 zz-colors.sh 失败: {e}"))),
         }
+
+        let want_osc133 = ops::proot_startup_script("osc133", None).unwrap_or_default();
+        match write_exact(&profile_dir.join("zz-osc133.sh"), &want_osc133) {
+            Ok(_) => {}
+            Err(e) => events.push(Event::Log(format!("写入 zz-osc133.sh 失败: {e}"))),
+        }
     }
 
     // uv 系统级配置
@@ -1653,6 +1659,10 @@ mod tests {
         assert_eq!(
             fs::read_to_string(fx.rootfs.join("etc/profile.d/zz-colors.sh")).unwrap(),
             ops::proot_startup_script("colors", None).unwrap()
+        );
+        assert_eq!(
+            fs::read_to_string(fx.rootfs.join("etc/profile.d/zz-osc133.sh")).unwrap(),
+            ops::proot_startup_script("osc133", None).unwrap()
         );
         let zzclean = fx.rootfs.join("usr/local/bin/zzclean");
         assert_eq!(fs::read_to_string(&zzclean).unwrap(), ops::cache_zzclean_script());

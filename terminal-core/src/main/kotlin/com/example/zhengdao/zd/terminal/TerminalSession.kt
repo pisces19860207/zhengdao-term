@@ -16,6 +16,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import com.example.zhengdao.zd.compose.TerminalCommandLine
 
 /**
  * 一条终端会话：连接自研 Rust PTY（`ZdPtyJni`）、Rust 仿真器（`TerminalEmulator`）与 UI 回调。
@@ -59,6 +60,19 @@ class TerminalSession(
     var mSessionName: String? = null
 
     private var emulatorRef: TerminalEmulator? = null
+
+    /**
+     * OSC 133 `B` 标记时从屏幕当前行光标前缀捕获的提示符文本。
+     * 没有 shell 集成（或旧 bash 未发射标记）时为 null，视图层可回退到逐字输入的猜测。
+     */
+    @Volatile
+    var semanticPrompt: String? = null
+        private set
+
+    /** OSC 133 `C` 标记时从提示符后提取出来的命令文本（空白/提取失败时为 null）。 */
+    @Volatile
+    var semanticCommand: String? = null
+        private set
     private val ptyToSession = ByteQueue(64 * 1024)
     private val sessionToPty = ByteQueue(4096)
 
@@ -471,6 +485,47 @@ class TerminalSession(
 
     override fun onColorsChanged() {
         client?.onColorsChanged(this)
+    }
+
+    override fun onSemanticMark(mark: Int, exitCode: Int) {
+        when (mark) {
+            SemanticCommandTracker.MARK_PROMPT_END -> {
+                semanticCommand = null
+                semanticPrompt = captureSemanticPrompt()
+            }
+            SemanticCommandTracker.MARK_COMMAND_START -> {
+                semanticCommand = extractSemanticCommand()
+            }
+            else -> {
+                semanticCommand = null
+            }
+        }
+        client?.onSemanticMark(this, mark, exitCode)
+    }
+
+    private fun captureSemanticPrompt(): String? {
+        val em = emulatorRef ?: return null
+        if (em.isAlternateBufferActive) return null
+        val row = em.cursorRow
+        val col = em.cursorCol
+        if (row !in 0 until em.mRows || col <= 0) return null
+        val snap = em.screen.getRowSnapshot(row)
+        val end = snap.findStartOfColumn(col).coerceIn(0, snap.spaceUsed)
+        if (end <= 0) return null
+        val prefix = String(snap.mText, 0, end)
+        return prefix.takeIf { it.isNotBlank() }
+    }
+
+    private fun extractSemanticCommand(): String? {
+        val em = emulatorRef ?: return null
+        if (em.isAlternateBufferActive) return null
+        val prompt = semanticPrompt ?: return null
+        val rows = ArrayList<String>(em.mRows)
+        for (r in 0 until em.mRows) {
+            val snap = em.screen.getRowSnapshot(r)
+            rows.add(String(snap.mText, 0, snap.spaceUsed.coerceAtMost(snap.mText.size)))
+        }
+        return TerminalCommandLine.extract(rows, em.cursorRow, prompt)
     }
 
     /** 读取 shell 当前工作目录；拿不到返回 null。 */

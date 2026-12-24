@@ -30,6 +30,24 @@ pub trait Output: Send {
     fn bell(&mut self);
     /// 调色板发生变化（OSC 4 / 10 / 11 / 12 / 104 / 110 / 111 / 112）。
     fn colors_changed(&mut self);
+    /// Shell Integration 语义标记（OSC 133）。默认空实现，保持既有测试替身兼容。
+    fn semantic_mark(&mut self, _mark: SemanticMark, _exit_code: Option<i32>) {}
+}
+
+/// OSC 133 语义标记（FinalTerm / shell integration）。
+///
+/// 这些标记只描述 shell 的提示符/命令生命周期，不参与危险命令判定等安全边界；
+/// 任意来宾程序都能打印它们，因此宿主只应把它当作提示与时间线信号。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SemanticMark {
+    /// `133;A`：提示符开始。
+    PromptStart,
+    /// `133;B`：提示符结束，命令行输入开始。
+    PromptEnd,
+    /// `133;C`：命令已提交，输出开始。
+    CommandStart,
+    /// `133;D[;exit]`：命令结束，可能带退出码。
+    CommandEnd,
 }
 
 /// 仿真器向会话层查询/通知的钩子（由 JNI 桥实现）。要求 `Send`，原因同 [`Output`]。
@@ -2035,8 +2053,32 @@ impl Emulator {
             }
             "8" => self.osc_hyperlink(rest),
             "52" => self.osc_clipboard(rest),
+            "133" => self.osc_semantic(rest),
             _ => {}
         }
+    }
+
+    /// OSC 133（FinalTerm shell integration）：
+    /// `A` 提示符开始、`B` 提示符结束、`C` 命令提交、`D[;exit]` 命令结束。
+    /// 未知子标记忽略；不把控制序列写进屏幕，也不产生 PTY 应答。
+    fn osc_semantic(&mut self, rest: &str) {
+        let mut parts = rest.split(';');
+        let kind = parts.next().unwrap_or("").trim();
+        let mark = match kind {
+            "A" => SemanticMark::PromptStart,
+            "B" => SemanticMark::PromptEnd,
+            "C" => SemanticMark::CommandStart,
+            "D" => SemanticMark::CommandEnd,
+            _ => return,
+        };
+        let exit_code = if matches!(mark, SemanticMark::CommandEnd) {
+            parts
+                .next()
+                .and_then(|token| token.trim().parse::<i32>().ok())
+        } else {
+            None
+        };
+        self.output.semantic_mark(mark, exit_code);
     }
 
     fn osc_palette(&mut self, rest: &str) {

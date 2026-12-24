@@ -22,7 +22,7 @@ use crate::jni_compat::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE
 use crate::jni_compat::{JNIEnv, JavaVM};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, OnceLock};
-use zd_vt::emulator::{Emulator, Output, SessionClient};
+use zd_vt::emulator::{Emulator, Output, SemanticMark, SessionClient};
 use zd_vt::style::NUM_INDEXED_COLORS;
 
 enum CallbackEvent {
@@ -32,6 +32,7 @@ enum CallbackEvent {
     PasteFromClipboard,
     Bell,
     ColorsChanged,
+    SemanticMark { mark: u8, exit_code: i32 },
     CursorStateChanged(bool),
     Log { error: bool, tag: String, message: String },
 }
@@ -166,6 +167,19 @@ impl Output for JniOutput {
     fn colors_changed(&mut self) {
         self.sink.push(CallbackEvent::ColorsChanged);
     }
+
+    fn semantic_mark(&mut self, mark: SemanticMark, exit_code: Option<i32>) {
+        let code = match mark {
+            SemanticMark::PromptStart => b'A',
+            SemanticMark::PromptEnd => b'B',
+            SemanticMark::CommandStart => b'C',
+            SemanticMark::CommandEnd => b'D',
+        };
+        self.sink.push(CallbackEvent::SemanticMark {
+            mark: code,
+            exit_code: exit_code.unwrap_or(-1),
+        });
+    }
 }
 
 struct JniClient {
@@ -276,6 +290,18 @@ fn dispatch_one(sink: &Arc<CallbackSink>, event: CallbackEvent) {
                 let output = &sink.output;
                 let _ = crate::callback::with_env(&sink.vm, |env| -> crate::jni_compat::errors::Result<()> {
                     env.call_method(output.as_obj(), "onColorsChanged", "()V", &[])?;
+                    Ok(())
+                });
+            }
+            CallbackEvent::SemanticMark { mark, exit_code } => {
+                let output = &sink.output;
+                let _ = crate::callback::with_env(&sink.vm, |env| -> crate::jni_compat::errors::Result<()> {
+                    env.call_method(
+                        output.as_obj(),
+                        "onSemanticMark",
+                        "(II)V",
+                        &[JValue::Int(mark as jint), JValue::Int(exit_code as jint)],
+                    )?;
                     Ok(())
                 });
             }

@@ -142,14 +142,18 @@ class TerminalViewState(
     /** 从终端屏幕提取提示符后的当前命令行；屏幕不可用时退回本地缓冲。 */
     private fun currentCommandLine(): String {
         val em = emulator
-        val prompt = linePrompt
-        if (em != null && prompt != null) {
+        if (em != null) {
             val rows = ArrayList<String>(em.mRows)
             for (r in 0 until em.mRows) {
                 val snap = em.screen.getRowSnapshot(r)
                 rows.add(String(snap.mText, 0, snap.spaceUsed.coerceAtMost(snap.mText.size)))
             }
-            TerminalCommandLine.extract(rows, em.cursorRow, prompt)?.let { return it }
+            // 优先用 OSC 133 B 标记捕获的真实提示符；没有 shell 集成（或提示符不匹配，
+            // 如嵌套 shell）时回退到首次输入前的猜测。
+            val prompts = listOfNotNull(session?.semanticPrompt, linePrompt).distinct()
+            for (prompt in prompts) {
+                TerminalCommandLine.extract(rows, em.cursorRow, prompt)?.let { return it }
+            }
         }
         return inputLine.toString().trim()
     }

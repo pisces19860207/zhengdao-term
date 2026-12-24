@@ -426,6 +426,7 @@ class ComposeTerminalActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        SessionManager.dismissCommandNotification()
         installSessionCallbacks()
         if (envUpdatePending) {
             envUpdatePending = false

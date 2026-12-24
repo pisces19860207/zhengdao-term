@@ -24,4 +24,11 @@ abstract class TerminalOutput {
     abstract fun onBell()
 
     abstract fun onColorsChanged()
+
+    /**
+     * Shell Integration 语义标记（OSC 133）：
+     * [mark] 为 `'A'`（提示符开始）、`'B'`（提示符结束）、`'C'`（命令提交）、`'D'`（命令结束）；
+     * [exitCode] 仅 `D` 可能有效，缺失时为 -1。
+     */
+    open fun onSemanticMark(mark: Int, exitCode: Int) {}
 }

@@ -36,7 +36,8 @@ object CacheNotifier {
      * 回到主界面，没进终端」或反过来。请求码是这三条通知唯一的身份，不许再撞：
      * 本处 [REQ_CACHE]＝4101、`InstallNotifier.REQ_INSTALL`＝4102、
      * `SessionService.REQ_KEEPALIVE`＝4103、`BaopuCompletionNotifier.REQ_SESSION`＝4106
-     * （第一百六十九批新增）。改任何一个都要同步登记（门禁按源码钉）。
+     * （第一百六十九批新增）、`TerminalCommandNotifier.REQ_COMMAND_DONE`＝4107（OSC 133 命令通知）。
+     * 改任何一个都要同步登记（门禁按源码钉）。
      */
     internal const val REQ_CACHE = 4101
 
