@@ -1,0 +1,183 @@
+name: fdroid-repo
+
+# 证道终端（zhengdao-term）· 自建 F-Droid 源同步
+#
+# GitHub Release 发布（published）后自动把 arm64 APK 同步进 fdroid-repo 分支，
+# 重新生成 index 并用仓库签名钥匙（Secrets 里的 fdroid-repo.jks）重签三个索引 jar。
+# 也可手动 workflow_dispatch 指定 tag 重跑；同一 versionCode 已发布且 APK 哈希一致时
+# 幂等跳过（不产生空提交）。
+#
+# 依赖的仓库 Secrets（Settings → Secrets and variables → Actions）：
+#   FDROID_KEYSTORE_BASE64   fdroid-repo.jks 的 base64（单行）
+#   FDROID_KEYSTORE_PASSWORD keystore 密码（storepass = keypass）
+#   FDROID_KEY_ALIAS         可选，默认 fdroid
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的 Release tag（如 v0.2.5）"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fdroid-repo-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout main（脚本与 tag 信息）
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: 解析目标 tag
+        id: rel
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "release" ]; then TAG="$RELEASE_TAG"; else TAG="$INPUT_TAG"; fi
+          TAG="${TAG#v}"
+          TAG="v$TAG"
+          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "::error::找不到 tag $TAG"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "目标 tag: $TAG"
+
+      - name: 从 tag 读取 versionCode / versionName
+        id: ver
+        env:
+          TAG: ${{ steps.rel.outputs.tag }}
+        run: |
+          set -euo pipefail
+          GRADLE="$(git show "$TAG:app/build.gradle.kts")"
+          CODE="$(printf '%s\n' "$GRADLE" | sed -n 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n1)"
+          VNAME="$(printf '%s\n' "$GRADLE" | sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
+          if [ -z "$CODE" ] || [ -z "$VNAME" ]; then
+            echo "::error::无法从 $TAG:app/build.gradle.kts 解析 versionCode / versionName"
+            exit 1
+          fi
+          echo "versionCode=$CODE" >> "$GITHUB_OUTPUT"
+          echo "versionName=$VNAME" >> "$GITHUB_OUTPUT"
+          echo "版本: $VNAME (versionCode $CODE)"
+
+      - name: 下载 Release APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.rel.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/apk"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" --pattern '*arm64*.apk' --dir "$RUNNER_TEMP/apk"
+          COUNT="$(find "$RUNNER_TEMP/apk" -maxdepth 1 -name '*.apk' | wc -l)"
+          if [ "$COUNT" -ne 1 ]; then
+            echo "::error::期望恰好 1 个 arm64 APK 资产，实际 $COUNT 个"
+            ls -la "$RUNNER_TEMP/apk"
+            exit 1
+          fi
+          ls -la "$RUNNER_TEMP/apk"
+
+      - name: Checkout fdroid-repo 分支
+        uses: actions/checkout@v4
+        with:
+          ref: fdroid-repo
+          path: fdroid-work
+          fetch-depth: 1
+          persist-credentials: true
+
+      - name: 生成索引
+        id: gen
+        env:
+          VNAME: ${{ steps.ver.outputs.versionName }}
+          VCODE: ${{ steps.ver.outputs.versionCode }}
+        run: |
+          set -euo pipefail
+          APK="$(find "$RUNNER_TEMP/apk" -maxdepth 1 -name '*.apk' | head -n1)"
+          python3 tools/sync-fdroid-repo.py \
+            --repo-dir fdroid-work/fdroid/repo \
+            --apk "$APK" \
+            --version-name "$VNAME" \
+            --version-code "$VCODE"
+
+      - name: 重签索引 jar
+        if: steps.gen.outputs.changed == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.FDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.FDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.FDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_B64:-}" ] || [ -z "${KEYSTORE_PASSWORD:-}" ]; then
+            echo "::error::缺少 Secrets: FDROID_KEYSTORE_BASE64 / FDROID_KEYSTORE_PASSWORD"
+            exit 1
+          fi
+          ALIAS="${KEY_ALIAS:-fdroid}"
+          KS="$RUNNER_TEMP/fdroid-repo.jks"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$KS"
+          REPO="$GITHUB_WORKSPACE/fdroid-work/fdroid/repo"
+          WORK="$RUNNER_TEMP/jarsign"
+          rm -rf "$WORK"
+          mkdir -p "$WORK"
+          for pair in index.xml:index.jar index-v1.json:index-v1.jar entry.json:entry.jar; do
+            src="${pair%%:*}"
+            jar="${pair##*:}"
+            d="$WORK/$jar"
+            mkdir -p "$d"
+            cp "$REPO/$src" "$d/$src"
+            rm -f "$REPO/$jar"
+            (cd "$d" && jar cf "$REPO/$jar" "$src")
+            jarsigner -keystore "$KS" -storepass "$KEYSTORE_PASSWORD" -keypass "$KEYSTORE_PASSWORD" \
+              -digestalg SHA-256 -sigalg SHA256withRSA "$REPO/$jar" "$ALIAS" >/dev/null
+            echo "已签名: $jar"
+          done
+          rm -f "$KS"
+
+      - name: 提交并推送 fdroid-repo
+        if: steps.gen.outputs.changed == 'true'
+        working-directory: fdroid-work
+        env:
+          VNAME: ${{ steps.ver.outputs.versionName }}
+          VCODE: ${{ steps.ver.outputs.versionCode }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A fdroid/repo
+          if git diff --cached --quiet; then
+            echo "索引无变化，跳过提交"
+            exit 0
+          fi
+          git commit -m "fdroid-repo: publish ${VNAME} (versionCode ${VCODE})"
+          git push origin HEAD:fdroid-repo
+
+      - name: 写入运行摘要
+        if: always()
+        env:
+          VNAME: ${{ steps.ver.outputs.versionName }}
+          VCODE: ${{ steps.ver.outputs.versionCode }}
+          CHANGED: ${{ steps.gen.outputs.changed }}
+          APK_NAME: ${{ steps.gen.outputs.apk_name }}
+          SHA256: ${{ steps.gen.outputs.sha256 }}
+        run: |
+          {
+            echo "### fdroid-repo 同步"
+            echo ""
+            echo "- 版本: ${VNAME:-?} (versionCode ${VCODE:-?})"
+            echo "- APK: ${APK_NAME:-?}"
+            echo "- SHA-256: \`${SHA256:-?}\`"
+            echo "- 索引有变化: ${CHANGED:-?}"
+          } >> "$GITHUB_STEP_SUMMARY"
