@@ -656,16 +656,22 @@ fn vm_read(pid: i32, addr: u64, len: usize) -> Option<Vec<u8>> {
         iov_base: addr as *mut c_void,
         iov_len: len,
     };
-    let n = unsafe {
-        libc::syscall(
-            SYS_PROCESS_VM_READV,
-            pid,
-            &local as *const libc::iovec,
-            1usize,
-            &remote as *const libc::iovec,
-            1usize,
-            0usize,
-        )
+    let n = loop {
+        let n = unsafe {
+            libc::syscall(
+                SYS_PROCESS_VM_READV,
+                pid,
+                &local as *const libc::iovec,
+                1usize,
+                &remote as *const libc::iovec,
+                1usize,
+                0usize,
+            )
+        };
+        if n < 0 && errno() == libc::EINTR {
+            continue;
+        }
+        break n;
     };
     if n > 0 && (n as usize) <= len {
         // process_vm_readv 允许部分成功：字符串靠近映射末尾时只读回有效页内字节，
@@ -718,16 +724,22 @@ fn vm_write(pid: i32, addr: u64, data: &[u8]) -> bool {
         iov_base: addr as *mut c_void,
         iov_len: data.len(),
     };
-    let n = unsafe {
-        libc::syscall(
-            SYS_PROCESS_VM_WRITEV,
-            pid,
-            &local as *const libc::iovec,
-            1usize,
-            &remote as *const libc::iovec,
-            1usize,
-            0usize,
-        )
+    let n = loop {
+        let n = unsafe {
+            libc::syscall(
+                SYS_PROCESS_VM_WRITEV,
+                pid,
+                &local as *const libc::iovec,
+                1usize,
+                &remote as *const libc::iovec,
+                1usize,
+                0usize,
+            )
+        };
+        if n < 0 && errno() == libc::EINTR {
+            continue;
+        }
+        break n;
     };
     if n == data.len() as c_long {
         return true;
@@ -783,9 +795,19 @@ fn read_cstring_limit(pid: i32, addr: u64, limit: usize, overflow_errno: i32) ->
     }
     let mut out = Vec::new();
     let mut off = 0u64;
+    // 首块 128 字节保住常见短路径的单次小拷贝；未命中 NUL 后改用 2 KiB 大块，
+    // 长路径/长 argv 减少 process_vm_readv 次数。
+    const FIRST_CHUNK: usize = 128;
+    const NEXT_CHUNK: usize = 2048;
     while out.len() < limit {
         let cur = addr.checked_add(off).ok_or(14i32)?;
-        let chunk = vm_read(pid, cur, 128).ok_or(14i32)?;
+        let remaining = limit - out.len();
+        let want = if out.is_empty() {
+            FIRST_CHUNK.min(remaining)
+        } else {
+            NEXT_CHUNK.min(remaining)
+        };
+        let chunk = vm_read(pid, cur, want).ok_or(14i32)?;
         if chunk.is_empty() {
             break;
         }
@@ -1197,6 +1219,8 @@ impl Tracer {
             } else {
                 s.remove(&tid);
             }
+        } else {
+            eprintln!("zd_proot: loader_tids lock poisoned while updating tid={tid} loader={loader}");
         }
     }
 

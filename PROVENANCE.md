@@ -73,7 +73,7 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 
 | 文件 | 模块/来源 | 字节 | SHA256（小写） |
 |---|---|---|---|
-| `terminal-core/.../libzd_proot.so` | `rust/proot` | 781024 | `1418f42aa3cf6f22508611e894692adbbba948aae0d124696f3170ea71f67a1d` |
+| `terminal-core/.../libzd_proot.so` | `rust/proot` | 785960 | `c65711968e70a0076d84392e1b3d333d36e8dfb3057f474c3ce862f68fcda6a4` |
 | `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d` + `rust/session`） | 13979456 | `1bed9df7f6195697eb044c4a0c8e4e02a164bd43516fde76d525ace731fa107e` |
 
 > **P3/P4（2026-12-17）**：原 Termux proot 四件套（GPL-2.0/LGPL-3.0/BSD-3）与 `libzstd-jni` 已整体删除。
@@ -276,3 +276,10 @@ git 历史留在主仓；原 `zd/terminal` 下的上游改写已于 2026-12-18 �
    - **openat 回复**：优先用 `SECCOMP_ADDFD_FLAG_SEND` 把 `ADDFD` 与 `NOTIF_SEND` 合并为一次 ioctl（成功返回 `Ok(None)` 不再二次回复），遇到内核不支持（`EINVAL`/`ENOTTY`/`EOPNOTSUPP`）时置进程级状态并回退原两步 `ADDFD + NOTIF_SEND`；两次 `ID_VALID` 校验与 `O_PATH -> TRACE` 分流保持不变。
    - **失败边界**：`loader_tids` 锁异常由原 `unwrap_or(true)`（fail-open CONTINUE）改为回 `EIO` fail-closed；`NOTIF_RECV` 对 `EINTR/ENOENT/EAGAIN` 重试、其它瞬态错误短暂休眠重试，不再减员到 0 个 worker；receiver/worker 线程创建失败记 stderr 日志，无 worker 时关闭 listener，receiver 起不来时关闭 tracer 侧 socketpair 且 `send_fd` 使用 `MSG_NOSIGNAL` 防 loader 被 SIGPIPE 提前终止；`process_vm_readv` 改为复用栈缓冲、保留真实 errno 并对 `EINTR` 重试。
    - **验证**：`cargo check --lib --tests --target aarch64-linux-android --locked` 通过；aarch64 测试二进制在真机 `AD3J023824001723` 跑 37 项全通过（含新增 2 项）；`python tools/check-security-gates.py`、`python tools/check-proot-matrix.py` 通过；Windows NDK r27.2.12479018 重建 `libzd_proot.so` 为 781024 B / `1418f42aa3cf6f22508611e894692adbbba948aae0d124696f3170ea71f67a1d`（4 个 PT_LOAD 均 0x4000 对齐），`ProotBinaries.PINNED` 与 §4 已同步。真机覆盖安装 release APK 后在 guest 实测：tracer 继承 Android App 基线 1 层 seccomp，loader 再装 proot 1 层，guest 读到 `Seccomp_filters: 2`；`zd-notif-0`/`zd-notif-1` 两个 supervisor 线程存在；`os.open("/root/.hermes/state.db", O_PATH|O_NOFOLLOW|O_CLOEXEC)` 返回 fd 3、`fstat` 模式 `0o100600`；2000 次普通 openat 循环 0.132s、8 线程各 300 次并发 openat 通过、umask 027 下新建文件模式 640；`hermes` 启动 Hermes Agent v1.0.8（含 world-book-mcp 工具集）并 Ctrl+C 优雅退出打印「下次来喝茶。🍵」。未改 `libzd_jni.so`、`versionCode`/`versionName`，未发版。
+
+55. **proot supervisor 失败兜底、信号隔离与读取优化（2026-12-26，未发版）**：`rust/proot/src/seccomp.rs` 与 `rust/proot/src/tracer.rs`（零新增 crate）：
+   - **worker fail-fast**：新增 `WorkerGuard` 存活计数；任一 supervisor worker 因致命错误或 unwind 退出时递减，最后一个 worker 消失即打日志并 `_exit(127)`，避免 listener 无人消费导致 guest openat 永久挂起（`PTRACE_O_EXITKILL` 负责清掉 tracee）；receiver 创建 0 个 worker 时同样 fail-fast，不再只关 listener。
+   - **信号隔离与 EINTR**：`block_supervisor_signals()` 用 `pthread_sigmask(SIG_BLOCK)` 屏蔽 receiver 与 worker 线程的全部可捕获信号，进程级信号留给 tracer 主线程；`ioctl_notif` 统一对 `EINTR` 重试，覆盖 `NOTIF_RECV/SEND/ID_VALID/ADDFD`；worker 的宿主 `openat`、tracer 的 `process_vm_readv`/`process_vm_writev` 也补 `EINTR` 重试。
+   - **ADDFD 可观测性**：`ADDFD_FLAG_SEND` 回退 errno 增加 `ENOSYS`；首次启用或首次回退各打一行 stderr，首次探测/回退状态用常量与原子状态区分；`loader_tids` 锁中毒只打一次日志并继续回 `EIO` fail-closed。
+   - **读取微优化**：`read_remote_cstring` 首块 256B 后按剩余上限（最多 4096B）一次读取，长路径减少 `process_vm_readv` 次数且短路径不增加拷贝；tracer `read_cstring_limit` 首块 128B、后续 2 KiB 分块，长路径/argv 减少 syscall。
+   - **验证**：`cargo check --lib --tests --target aarch64-linux-android --locked` 通过；新增 `addfd_send_fallback_covers_old_kernel_errnos` 与 `remote_cstring_reads_long_path_and_enforces_limit` 单测；Windows NDK r27.2.12479018 重建 `libzd_proot.so` 为 785960 B / `c65711968e70a0076d84392e1b3d333d36e8dfb3057f474c3ce862f68fcda6a4`（4 个 PT_LOAD 均 0x4000 对齐），`ProotBinaries.PINNED` 与 §4 已同步。真机 aarch64 单测与 `check-security-gates.py`/`check-proot-matrix.py` 结果见 `docs/FEATURE-LEDGER.md` §6.40；未改 `libzd_jni.so`、`versionCode`/`versionName`，未发版。

@@ -22,7 +22,7 @@ object ProotBinaries {
 
     /** 内置自研引擎（jniLibs 文件名 → 钉住的 SHA256；与 PROVENANCE.md、CI 门禁共用同一组值）。 */
     val PINNED: Map<String, String> = mapOf(
-        "libzd_proot.so" to "1418f42aa3cf6f22508611e894692adbbba948aae0d124696f3170ea71f67a1d",
+        "libzd_proot.so" to "c65711968e70a0076d84392e1b3d333d36e8dfb3057f474c3ce862f68fcda6a4",
     )
 
     /** APK 安装器解压原生库的目录（只读、带执行位；W^X 规则放行 exec 的位置）。 */

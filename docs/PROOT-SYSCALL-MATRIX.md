@@ -9,7 +9,7 @@ CI 实际执行：ubuntu x86_64 跑 `path`/`scratch`/`policy` 的宿主单测；
 `proot-integration-arm64`（ARM64 Linux runner）跑 `cargo test --lib`（含 tracer 单测）
 以及 `tools/proot-integration-test.sh` 全部真实 ptrace 行为夹具。
 
-> **seccomp 快路径（2026-12-26）**：loader 在 guest 入口前安装 BPF，下表列出的需翻译/模拟 syscall 才陷入 tracer（`SECCOMP_RET_TRACE` 或 `openat` 的 `SECCOMP_RET_USER_NOTIF`），其余 syscall 由内核原生执行；tracer 在 `PTRACE_EVENT_SECCOMP` 复用本表同一套入口处理。BPF 把 `openat` 放在最前，其余陷入项用排序后的平衡比较树，普通放行 syscall 不再逐项线性扫描。`openat` 由双 supervisor 线程经 `user_notif` 按同一 `Rootfs::resolve_bytes` 规则翻译并注入 fd（优先 `ADDFD_FLAG_SEND` 合并注入+回复，旧内核回退两步；`O_PATH` 因内核 ADDFD 不接受 O_PATH fd 改走 `SECCOMP_RET_TRACE`）；worker 读取路径改用固定栈缓冲与 errno 透传，`loader_tids` 锁异常 fail-closed，`NOTIF_RECV` 瞬态错误不退出；线程创建失败或无 worker 时关闭 listener，避免 guest 永久挂起。listener 不可用时 `openat` 降级为 TRACE，seccomp 不可用或 `ZD_PROOT_NO_SECCOMP=1` 时回退全 ptrace。语义与失败边界不变。
+> **seccomp 快路径（2026-12-26）**：loader 在 guest 入口前安装 BPF，下表列出的需翻译/模拟 syscall 才陷入 tracer（`SECCOMP_RET_TRACE` 或 `openat` 的 `SECCOMP_RET_USER_NOTIF`），其余 syscall 由内核原生执行；tracer 在 `PTRACE_EVENT_SECCOMP` 复用本表同一套入口处理。BPF 把 `openat` 放在最前，其余陷入项用排序后的平衡比较树，普通放行 syscall 不再逐项线性扫描。`openat` 由双 supervisor 线程经 `user_notif` 按同一 `Rootfs::resolve_bytes` 规则翻译并注入 fd（优先 `ADDFD_FLAG_SEND` 合并注入+回复，旧内核回退两步；`O_PATH` 因内核 ADDFD 不接受 O_PATH fd 改走 `SECCOMP_RET_TRACE`）；worker 读取路径采用首块 256B、后续按上限一次读取并在跨页短读时续读的策略，保留真实 errno；`ioctl_notif` 对 `EINTR` 重试，receiver/worker 线程用 `pthread_sigmask` 屏蔽信号；`loader_tids` 锁异常 fail-closed 且只记一次日志；`NOTIF_RECV` 瞬态错误不退出；引入 worker 存活计数，最后一个 worker 退出（或一个都没起成）时 tracer fail-fast，避免 guest openat 永久挂起。`ADDFD_FLAG_SEND` 首次启用/回退会打日志，旧内核回退 errno 含 `ENOSYS`。listener 不可用时 `openat` 降级为 TRACE，seccomp 不可用或 `ZD_PROOT_NO_SECCOMP=1` 时回退全 ptrace。语义与失败边界不变。
 
 ## 1. tracer 已处理 syscall 对照表（aarch64 asm-generic 编号）
 
@@ -42,7 +42,7 @@ CI 实际执行：ubuntu x86_64 跑 `path`/`scratch`/`policy` 的宿主单测；
 | `fchmodat2` | 452 | dirfd + 路径翻译，flags 透传；内核未实现时保留 ENOSYS | `PASS(fchmodat2)` |
 | `fchownat` | 54 | 伪 root 下模拟成功（不触及宿主文件属主） | `PASS(fchownat)` |
 | `fchown` | 55 | 伪 root 下模拟成功（按 fd 语义不翻译路径） | `PASS(fchown)` |
-| `openat` | 56 | dirfd + 路径翻译；`O_CREAT`/`O_EXCL` 等 flags 透传；`O_PATH` 命中时绕过 USER_NOTIF 走 TRACE | `PASS(openat)`、`PASS(openat_o_path)`、`unit(seccomp.rs::bpf_filter_rules_match_policy)`、`unit(seccomp.rs::seccomp_uapi_struct_sizes)` |
+| `openat` | 56 | dirfd + 路径翻译；`O_CREAT`/`O_EXCL` 等 flags 透传；`O_PATH` 命中时绕过 USER_NOTIF 走 TRACE | `PASS(openat)`、`PASS(openat_o_path)`、`unit(seccomp.rs::bpf_filter_rules_match_policy)`、`unit(seccomp.rs::seccomp_uapi_struct_sizes)`、`unit(seccomp.rs::addfd_send_fallback_covers_old_kernel_errnos)`、`unit(seccomp.rs::remote_cstring_reads_long_path_and_enforces_limit)` |
 | `openat2` | 437 | dirfd + 路径翻译；`struct open_how` 原样透传 | `PASS(openat2)` |
 | `readlinkat` | 78 | 入参路径翻译；退出时把宿主绝对目标反查为 guest 软链目标 | `PASS(readlinkat)`、`unit(path.rs::resolves_guest_absolute_symlink_inside_rootfs)` |
 | `newfstatat` | 79 | dirfd + 路径翻译；伪 root 下 uid/gid 改写为 0 | `PASS(newfstatat)` |

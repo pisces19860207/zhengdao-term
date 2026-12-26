@@ -28,7 +28,7 @@ use crate::policy::NR_CLONE3;
 use std::collections::HashSet;
 use std::os::raw::{c_int, c_long, c_uint};
 use std::os::unix::ffi::OsStrExt;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -525,13 +525,43 @@ const SECCOMP_ADDFD_FLAG_SEND: u32 = 1 << 1;
 
 /// 0 = 未探测，1 = 支持 FLAG_SEND，2 = 不支持（后续直接走两步回退）。
 static ADDFD_SEND_STATE: AtomicU8 = AtomicU8::new(0);
+const ADDFD_SEND_UNKNOWN: u8 = 0;
+const ADDFD_SEND_SUPPORTED: u8 = 1;
+const ADDFD_SEND_UNSUPPORTED: u8 = 2;
+/// `loader_tids` 锁中毒只打一次日志，避免每个 openat 刷屏。
+static LOADER_LOCK_POISON_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// 判断 ADDFD_FLAG_SEND 失败是否说明内核不认该标志（旧内核回退条件）。
+fn addfd_send_unsupported(err: i32) -> bool {
+    matches!(
+        err,
+        libc::EINVAL | libc::ENOTTY | libc::EOPNOTSUPP | libc::ENOSYS
+    )
+}
+
+/// 专用 supervisor 线程屏蔽全部可捕获信号：进程级信号留在 tracer 主线程处理，
+/// 避免落到 worker 上打断 NOTIF/ADDFD/openat 等阻塞调用。
+fn block_supervisor_signals() {
+    // SAFETY: set 仅在本线程栈上初始化并被 pthread_sigmask 读取，不跨线程共享。
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigfillset(&mut set);
+        let _ = libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+    }
+}
 
 /// 后续 exec 继承已有过滤器时写给新 loader 的环境标记（loader 读取后从 guest 环境过滤掉）。
 pub(crate) const ACTIVE_ENV: &str = "ZD_PROOT_SECCOMP_ACTIVE=1";
 
 fn ioctl_notif(listener: i32, req: u64, arg: *mut libc::c_void) -> i32 {
-    // SAFETY: 调用方保证 arg 指向与 req 对应的 ioctl 结构体且可写；syscall 参数按 UAPI 传 int/ulong/指针。
-    unsafe { libc::syscall(SYS_IOCTL, listener, req, arg) as i32 }
+    loop {
+        // SAFETY: 调用方保证 arg 指向与 req 对应的 ioctl 结构体且可写；syscall 参数按 UAPI 传 int/ulong/指针。
+        let r = unsafe { libc::syscall(SYS_IOCTL, listener, req, arg) as i32 };
+        if r < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        return r;
+    }
 }
 
 fn notif_id_valid(listener: i32, id: u64) -> bool {
@@ -620,18 +650,26 @@ fn vm_read_remote_into(tid: i32, addr: u64, buf: &mut [u8]) -> Result<usize, i32
     }
 }
 
+const REMOTE_PATH_LIMIT: usize = 4096;
+
 fn read_remote_cstring(tid: i32, addr: u64) -> Result<Vec<u8>, i32> {
     if addr == 0 {
         return Err(EFAULT);
     }
-    const LIMIT: usize = 4096;
-    const CHUNK: usize = 256;
+    // 首个分块保持 256 字节（常见短路径只拷一小块），未命中 NUL 后一次性读满剩余上限：
+    // 长路径少很多次 process_vm_readv，短路径不增加拷贝量；跨页短读时循环续读。
+    const FIRST_CHUNK: usize = 256;
     let mut out = Vec::new();
-    let mut scratch = [0u8; CHUNK];
+    let mut scratch = [0u8; REMOTE_PATH_LIMIT];
     let mut off = 0u64;
-    while out.len() < LIMIT {
+    while out.len() < REMOTE_PATH_LIMIT {
         let cur = addr.checked_add(off).ok_or(EFAULT)?;
-        let want = CHUNK.min(LIMIT - out.len());
+        let remaining = REMOTE_PATH_LIMIT - out.len();
+        let want = if off == 0 {
+            FIRST_CHUNK.min(remaining)
+        } else {
+            remaining
+        };
         let n = vm_read_remote_into(tid, cur, &mut scratch[..want])?;
         let chunk = &scratch[..n];
         if let Some(pos) = chunk.iter().position(|&b| b == 0) {
@@ -763,14 +801,20 @@ fn handle_openat_notif(
     } else {
         mode = 0;
     }
-    // SAFETY: cpath 是已补 NUL 结尾的字节串且长度 < 4096，作为 C 字符串指针传给内核 openat 合法。
-    let host_fd = unsafe {
-        libc::openat(
-            libc::AT_FDCWD,
-            cpath.as_ptr() as *const libc::c_char,
-            flags | libc::O_CLOEXEC,
-            mode as libc::c_uint,
-        )
+    let host_fd = loop {
+        // SAFETY: cpath 是已补 NUL 结尾的字节串且长度 < 4096，作为 C 字符串指针传给内核 openat 合法。
+        let fd = unsafe {
+            libc::openat(
+                libc::AT_FDCWD,
+                cpath.as_ptr() as *const libc::c_char,
+                flags | libc::O_CLOEXEC,
+                mode as libc::c_uint,
+            )
+        };
+        if fd < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        break fd;
     };
     if host_fd < 0 {
         return Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(EIO).abs());
@@ -789,7 +833,7 @@ fn handle_openat_notif(
     };
     // 优先用 ADDFD_FLAG_SEND 一步完成注入+回复；老内核不认该标志(EINVAL/ENOTTY)时
     // 原子地禁用并回退两步流程。
-    if ADDFD_SEND_STATE.load(Ordering::Relaxed) != 2 {
+    if ADDFD_SEND_STATE.load(Ordering::Relaxed) != ADDFD_SEND_UNSUPPORTED {
         let mut addfd = SeccompNotifAddFd {
             id: req.id,
             flags: SECCOMP_ADDFD_FLAG_SEND,
@@ -803,7 +847,17 @@ fn handle_openat_notif(
             &mut addfd as *mut SeccompNotifAddFd as *mut libc::c_void,
         );
         if ret == 0 {
-            ADDFD_SEND_STATE.store(1, Ordering::Relaxed);
+            if ADDFD_SEND_STATE
+                .compare_exchange(
+                    ADDFD_SEND_UNKNOWN,
+                    ADDFD_SEND_SUPPORTED,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+            {
+                eprintln!("zd_proot: seccomp ADDFD_FLAG_SEND enabled");
+            }
             // SAFETY: host_fd 已由内核复制到 tracee，关闭 supervisor 自己的副本。
             unsafe {
                 libc::close(host_fd);
@@ -814,9 +868,15 @@ fn handle_openat_notif(
             .raw_os_error()
             .unwrap_or(EIO)
             .abs();
-        if err == libc::EINVAL || err == libc::ENOTTY || err == libc::EOPNOTSUPP {
+        if addfd_send_unsupported(err) {
             // 内核不支持合并回复：该次通知仍未回复，继续走下面的两步路径。
-            ADDFD_SEND_STATE.store(2, Ordering::Relaxed);
+            if ADDFD_SEND_STATE.swap(ADDFD_SEND_UNSUPPORTED, Ordering::Relaxed)
+                != ADDFD_SEND_UNSUPPORTED
+            {
+                eprintln!(
+                    "zd_proot: seccomp ADDFD_FLAG_SEND unsupported (errno={err}); falling back to ADDFD + NOTIF_SEND"
+                );
+            }
         } else {
             // SAFETY: host_fd 尚未注入，关闭 supervisor 的副本避免泄漏。
             unsafe {
@@ -855,7 +915,27 @@ fn handle_openat_notif(
 
 const ESRCH: i32 = 3;
 
+/// 最后一个 supervisor worker 退出（致命错误或 unwind）时 fail-fast 终止 tracer：
+/// 没有 worker 的 listener 会让后续 guest openat 永久等不到回复；退出进程后
+/// PTRACE_O_EXITKILL 会一并清掉 tracee，比留下半死不活的 supervisor 安全。
+struct WorkerGuard {
+    active: Arc<AtomicUsize>,
+}
+
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        if self.active.fetch_sub(1, Ordering::AcqRel) == 1 {
+            eprintln!("zd_proot: all seccomp supervisor workers exited; terminating tracer");
+            // SAFETY: 只执行 _exit，立即结束整个 tracer 进程；无 fd/锁清理依赖。
+            unsafe {
+                libc::_exit(127);
+            }
+        }
+    }
+}
+
 fn worker_loop(listener: i32, rootfs: Arc<Rootfs>, loader_tids: Arc<RwLock<HashSet<i32>>>, default_umask: u32) {
+    block_supervisor_signals();
     loop {
         let mut req = SeccompNotif::default();
         let r = ioctl_notif(
@@ -888,6 +968,11 @@ fn worker_loop(listener: i32, rootfs: Arc<Rootfs>, loader_tids: Arc<RwLock<HashS
             }
             Ok(_) => {}
             Err(_) => {
+                if !LOADER_LOCK_POISON_LOGGED.swap(true, Ordering::Relaxed) {
+                    eprintln!(
+                        "zd_proot: seccomp supervisor: loader_tids lock poisoned; failing openat with EIO"
+                    );
+                }
                 send_errno(listener, req.id, EIO);
                 continue;
             }
@@ -921,6 +1006,7 @@ pub(crate) fn spawn_notify_supervisor(
     let spawned = std::thread::Builder::new()
         .name("zd-notif-recv".into())
         .spawn(move || {
+            block_supervisor_signals();
             let Some(listener) = recv_fd(parent_sock) else {
                 // SAFETY: parent_sock 是 tracer fork 前创建并由本线程接管的 socketpair 端，仅关闭一次。
                 unsafe {
@@ -933,24 +1019,36 @@ pub(crate) fn spawn_notify_supervisor(
                 libc::close(parent_sock);
             }
             let workers = 2usize;
+            let active = Arc::new(AtomicUsize::new(0));
             let mut worker_count = 0usize;
             for i in 0..workers {
                 let rf = rootfs.clone();
                 let lt = loader_tids.clone();
+                let active_for_worker = active.clone();
+                active.fetch_add(1, Ordering::AcqRel);
                 match std::thread::Builder::new()
                     .name(format!("zd-notif-{i}"))
-                    .spawn(move || worker_loop(listener, rf, lt, default_umask))
+                    .spawn(move || {
+                        let _guard = WorkerGuard {
+                            active: active_for_worker,
+                        };
+                        worker_loop(listener, rf, lt, default_umask)
+                    })
                 {
                     Ok(_) => worker_count += 1,
-                    Err(e) => eprintln!("zd_proot: failed to spawn zd-notif-{i}: {e}"),
+                    Err(e) => {
+                        active.fetch_sub(1, Ordering::AcqRel);
+                        eprintln!("zd_proot: failed to spawn zd-notif-{i}: {e}");
+                    }
                 }
             }
             if worker_count == 0 {
-                // 一个 worker 都没有时关闭 listener，避免 guest 永久卡在通知等待。
-                eprintln!("zd_proot: seccomp supervisor has no worker; closing listener");
-                // SAFETY: listener 是 receiver 线程独占的 listener fd，此处关闭一次。
+                // 一个 worker 都没有：不能只关 listener 让 guest 在无 supervisor 下继续跑，
+                // 直接 fail-fast 退出 tracer，由 PTRACE_O_EXITKILL 清掉 tracee。
+                eprintln!("zd_proot: seccomp supervisor has no worker; terminating tracer");
+                // SAFETY: 仅执行 _exit，立即结束整个 tracer 进程。
                 unsafe {
-                    libc::close(listener);
+                    libc::_exit(127);
                 }
             }
         });
@@ -1159,5 +1257,33 @@ mod tests {
         assert_eq!(std::mem::size_of::<SeccompNotif>(), 80);
         assert_eq!(std::mem::size_of::<SeccompNotifResp>(), 24);
         assert_eq!(std::mem::size_of::<SeccompNotifAddFd>(), 24);
+    }
+
+    #[test]
+    fn addfd_send_fallback_covers_old_kernel_errnos() {
+        for err in [libc::EINVAL, libc::ENOTTY, libc::EOPNOTSUPP, libc::ENOSYS] {
+            assert!(addfd_send_unsupported(err), "errno {err} should fall back");
+        }
+        for err in [libc::EPERM, libc::EBADF, libc::EACCES, libc::EIO] {
+            assert!(!addfd_send_unsupported(err), "errno {err} must not disable FLAG_SEND");
+        }
+    }
+
+    #[test]
+    fn remote_cstring_reads_long_path_and_enforces_limit() {
+        // SAFETY: gettid 无指针参数，只读取调用线程的 tid，用于 process_vm_readv 的目标 tid。
+        let tid = unsafe { libc::syscall(libc::SYS_gettid) as i32 };
+        let mut long = vec![b'x'; 1200];
+        long.push(0);
+        assert_eq!(
+            read_remote_cstring(tid, long.as_ptr() as u64).unwrap(),
+            vec![b'x'; 1200]
+        );
+        let mut too_long = vec![b'y'; REMOTE_PATH_LIMIT + 1];
+        too_long.push(0);
+        assert_eq!(
+            read_remote_cstring(tid, too_long.as_ptr() as u64),
+            Err(ENAMETOOLONG)
+        );
     }
 }
