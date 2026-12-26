@@ -9,7 +9,7 @@ CI 实际执行：ubuntu x86_64 跑 `path`/`scratch`/`policy` 的宿主单测；
 `proot-integration-arm64`（ARM64 Linux runner）跑 `cargo test --lib`（含 tracer 单测）
 以及 `tools/proot-integration-test.sh` 全部真实 ptrace 行为夹具。
 
-> **seccomp 快路径（2026-12-26）**：loader 在 guest 入口前安装 BPF，下表列出的需翻译/模拟 syscall 才陷入 tracer（`SECCOMP_RET_TRACE` 或 `openat` 的 `SECCOMP_RET_USER_NOTIF`），其余 syscall 由内核原生执行；tracer 在 `PTRACE_EVENT_SECCOMP` 复用本表同一套入口处理。`openat` 由双 supervisor 线程经 `user_notif` 按同一 `Rootfs::resolve_bytes` 规则翻译并注入 fd（`O_PATH` 的 openat 因内核 ADDFD 不接受 O_PATH fd，改走 `SECCOMP_RET_TRACE`，由 tracer 同一套路径翻译执行）；listener 不可用时 `openat` 降级为 TRACE，seccomp 不可用或 `ZD_PROOT_NO_SECCOMP=1` 时回退全 ptrace。语义与失败边界不变。
+> **seccomp 快路径（2026-12-26）**：loader 在 guest 入口前安装 BPF，下表列出的需翻译/模拟 syscall 才陷入 tracer（`SECCOMP_RET_TRACE` 或 `openat` 的 `SECCOMP_RET_USER_NOTIF`），其余 syscall 由内核原生执行；tracer 在 `PTRACE_EVENT_SECCOMP` 复用本表同一套入口处理。BPF 把 `openat` 放在最前，其余陷入项用排序后的平衡比较树，普通放行 syscall 不再逐项线性扫描。`openat` 由双 supervisor 线程经 `user_notif` 按同一 `Rootfs::resolve_bytes` 规则翻译并注入 fd（优先 `ADDFD_FLAG_SEND` 合并注入+回复，旧内核回退两步；`O_PATH` 因内核 ADDFD 不接受 O_PATH fd 改走 `SECCOMP_RET_TRACE`）；worker 读取路径改用固定栈缓冲与 errno 透传，`loader_tids` 锁异常 fail-closed，`NOTIF_RECV` 瞬态错误不退出；线程创建失败或无 worker 时关闭 listener，避免 guest 永久挂起。listener 不可用时 `openat` 降级为 TRACE，seccomp 不可用或 `ZD_PROOT_NO_SECCOMP=1` 时回退全 ptrace。语义与失败边界不变。
 
 ## 1. tracer 已处理 syscall 对照表（aarch64 asm-generic 编号）
 
@@ -42,7 +42,7 @@ CI 实际执行：ubuntu x86_64 跑 `path`/`scratch`/`policy` 的宿主单测；
 | `fchmodat2` | 452 | dirfd + 路径翻译，flags 透传；内核未实现时保留 ENOSYS | `PASS(fchmodat2)` |
 | `fchownat` | 54 | 伪 root 下模拟成功（不触及宿主文件属主） | `PASS(fchownat)` |
 | `fchown` | 55 | 伪 root 下模拟成功（按 fd 语义不翻译路径） | `PASS(fchown)` |
-| `openat` | 56 | dirfd + 路径翻译；`O_CREAT`/`O_EXCL` 等 flags 透传；`O_PATH` 命中时绕过 USER_NOTIF 走 TRACE | `PASS(openat)` |
+| `openat` | 56 | dirfd + 路径翻译；`O_CREAT`/`O_EXCL` 等 flags 透传；`O_PATH` 命中时绕过 USER_NOTIF 走 TRACE | `PASS(openat)`、`PASS(openat_o_path)`、`unit(seccomp.rs::bpf_filter_rules_match_policy)`、`unit(seccomp.rs::seccomp_uapi_struct_sizes)` |
 | `openat2` | 437 | dirfd + 路径翻译；`struct open_how` 原样透传 | `PASS(openat2)` |
 | `readlinkat` | 78 | 入参路径翻译；退出时把宿主绝对目标反查为 guest 软链目标 | `PASS(readlinkat)`、`unit(path.rs::resolves_guest_absolute_symlink_inside_rootfs)` |
 | `newfstatat` | 79 | dirfd + 路径翻译；伪 root 下 uid/gid 改写为 0 | `PASS(newfstatat)` |
@@ -106,6 +106,7 @@ CI 实际执行：ubuntu x86_64 跑 `path`/`scratch`/`policy` 的宿主单测；
 | mmap 页大小 / scratch 布局 | scratch 槽位与最大参数字符串按宿主实际页大小计算；不假设 4K，16K 页设备同样成立 | `scratch.rs::max_arg_strlen_follows_page_size`、`slot_can_hold_one_max_arg_plus_paths_and_argv_table`、`slot_size_matches_actual_page_at_least_old_64k`（x86 与 ARM CI 都跑） |
 | 路径边界（AT_FDCWD / dirfd / 长路径 / 非 NUL 结尾） | `AT_FDCWD` 用 `st.cwd`；dirfd 经 `/proc/<tid>/fd` readlink 反查并依赖 rootfs/bind 宿主路径规范化；>4096 字节返回 ENAMETOOLONG；无 NUL 返回 EFAULT | `PASS(openat)`/`PASS(readlinkat)` 等矩阵夹具 + 脚本 `[5/7]` 的 `zd-dirfd`（绝对/相对/软链 bind）；`path.rs::resolve_rejects_embedded_nul_and_overlong_paths`、`canonicalize_host_bytes_resolves_symlinked_root_and_keeps_missing`；`tracer.rs::read_arg_cstring_accepts_long_argv_beyond_path_max`、`read_cstring_without_nul_is_efault_not_silent_truncation` |
 | SIGSYS / seccomp 模拟复位（P0 第 9 项） | Android App 域 seccomp `RET_TRAP` 触发 SIGSYS：`set_robust_list` 模拟成功并推进 pc；其它模拟 `-ENOSYS`；两种情况都清零 `in_syscall` 与 action，随后路径翻译必须恢复 | `tools/proot-fixtures/seccomp_reset.c`（真实安装 BPF 过滤器触发 `set_robust_list`/`getppid` SIGSYS，随后 `open("/data/target.txt")` 校验路径翻译） |
+| seccomp-BPF / openat USER_NOTIF | `openat` 规则前置，其余陷入项平衡比较树；`O_PATH` 分流 TRACE；`ADDFD_FLAG_SEND` 合并注入+回复并保留旧内核回退；`loader_tids` 锁中毒 fail-closed、`NOTIF_RECV` 瞬态错误重试、`process_vm_readv` 保留 errno 并对 EINTR 重试 | `seccomp.rs::bpf_filter_rules_match_policy`（纯 Rust BPF 解释器覆盖 openat/O_PATH/prctl/getsockopt/全部陷入 syscall）、`seccomp_uapi_struct_sizes`；真机验证 `zd-notif-0/1`、O_PATH `fstat`、2000 次 openat 与 8 线程并发 |
 | 递归 find/grep 偶发 EXDEV（P0 第 8 项） | 根因：旧实现用未规范化的 rootfs/bind 宿主路径前缀去匹配 `/proc/<tid>/fd` readlink 返回的规范路径，经软链路径（如 Android `/data/data`）传入时 dirfd 相对 syscall 被误判越界返回 EXDEV；修复为启动时 `canonicalize_host_bytes` 规范化 rootfs 与所有 bind | 脚本 `[7/7]`：rootfs 与 bind 都以软链别名传入，15 轮递归 `find` + `grep -R` 覆盖 12 个文件与软链，断言输出与无 EXDEV stderr；`path.rs::canonicalize_host_bytes_resolves_symlinked_root_and_keeps_missing` |
 | 16 KB 页对齐与系统调用号 | `clone3` 等新 syscall 失败不清空寄存器；aarch64 syscall 号集中常量；`NR_CLONE3` 等策略在 `policy.rs` 跨宿主编译 | `PROVENANCE.md` 16 KB 门禁 + ARM CI 集成夹具；`policy.rs` 4 项单测在 Ubuntu x86 与 ARM64 均执行 |
 

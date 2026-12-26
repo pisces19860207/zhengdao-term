@@ -28,7 +28,9 @@ use crate::policy::NR_CLONE3;
 use std::collections::HashSet;
 use std::os::raw::{c_int, c_long, c_uint};
 use std::os::unix::ffi::OsStrExt;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 // ── seccomp / BPF UAPI 常量（linux/seccomp.h, linux/filter.h） ──
 
@@ -53,7 +55,9 @@ const BPF_W: u16 = 0x00;
 const BPF_ABS: u16 = 0x20;
 const BPF_JMP: u16 = 0x05;
 const BPF_JEQ: u16 = 0x10;
+const BPF_JGE: u16 = 0x30;
 const BPF_JSET: u16 = 0x40;
+const BPF_JA: u16 = 0x00;
 const BPF_K: u16 = 0x00;
 /// Linux `O_PATH`（aarch64 与通用架构一致）：此类 fd 不能经 `SECCOMP_IOCTL_NOTIF_ADDFD`
 /// 注入（内核 `fget` 拒绝 `FMODE_PATH` 并回 `EBADF`），必须改走 `SECCOMP_RET_TRACE`。
@@ -96,6 +100,19 @@ fn jeq(k: u32, jt: u8, jf: u8) -> SockFilter {
 
 fn jset(k: u32, jt: u8, jf: u8) -> SockFilter {
     jump(BPF_JMP | BPF_JSET | BPF_K, k, jt, jf)
+}
+
+fn jge(k: u32, jt: u8, jf: u8) -> SockFilter {
+    jump(BPF_JMP | BPF_JGE | BPF_K, k, jt, jf)
+}
+
+fn ja(offset: u32) -> SockFilter {
+    SockFilter {
+        code: BPF_JMP | BPF_JA,
+        jt: 0,
+        jf: 0,
+        k: offset,
+    }
 }
 
 /// openat 过滤规则：普通 openat 走 USER_NOTIF；`O_PATH` 走 TRACE 交给 ptrace 翻译，
@@ -141,93 +158,131 @@ fn push_getsockopt_peercred(prog: &mut Vec<SockFilter>) {
     prog.push(ret(SECCOMP_RET_ALLOW));
 }
 
+/// 始终翻译/模拟的路径类、进程与套接字 syscall。
+const TRACE_SYSCALLS: &[i64] = &[
+    NR_SETXATTR,
+    NR_LSETXATTR,
+    NR_GETXATTR,
+    NR_LGETXATTR,
+    NR_LISTXATTR,
+    NR_LLISTXATTR,
+    NR_REMOVEXATTR,
+    NR_LREMOVEXATTR,
+    NR_GETCWD,
+    NR_INOTIFY_ADD_WATCH,
+    NR_MKNODAT,
+    NR_MKDIRAT,
+    NR_UNLINKAT,
+    NR_SYMLINKAT,
+    NR_LINKAT,
+    NR_RENAMEAT,
+    NR_STATFS,
+    NR_TRUNCATE,
+    NR_FACCESSAT,
+    NR_CHDIR,
+    NR_FCHDIR,
+    NR_FCHMODAT,
+    NR_FCHOWNAT,
+    NR_READLINKAT,
+    NR_NEWFSTATAT,
+    NR_UTIMENSAT,
+    NR_BIND,
+    NR_CONNECT,
+    NR_EXECVE,
+    NR_EXECVEAT,
+    NR_CLONE,
+    NR_RENAMEAT2,
+    NR_STATX,
+    NR_OPENAT2,
+    NR_FACCESSAT2,
+    NR_FCHMODAT2,
+    NR_CLONE3,
+];
+
+/// 伪 root 专属：非伪 root 下这些调用行为与宿主一致，允许原生执行。
+const FAKE_ROOT_TRACE_SYSCALLS: &[i64] = &[
+    NR_GETUID,
+    NR_GETEUID,
+    NR_GETGID,
+    NR_GETEGID,
+    NR_GETRESUID,
+    NR_GETRESGID,
+    NR_SETUID,
+    NR_SETGID,
+    NR_SETREUID,
+    NR_SETREGID,
+    NR_SETRESUID,
+    NR_SETRESGID,
+    NR_SETGROUPS,
+    NR_CAPSET,
+    NR_FCHOWN,
+    NR_SETHOSTNAME,
+    NR_SETDOMAINNAME,
+    NR_UNAME,
+    NR_CHROOT,
+    NR_FSTAT,
+];
+
+/// 对已排序且去重的 syscall 号生成平衡比较树：
+/// 命中返回 `action`，未命中顺序落到树后的下一条指令（调用方接 ALLOW）。
+/// 相比逐项线性 `jeq`，普通放行 syscall 只需 O(log N) 次比较。
+fn push_syscall_lookup(prog: &mut Vec<SockFilter>, nrs: &[i64], action: u32) {
+    fn emit(prog: &mut Vec<SockFilter>, items: &[i64], action: u32) {
+        match items.len() {
+            0 => {}
+            1 => push_eq_ret(prog, items[0], action),
+            _ => {
+                let mid = items.len() / 2;
+                let entry = prog.len();
+                // A >= pivot 跳到右子树；A < pivot 顺序进入左子树。
+                prog.push(jge(items[mid] as u32, 0, 0));
+                emit(prog, &items[..mid], action);
+                // 左子树未命中时跳过右子树，直接回到本层末尾。
+                let skip = prog.len();
+                prog.push(ja(0));
+                let right_start = prog.len();
+                emit(prog, &items[mid..], action);
+                let right_delta = right_start - (entry + 1);
+                assert!(right_delta <= u8::MAX as usize, "BPF jt offset overflow");
+                prog[entry].jt = right_delta as u8;
+                let after_right = prog.len();
+                prog[skip].k = (after_right - (skip + 1)) as u32;
+            }
+        }
+    }
+    let mut sorted = nrs.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    emit(prog, &sorted, action);
+}
+
 /// 构造 seccomp-BPF 程序。
 /// `user_notif_openat` 为真时 `openat` 返回 USER_NOTIF，否则返回 TRACE（降级路径）。
 fn build_filter(fake_root: bool, user_notif_openat: bool) -> Vec<SockFilter> {
-    let mut p = Vec::with_capacity(160);
+    let mut p = Vec::with_capacity(200);
     // arch 校验：仅接受 aarch64；其它 ABI 直接杀掉当前线程，避免未翻译 syscall 漏给宿主。
     p.push(ld_abs(4));
     p.push(jeq(AUDIT_ARCH_AARCH64, 1, 0));
     p.push(ret(SECCOMP_RET_KILL_THREAD));
     p.push(ld_abs(0)); // seccomp_data.nr
 
-    // 始终翻译/模拟的路径类、进程与套接字 syscall。
-    for nr in [
-        NR_SETXATTR,
-        NR_LSETXATTR,
-        NR_GETXATTR,
-        NR_LGETXATTR,
-        NR_LISTXATTR,
-        NR_LLISTXATTR,
-        NR_REMOVEXATTR,
-        NR_LREMOVEXATTR,
-        NR_GETCWD,
-        NR_INOTIFY_ADD_WATCH,
-        NR_MKNODAT,
-        NR_MKDIRAT,
-        NR_UNLINKAT,
-        NR_SYMLINKAT,
-        NR_LINKAT,
-        NR_RENAMEAT,
-        NR_STATFS,
-        NR_TRUNCATE,
-        NR_FACCESSAT,
-        NR_CHDIR,
-        NR_FCHDIR,
-        NR_FCHMODAT,
-        NR_FCHOWNAT,
-        NR_READLINKAT,
-        NR_NEWFSTATAT,
-        NR_UTIMENSAT,
-        NR_BIND,
-        NR_CONNECT,
-        NR_EXECVE,
-        NR_EXECVEAT,
-        NR_CLONE,
-        NR_RENAMEAT2,
-        NR_STATX,
-        NR_OPENAT2,
-        NR_FACCESSAT2,
-        NR_FCHMODAT2,
-        NR_CLONE3,
-    ] {
-        push_eq_ret(&mut p, nr, SECCOMP_RET_TRACE);
-    }
-
-    // 最热 openat：普通路径走 USER_NOTIF + 多线程 supervisor；O_PATH 走 TRACE。
+    // 最热 openat 放最前：普通路径走 USER_NOTIF + supervisor；O_PATH 走 TRACE。
     push_openat_filter(&mut p, user_notif_openat);
 
     // loader 握手 prctl 始终需要陷入 tracer（只在 magic option 时）。
     push_prctl_magic(&mut p);
 
-    // 伪 root 专属：非伪 root 下这些调用行为与宿主一致，允许原生执行。
+    // 伪 root 专属 getsockopt(SO_PEERCRED) 改写；其他 getsockopt 原生放行。
     if fake_root {
-        for nr in [
-            NR_GETUID,
-            NR_GETEUID,
-            NR_GETGID,
-            NR_GETEGID,
-            NR_GETRESUID,
-            NR_GETRESGID,
-            NR_SETUID,
-            NR_SETGID,
-            NR_SETREUID,
-            NR_SETREGID,
-            NR_SETRESUID,
-            NR_SETRESGID,
-            NR_SETGROUPS,
-            NR_CAPSET,
-            NR_FCHOWN,
-            NR_SETHOSTNAME,
-            NR_SETDOMAINNAME,
-            NR_UNAME,
-            NR_CHROOT,
-            NR_FSTAT,
-        ] {
-            push_eq_ret(&mut p, nr, SECCOMP_RET_TRACE);
-        }
         push_getsockopt_peercred(&mut p);
     }
+
+    // 其余需要翻译的 syscall 走平衡比较树，未命中落到末尾 ALLOW。
+    let mut trace_nrs: Vec<i64> = TRACE_SYSCALLS.to_vec();
+    if fake_root {
+        trace_nrs.extend_from_slice(FAKE_ROOT_TRACE_SYSCALLS);
+    }
+    push_syscall_lookup(&mut p, &trace_nrs, SECCOMP_RET_TRACE);
 
     p.push(ret(SECCOMP_RET_ALLOW));
     p
@@ -327,7 +382,7 @@ fn send_fd(sock: i32, fd: i32) -> bool {
         // cmsghdr 16 字节，fd 位于对齐后的 CMSG_DATA（aarch64 64-bit）。
         let data = cmsg.0.as_mut_ptr().add(16) as *mut i32;
         *data = fd;
-        libc::sendmsg(sock, &msg, 0) == 1
+        libc::sendmsg(sock, &msg, libc::MSG_NOSIGNAL) == 1
     }
 }
 
@@ -348,7 +403,13 @@ fn recv_fd(sock: i32) -> Option<i32> {
     msg.msg_control = cmsg.0.as_mut_ptr() as *mut libc::c_void;
     msg.msg_controllen = cmsg.0.len() as _;
     // SAFETY: recvmsg 写入本栈上的 data/cmsg/msg 缓冲区，长度与对齐已设置且缓冲区足够容纳单个 fd。
-    let n = unsafe { libc::recvmsg(sock, &mut msg, 0) };
+    let n = loop {
+        let n = unsafe { libc::recvmsg(sock, &mut msg, 0) };
+        if n < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        break n;
+    };
     if n <= 0 || msg.msg_controllen < 16 {
         return None;
     }
@@ -459,6 +520,11 @@ const SECCOMP_IOCTL_NOTIF_ID_VALID: u64 = ioc(1, b'!', 2, std::mem::size_of::<u6
 const SECCOMP_IOCTL_NOTIF_ADDFD: u64 = ioc(1, b'!', 3, std::mem::size_of::<SeccompNotifAddFd>());
 
 const SECCOMP_USER_NOTIF_FLAG_CONTINUE: u32 = 1;
+/// 把 ADDFD 与 NOTIF_SEND 合并为一次 ioctl（Linux 5.14+）；老内核回退两步流程。
+const SECCOMP_ADDFD_FLAG_SEND: u32 = 1 << 1;
+
+/// 0 = 未探测，1 = 支持 FLAG_SEND，2 = 不支持（后续直接走两步回退）。
+static ADDFD_SEND_STATE: AtomicU8 = AtomicU8::new(0);
 
 /// 后续 exec 继承已有过滤器时写给新 loader 的环境标记（loader 读取后从 guest 环境过滤掉）。
 pub(crate) const ACTIVE_ENV: &str = "ZD_PROOT_SECCOMP_ACTIVE=1";
@@ -511,36 +577,47 @@ fn send_errno(listener: i32, id: u64, err: i32) {
 }
 
 // 仅 process_vm_readv，不调用 ptrace（worker 线程不是 ptrace 主线程）。
-fn vm_read_remote(tid: i32, addr: u64, len: usize) -> Option<Vec<u8>> {
-    if len == 0 {
-        return Some(Vec::new());
+// 保留真实 errno 并对 EINTR 重试；返回短读长度（可能小于 buf.len()）。
+fn vm_read_remote_into(tid: i32, addr: u64, buf: &mut [u8]) -> Result<usize, i32> {
+    if buf.is_empty() {
+        return Ok(0);
     }
-    let mut buf = vec![0u8; len];
-    let local = libc::iovec {
-        iov_base: buf.as_mut_ptr() as *mut libc::c_void,
-        iov_len: len,
-    };
-    let remote = libc::iovec {
-        iov_base: addr as *mut libc::c_void,
-        iov_len: len,
-    };
-    // SAFETY: buf/local/remote 均在本次调用期间存活，长度与指针匹配；process_vm_readv 只写 buf。
-    let n = unsafe {
-        libc::syscall(
-            SYS_PROCESS_VM_READV,
-            tid,
-            &local as *const libc::iovec,
-            1usize,
-            &remote as *const libc::iovec,
-            1usize,
-            0usize,
-        )
-    };
-    if n > 0 && (n as usize) <= len {
-        buf.truncate(n as usize);
-        return Some(buf);
+    loop {
+        let local = libc::iovec {
+            iov_base: buf.as_mut_ptr() as *mut libc::c_void,
+            iov_len: buf.len(),
+        };
+        let remote = libc::iovec {
+            iov_base: addr as *mut libc::c_void,
+            iov_len: buf.len(),
+        };
+        // SAFETY: buf/local/remote 均在本次调用期间存活，长度与指针匹配；process_vm_readv 只写 buf。
+        let n = unsafe {
+            libc::syscall(
+                SYS_PROCESS_VM_READV,
+                tid,
+                &local as *const libc::iovec,
+                1usize,
+                &remote as *const libc::iovec,
+                1usize,
+                0usize,
+            )
+        };
+        if n < 0 {
+            let e = std::io::Error::last_os_error()
+                .raw_os_error()
+                .unwrap_or(EFAULT)
+                .abs();
+            if e == libc::EINTR {
+                continue;
+            }
+            return Err(e);
+        }
+        if n == 0 {
+            return Err(EFAULT);
+        }
+        return Ok((n as usize).min(buf.len()));
     }
-    None
 }
 
 fn read_remote_cstring(tid: i32, addr: u64) -> Result<Vec<u8>, i32> {
@@ -548,26 +625,23 @@ fn read_remote_cstring(tid: i32, addr: u64) -> Result<Vec<u8>, i32> {
         return Err(EFAULT);
     }
     const LIMIT: usize = 4096;
+    const CHUNK: usize = 256;
     let mut out = Vec::new();
+    let mut scratch = [0u8; CHUNK];
     let mut off = 0u64;
     while out.len() < LIMIT {
         let cur = addr.checked_add(off).ok_or(EFAULT)?;
-        let chunk = vm_read_remote(tid, cur, 128).ok_or(EFAULT)?;
-        if chunk.is_empty() {
-            break;
-        }
+        let want = CHUNK.min(LIMIT - out.len());
+        let n = vm_read_remote_into(tid, cur, &mut scratch[..want])?;
+        let chunk = &scratch[..n];
         if let Some(pos) = chunk.iter().position(|&b| b == 0) {
             out.extend_from_slice(&chunk[..pos]);
             return Ok(out);
         }
-        out.extend_from_slice(&chunk);
+        out.extend_from_slice(chunk);
         off += chunk.len() as u64;
     }
-    if out.len() >= LIMIT {
-        Err(36) // ENAMETOOLONG
-    } else {
-        Ok(out)
-    }
+    Err(ENAMETOOLONG)
 }
 
 const EFAULT: i32 = 14;
@@ -649,14 +723,16 @@ fn tracee_umask(tid: i32, fallback: u32) -> u32 {
     fallback
 }
 
-/// worker 对单个 openat 通知的处理。成功返回注入到 tracee 的新 fd，失败返回正 errno。
+/// worker 对单个 openat 通知的处理。
+/// 返回 `Ok(Some(fd))` 时调用方还需 `NOTIF_SEND`；`Ok(None)` 表示 `ADDFD_FLAG_SEND`
+/// 已把 fd 注入并完成了通知回复。失败返回正 errno。
 fn handle_openat_notif(
     tid: i32,
     req: &SeccompNotif,
     rootfs: &Rootfs,
     listener: i32,
     default_umask: u32,
-) -> Result<i32, i32> {
+) -> Result<Option<i32>, i32> {
     let dirfd = req.data.args[0] as i32 as i64;
     let path_addr = req.data.args[1];
     let raw = read_remote_cstring(tid, path_addr)?;
@@ -711,6 +787,44 @@ fn handle_openat_notif(
     } else {
         0
     };
+    // 优先用 ADDFD_FLAG_SEND 一步完成注入+回复；老内核不认该标志(EINVAL/ENOTTY)时
+    // 原子地禁用并回退两步流程。
+    if ADDFD_SEND_STATE.load(Ordering::Relaxed) != 2 {
+        let mut addfd = SeccompNotifAddFd {
+            id: req.id,
+            flags: SECCOMP_ADDFD_FLAG_SEND,
+            srcfd: host_fd as u32,
+            newfd: 0,
+            newfd_flags,
+        };
+        let ret = ioctl_notif(
+            listener,
+            SECCOMP_IOCTL_NOTIF_ADDFD,
+            &mut addfd as *mut SeccompNotifAddFd as *mut libc::c_void,
+        );
+        if ret == 0 {
+            ADDFD_SEND_STATE.store(1, Ordering::Relaxed);
+            // SAFETY: host_fd 已由内核复制到 tracee，关闭 supervisor 自己的副本。
+            unsafe {
+                libc::close(host_fd);
+            }
+            return Ok(None);
+        }
+        let err = std::io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(EIO)
+            .abs();
+        if err == libc::EINVAL || err == libc::ENOTTY || err == libc::EOPNOTSUPP {
+            // 内核不支持合并回复：该次通知仍未回复，继续走下面的两步路径。
+            ADDFD_SEND_STATE.store(2, Ordering::Relaxed);
+        } else {
+            // SAFETY: host_fd 尚未注入，关闭 supervisor 的副本避免泄漏。
+            unsafe {
+                libc::close(host_fd);
+            }
+            return Err(err);
+        }
+    }
     let mut addfd = SeccompNotifAddFd {
         id: req.id,
         flags: 0,
@@ -728,14 +842,14 @@ fn handle_openat_notif(
     } else {
         0
     };
-    // SAFETY: host_fd 在 ADDFD 调用后已由内核复制到 tracee，此处只关闭 supervisor 自己的副本。
+    // SAFETY: host_fd 在 ADDFD 调用后已由内核复制到 tracee（或调用失败），此处关闭 supervisor 自己的副本。
     unsafe {
         libc::close(host_fd);
     }
     if ret < 0 {
         Err(err)
     } else {
-        Ok(ret)
+        Ok(Some(ret))
     }
 }
 
@@ -751,16 +865,32 @@ fn worker_loop(listener: i32, rootfs: Arc<Rootfs>, loader_tids: Arc<RwLock<HashS
         );
         if r != 0 {
             let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-            if e == libc::EINTR {
-                continue;
+            match e {
+                libc::EINTR | libc::ENOENT | libc::EAGAIN => continue,
+                libc::EBADF | libc::EINVAL | libc::ENOSYS | libc::ENOTTY => {
+                    eprintln!("zd_proot: seccomp supervisor stopping: NOTIF_RECV errno={e}");
+                    return;
+                }
+                _ => {
+                    // 其他瞬态错误不应减员 worker（两个都退出会让后续 openat 无回复挂起）。
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
+                }
             }
-            return;
         }
         let tid = req.pid as i32;
         // loader 阶段：首轮/后续 exec 的 loader 自己用宿主路径读 ELF，原样放行。
-        if loader_tids.read().map(|s| s.contains(&tid)).unwrap_or(true) {
-            send_continue(listener, req.id);
-            continue;
+        // loader_tids 锁异常必须 fail-closed，不能把未知 tid 当 loader 放行未翻译路径。
+        match loader_tids.read() {
+            Ok(s) if s.contains(&tid) => {
+                send_continue(listener, req.id);
+                continue;
+            }
+            Ok(_) => {}
+            Err(_) => {
+                send_errno(listener, req.id, EIO);
+                continue;
+            }
         }
         if req.data.nr != NR_OPENAT as i32 {
             send_errno(listener, req.id, ENOSYS);
@@ -770,9 +900,10 @@ fn worker_loop(listener: i32, rootfs: Arc<Rootfs>, loader_tids: Arc<RwLock<HashS
             continue;
         }
         match handle_openat_notif(tid, &req, &rootfs, listener, default_umask) {
-            Ok(fd) => send_reply(listener, req.id, fd as i64, 0),
+            Ok(Some(fd)) => send_reply(listener, req.id, fd as i64, 0),
+            Ok(None) => {}
             Err(ESRCH) => {
-                // tracee 已消失：不发回复（或发 ENOENT），避免给已退出 tid 添乱。
+                // tracee 已消失：发送 ESRCH 失败也无副作用，避免静默吞掉错误路径。
                 send_errno(listener, req.id, ESRCH);
             }
             Err(e) => send_errno(listener, req.id, e),
@@ -787,7 +918,7 @@ pub(crate) fn spawn_notify_supervisor(
     loader_tids: Arc<RwLock<HashSet<i32>>>,
     default_umask: u32,
 ) {
-    let _ = std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("zd-notif-recv".into())
         .spawn(move || {
             let Some(listener) = recv_fd(parent_sock) else {
@@ -802,12 +933,231 @@ pub(crate) fn spawn_notify_supervisor(
                 libc::close(parent_sock);
             }
             let workers = 2usize;
+            let mut worker_count = 0usize;
             for i in 0..workers {
                 let rf = rootfs.clone();
                 let lt = loader_tids.clone();
-                let _ = std::thread::Builder::new()
+                match std::thread::Builder::new()
                     .name(format!("zd-notif-{i}"))
-                    .spawn(move || worker_loop(listener, rf, lt, default_umask));
+                    .spawn(move || worker_loop(listener, rf, lt, default_umask))
+                {
+                    Ok(_) => worker_count += 1,
+                    Err(e) => eprintln!("zd_proot: failed to spawn zd-notif-{i}: {e}"),
+                }
+            }
+            if worker_count == 0 {
+                // 一个 worker 都没有时关闭 listener，避免 guest 永久卡在通知等待。
+                eprintln!("zd_proot: seccomp supervisor has no worker; closing listener");
+                // SAFETY: listener 是 receiver 线程独占的 listener fd，此处关闭一次。
+                unsafe {
+                    libc::close(listener);
+                }
             }
         });
+    if let Err(e) = spawned {
+        eprintln!("zd_proot: failed to spawn seccomp listener receiver: {e}");
+        // SAFETY: receiver 未起，关闭 tracer 侧 socket 端；loader 的 send_fd 会得到 EPIPE 并退出。
+        unsafe {
+            libc::close(parent_sock);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn eval(prog: &[SockFilter], arch: u32, nr: i64, args: [u64; 6]) -> u32 {
+        let mut a = 0u32;
+        let mut pc = 0usize;
+        let mut steps = 0usize;
+        while pc < prog.len() {
+            steps += 1;
+            assert!(steps <= 4096, "BPF program did not terminate");
+            let ins = prog[pc];
+            match ins.code {
+                0x20 => {
+                    // BPF_LD | BPF_W | BPF_ABS
+                    a = match ins.k {
+                        0 => nr as u32,
+                        4 => arch,
+                        16..=56 if (ins.k - 16) % 8 == 0 => {
+                            (args[((ins.k - 16) / 8) as usize] & 0xffff_ffff) as u32
+                        }
+                        _ => panic!("unsupported seccomp load offset {}", ins.k),
+                    };
+                    pc += 1;
+                }
+                0x15 => {
+                    // BPF_JMP | BPF_JEQ | BPF_K
+                    pc += 1 + if a == ins.k { ins.jt as usize } else { ins.jf as usize };
+                }
+                0x45 => {
+                    // BPF_JMP | BPF_JSET | BPF_K
+                    pc += 1 + if (a & ins.k) != 0 { ins.jt as usize } else { ins.jf as usize };
+                }
+                0x35 => {
+                    // BPF_JMP | BPF_JGE | BPF_K
+                    pc += 1 + if a >= ins.k { ins.jt as usize } else { ins.jf as usize };
+                }
+                0x05 => {
+                    // BPF_JMP | BPF_JA
+                    pc += 1 + ins.k as usize;
+                }
+                0x06 => return ins.k, // BPF_RET | BPF_K
+                _ => panic!("unsupported BPF opcode {:#x} at pc {}", ins.code, pc),
+            }
+        }
+        panic!("BPF program fell off the end");
+    }
+
+    fn args_at(idx: usize, value: u64) -> [u64; 6] {
+        let mut args = [0u64; 6];
+        args[idx] = value;
+        args
+    }
+
+    fn assert_jumps_in_range(prog: &[SockFilter]) {
+        assert!(prog.len() <= u16::MAX as usize);
+        for (i, ins) in prog.iter().enumerate() {
+            match ins.code {
+                0x15 | 0x45 | 0x35 => {
+                    let jt = i + 1 + ins.jt as usize;
+                    let jf = i + 1 + ins.jf as usize;
+                    assert!(jt <= prog.len(), "jt target out of range at {i}");
+                    assert!(jf <= prog.len(), "jf target out of range at {i}");
+                }
+                0x05 => {
+                    let target = i + 1 + ins.k as usize;
+                    assert!(target <= prog.len(), "ja target out of range at {i}");
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn bpf_filter_rules_match_policy() {
+        let read = libc::SYS_read as i64;
+        let write = libc::SYS_write as i64;
+        let openat = NR_OPENAT;
+        let prctl = NR_PRCTL;
+        let getsockopt = NR_GETSOCKOPT;
+        for fake_root in [false, true] {
+            for user_notif_openat in [false, true] {
+                let prog = build_filter(fake_root, user_notif_openat);
+                assert_jumps_in_range(&prog);
+
+                // 非伪 root 下宿主一致的调用必须放行。
+                assert_eq!(eval(&prog, AUDIT_ARCH_AARCH64, read, [0; 6]), SECCOMP_RET_ALLOW);
+                assert_eq!(eval(&prog, AUDIT_ARCH_AARCH64, write, [0; 6]), SECCOMP_RET_ALLOW);
+
+                // 始终翻译的 syscall。
+                for &nr in TRACE_SYSCALLS {
+                    assert_eq!(
+                        eval(&prog, AUDIT_ARCH_AARCH64, nr, [0; 6]),
+                        SECCOMP_RET_TRACE,
+                        "trap syscall {nr} fake_root={fake_root} notif={user_notif_openat}"
+                    );
+                }
+                // 伪 root 专属 syscall。
+                for &nr in FAKE_ROOT_TRACE_SYSCALLS {
+                    let expected = if fake_root { SECCOMP_RET_TRACE } else { SECCOMP_RET_ALLOW };
+                    assert_eq!(
+                        eval(&prog, AUDIT_ARCH_AARCH64, nr, [0; 6]),
+                        expected,
+                        "fake-root syscall {nr} fake_root={fake_root}"
+                    );
+                }
+
+                // openat：普通路径走 USER_NOTIF（或降级 TRACE），O_PATH 永远走 TRACE。
+                let normal = args_at(2, (libc::O_RDONLY | libc::O_CLOEXEC) as u64);
+                let expected_normal = if user_notif_openat {
+                    SECCOMP_RET_USER_NOTIF
+                } else {
+                    SECCOMP_RET_TRACE
+                };
+                assert_eq!(
+                    eval(&prog, AUDIT_ARCH_AARCH64, openat, normal),
+                    expected_normal
+                );
+                for flags in [
+                    O_PATH_FLAG as u64,
+                    (O_PATH_FLAG | libc::O_NOFOLLOW as u32 | libc::O_CLOEXEC as u32) as u64,
+                ] {
+                    assert_eq!(
+                        eval(&prog, AUDIT_ARCH_AARCH64, openat, args_at(2, flags)),
+                        SECCOMP_RET_TRACE
+                    );
+                }
+                // seccomp 只看 flags 低 32 位。
+                let high_only = args_at(2, (1u64 << 32) | libc::O_RDONLY as u64);
+                assert_eq!(
+                    eval(&prog, AUDIT_ARCH_AARCH64, openat, high_only),
+                    expected_normal
+                );
+
+                // prctl 只有 loader magic 才陷入。
+                assert_eq!(
+                    eval(
+                        &prog,
+                        AUDIT_ARCH_AARCH64,
+                        prctl,
+                        args_at(0, ZD_LOADER_MAGIC as u64)
+                    ),
+                    SECCOMP_RET_TRACE
+                );
+                assert_eq!(
+                    eval(
+                        &prog,
+                        AUDIT_ARCH_AARCH64,
+                        prctl,
+                        args_at(0, libc::PR_SET_NAME as u64)
+                    ),
+                    SECCOMP_RET_ALLOW
+                );
+
+                // getsockopt(SO_PEERCRED) 只在伪 root 下改写。
+                let peercred = {
+                    let mut a = [0u64; 6];
+                    a[1] = SOL_SOCKET_LEVEL as u64;
+                    a[2] = SO_PEERCRED_OPT as u64;
+                    a
+                };
+                assert_eq!(
+                    eval(&prog, AUDIT_ARCH_AARCH64, getsockopt, peercred),
+                    if fake_root { SECCOMP_RET_TRACE } else { SECCOMP_RET_ALLOW }
+                );
+                let other_opt = {
+                    let mut a = [0u64; 6];
+                    a[1] = SOL_SOCKET_LEVEL as u64;
+                    a[2] = (SO_PEERCRED_OPT + 1) as u64;
+                    a
+                };
+                assert_eq!(
+                    eval(&prog, AUDIT_ARCH_AARCH64, getsockopt, other_opt),
+                    SECCOMP_RET_ALLOW
+                );
+
+                // 错误 ABI 必须杀线程，不能放给宿主。
+                assert_eq!(
+                    eval(
+                        &prog,
+                        AUDIT_ARCH_AARCH64.wrapping_add(1),
+                        openat,
+                        normal
+                    ),
+                    SECCOMP_RET_KILL_THREAD
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn seccomp_uapi_struct_sizes() {
+        assert_eq!(std::mem::size_of::<SeccompData>(), 64);
+        assert_eq!(std::mem::size_of::<SeccompNotif>(), 80);
+        assert_eq!(std::mem::size_of::<SeccompNotifResp>(), 24);
+        assert_eq!(std::mem::size_of::<SeccompNotifAddFd>(), 24);
+    }
 }

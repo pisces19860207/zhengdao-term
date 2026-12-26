@@ -325,7 +325,7 @@ fi
 printf '%s\n' "$MATRIX_OUT" | grep -qx 'MATRIX-DONE' || fail "syscall 矩阵夹具未跑到 MATRIX-DONE"
 for name in getuid geteuid getgid getegid getresuid getresgid \
   setuid setgid setreuid setregid setresuid setresgid setgroups capset chroot \
-  getsockopt_so_peercred mkdirat mknodat openat openat2 faccessat faccessat2 \
+  getsockopt_so_peercred mkdirat mknodat openat openat_o_path openat2 faccessat faccessat2 \
   fchmodat fchmodat2 utimensat truncate statfs fchown fchownat fstat newfstatat \
   statx symlinkat readlinkat linkat renameat renameat2 unlinkat \
   setxattr getxattr listxattr removexattr lsetxattr lgetxattr llistxattr lremovexattr \

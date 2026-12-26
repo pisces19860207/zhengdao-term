@@ -28,6 +28,9 @@
 #ifndef SYS_openat2
 #define SYS_openat2 437
 #endif
+#ifndef SYS_openat
+#define SYS_openat 56
+#endif
 #ifndef SYS_faccessat2
 #define SYS_faccessat2 439
 #endif
@@ -183,6 +186,18 @@ static int test_filesystem(void) {
     CHECK(fd >= 0, "openat create errno=%d", errno);
     CHECK(write_all(fd, "hello", 5) == 0, "write errno=%d", errno);
     PASS("openat");
+
+    /* O_PATH fd 不能经 ADDFD 注入；应走 ptrace 路径翻译且 fstat 可读。 */
+    int path_fd = (int)syscall(SYS_openat, AT_FDCWD, file,
+                               O_PATH | O_NOFOLLOW | O_CLOEXEC, 0);
+    CHECK(path_fd >= 0, "openat O_PATH errno=%d", errno);
+    struct stat pst;
+    memset(&pst, 0, sizeof(pst));
+    CHECK(fstat(path_fd, &pst) == 0, "fstat O_PATH errno=%d", errno);
+    CHECK(S_ISREG(pst.st_mode) && pst.st_size == 5,
+          "O_PATH stat mode=%o size=%lld", (unsigned)pst.st_mode, (long long)pst.st_size);
+    close(path_fd);
+    PASS("openat_o_path");
 
     struct zd_open_how how = {O_RDONLY | O_CLOEXEC, 0, 0};
     int ofd = (int)syscall(SYS_openat2, AT_FDCWD, file, &how, sizeof(how));
