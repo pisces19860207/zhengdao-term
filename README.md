@@ -4,10 +4,10 @@
 
 它从 [证道](https://github.com/pisces19860207/zhengdao) 拆出，是一个独立 App：不依赖抱朴，也不由抱朴接管。
 
-> **当前状态（2026-12-23）**
+> **当前状态（2026-12-26）**
 >
-> - **`v0.2.5` 更新**：快捷键条方向键遵循 DECCKM 并消费粘滞修饰；高风险命令确认改读终端屏幕实际命令行；通过 SAF 选择的本地环境包走统一信任门与 SHA-256 校验；危险命令对话框接入主题并统一按钮；终端顶栏标题统一 18sp；OAuth 响应解析统一 JSON AST、补齐本地 DoT TLS 测试并校准链接识别误报。
-> - **安装与许可**：新增 Obtainium / ObtainX 跟进 GitHub Releases 的更新说明与自建 F-Droid 源（含签名指纹）；第一方源码收紧为纯「保留所有权利」，官方安装包另给个人非商业使用许可（源码许可不放宽）。`v0.2.4` 的皮肤主题、文件管理、运行时加固全部保留。
+> - **`v0.2.7` 修复重发**：修复已撤回的 `v0.2.6` 中 proot seccomp 快路径引起的 `O_PATH` 打开失败回归（Hermes `state.db` 报 EBADF），并加固 seccomp 过滤、supervisor 失败兜底与信号隔离；终端支持 OSC 133 语义提示、命令时间线与后台命令完成通知（管家新增「命令」页签）；工作台重整为 权限 / 会话 / 环境 / 文件 / 文档 五页签，权限申请集中显化，环境体检显示安装时间与架构；外部链接统一走确认与信任策略；修复文档桥重启与 Agent 安装脚本来源，并固化安全边界门禁与发版后自动同步自建 F-Droid 源。
+> - **安装与许可**：支持 Obtainium / ObtainX 跟进 GitHub Releases 与自建 F-Droid 源（含签名指纹）；第一方源码为纯「保留所有权利」，官方安装包另给个人非商业使用许可（源码许可不放宽）。`v0.2.5` 的快捷键、可信本地包校验与链接安全修复全部保留。
 > - **自研为主的技术栈**：Kotlin / Compose 负责界面与 Android 平台接入，Rust 负责终端仿真、PTY、会话宿主、proot、能力探测、rootfs/运行时、网络与业务核心（`rust/scene3d` 冻结保留）；经 `rust/zdjni` 的单一 JNI 桥进入 App。生产路径不再保留 Kotlin 备用实现，原生核心不可用时明确失败（fail-closed）。
 > - **无第三方终端栈**：终端仿真 `zd_vt`、PTY `zd_pty`、会话宿主 `zd_session`、proot 引擎 `zd_proot` 均为第一方 Rust 实现；旧第三方终端、proot 套件、zstd-jni 及其兼容层均已清零。
 > - **无第三方 HTTP 客户端**：`zdhttp` 是 Rust 自研的 HTTP/1.1 客户端，TLS 使用 `rustls` + `rustls-platform-verifier`（复用 Android 系统证书库）；原 HTTP 依赖与对应的 MPL-2.0 文本已移除。
@@ -127,15 +127,15 @@ Compose UI / Android 平台接入（Kotlin）
 2. **不想每次手动下载更新**：装 [Obtainium](https://f-droid.org/app/dev.imranr.obtainium.fdroid)（F-Droid 上可装；或其分支 [ObtainX](https://f-droid.org/packages/dev.bikram.obtainx)）→「添加应用」→ 填本仓库地址 `https://github.com/pisces19860207/zhengdao-term`，之后它会自动跟进本仓库 Releases 并提醒更新（APK 资产名需含 `arm64`）。
 3. **用 F-Droid 类客户端（自建源）**：F-Droid / Droid-ify / Neo Store 里「设置 → 存储库 → 添加存储库」填 `https://pisces19860207.github.io/zhengdao-term/fdroid/repo`，即可搜索、安装并接收本仓签名的更新。这是闭源的**自建源**（不是 F-Droid 官方主仓）；仓库签名证书 SHA-256：`C0:4C:50:DC:53:73:91:F5:BD:29:75:72:F0:B8:D4:6F:18:B7:13:D3:D0:2E:DC:44:67:72:73:FA:E8:54:21:3C`。
 4. 首次打开，在系统设置里授予「所有文件访问」；在 App 内下载 Debian 环境（支持断点续传与增量更新）。
-5. 打开终端后用 `apt install` 按需装包；终端顶栏点「管家」管理进程、软件、Agent 与模型供应商。
+5. 打开终端后用 `apt install` 按需装包；终端顶栏点「管家」管理进程、命令、软件、Agent 与模型供应商。
 6. 需要 Agent 时进「Agent 安装卡」安装；已安装的 Agent 可从卡片进入终端 TUI，或在 ACP 入口打开原生 ACP 会话。
-7. 首页「工作台」还提供任务、环境、文件/服务与文档编辑器。
+7. 首页「工作台」提供 权限 / 会话 / 环境 / 文件 / 文档 五页签。
 
 环境包与签名 Agent 清单都从本仓 Release / `main` 发布：`rootfs/agents.json` 与 `.sig` 在仓库内成对维护，Ed25519 公钥固化在 APK；rootfs 索引同样验签后才生效。主仓 2026-10-28 之前的 rootfs 资产只留给旧版 App 取用，不再更新。
 
 ## 权限（为什么需要）
 
-工作台「任务 → 权限申请」集中展示通知、所有文件访问、电池优化白名单三项状态与申请入口（按此顺序）；**新装默认未授予**，不会假设已有权限。未授予通知权限时前台保活服务仍可运行，但通知不会出现在通知栏。
+工作台「权限」页集中展示通知、所有文件访问、电池优化白名单三项状态与申请入口（按此顺序）；**新装默认未授予**，不会假设已有权限。未授予通知权限时前台保活服务仍可运行，但通知不会出现在通知栏。
 
 | 权限 | 用途 |
 |---|---|
@@ -212,4 +212,4 @@ python3 tools/check-security-gates.py           # 安全边界：Manifest / 原�
 
 ---
 
-**English (short)**: Zhengdao Terminal is a standalone Android app for a Linux terminal and Agent environment. A Debian 13.8 rootfs runs through a first-party Rust proot engine and PTY stack; terminal emulation (`zd_vt`) and the native pane-session host (`zd_session`) are also first-party. The Kotlin/Compose app adds a native management panel (processes, apt software, signed agents, model providers), native ACP sessions over stdio JSON-RPC, and a four-tab workbench with a UTF-8 document editor, in-app SD-card file management, and a full-app skin studio with terminal background photos/scrim, Apple and warm ANSI presets, JSON import/export, transparent textures and fine ANSI palette tuning (the former 3D tab entry is removed while the `scene3d` crate stays frozen in the repository). Network access uses the first-party Rust `zdhttp` HTTP/1.1 client with system-backed TLS, and rootfs/update/launch state machines are consolidated in Rust. No third-party terminal emulator, terminal multiplexer, or HTTP client remains. Requires Android 16+ on arm64. The terminal is **not a security sandbox** — run only commands you trust. Updates are published as GitHub Releases; adding this repository's GitHub URL to Obtainium (or ObtainX) gives automatic release-tracking and update notifications. F-Droid-compatible clients can also add the self-hosted repo `https://pisces19860207.github.io/zhengdao-term/fdroid/repo` (closed-source self-hosted repo, not the official F-Droid main repository). Full details, licensing and build commands are above.
+**English (short)**: Zhengdao Terminal is a standalone Android app for a Linux terminal and Agent environment. A Debian 13.8 rootfs runs through a first-party Rust proot engine and PTY stack; terminal emulation (`zd_vt`) and the native pane-session host (`zd_session`) are also first-party. The Kotlin/Compose app adds a native management panel (processes, command timeline, apt software, signed agents, model providers), native ACP sessions over stdio JSON-RPC, and a five-tab workbench (permissions, sessions, environment, files, documents) with a UTF-8 document editor, in-app SD-card file management, and a full-app skin studio with terminal background photos/scrim, Apple and warm ANSI presets, JSON import/export, transparent textures and fine ANSI palette tuning (the former 3D tab entry is removed while the `scene3d` crate stays frozen in the repository). Network access uses the first-party Rust `zdhttp` HTTP/1.1 client with system-backed TLS, and rootfs/update/launch state machines are consolidated in Rust. No third-party terminal emulator, terminal multiplexer, or HTTP client remains. Requires Android 16+ on arm64. The terminal is **not a security sandbox** — run only commands you trust. Updates are published as GitHub Releases; adding this repository's GitHub URL to Obtainium (or ObtainX) gives automatic release-tracking and update notifications. F-Droid-compatible clients can also add the self-hosted repo `https://pisces19860207.github.io/zhengdao-term/fdroid/repo` (closed-source self-hosted repo, not the official F-Droid main repository). Full details, licensing and build commands are above.
