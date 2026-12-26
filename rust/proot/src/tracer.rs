@@ -2863,6 +2863,7 @@ fn read_argv(pid: i32, argv_addr: u64) -> Result<Vec<Vec<u8>>, i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy::NR_CLONE3;
 
     // 这些用例都 mmap/munmap 本进程地址空间，而 cargo test 默认并行：一个线程刚 munmap 的地址
     // 可能立刻被另一个线程的 mmap 拿去（匿名页全 0）⇒ unmap 用例读到 0，误报 Ok([])（CI #108）。
