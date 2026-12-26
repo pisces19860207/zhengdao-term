@@ -53,7 +53,11 @@ const BPF_W: u16 = 0x00;
 const BPF_ABS: u16 = 0x20;
 const BPF_JMP: u16 = 0x05;
 const BPF_JEQ: u16 = 0x10;
+const BPF_JSET: u16 = 0x40;
 const BPF_K: u16 = 0x00;
+/// Linux `O_PATH`（aarch64 与通用架构一致）：此类 fd 不能经 `SECCOMP_IOCTL_NOTIF_ADDFD`
+/// 注入（内核 `fget` 拒绝 `FMODE_PATH` 并回 `EBADF`），必须改走 `SECCOMP_RET_TRACE`。
+const O_PATH_FLAG: u32 = 0o10000000;
 const BPF_RET: u16 = 0x06;
 
 const SOL_SOCKET_LEVEL: u32 = super::SOL_SOCKET_LEVEL as u32;
@@ -88,6 +92,24 @@ fn ld_abs(off: u32) -> SockFilter {
 
 fn jeq(k: u32, jt: u8, jf: u8) -> SockFilter {
     jump(BPF_JMP | BPF_JEQ | BPF_K, k, jt, jf)
+}
+
+fn jset(k: u32, jt: u8, jf: u8) -> SockFilter {
+    jump(BPF_JMP | BPF_JSET | BPF_K, k, jt, jf)
+}
+
+/// openat 过滤规则：普通 openat 走 USER_NOTIF；`O_PATH` 走 TRACE 交给 ptrace 翻译，
+/// 否则 ADDFD 注入 O_PATH fd 时内核返回 EBADF（Python/Hermes 的 `_chmod_pinned_inode` 会踩到）。
+fn push_openat_filter(prog: &mut Vec<SockFilter>, user_notif_openat: bool) {
+    if !user_notif_openat {
+        push_eq_ret(prog, NR_OPENAT, SECCOMP_RET_TRACE);
+        return;
+    }
+    prog.push(jeq(NR_OPENAT as u32, 0, 4));
+    prog.push(ld_abs(32)); // args[2]（flags）低 32 位
+    prog.push(jset(O_PATH_FLAG, 0, 1)); // 有 O_PATH → TRACE，否则 USER_NOTIF
+    prog.push(ret(SECCOMP_RET_TRACE));
+    prog.push(ret(SECCOMP_RET_USER_NOTIF));
 }
 
 fn ret(k: u32) -> SockFilter {
@@ -172,16 +194,8 @@ fn build_filter(fake_root: bool, user_notif_openat: bool) -> Vec<SockFilter> {
         push_eq_ret(&mut p, nr, SECCOMP_RET_TRACE);
     }
 
-    // 最热 openat：尽量走 USER_NOTIF + 多线程 supervisor。
-    push_eq_ret(
-        &mut p,
-        NR_OPENAT,
-        if user_notif_openat {
-            SECCOMP_RET_USER_NOTIF
-        } else {
-            SECCOMP_RET_TRACE
-        },
-    );
+    // 最热 openat：普通路径走 USER_NOTIF + 多线程 supervisor；O_PATH 走 TRACE。
+    push_openat_filter(&mut p, user_notif_openat);
 
     // loader 握手 prctl 始终需要陷入 tracer（只在 magic option 时）。
     push_prctl_magic(&mut p);

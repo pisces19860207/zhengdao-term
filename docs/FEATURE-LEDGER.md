@@ -912,5 +912,12 @@ Compose UI / Android 壳（Kotlin）
 - **撤回**：用户 2026-12-26 18:46 说「撤回，那个优化有问题」；v0.2.6 发版撤回。
 - **渠道**：GitHub Release `v0.2.6` 已删（`gh release view v0.2.6` → not found，Latest 回到 `v0.2.5`），tag `v0.2.6` 本地/远程均已删；`fdroid-repo` 分支以 revert `bda3e98` 回到发版前（`71b47b86` 的父树），index-v1.json 实测只剩 versionCode 26 / 0.2.5，`com.example.zhengdao.term_27.apk` 404。
 - **主分支**：revert 提交 `a390c08` 撤回 `667b5f2`（release: v0.2.6）与 `798b3c4`（docs(ledger)），四文件回到发版前（与 `c757521` 树相等）；`versionCode` 26 / `versionName` 0.2.5。原 6.37 发版读数作废，不再当有效读数。
-- **未动**：`main` 上 proot 的 seccomp-BPF / 多线程 openat 优化代码（`6ab6cbf`、`5f53187`、`c757521`）仍在，待用户说明问题后再定修或回滚。
+- **未动**：`main` 上 proot 的 seccomp-BPF / 多线程 openat 优化代码（`6ab6cbf`、`5f53187`、`c757521`）仍在，待用户说明问题后再定修或回滚（后由 6.38 定位为 openat `O_PATH` 经 ADDFD 注入回 EBADF 并修复）。
 - **勘误**：6.36 的 `libzd_proot.so` 字节数笔误 767,440 → 769,848（哈希 `df2775f1…` 与 `PROVENANCE.md` 一致）保留更正。
+
+### 6.38 proot openat O_PATH 回归修复（2026-12-26，未发版）
+
+- **现象**：真机终端启动 Hermes 时网关报 `/root/.hermes/state.db` 打开失败：`OSError: [Errno 9] Bad file descriptor`，TUI 随即退出。
+- **根因**：Hermes 的 `_chmod_pinned_inode()` 用 `os.open(path, O_PATH | O_NOFOLLOW | O_CLOEXEC)` 固定 inode；`openat` 命中 seccomp `USER_NOTIF` 后，`SECCOMP_IOCTL_NOTIF_ADDFD` 的内核 `fget` 拒绝 `O_PATH` 文件描述符并返回 EBADF，supervisor 把该错误回给 guest。直接复现命令 `os.open("/root/.hermes/state.db", O_PATH|O_NOFOLLOW|O_CLOEXEC)` 在修复前同样报 EBADF。
+- **修复**：`rust/proot/src/seccomp.rs` 的 `openat` BPF 规则读取 `args[2]`（flags 低 32 位），命中 `O_PATH`（010000000）时返回 `SECCOMP_RET_TRACE`，经 tracer 原有 ptrace 路径翻译执行；普通 `openat` 继续走 `SECCOMP_RET_USER_NOTIF` 双 supervisor 快路径。零新增依赖。
+- **产物与验证**：Windows 宿主 `rust/proot` `cargo test --quiet --locked` 24 passed（21+3）；Windows NDK r27.2.12479018 重建 `libzd_proot.so` 为 770,296 B / `96f155847e2ac813d94068cc93f86e3d458af123d4c3f12e7869d4882e7c2f47`（4 个 PT_LOAD 均 0x4000 对齐），`ProotBinaries.PINNED`、`PROVENANCE.md` §4 与第 53 条已同步。真机 `AD3J023824001723` 覆盖安装 release APK 后：`os.open(state.db, O_PATH|O_NOFOLLOW|O_CLOEXEC)` 返回 fd 3、`fstat` 模式 `0o100600`；`hermes` 正常启动并拉起网关与 world-book MCP，Ctrl+C 优雅退出（「下次来喝茶」），不再出现 EBADF。未改 `libzd_jni.so`、`versionCode`/`versionName`，未发版。

@@ -9,7 +9,7 @@ CI 实际执行：ubuntu x86_64 跑 `path`/`scratch`/`policy` 的宿主单测；
 `proot-integration-arm64`（ARM64 Linux runner）跑 `cargo test --lib`（含 tracer 单测）
 以及 `tools/proot-integration-test.sh` 全部真实 ptrace 行为夹具。
 
-> **seccomp 快路径（2026-12-26）**：loader 在 guest 入口前安装 BPF，下表列出的需翻译/模拟 syscall 才陷入 tracer（`SECCOMP_RET_TRACE` 或 `openat` 的 `SECCOMP_RET_USER_NOTIF`），其余 syscall 由内核原生执行；tracer 在 `PTRACE_EVENT_SECCOMP` 复用本表同一套入口处理。`openat` 由双 supervisor 线程经 `user_notif` 按同一 `Rootfs::resolve_bytes` 规则翻译并注入 fd；listener 不可用时 `openat` 降级为 TRACE，seccomp 不可用或 `ZD_PROOT_NO_SECCOMP=1` 时回退全 ptrace。语义与失败边界不变。
+> **seccomp 快路径（2026-12-26）**：loader 在 guest 入口前安装 BPF，下表列出的需翻译/模拟 syscall 才陷入 tracer（`SECCOMP_RET_TRACE` 或 `openat` 的 `SECCOMP_RET_USER_NOTIF`），其余 syscall 由内核原生执行；tracer 在 `PTRACE_EVENT_SECCOMP` 复用本表同一套入口处理。`openat` 由双 supervisor 线程经 `user_notif` 按同一 `Rootfs::resolve_bytes` 规则翻译并注入 fd（`O_PATH` 的 openat 因内核 ADDFD 不接受 O_PATH fd，改走 `SECCOMP_RET_TRACE`，由 tracer 同一套路径翻译执行）；listener 不可用时 `openat` 降级为 TRACE，seccomp 不可用或 `ZD_PROOT_NO_SECCOMP=1` 时回退全 ptrace。语义与失败边界不变。
 
 ## 1. tracer 已处理 syscall 对照表（aarch64 asm-generic 编号）
 
@@ -42,7 +42,7 @@ CI 实际执行：ubuntu x86_64 跑 `path`/`scratch`/`policy` 的宿主单测；
 | `fchmodat2` | 452 | dirfd + 路径翻译，flags 透传；内核未实现时保留 ENOSYS | `PASS(fchmodat2)` |
 | `fchownat` | 54 | 伪 root 下模拟成功（不触及宿主文件属主） | `PASS(fchownat)` |
 | `fchown` | 55 | 伪 root 下模拟成功（按 fd 语义不翻译路径） | `PASS(fchown)` |
-| `openat` | 56 | dirfd + 路径翻译；`O_CREAT`/`O_EXCL` 等 flags 透传 | `PASS(openat)` |
+| `openat` | 56 | dirfd + 路径翻译；`O_CREAT`/`O_EXCL` 等 flags 透传；`O_PATH` 命中时绕过 USER_NOTIF 走 TRACE | `PASS(openat)` |
 | `openat2` | 437 | dirfd + 路径翻译；`struct open_how` 原样透传 | `PASS(openat2)` |
 | `readlinkat` | 78 | 入参路径翻译；退出时把宿主绝对目标反查为 guest 软链目标 | `PASS(readlinkat)`、`unit(path.rs::resolves_guest_absolute_symlink_inside_rootfs)` |
 | `newfstatat` | 79 | dirfd + 路径翻译；伪 root 下 uid/gid 改写为 0 | `PASS(newfstatat)` |
