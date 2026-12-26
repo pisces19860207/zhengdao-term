@@ -92,7 +92,7 @@ Compose UI / Android 平台接入（Kotlin）
 | `rust/vt` | 静态库（`rlib`） | 终端仿真核心 `zd_vt`：按 ECMA-48、DEC VT100/VT220、xterm ctlseqs、terminfo 与 Unicode 公开数据独立实现；解析、缓冲、真彩色、wcwidth、组合字符等。 |
 | `rust/pty` | 静态库（`rlib`） | 第一方 PTY 核心 `zd_pty`。 |
 | `rust/session` | 静态库（`rlib`） | 第一方会话宿主 `zd_session`：主 pane + 一个分屏 pane 的模型、有上限输出缓冲、PTY spawn/读写/resize/回收/重启。 |
-| `rust/proot` | `libzd_proot.so`（独立可执行） | 干净实现的 `zd_proot`：ptrace 系统调用翻译、用户态 ELF loader、路径/bind 映射、伪 root、`--link2symlink`、`SO_PEERCRED` 处理、动态页大小与 `scratch` 槽位；系统调用矩阵见 [`docs/PROOT-SYSCALL-MATRIX.md`](docs/PROOT-SYSCALL-MATRIX.md)。 |
+| `rust/proot` | `libzd_proot.so`（独立可执行） | 干净实现的 `zd_proot`：ptrace 系统调用翻译、用户态 ELF loader、路径/bind 映射、伪 root、`--link2symlink`、`SO_PEERCRED` 处理、动态页大小与 `scratch` 槽位；seccomp-BPF 只让路径/模拟类 syscall 陷入 ptrace，`openat` 由双 supervisor 线程经 `SECCOMP_RET_USER_NOTIF` 并发处理（不可用时自动回退全 ptrace，`ZD_PROOT_NO_SECCOMP=1` 可强制关闭）；系统调用矩阵见 [`docs/PROOT-SYSCALL-MATRIX.md`](docs/PROOT-SYSCALL-MATRIX.md)。 |
 | `rust/probe` | 静态库（`rlib`） | 内核能力探测 `zd_probe`（`no_new_privs`、seccomp、ptrace）。 |
 | `rust/scene3d` | 静态库（`rlib`） | 3D 核心 `zhengdao_scene3d`：第一方数学、程序化人体、Loop 细分、XPBD 布料、PBR/IBL/SSS、ACES/FXAA、极简 GLB/glTF 2.0 解析；GPU 抽象使用 `wgpu`。 |
 

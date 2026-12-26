@@ -391,7 +391,10 @@ fn copy_environ() -> Vec<Vec<u8>> {
         let mut p = environ;
         while !(*p).is_null() {
             let bytes = CStr::from_ptr(*p).to_bytes();
-            if !bytes.is_empty() {
+            if !bytes.is_empty()
+                && !bytes.starts_with(b"ZD_PROOT_NOTIFY_FD=")
+                && !bytes.starts_with(b"ZD_PROOT_SECCOMP_ACTIVE=")
+            {
                 let mut v = bytes.to_vec();
                 v.push(0);
                 env.push(v);
@@ -717,7 +720,20 @@ fn loader_main(
         libc::sigaltstack(&ss, std::ptr::null_mut());
     }
 
+    // 安装 seccomp 过滤：首次 exec 由 loader 安装并向 tracer 交付 listener；
+    // 后续 exec 继承已有过滤器（环境标记 ZD_PROOT_SECCOMP_ACTIVE），不能重复叠第二层。
+    let already_active = std::env::var_os("ZD_PROOT_SECCOMP_ACTIVE").is_some();
+    let notify_sock = crate::tracer::seccomp::notify_sock_fd();
+    if !already_active {
+        crate::tracer::seccomp::install(fake_root, notify_sock);
+    } else if let Some(sock) = notify_sock {
+        unsafe {
+            libc::close(sock);
+        }
+    }
+
     // 通知 tracer：loader 结束，把 scratch 地址交给 tracer 内部状态，后续系统调用按 guest 翻译。
+    // SAFETY: loader 在当前线程发起 prctl 握手时无指针参数，scratch_addr 是已映射的普通数值，随后跳转 guest。
     unsafe {
         libc::syscall(libc::SYS_prctl, ZD_LOADER_MAGIC, scratch_addr, 0u64, 0u64, 0u64);
         zd_jump_to_guest(block_addr, jump_entry);

@@ -16,12 +16,15 @@ use crate::elf;
 use crate::loader::ZD_LOADER_MAGIC;
 use crate::scratch::{self, SCRATCH_SLOTS};
 use crate::path::{Rootfs, EINVAL, ENAMETOOLONG, ENOENT};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, OsStr};
 use std::os::raw::{c_int, c_long, c_ulong, c_void};
 use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
+
+#[path = "seccomp.rs"]
+pub(crate) mod seccomp;
 
 const E2BIG: i32 = 7;
 const EIO: i32 = 5;
@@ -49,12 +52,14 @@ const PTRACE_O_TRACEFORK: usize = 0x0000_0002;
 const PTRACE_O_TRACEVFORK: usize = 0x0000_0004;
 const PTRACE_O_TRACECLONE: usize = 0x0000_0008;
 const PTRACE_O_TRACEEXEC: usize = 0x0000_0010;
+const PTRACE_O_TRACESECCOMP: usize = 0x0000_0080;
 const PTRACE_O_EXITKILL: usize = 0x0010_0000;
 
 const PTRACE_EVENT_FORK: usize = 1;
 const PTRACE_EVENT_VFORK: usize = 2;
 const PTRACE_EVENT_CLONE: usize = 3;
 const PTRACE_EVENT_EXEC: usize = 4;
+const PTRACE_EVENT_SECCOMP: usize = 7;
 
 const __WALL: c_int = 0x4000_0000;
 
@@ -127,7 +132,7 @@ const NR_FCHMODAT2: i64 = 452;
 // 未覆盖的新 syscall 策略（实现与跨宿主单测见 crate::policy）。
 use crate::policy::{
     debug_enabled_from, link_fallback_errno_supported, sigsys_emulated_ret,
-    unsupported_syscall_errno, NR_CLONE3,
+    unsupported_syscall_errno,
 };
 
 const SYS_PROCESS_VM_READV: c_long = 270;
@@ -178,15 +183,43 @@ enum Action {
     Uname(u64),
 }
 
+/// 线程组共享的 guest cwd：gen 让热路径无锁判断“没变”，只有 chdir 后才拿锁克隆。
+#[derive(Debug)]
+struct SharedCwd {
+    gen: AtomicU64,
+    cwd: Mutex<Vec<u8>>,
+}
+
+impl SharedCwd {
+    fn new(cwd: &[u8]) -> Self {
+        SharedCwd {
+            gen: AtomicU64::new(0),
+            cwd: Mutex::new(cwd.to_vec()),
+        }
+    }
+
+    fn set(&self, guest: Vec<u8>) -> u64 {
+        if let Ok(mut g) = self.cwd.lock() {
+            *g = guest;
+        }
+        self.gen.fetch_add(1, Ordering::Release) + 1
+    }
+}
+
 #[derive(Clone, Debug)]
 struct TaskState {
     in_syscall: bool,
+    /// 本线程已继承/安装 seccomp 过滤器：syscall 只在 TRACE/USER_NOTIF 命中时停，不再逐个停。
+    seccomp_active: bool,
+    /// seccomp 模式下为该 syscall 发过 PTRACE_SYSCALL，正在等退出停点。
+    expect_exit: bool,
     loader_mode: bool,
-    /// 当前线程缓存的 guest cwd（原始字节，保留非 UTF-8）；进入 syscall 时从 `cwd_shared` 同步。
+    /// 当前线程缓存的 guest cwd（原始字节，保留非 UTF-8）；进入 syscall 时按 gen 同步。
     cwd: Vec<u8>,
+    cwd_gen: u64,
     /// 线程组（tgid）共享的 guest cwd。Linux 的 files_struct（cwd）由 CLONE_FS 线程共享，
     /// fork 出的子进程持有独立副本；这里以 tgid 区分：同 tgid 共享，新 tgid 复制一份。
-    cwd_shared: Arc<Mutex<Vec<u8>>>,
+    cwd_shared: Arc<SharedCwd>,
     tgid: i32,
     exe: Vec<u8>,
     scratch: Option<u64>,
@@ -208,9 +241,12 @@ impl TaskState {
     fn new(cwd: &[u8], exe: &[u8], loader_mode: bool) -> Self {
         TaskState {
             in_syscall: false,
+            seccomp_active: false,
+            expect_exit: false,
             loader_mode,
             cwd: cwd.to_vec(),
-            cwd_shared: Arc::new(Mutex::new(cwd.to_vec())),
+            cwd_gen: 0,
+            cwd_shared: Arc::new(SharedCwd::new(cwd)),
             tgid: 0,
             exe: exe.to_vec(),
             scratch: None,
@@ -224,26 +260,34 @@ impl TaskState {
         }
     }
 
-    /// 进入系统调用前，把线程组最新 cwd 同步到本线程缓存。
+    /// 进入系统调用前，把线程组最新 cwd 同步到本线程缓存；gen 未变时只做一次原子读。
     fn sync_cwd(&mut self) {
-        if let Ok(g) = self.cwd_shared.lock() {
-            self.cwd = g.clone();
+        let g = self.cwd_shared.gen.load(Ordering::Acquire);
+        if g == self.cwd_gen {
+            return;
+        }
+        if let Ok(shared) = self.cwd_shared.cwd.lock() {
+            self.cwd = shared.clone();
+            self.cwd_gen = self.cwd_shared.gen.load(Ordering::Acquire);
         }
     }
 
     /// 成功 chdir/fchdir 后更新共享 cwd（同线程组其他线程下一次进入 syscall 时可见）。
     fn update_cwd(&mut self, guest: Vec<u8>) {
         self.cwd = guest.clone();
-        if let Ok(mut g) = self.cwd_shared.lock() {
-            *g = guest;
-        }
+        self.cwd_gen = self.cwd_shared.set(guest);
     }
 
     fn shared_cwd(&self) -> Vec<u8> {
         self.cwd_shared
+            .cwd
             .lock()
             .map(|g| g.clone())
             .unwrap_or_else(|_| self.cwd.clone())
+    }
+
+    fn shared_cwd_gen(&self) -> u64 {
+        self.cwd_shared.gen.load(Ordering::Acquire)
     }
 }
 
@@ -294,7 +338,7 @@ fn debug_enabled() -> bool {
 
 macro_rules! trace {
     ($($arg:tt)*) => {
-        if debug_enabled() {
+        if cfg!(debug_assertions) && debug_enabled() {
             let msg = format!($($arg)*);
             trace_raw(&msg);
         }
@@ -884,9 +928,11 @@ fn skip_syscall(tid: i32, _regs: &mut UserPtRegs, _ret: i64) -> Result<(), i32> 
 // ── Tracer 主体 ──
 
 pub struct Tracer {
-    rootfs: Rootfs,
+    rootfs: Arc<Rootfs>,
     opts: Options,
     loader_path: String,
+    /// 当前处于 loader 阶段、需要 supervisor 对 openat 回复 CONTINUE 的 tid。
+    loader_tids: Arc<RwLock<HashSet<i32>>>,
     tasks: HashMap<i32, TaskState>,
     /// scratch 槽位归属表：键 = (tgid, scratch 基址)，值 = 每槽当前占用的 tid。
     /// fork 出的新进程各有独立地址空间，按 tgid 分开记；同 tgid 线程共享一张表、独占槽位。
@@ -946,25 +992,43 @@ pub fn run(options: Options, rootfs: Rootfs, guest_cwd: &[u8], command: Vec<Vec<
     let mut argv_ptrs: Vec<*const libc::c_char> = c_argv.iter().map(|c| c.as_ptr()).collect();
     argv_ptrs.push(std::ptr::null());
     let exe_c = CString::new(loader_path.clone()).unwrap();
-    let loader_argv0_c = CString::new(loader_path.clone()).unwrap();
 
     // 初始 loader argv：[loader_path, --zd-loader, ...]；argv[0] 直接用 loader_path 亦可
+    // 首次 loader 安装 seccomp 后通过这个 socketpair 把 listener fd 交给 tracer。
+    let mut notify_sv = [-1i32; 2];
+    // SAFETY: notify_sv 是本栈上 [i32; 2] 数组，长度与对齐符合 socketpair 输出要求，成功后填充两个 fd。
+    let notify_ok = unsafe {
+        libc::socketpair(
+            libc::AF_UNIX,
+            libc::SOCK_SEQPACKET,
+            0,
+            notify_sv.as_mut_ptr(),
+        ) == 0
+    };
+    let notify_env_c = if notify_ok {
+        Some(CString::new(format!("ZD_PROOT_NOTIFY_FD={}", notify_sv[1])).unwrap())
+    } else {
+        None
+    };
     let pid = unsafe { libc::fork() };
     if pid < 0 {
+        if notify_ok {
+            unsafe {
+                libc::close(notify_sv[0]);
+                libc::close(notify_sv[1]);
+            }
+        }
         eprintln!("zd_proot: fork failed: {}", std::io::Error::last_os_error());
         return 127;
     }
     if pid == 0 {
         unsafe {
+            if notify_ok {
+                libc::close(notify_sv[0]);
+            }
             ptraced(PTRACE_TRACEME, 0, 0, 0);
             libc::raise(libc::SIGSTOP);
-            // 构造 argv[0]（loader_path，和 initial.loader_argv[0] 相同）；envp 用当前 environ
-            let argv0 = loader_argv0_c.as_ptr();
-            if initial.loader_argv.first().map(|v| v.as_slice()) != Some(loader_path.as_bytes()) {
-                // 理论上 prepare_exec 已把 argv[0] 设为 loader_path；兜底替换
-                // 这里直接 execve，argv[0] 用原数组
-            }
-            let _ = argv0;
+            // envp 用当前 environ
             let mut env_ptrs: Vec<*const libc::c_char> = Vec::new();
             extern "C" {
                 static environ: *const *const libc::c_char;
@@ -976,11 +1040,23 @@ pub fn run(options: Options, rootfs: Rootfs, guest_cwd: &[u8], command: Vec<Vec<
                     p = p.add(1);
                 }
             }
+            if let Some(env) = &notify_env_c {
+                env_ptrs.push(env.as_ptr());
+            }
             env_ptrs.push(std::ptr::null());
             libc::execve(exe_c.as_ptr(), argv_ptrs.as_ptr(), env_ptrs.as_ptr());
             libc::_exit(127);
         }
     }
+    if notify_ok {
+        unsafe {
+            libc::close(notify_sv[1]);
+        }
+    }
+    // tracer 的 umask 置 0：USER_NOTIF openat 在 tracer 里执行，由 worker 按 tracee 的
+    // /proc/<tid>/status Umask 预掩码；若保留 tracer 自身 umask 会二次剥权限。
+    // SAFETY: umask 无指针参数，调用前无并发线程访问本进程 umask；返回旧值供 worker 兜底使用。
+    let default_umask = unsafe { libc::umask(0) } as u32;
 
     // 等初始 SIGSTOP
     let mut status: c_int = 0;
@@ -999,6 +1075,7 @@ pub fn run(options: Options, rootfs: Rootfs, guest_cwd: &[u8], command: Vec<Vec<
         | PTRACE_O_TRACEVFORK
         | PTRACE_O_TRACECLONE
         | PTRACE_O_TRACEEXEC
+        | PTRACE_O_TRACESECCOMP
         | PTRACE_O_EXITKILL;
     unsafe {
         if ptraced(PTRACE_SETOPTIONS, pid, 0, options_bits) != 0 {
@@ -1008,10 +1085,16 @@ pub fn run(options: Options, rootfs: Rootfs, guest_cwd: &[u8], command: Vec<Vec<
         }
     }
 
+    let rootfs = Arc::new(rootfs);
+    let loader_tids: Arc<RwLock<HashSet<i32>>> = Arc::new(RwLock::new(HashSet::new()));
+    if let Ok(mut s) = loader_tids.write() {
+        s.insert(pid);
+    }
     let mut tracer = Tracer {
-        rootfs,
+        rootfs: rootfs.clone(),
         opts: options,
         loader_path,
+        loader_tids: loader_tids.clone(),
         tasks: HashMap::new(),
         slot_owners: HashMap::new(),
         initial_pid: pid,
@@ -1021,6 +1104,9 @@ pub fn run(options: Options, rootfs: Rootfs, guest_cwd: &[u8], command: Vec<Vec<
     let mut init_state = TaskState::new(guest_cwd, initial.guest_exe.as_slice(), true);
     init_state.tgid = pid;
     tracer.tasks.insert(pid, init_state);
+    if notify_ok {
+        seccomp::spawn_notify_supervisor(notify_sv[0], rootfs, loader_tids, default_umask);
+    }
     resume(pid, 0);
 
     let code = tracer.event_loop();
@@ -1088,11 +1174,22 @@ impl Tracer {
         }
     }
 
+    fn set_loader_shared(&self, tid: i32, loader: bool) {
+        if let Ok(mut s) = self.loader_tids.write() {
+            if loader {
+                s.insert(tid);
+            } else {
+                s.remove(&tid);
+            }
+        }
+    }
+
     /// 任务退出：移出 tasks 并归还它占的槽位；该 tgid 已无存活任务时顺手丢掉它的归属表。
     fn remove_task(&mut self, tid: i32) {
         if let Some(st) = self.tasks.remove(&tid) {
             self.release_slot(tid, &st);
         }
+        self.set_loader_shared(tid, false);
         let live_tgids: Vec<i32> = self.tasks.values().map(|s| s.tgid).collect();
         self.slot_owners
             .retain(|(tgid, _), _| live_tgids.contains(tgid));
@@ -1113,9 +1210,8 @@ impl Tracer {
         if let Ok(cwd) = std::fs::read_link(format!("/proc/{pid}/cwd")) {
             if let Some(g) = self.rootfs.reverse_host_bytes(cwd.as_os_str().as_bytes()) {
                 st.cwd = g.clone();
-                if let Ok(mut c) = st.cwd_shared.lock() {
-                    *c = g;
-                }
+                st.cwd_shared = Arc::new(SharedCwd::new(&g));
+                st.cwd_gen = 0;
             }
         }
         st
@@ -1137,11 +1233,17 @@ impl Tracer {
             if let Some(ps) = leader {
                 st.cwd = ps.shared_cwd();
                 st.cwd_shared = ps.cwd_shared.clone();
+                st.cwd_gen = ps.shared_cwd_gen();
+                st.seccomp_active = ps.seccomp_active;
+                st.expect_exit = false;
                 if st.scratch.is_none() {
                     st.scratch = ps.scratch;
                 }
                 st.scratch_slot = None;
-                st.loader_mode = false;
+                st.loader_mode = ps.loader_mode;
+                if ps.loader_mode {
+                    self.set_loader_shared(pid, true);
+                }
             }
             return;
         }
@@ -1154,6 +1256,12 @@ impl Tracer {
         let Some(ps) = self.tasks.get(&ppid).cloned() else {
             return;
         };
+        st.seccomp_active = ps.seccomp_active;
+        st.expect_exit = false;
+        st.loader_mode = ps.loader_mode;
+        if ps.loader_mode {
+            self.set_loader_shared(pid, true);
+        }
         if let Some(scratch) = ps.scratch {
             st.scratch = Some(scratch);
             st.scratch_slot = ps.scratch_slot;
@@ -1166,7 +1274,8 @@ impl Tracer {
             }
             let cwd = ps.shared_cwd();
             st.cwd = cwd.clone();
-            st.cwd_shared = Arc::new(Mutex::new(cwd));
+            st.cwd_shared = Arc::new(SharedCwd::new(&cwd));
+            st.cwd_gen = 0;
         }
     }
 
@@ -1180,24 +1289,28 @@ impl Tracer {
         path_off: usize,
     ) -> Result<Option<Translated>, i32> {
         let raw = read_cstring(tid, path_addr)?;
-        let base_guest = match dirfd {
-            Some(fd) => match base_guest_for(tid, fd, &raw, st, &self.rootfs) {
-                Some(b) => b,
-                // 收紧边界：dirfd 指向 rootfs/binds 之外的宿主目录时不再放行给内核按宿主相对路径解析。
-                None => {
-                    trace!("tid={tid} dirfd={fd} outside rootfs mapping");
-                    return Err(EXDEV);
-                }
-            },
-            None => {
+        let base_owned;
+        let base_guest: &[u8] = match dirfd {
+            Some(fd) if fd != AT_FDCWD && fd >= 0 => {
+                base_owned = match base_guest_for(tid, fd, &raw, st, &self.rootfs) {
+                    Some(b) => b,
+                    // 收紧边界：dirfd 指向 rootfs/binds 之外的宿主目录时不再放行给内核按宿主相对路径解析。
+                    None => {
+                        trace!("tid={tid} dirfd={fd} outside rootfs mapping");
+                        return Err(EXDEV);
+                    }
+                };
+                &base_owned
+            }
+            _ => {
                 if raw.starts_with(b"/") {
-                    b"/".to_vec()
+                    b"/"
                 } else {
-                    st.cwd.clone()
+                    &st.cwd
                 }
             }
         };
-        let (host, guest) = self.rootfs.resolve_bytes(&raw, &base_guest, follow_final)?;
+        let (host, guest) = self.rootfs.resolve_bytes(&raw, base_guest, follow_final)?;
         let slot_base = self.ensure_slot(tid, st)?;
         let dst = slot_base + path_off as u64;
         let mut bytes = host;
@@ -1298,6 +1411,36 @@ impl Tracer {
         Ok(tr)
     }
 
+    /// 取出任务状态做原地处理（避免每个 syscall stop 克隆 TaskState）；未知 tracee 才现场建档。
+    fn take_task(&mut self, pid: i32) -> TaskState {
+        match self.tasks.remove(&pid) {
+            Some(s) => s,
+            None => {
+                let mut s = self.task_from_proc(pid);
+                self.adopt_clone_state(pid, &mut s);
+                s
+            }
+        }
+    }
+
+    fn resume_task(&self, pid: i32, sig: i32) {
+        let (active, expect_exit) = self
+            .tasks
+            .get(&pid)
+            .map_or((false, false), |s| (s.seccomp_active, s.expect_exit));
+        if active {
+            if expect_exit {
+                // 正在等被 TRACE 的 syscall 退出修复；中途来信号也必须继续 PTRACE_SYSCALL，
+                // 否则会丢掉 syscall-exit 停点，让 action 残留到下一个无关 syscall。
+                resume(pid, sig);
+            } else {
+                resume_cont(pid, sig);
+            }
+        } else {
+            resume(pid, sig);
+        }
+    }
+
     fn event_loop(&mut self) -> i32 {
         let mut initial_exit: Option<i32> = None;
         loop {
@@ -1345,14 +1488,17 @@ impl Tracer {
             let event = ((status >> 16) & 0xffff) as usize;
 
             if sig == (libc::SIGTRAP | 0x80) {
-                let mut st = match self.tasks.get(&pid).cloned() {
-                    Some(s) => s,
-                    None => {
-                        let mut s = self.task_from_proc(pid);
-                        self.adopt_clone_state(pid, &mut s);
-                        s
-                    }
-                };
+                let mut st = self.take_task(pid);
+                if st.seccomp_active {
+                    // seccomp 模式：只会在 TRACE 命中后主动 PTRACE_SYSCALL 时收到退出停点
+                    // （以及 execve 事件后的残留退出停点）。不再有逐 syscall 的 entry 停点。
+                    st.in_syscall = false;
+                    st.expect_exit = false;
+                    self.on_syscall_exit(pid, &mut st);
+                    self.tasks.insert(pid, st);
+                    resume_cont(pid, 0);
+                    continue;
+                }
                 if !st.in_syscall {
                     st.in_syscall = true;
                     self.on_syscall_entry(pid, &mut st);
@@ -1406,6 +1552,9 @@ impl Tracer {
                                 // CLONE_THREAD 位为准（不把新进程误并进父线程组，也不把新线程误当独立进程）。
                                 let parent_cwd = ps.shared_cwd();
                                 let parent_cwd_shared = ps.cwd_shared.clone();
+                                let parent_cwd_gen = ps.shared_cwd_gen();
+                                let parent_seccomp = ps.seccomp_active;
+                                let parent_loader = ps.loader_mode;
                                 let parent_tgid = ps.tgid;
                                 let clone_flags = ps.last_clone_flags;
                                 let child_tgid = match proc_tgid_retry(new_pid) {
@@ -1429,11 +1578,18 @@ impl Tracer {
                                     if ns.scratch.is_none() {
                                         ns.scratch = ps.scratch;
                                     }
+                                    ns.seccomp_active = parent_seccomp;
+                                    ns.expect_exit = false;
+                                    ns.loader_mode = parent_loader;
+                                    if parent_loader {
+                                        self.set_loader_shared(new_pid, true);
+                                    }
                                     if is_thread {
                                         if ns.tgid == parent_tgid && ns.cwd == parent_cwd {
                                             // 子线程还没改过 cwd：接回父线程共享的 Arc，chdir 才能互通
                                             ns.cwd = parent_cwd;
                                             ns.cwd_shared = parent_cwd_shared;
+                                            ns.cwd_gen = parent_cwd_gen;
                                         }
                                         ns.scratch_slot = None;
                                     } else {
@@ -1452,22 +1608,30 @@ impl Tracer {
                                 } else {
                                     let mut ns = ps;
                                     ns.in_syscall = false;
+                                    ns.expect_exit = false;
                                     ns.suppress_stop = true;
                                     ns.action = Action::None;
                                     ns.pending_loader = false;
                                     ns.pending_exe = None;
                                     ns.last_clone_flags = 0;
+                                    ns.seccomp_active = parent_seccomp;
+                                    ns.loader_mode = parent_loader;
+                                    if parent_loader {
+                                        self.set_loader_shared(new_pid, true);
+                                    }
                                     if is_thread {
                                         // 共享父线程的 Arc；先把父线程最新 cwd 同步进缓存。
                                         ns.tgid = child_tgid;
                                         ns.cwd = parent_cwd;
                                         ns.cwd_shared = parent_cwd_shared;
+                                        ns.cwd_gen = parent_cwd_gen;
                                         // 同线程组共享地址空间：新线程必须另分配独占槽位，不能沿用父线程的槽。
                                         ns.scratch_slot = None;
                                     } else {
                                         ns.tgid = child_tgid;
                                         ns.cwd = parent_cwd.clone();
-                                        ns.cwd_shared = Arc::new(Mutex::new(parent_cwd));
+                                        ns.cwd_shared = Arc::new(SharedCwd::new(&parent_cwd));
+                                        ns.cwd_gen = 0;
                                         // fork/vfork 子进程有独立地址空间（scratch 页表已复制）：沿用槽号并登记归属。
                                         if let (Some(scratch), Some(slot)) = (ns.scratch, ns.scratch_slot) {
                                             let owners = self
@@ -1481,10 +1645,12 @@ impl Tracer {
                                 }
                             }
                         }
-                        resume(pid, 0);
+                        self.resume_task(pid, 0);
                     }
                     PTRACE_EVENT_EXEC => {
                         let mut stale_owner_key: Option<(i32, u64)> = None;
+                        let mut active = false;
+                        let mut now_loader = false;
                         if let Some(st) = self.tasks.get_mut(&pid) {
                             if let Some(scratch) = st.scratch {
                                 stale_owner_key = Some((st.tgid, scratch));
@@ -1493,21 +1659,55 @@ impl Tracer {
                             // exec 换掉了整个地址空间：旧 scratch 映射与槽位归属都作废，等新 loader 重建后再分配。
                             st.scratch_slot = None;
                             st.action = Action::None;
+                            st.expect_exit = false;
                             if st.pending_loader {
                                 st.loader_mode = true;
                                 st.pending_loader = false;
                             }
+                            if st.loader_mode {
+                                now_loader = true;
+                            }
                             if let Some(exe) = st.pending_exe.take() {
                                 st.exe = exe;
                             }
+                            active = st.seccomp_active;
                         }
                         if let Some(key) = stale_owner_key {
                             self.slot_owners.remove(&key);
                         }
-                        resume(pid, 0);
+                        if now_loader {
+                            self.set_loader_shared(pid, true);
+                        }
+                        if active {
+                            resume_cont(pid, 0);
+                        } else {
+                            resume(pid, 0);
+                        }
+                    }
+                    PTRACE_EVENT_SECCOMP => {
+                        // seccomp RET_TRACE 停点：与普通 syscall-entry 相同地处理入口，但只有
+                        // 需要退出修复或 execve 时才 PTRACE_SYSCALL 拿退出停点，其余直接 CONT。
+                        let mut st = self.take_task(pid);
+                        st.seccomp_active = true;
+                        st.in_syscall = false;
+                        st.expect_exit = false;
+                        self.on_syscall_entry(pid, &mut st);
+                        if st.fatal {
+                            self.kill_fatal_task(pid, &st);
+                            self.tasks.insert(pid, st);
+                            continue;
+                        }
+                        let need_exit = !matches!(st.action, Action::None) || st.pending_loader;
+                        st.expect_exit = need_exit;
+                        self.tasks.insert(pid, st);
+                        if need_exit {
+                            resume(pid, 0);
+                        } else {
+                            resume_cont(pid, 0);
+                        }
                     }
                     _ => {
-                        resume(pid, 0);
+                        self.resume_task(pid, 0);
                     }
                 }
                 continue;
@@ -1537,9 +1737,9 @@ impl Tracer {
                     }
                 };
                 if suppress {
-                    resume(pid, 0);
+                    self.resume_task(pid, 0);
                 } else {
-                    resume(pid, sig);
+                    self.resume_task(pid, sig);
                 }
                 continue;
             }
@@ -1575,9 +1775,10 @@ impl Tracer {
                             // 退出覆写还会落到下一个系统调用的参数上。
                             if let Some(st) = self.tasks.get_mut(&pid) {
                                 st.in_syscall = false;
+                                st.expect_exit = false;
                                 st.action = Action::None;
                             }
-                            resume(pid, 0);
+                            self.resume_task(pid, 0);
                             continue;
                         }
                     }
@@ -1619,7 +1820,7 @@ impl Tracer {
                     );
                 }
             }
-            resume(pid, sig);
+            self.resume_task(pid, sig);
         }
         initial_exit.unwrap_or(127)
     }
@@ -1651,6 +1852,8 @@ impl Tracer {
                 st.scratch = Some(scratch_addr);
                 st.scratch_slot = None;
                 st.loader_mode = false;
+                // 告诉并发 supervisor：这个 tid 已进入 guest，openat 要按 guest 路径规则翻译。
+                self.set_loader_shared(tid, false);
             }
             // 注意：loader 自己也可能 execve? 不会。
             return;
@@ -2041,7 +2244,21 @@ impl Tracer {
 
     fn on_syscall_exit(&mut self, tid: i32, st: &mut TaskState) {
         let action = std::mem::replace(&mut st.action, Action::None);
+        st.expect_exit = false;
         if st.loader_mode {
+            return;
+        }
+        if matches!(action, Action::None) {
+            // 热路径：纯入口翻译（或 seccomp 模式下未翻译的 syscall）的退出停点没有任何收尾工作，
+            // 直接返回，省掉一次 PTRACE_GETREGSET + 两次 vm_read/vm_write。
+            // 唯一例外：execve 失败（没有 PTRACE_EVENT_EXEC）时清掉 pending_loader。
+            if st.pending_loader {
+                if let Ok(regs) = get_regs(tid) {
+                    if (regs.regs[0] as i64) < 0 {
+                        st.pending_loader = false;
+                    }
+                }
+            }
             return;
         }
         let mut regs = match get_regs(tid) {
@@ -2306,16 +2523,52 @@ impl Tracer {
                 }
             }
         }
-        // argv 指针数组
-        if arg_ptrs.len() * 8 + 8 > off_slot_end - off_argv {
+        // argv 指针数组（+ 可选 envp 指针数组），共享 off_argv 之后的 16KB 指针保留区
+        let max_ptrs = (off_slot_end - off_argv) / 8;
+        let mut env_ptrs: Vec<u64> = Vec::new();
+        let mut envp_new_addr = envp_addr;
+        if st.seccomp_active {
+            let Some(p_marker) = alloc_str(seccomp::ACTIVE_ENV.as_bytes()) else {
+                skip_with_errno(tid, st, regs, E2BIG);
+                return;
+            };
+            match read_u64_array(tid, envp_addr, 4096) {
+                Ok(mut ptrs) => {
+                    // 防止重复注入（多次 exec 后环境里已有标记）
+                    ptrs.retain(|p| {
+                        read_cstring(tid, *p)
+                            .map(|s| !(s.starts_with(b"ZD_PROOT_SECCOMP_ACTIVE=")
+                                || s.starts_with(b"ZD_PROOT_NOTIFY_FD=")))
+                            .unwrap_or(true)
+                    });
+                    env_ptrs.extend(ptrs);
+                }
+                Err(e) => {
+                    skip_with_errno(tid, st, regs, e);
+                    return;
+                }
+            }
+            env_ptrs.push(p_marker);
+            if arg_ptrs.len() + 1 + env_ptrs.len() + 1 > max_ptrs {
+                skip_with_errno(tid, st, regs, E2BIG);
+                return;
+            }
+            envp_new_addr = base + (off_argv + (arg_ptrs.len() + 1) * 8) as u64;
+        } else if arg_ptrs.len() + 1 > max_ptrs {
             skip_with_errno(tid, st, regs, E2BIG);
             return;
         }
-        let mut arr_bytes = Vec::with_capacity(arg_ptrs.len() * 8 + 8);
+        let mut arr_bytes = Vec::with_capacity((arg_ptrs.len() + env_ptrs.len() + 2) * 8);
         for p in &arg_ptrs {
             arr_bytes.extend_from_slice(&p.to_le_bytes());
         }
         arr_bytes.extend_from_slice(&0u64.to_le_bytes());
+        if st.seccomp_active {
+            for p in &env_ptrs {
+                arr_bytes.extend_from_slice(&p.to_le_bytes());
+            }
+            arr_bytes.extend_from_slice(&0u64.to_le_bytes());
+        }
         if !vm_write(tid, base + off_argv as u64, &arr_bytes) {
             skip_with_errno(tid, st, regs, EFAULT);
             return;
@@ -2332,7 +2585,7 @@ impl Tracer {
         regs.regs[8] = NR_EXECVE as u64;
         regs.regs[0] = path_ptr;
         regs.regs[1] = base + off_argv as u64;
-        regs.regs[2] = envp_addr;
+        regs.regs[2] = envp_new_addr;
         if set_regs(tid, regs).is_err() || set_syscallno(tid, NR_EXECVE).is_err() {
             // fail-closed：改写 execve 失败时不能把原始 guest 路径留给宿主内核执行。
             skip_with_errno(tid, st, regs, EFAULT);
@@ -2374,7 +2627,14 @@ impl Tracer {
             if let Some(pid_part) = rest.strip_suffix(b"/exe") {
                 if let Ok(pid_str) = std::str::from_utf8(pid_part) {
                     if let Ok(pid) = pid_str.parse::<i32>() {
-                        self.tasks.get(&pid).map(|t| t.exe.clone())
+                        self.tasks.get(&pid).map(|t| t.exe.clone()).or_else(|| {
+                            // 当前任务已被 take_task 暂时移出 tasks，自己的 /proc/<pid>/exe 直接用它缓存的 exe。
+                            if pid == tid || pid == st.tgid {
+                                Some(st.exe.clone())
+                            } else {
+                                None
+                            }
+                        })
                     } else {
                         None
                     }
@@ -2555,6 +2815,28 @@ fn build_loader_argv(opts: &Options, loader_path: &str, plan: &ExecPlan) -> Vec<
 }
 
 /// 读 argv 指针数组；超过上限（1024 项仍未见 NULL 结尾）按内核语义返回 E2BIG，绝不静默截断。
+fn read_u64_array(pid: i32, addr: u64, max: usize) -> Result<Vec<u64>, i32> {
+    let mut out = Vec::new();
+    if addr == 0 {
+        return Ok(out);
+    }
+    for i in 0..=max {
+        let slot = (i as u64)
+            .checked_mul(8)
+            .and_then(|off| addr.checked_add(off))
+            .ok_or(EFAULT)?;
+        let ptr = read_u64(pid, slot)?;
+        if ptr == 0 {
+            return Ok(out);
+        }
+        if i == max {
+            return Err(E2BIG);
+        }
+        out.push(ptr);
+    }
+    Err(E2BIG)
+}
+
 fn read_argv(pid: i32, argv_addr: u64) -> Result<Vec<Vec<u8>>, i32> {
     const MAX_ARGV: usize = 1024;
     let mut out = Vec::new();
@@ -2649,6 +2931,7 @@ mod tests {
     }
 
     fn write_bytes(addr: u64, data: &[u8]) {
+        // SAFETY: 仅测试用：调用方保证 addr 指向本测试映射且可写至少 data.len() 字节，区间不重叠。
         unsafe {
             std::ptr::copy_nonoverlapping(data.as_ptr(), addr as *mut u8, data.len());
         }
@@ -2733,6 +3016,7 @@ mod tests {
             let addr = (base as usize + page - 8) as u64;
             write_bytes(addr, b"gone-ok\0");
             assert_eq!(read_cstring(self_pid(), addr).unwrap(), b"gone-ok");
+            // SAFETY: base/page 是本测试刚 mmap 成功且尚未解除映射的区间，此处首次 munmap。
             unsafe {
                 libc::munmap(base, page);
             }

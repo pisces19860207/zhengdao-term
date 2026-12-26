@@ -9,6 +9,8 @@ CI 实际执行：ubuntu x86_64 跑 `path`/`scratch`/`policy` 的宿主单测；
 `proot-integration-arm64`（ARM64 Linux runner）跑 `cargo test --lib`（含 tracer 单测）
 以及 `tools/proot-integration-test.sh` 全部真实 ptrace 行为夹具。
 
+> **seccomp 快路径（2026-12-26）**：loader 在 guest 入口前安装 BPF，下表列出的需翻译/模拟 syscall 才陷入 tracer（`SECCOMP_RET_TRACE` 或 `openat` 的 `SECCOMP_RET_USER_NOTIF`），其余 syscall 由内核原生执行；tracer 在 `PTRACE_EVENT_SECCOMP` 复用本表同一套入口处理。`openat` 由双 supervisor 线程经 `user_notif` 按同一 `Rootfs::resolve_bytes` 规则翻译并注入 fd；listener 不可用时 `openat` 降级为 TRACE，seccomp 不可用或 `ZD_PROOT_NO_SECCOMP=1` 时回退全 ptrace。语义与失败边界不变。
+
 ## 1. tracer 已处理 syscall 对照表（aarch64 asm-generic 编号）
 
 | syscall | nr | tracer 语义 | 回归夹具 |
