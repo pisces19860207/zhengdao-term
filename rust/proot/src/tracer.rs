@@ -992,6 +992,18 @@ pub fn run(options: Options, rootfs: Rootfs, guest_cwd: &[u8], command: Vec<Vec<
     let mut argv_ptrs: Vec<*const libc::c_char> = c_argv.iter().map(|c| c.as_ptr()).collect();
     argv_ptrs.push(std::ptr::null());
     let exe_c = CString::new(loader_path.clone()).unwrap();
+    // 把初始 guest cwd 落到 tracee 的真实宿主 cwd：openat/USER_NOTIF 的 worker 依赖
+    // /proc/<tid>/cwd 反查 guest 相对路径，后续 guest chdir/fchdir 也会真实改宿主 cwd，
+    // 这样初始态与运行态始终一致（旧实现只在 TaskState 里记虚拟 cwd，worker 会误判 EXDEV）。
+    let guest_cwd_abs = Rootfs::join_guest_path_bytes(b"/", guest_cwd);
+    let host_cwd = rootfs.host_path_bytes(&guest_cwd_abs);
+    let host_cwd_c = match CString::new(host_cwd) {
+        Ok(c) => c,
+        Err(_) => {
+            eprintln!("zd_proot: invalid cwd");
+            return 127;
+        }
+    };
 
     // 初始 loader argv：[loader_path, --zd-loader, ...]；argv[0] 直接用 loader_path 亦可
     // 首次 loader 安装 seccomp 后通过这个 socketpair 把 listener fd 交给 tracer。
@@ -1025,6 +1037,10 @@ pub fn run(options: Options, rootfs: Rootfs, guest_cwd: &[u8], command: Vec<Vec<
         unsafe {
             if notify_ok {
                 libc::close(notify_sv[0]);
+            }
+            if libc::chdir(host_cwd_c.as_ptr()) != 0 {
+                eprintln!("zd_proot: chdir failed: {}", std::io::Error::last_os_error());
+                libc::_exit(127);
             }
             ptraced(PTRACE_TRACEME, 0, 0, 0);
             libc::raise(libc::SIGSTOP);
