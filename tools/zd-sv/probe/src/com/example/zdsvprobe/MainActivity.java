@@ -1,0 +1,219 @@
+// 证道终端第一方原型 · zd_sv App 域验证探针（仅测试用，不进入生产 APK）
+// 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
+// 用途：在真实 App 进程域（untrusted_app）内通过 nativeLibraryDir 下可执行的
+// libzd_sv_launch.so + LD_PRELOAD=files/libzd_sv.so 启动 guest rootfs 验证套件，
+// 结果写入 files/app_result.txt。x86_64 16KB rootfs 存在 /bin/smoke16 时跑 16KB 用例；
+// aarch64 完整 Debian rootfs 存在 /bin/bash 时跑 Debian 套件与非 PTY 并发 smoke。
+package com.example.zdsvprobe;
+
+import android.app.Activity;
+import android.os.Build;
+import android.os.Bundle;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.HashMap;
+import java.util.Map;
+
+public class MainActivity extends Activity {
+    private File filesDir;
+    private File rootfs;
+    private File resultFile;
+    private FileOutputStream resultOut;
+    private String launcher;
+    private Map<String, String> guestEnv;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                runProbe();
+            }
+        }, "zdsv-probe").start();
+    }
+
+    private void runProbe() {
+        int fails = 0;
+        try {
+            filesDir = getFilesDir();
+            rootfs = new File(filesDir, "rootfs");
+            resultFile = new File(filesDir, "app_result.txt");
+            resultOut = new FileOutputStream(resultFile, false);
+
+            String abi = Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "unknown";
+            write("APP_ABI=" + abi + "\n");
+            write("APP_UID=" + android.os.Process.myUid() + "\n");
+            write("APP_DOMAIN=" + readTrim("/proc/self/attr/current") + "\n");
+            write("APP_SECCOMP=" + readSeccompSummary() + "\n");
+
+            fails += runHost("DIAG", "/system/bin/sh", "-c",
+                    "id; cat /proc/self/attr/current; "
+                    + "grep -E 'Seccomp|NoNewPrivs' /proc/self/status; getconf PAGE_SIZE")
+                    ? 0 : 1;
+
+            launcher = new File(getApplicationInfo().nativeLibraryDir,
+                    "libzd_sv_launch.so").getAbsolutePath();
+            guestEnv = new HashMap<String, String>();
+            guestEnv.put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+            guestEnv.put("HOME", "/root");
+            guestEnv.put("ZD_SV_ROOT", rootfs.getAbsolutePath());
+            guestEnv.put("ZD_SV_BINDS", "/dev=/dev,/proc=/proc,/sys=/sys");
+            guestEnv.put("LD_PRELOAD", new File(filesDir, "libzd_sv.so").getAbsolutePath());
+
+            fails += runGuest("TRUE", "/bin/true") ? 0 : 1;
+            fails += runGuest("ECHO", "/bin/echo", "ECHO_OK") ? 0 : 1;
+
+            boolean hasBash = new File(rootfs, "bin/bash").exists();
+            boolean hasSmoke16 = new File(rootfs, "bin/smoke16").exists();
+
+            if (hasBash) {
+                fails += runGuest("BASH_C", "/bin/bash", "--noprofile", "--norc", "-c",
+                        "echo BUILTIN_OK; /bin/echo EXT_OK; exit 0") ? 0 : 1;
+                fails += runGuest("BUSYBOX", "/bin/busybox", "sh", "-c",
+                        "id; echo BB_ECHO_OK; uname -s; ls -l /bin/busybox; "
+                        + "echo hello > /tmp/bb.txt; cat /tmp/bb.txt; "
+                        + "mkdir -p /tmp/d1/d2; echo x > /tmp/d1/d2/f; "
+                        + "cat /tmp/d1/d2/f; rm -rf /tmp/d1 /tmp/bb.txt; "
+                        + "echo BUSYBOX_16K_OK") ? 0 : 1;
+                fails += runGuest("SMOKE", "/bin/bash", "--noprofile", "--norc",
+                        "/tmp/zd_sv_smoke.sh") ? 0 : 1;
+                fails += runGuest("SMOKE_FULL", "/bin/bash", "--noprofile", "--norc",
+                        "/tmp/zd_sv_smoke_full.sh") ? 0 : 1;
+                fails += runGuest("SMOKE_MT", "/bin/bash", "--noprofile", "--norc",
+                        "/tmp/zd_sv_smoke_mt.sh") ? 0 : 1;
+                fails += runGuest("APT", "/usr/bin/apt-get", "--version") ? 0 : 1;
+                fails += runGuest("DPKG", "/usr/bin/dpkg-query", "--show", "bash") ? 0 : 1;
+                fails += runGuest("PYTHON", "/usr/bin/python3", "-c",
+                        "import os,sys,tempfile; p=tempfile.mktemp(dir='/tmp'); "
+                        + "open(p,'w').write('PY_IO_OK'); "
+                        + "print('PY_OK', sys.version.split()[0], "
+                        + "os.path.exists('/etc/debian_version'), open(p).read()); "
+                        + "os.unlink(p)") ? 0 : 1;
+                fails += runGuest("NODE", "/usr/bin/node", "-e",
+                        "console.log('NODE_OK', process.version, "
+                        + "require('fs').existsSync('/etc/debian_version'))") ? 0 : 1;
+                fails += runGuest("NPM", "/usr/bin/npm", "--version") ? 0 : 1;
+                try {
+                    File tmp = new File(rootfs, "tmp");
+                    if (!tmp.isDirectory()) {
+                        tmp.mkdirs();
+                    }
+                    Files.write(new File(tmp, "zd_sv_py_direct.py").toPath(),
+                            "print('PY_DIRECT_OK')\n".getBytes(StandardCharsets.UTF_8));
+                } catch (Throwable t) {
+                    write("PY_SCRIPT_PREP_ERR=" + t + "\n");
+                }
+                fails += runGuest("PY_SCRIPT", "/usr/bin/python3",
+                        "/tmp/zd_sv_py_direct.py") ? 0 : 1;
+                fails += runGuest("UV", "/usr/local/bin/uv", "--version") ? 0 : 1;
+            }
+
+            if (hasSmoke16) {
+                fails += runGuest("SMOKE16", "/bin/smoke16") ? 0 : 1;
+                if (new File(rootfs, "bin/exec16").exists()) {
+                    fails += runGuest("TARGET16", "/bin/exec16") ? 0 : 1;
+                }
+            }
+
+            write("ALL_EXIT_OK=" + (fails == 0 ? "1" : "0") + "\n");
+            write("PROBE_DONE=1\n");
+        } catch (Throwable t) {
+            try {
+                write("EXCEPTION=" + t.toString() + "\n");
+                StackTraceElement[] st = t.getStackTrace();
+                for (int i = 0; i < st.length && i < 32; i++) {
+                    write("  at " + st[i].toString() + "\n");
+                }
+                write("ALL_EXIT_OK=0\n");
+                write("PROBE_DONE=1\n");
+            } catch (Throwable ignored) {
+            }
+        } finally {
+            if (resultOut != null) {
+                try {
+                    resultOut.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private void write(String s) throws java.io.IOException {
+        if (resultOut != null) {
+            resultOut.write(s.getBytes(StandardCharsets.UTF_8));
+            resultOut.flush();
+        }
+    }
+
+    private String readTrim(String path) {
+        try (FileInputStream in = new FileInputStream(path);
+             BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+            String line = r.readLine();
+            return line == null ? "" : line.trim();
+        } catch (Throwable t) {
+            return "ERR:" + t;
+        }
+    }
+
+    private String readSeccompSummary() {
+        StringBuilder sb = new StringBuilder();
+        try (FileInputStream in = new FileInputStream("/proc/self/status");
+             BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                if (line.startsWith("NoNewPrivs:") || line.startsWith("Seccomp:")
+                        || line.startsWith("Seccomp_filters:")) {
+                    sb.append(line.trim()).append(';');
+                }
+            }
+        } catch (Throwable t) {
+            return "ERR:" + t;
+        }
+        return sb.toString();
+    }
+
+    private boolean runHost(String name, String... cmd) throws java.io.IOException, InterruptedException {
+        write("--" + name + "--\n");
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        pb.redirectErrorStream(true);
+        pb.environment().remove("LD_PRELOAD");
+        Process p = pb.start();
+        copyStream(p, name + "_");
+        int rc = p.waitFor();
+        write(name + "_EXIT=" + rc + "\n");
+        return rc == 0;
+    }
+
+    private boolean runGuest(String name, String... guestArgs) throws java.io.IOException, InterruptedException {
+        write("--" + name + "--\n");
+        String[] cmd = new String[guestArgs.length + 1];
+        cmd[0] = launcher;
+        System.arraycopy(guestArgs, 0, cmd, 1, guestArgs.length);
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        pb.redirectErrorStream(true);
+        pb.environment().clear();
+        pb.environment().putAll(guestEnv);
+        Process p = pb.start();
+        copyStream(p, name + "_");
+        int rc = p.waitFor();
+        write(name + "_EXIT=" + rc + "\n");
+        return rc == 0;
+    }
+
+    private void copyStream(Process p, String errPrefix) throws java.io.IOException {
+        try (BufferedReader r = new BufferedReader(
+                new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                write(line + "\n");
+            }
+        }
+    }
+}

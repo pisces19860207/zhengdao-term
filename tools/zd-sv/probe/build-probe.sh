@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# 证道终端第一方原型 · zd_sv App 域验证探针构建脚本（仅测试用，APK 不入仓）
+# 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
+# 用法：bash tools/zd-sv/probe/build-probe.sh [out-dir]
+# 依赖：ANDROID_SDK_ROOT/ANDROID_HOME、NDK r27（ANDROID_NDK_HOME 或 SDK/ndk/27.2.12479018）、
+#       JDK（javac/jar/keytool；未设 JAVA_HOME 时尝试 Android Studio JBR）、adb 调试签名 keystore。
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ZDSV_DIR="$(cd "$HERE/.." && pwd)"
+OUT="${1:-$HERE/out}"
+KEYSTORE="${ZD_SV_KEYSTORE:-$HOME/.android/debug.keystore}"
+
+HOST=""
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) HOST=windows-x86_64 ;;
+  Darwin) HOST=darwin-x86_64 ;;
+  *) HOST=linux-x86_64 ;;
+esac
+
+# 本地路径转 Windows 形式（Git Bash 下原生工具链需要）
+host_path() {
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -m "$1"
+  else
+    printf '%s' "$1"
+  fi
+}
+
+SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+if [ -z "$SDK" ]; then
+  for d in \
+    "$HOME/AppData/Local/Android/Sdk" \
+    "$HOME/Library/Android/sdk" \
+    "$HOME/Android/Sdk"; do
+    if [ -d "$d" ]; then SDK="$d"; break; fi
+  done
+fi
+if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
+  echo "找不到 Android SDK，请设置 ANDROID_SDK_ROOT 或 ANDROID_HOME" >&2
+  exit 2
+fi
+
+NDK="${ANDROID_NDK_HOME:-}"
+if [ -z "$NDK" ]; then
+  if [ -d "$SDK/ndk/27.2.12479018" ]; then
+    NDK="$SDK/ndk/27.2.12479018"
+  else
+    NDK="$(ls -1d "$SDK"/ndk/* 2>/dev/null | sort | tail -1 || true)"
+  fi
+fi
+if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+  echo "找不到 Android NDK，请设置 ANDROID_NDK_HOME" >&2
+  exit 2
+fi
+CLANG="$NDK/toolchains/llvm/prebuilt/$HOST/bin/clang"
+if [ ! -x "$CLANG" ] && [ ! -f "$CLANG" ]; then
+  echo "找不到 clang: $CLANG" >&2
+  exit 2
+fi
+
+BT_VER="${ZD_SV_BUILD_TOOLS_VERSION:-36.0.0}"
+BT="$SDK/build-tools/$BT_VER"
+if [ ! -d "$BT" ]; then
+  BT="$(ls -1d "$SDK"/build-tools/* 2>/dev/null | sort | tail -1 || true)"
+fi
+if [ -z "$BT" ] || [ ! -d "$BT" ]; then
+  echo "找不到 Android build-tools" >&2
+  exit 2
+fi
+AAPT2="$BT/aapt2"
+D8="$BT/d8"
+ZIPALIGN="$BT/zipalign"
+APKSIGNER="$BT/apksigner"
+[ -x "$AAPT2" ] || AAPT2="$AAPT2.exe"
+[ -f "$D8" ] || D8="$D8.bat"
+[ -x "$ZIPALIGN" ] || ZIPALIGN="$ZIPALIGN.exe"
+[ -f "$APKSIGNER" ] || APKSIGNER="$APKSIGNER.bat"
+
+ANDROID_JAR=""
+for jar in "$SDK/platforms/android-36/android.jar" \
+           "$SDK/platforms/android-36.0/android.jar" \
+           "$SDK/platforms/android-37.0/android.jar"; do
+  if [ -f "$jar" ]; then ANDROID_JAR="$jar"; break; fi
+done
+if [ -z "$ANDROID_JAR" ]; then
+  echo "找不到 android-36/android.jar（可设置 SDK 内对应平台）" >&2
+  exit 2
+fi
+
+# JDK
+JDK_BIN=""
+if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/javac" -o -f "$JAVA_HOME/bin/javac.exe" ]; then
+  JDK_BIN="$JAVA_HOME/bin"
+elif command -v javac >/dev/null 2>&1; then
+  JDK_BIN="$(dirname "$(command -v javac)")"
+else
+  for d in \
+    "/d/Program Files/Android/Android Studio1/jbr" \
+    "/c/Program Files/Android/Android Studio/jbr" \
+    "$HOME/AppData/Local/Programs/Android Studio/jbr" \
+    "/Applications/Android Studio.app/Contents/jbr/Contents/Home"; do
+    if [ -f "$d/bin/javac" ] || [ -f "$d/bin/javac.exe" ]; then
+      JDK_BIN="$d/bin"
+      break
+    fi
+  done
+fi
+if [ -z "$JDK_BIN" ]; then
+  echo "找不到 JDK/javac，请设置 JAVA_HOME" >&2
+  exit 2
+fi
+JAVAC="$JDK_BIN/javac"
+JAR="$JDK_BIN/jar"
+[ -x "$JAVAC" ] || JAVAC="$JAVAC.exe"
+[ -x "$JAR" ] || JAR="$JAR.exe"
+
+if [ ! -f "$KEYSTORE" ]; then
+  echo "找不到调试 keystore: $KEYSTORE（可用 ZD_SV_KEYSTORE 指定）" >&2
+  exit 2
+fi
+
+rm -rf "$OUT"
+mkdir -p "$OUT"
+OUT="$(cd "$OUT" && pwd)"
+mkdir -p "$OUT/arm64" "$OUT/x86_64" "$OUT/build/classes" "$OUT/build/dex" \
+         "$OUT/build/apkroot/lib/arm64-v8a" "$OUT/build/apkroot/lib/x86_64"
+
+echo "== build native libs + launcher"
+for abi_target in \
+  "arm64:aarch64-linux-android35" \
+  "x86_64:x86_64-linux-android35"; do
+  abi="${abi_target%%:*}"
+  target="${abi_target#*:}"
+  "$CLANG" "--target=$target" -O2 -fno-stack-protector -fno-builtin \
+    -Wl,-z,max-page-size=16384 -shared -fPIC \
+    -o "$OUT/$abi/libzd_sv.so" "$ZDSV_DIR/zd_sv.c"
+  "$CLANG" "--target=$target" -O2 -fno-stack-protector -fno-builtin \
+    -Wl,-z,max-page-size=16384 \
+    -o "$OUT/$abi/libzd_sv_launch.so" "$ZDSV_DIR/zd_sv_launch.c"
+done
+cp "$OUT/arm64/libzd_sv_launch.so" "$OUT/build/apkroot/lib/arm64-v8a/libzd_sv_launch.so"
+cp "$OUT/x86_64/libzd_sv_launch.so" "$OUT/build/apkroot/lib/x86_64/libzd_sv_launch.so"
+
+echo "== build probe dex"
+"$JAVAC" -encoding UTF-8 --release 11 -classpath "$(host_path "$ANDROID_JAR")" \
+  -d "$(host_path "$OUT/build/classes")" \
+  "$(host_path "$HERE/src/com/example/zdsvprobe/MainActivity.java")"
+CLASS_FILES=()
+while IFS= read -r -d '' f; do
+  CLASS_FILES+=("$f")
+done < <(find "$OUT/build/classes" -name '*.class' -print0)
+"$D8" --min-api 36 --lib "$(host_path "$ANDROID_JAR")" \
+  --output "$(host_path "$OUT/build/dex")" "${CLASS_FILES[@]}"
+
+echo "== package and sign APK"
+"$AAPT2" link -o "$(host_path "$OUT/build/base.apk")" \
+  -I "$(host_path "$ANDROID_JAR")" \
+  --manifest "$(host_path "$HERE/AndroidManifest.xml")" \
+  --min-sdk-version 36 --target-sdk-version 36
+cp "$OUT/build/base.apk" "$OUT/build/unsigned.apk"
+cp "$OUT/build/dex/classes.dex" "$OUT/build/apkroot/classes.dex"
+if command -v zip >/dev/null 2>&1; then
+  (cd "$OUT/build/apkroot" && zip -qr "$(host_path "$OUT/build/unsigned.apk")" .)
+else
+  (cd "$OUT/build/apkroot" && "$JAR" uf "$(host_path "$OUT/build/unsigned.apk")" \
+    classes.dex lib/arm64-v8a/libzd_sv_launch.so lib/x86_64/libzd_sv_launch.so)
+fi
+"$ZIPALIGN" -f 4 "$(host_path "$OUT/build/unsigned.apk")" "$(host_path "$OUT/build/aligned.apk")"
+"$APKSIGNER" sign --ks "$(host_path "$KEYSTORE")" \
+  --ks-pass pass:android --key-pass pass:android \
+  --ks-key-alias androiddebugkey \
+  --out "$(host_path "$OUT/zdsv-probe.apk")" \
+  "$(host_path "$OUT/build/aligned.apk")"
+
+echo "== done"
+ls -l "$OUT/zdsv-probe.apk" \
+      "$OUT/arm64/libzd_sv.so" "$OUT/arm64/libzd_sv_launch.so" \
+      "$OUT/x86_64/libzd_sv.so" "$OUT/x86_64/libzd_sv_launch.so"
+if command -v sha256sum >/dev/null 2>&1; then
+  sha256sum "$OUT/arm64/libzd_sv.so" "$OUT/x86_64/libzd_sv.so" "$OUT/zdsv-probe.apk"
+fi

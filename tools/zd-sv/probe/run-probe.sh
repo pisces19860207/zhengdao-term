@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# 证道终端第一方原型 · zd_sv App 域真机/模拟器一键复验脚本
+# 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
+# 用法：ANDROID_SERIAL=<serial> bash tools/zd-sv/probe/run-probe.sh [out-dir]
+# 流程：构建探针 APK 与当前 HEAD 的 libzd_sv.so -> 安装探针 -> 部署库与 smoke 脚本 ->
+#       在 App 进程域触发 MainActivity -> 轮询 files/app_result.txt -> 校验标记并取回本地。
+# 前置：设备已安装过 com.example.zdsvprobe（或允许 adb install 更新），
+#       app files/rootfs 已存在（arm64 完整 Debian rootfs 或 x86_64 16KB 最小 rootfs）。
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ZDSV_DIR="$(cd "$HERE/.." && pwd)"
+OUT="${1:-$HERE/out}"
+PKG="com.example.zdsvprobe"
+
+host_path() {
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -m "$1"
+  else
+    printf '%s' "$1"
+  fi
+}
+
+# 定位 adb
+ADB="${ADB:-}"
+if [ -z "$ADB" ] || [ ! -x "$ADB" ] && [ ! -f "$ADB" ]; then
+  if command -v adb >/dev/null 2>&1; then
+    ADB="$(command -v adb)"
+  else
+    for d in "${ANDROID_SDK_ROOT:-}" "${ANDROID_HOME:-}" \
+             "$HOME/AppData/Local/Android/Sdk" "$HOME/Android/Sdk" "$HOME/Library/Android/sdk"; do
+      if [ -n "$d" ] && [ -f "$d/platform-tools/adb" ]; then
+        ADB="$d/platform-tools/adb"
+        break
+      elif [ -n "$d" ] && [ -f "$d/platform-tools/adb.exe" ]; then
+        ADB="$d/platform-tools/adb.exe"
+        break
+      fi
+    done
+  fi
+fi
+if [ -z "$ADB" ] || { [ ! -x "$ADB" ] && [ ! -f "$ADB" ]; }; then
+  echo "找不到 adb，请设置 ADB 或 ANDROID_SDK_ROOT" >&2
+  exit 2
+fi
+
+SERIAL="${ANDROID_SERIAL:-}"
+adb_() {
+  if [ -n "$SERIAL" ]; then
+    MSYS_NO_PATHCONV=1 "$ADB" -s "$SERIAL" "$@"
+  else
+    MSYS_NO_PATHCONV=1 "$ADB" "$@"
+  fi
+}
+
+echo "== build probe from HEAD source"
+bash "$HERE/build-probe.sh" "$OUT"
+
+if [ -z "$SERIAL" ]; then
+  mapfile -t DEVICES < <(adb_ devices | awk 'NR>1 && $2=="device" {print $1}')
+  if [ "${#DEVICES[@]}" -eq 0 ]; then
+    echo "没有在线 adb 设备" >&2
+    exit 2
+  elif [ "${#DEVICES[@]}" -gt 1 ]; then
+    echo "检测到多台设备，请用 ANDROID_SERIAL 指定: ${DEVICES[*]}" >&2
+    exit 2
+  fi
+  SERIAL="${DEVICES[0]}"
+fi
+echo "== device: $SERIAL"
+
+ABI_RAW="$(adb_ shell getprop ro.product.cpu.abi | tr -d '\r\n')"
+case "$ABI_RAW" in
+  arm64*) ABI=arm64 ;;
+  x86_64*) ABI=x86_64 ;;
+  *) echo "不支持的设备 ABI: $ABI_RAW" >&2; exit 2 ;;
+esac
+PAGE_SIZE="$(adb_ shell getconf PAGE_SIZE | tr -d '\r\n' || true)"
+echo "== abi=$ABI page_size=$PAGE_SIZE"
+
+echo "== install probe APK"
+adb_ install -r "$(host_path "$OUT/zdsv-probe.apk")" >/dev/null
+
+STAGE="/data/local/tmp/zdsv-probe-stage"
+adb_ shell "rm -rf $STAGE && mkdir -p $STAGE"
+adb_ push "$(host_path "$OUT/$ABI/libzd_sv.so")" "$STAGE/libzd_sv.so" >/dev/null
+adb_ push "$(host_path "$ZDSV_DIR/smoke-debian.sh")" "$STAGE/smoke-debian.sh" >/dev/null
+adb_ push "$(host_path "$ZDSV_DIR/smoke-full.sh")" "$STAGE/smoke-full.sh" >/dev/null
+adb_ push "$(host_path "$ZDSV_DIR/smoke-mt.sh")" "$STAGE/smoke-mt.sh" >/dev/null
+adb_ shell "chmod 644 $STAGE/*"
+
+echo "== deploy lib + smoke scripts into app files"
+adb_ shell "run-as $PKG sh -c 'cat $STAGE/libzd_sv.so > files/libzd_sv.so && \
+  mkdir -p files/rootfs/tmp && \
+  cat $STAGE/smoke-debian.sh > files/rootfs/tmp/zd_sv_smoke.sh && \
+  cat $STAGE/smoke-full.sh > files/rootfs/tmp/zd_sv_smoke_full.sh && \
+  cat $STAGE/smoke-mt.sh > files/rootfs/tmp/zd_sv_smoke_mt.sh && \
+  rm -f files/app_result.txt'"
+adb_ shell "run-as $PKG sha256sum files/libzd_sv.so" | tr -d '\r'
+
+adb_ logcat -c >/dev/null 2>&1 || true
+adb_ shell "am force-stop $PKG; sleep 1; am start -n $PKG/.MainActivity" >/dev/null
+
+echo "== wait for probe result (timeout 240s)"
+RESULT=""
+for _ in $(seq 1 120); do
+  RESULT="$(adb_ shell "run-as $PKG sh -c 'cat files/app_result.txt 2>/dev/null'" | tr -d '\r' || true)"
+  if printf '%s\n' "$RESULT" | grep -q '^PROBE_DONE=1$'; then
+    break
+  fi
+  sleep 2
+done
+
+printf '%s\n' "$RESULT" > "$OUT/app_result.txt"
+adb_ shell "rm -rf $STAGE" >/dev/null 2>&1 || true
+
+if ! printf '%s\n' "$RESULT" | grep -q '^PROBE_DONE=1$'; then
+  echo "探针超时，当前结果:" >&2
+  printf '%s\n' "$RESULT" >&2
+  adb_ shell "am force-stop $PKG" >/dev/null 2>&1 || true
+  exit 1
+fi
+
+echo "== result (saved to $OUT/app_result.txt)"
+printf '%s\n' "$RESULT"
+
+if [ "$ABI" = "arm64" ]; then
+  for marker in ZD_SV_DEBIAN_SMOKE_OK ZD_SV_FULL_ROOTFS_SMOKE_OK ZD_SV_MT_SMOKE_OK 'ALL_EXIT_OK=1'; do
+    if ! printf '%s\n' "$RESULT" | grep -qF "$marker"; then
+      echo "缺少标记: $marker" >&2
+      exit 1
+    fi
+  done
+else
+  for marker in 'SMOKE16_EXIT=0' 'TARGET16_EXIT=0'; do
+    if ! printf '%s\n' "$RESULT" | grep -qF "$marker"; then
+      echo "缺少标记: $marker" >&2
+      exit 1
+    fi
+  done
+fi
+echo "ZD_SV_APP_DOMAIN_PROBE_OK"

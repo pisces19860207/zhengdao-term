@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 证道终端第一方原型 · zd_sv App 域验证探针（仅测试用，不进入生产 APK） -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.zdsvprobe">
+    <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36" />
+    <application
+        android:label="ZDSV Probe"
+        android:debuggable="true"
+        android:extractNativeLibs="true">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

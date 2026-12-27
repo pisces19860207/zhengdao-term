@@ -5,7 +5,7 @@
 ## 1. 命名与归属
 
 - 项目内名称：**`zd_sv`**（Zhengdao Syscall Virtualizer，证道系统调用虚拟化原型）。
-- 产物：`libzd_sv.so`（拦截与路径/ELF 虚拟化库）、`zd_sv_launch`（Android/bionic 启动器）；`smoke16.c` 为 16KB 页验证用的第一方 guest 源文件（非 `zd_sv` 本体，不打包 APK）。
+- 产物：`libzd_sv.so`（拦截与路径/ELF 虚拟化库）、`zd_sv_launch`（Android/bionic 启动器）；`smoke16.c` 为 16KB 页验证用的第一方 guest 源文件（非 `zd_sv` 本体，不打包 APK）；`smoke-mt.sh` 为非交互/非 PTY 并发 smoke；`probe/` 为真机 App 域验证探针源码与脚本（仅测试用，APK 二进制不入仓）。
 - 环境变量统一用 `ZD_SV_*` 前缀：`ZD_SV_ROOT`（guest rootfs）、`ZD_SV_BINDS`（逗号分隔的 `host=guest` 绑定）、`LD_PRELOAD` 仅作为原型注入通道。
 - 所有源码文件带独立开发声明；许可沿用仓库根 `LICENSE`（第一方专有，保留所有权利），`tools/**` 已在 `LICENSE` 覆盖范围内。
 
@@ -23,7 +23,7 @@
   - 外来 trap（Android 自带策略触发的 SIGSYS）最终兜底返回 `-ENOSYS`，不再重发未知 syscall；`set_robust_list` 直接返回 0；`rt_sigprocmask` 转发后由 `rt_sigreturn` 恢复 trap 前掩码（guest 不能长期屏蔽驱动翻译的 SIGSYS）。
   - 处理器安装 `SA_NODEFER`：`gate6` 在 SIGSYS 处理器内转发 syscall 时，若外层（Android App）seccomp 再次 trap 该 syscall，会重入处理器而不是因 SIGSYS 被阻塞而杀进程；重入时检测指令指针位于 `zdsv_gate_start..zdsv_gate_end_sym` 内，直接给该次转发返回 `-ENOSYS`。因此在 App 域被外层策略挡住的具体 syscall（实测 x86_64 模拟器上为 `faccessat2`、`fchmodat2`）会优雅失败，guest 可走 glibc fallback。
   - x86_64 分支为验证用测试路径（`ZD_AUDIT_ARCH`/`ZD_ELF_MACHINE`/`ZD_PLATFORM` 与对应汇编 gate/ucontext），与 aarch64 共用同一套翻译语义。
-- 已知未做/限制：不恢复 guest 自带 `LD_PRELOAD`；旧映像不主动 unmap、未清理其他线程；未支持 `execveat`；App 域 SELinux 会拒绝 `untrusted_app` 对 `app_data_file` 建硬链（`linkat` 返回 `EACCES`，实测 `ln` 原生同样被拒），不是 `zd_sv` 翻译错误；静态 PIE bionic guest 在该 16KB 模拟器上原生也会 SIGSEGV，不能作为 16KB 验证 guest；仍为 C 原型，未 Rust 化、未产出 `jniLibs`、未改生产 `.so`/APK/版本号。
+- 已知未做/限制：不恢复 guest 自带 `LD_PRELOAD`；旧映像不主动 unmap、未清理其他线程；未支持 `execveat`；App 域 SELinux 会拒绝 `untrusted_app` 对 `app_data_file` 建硬链（`linkat` 返回 `EACCES`，实测 `ln` 原生同样被拒），不是 `zd_sv` 翻译错误；静态 PIE bionic guest 在该 16KB 模拟器上原生也会 SIGSEGV，不能作为 16KB 验证 guest；`posix_spawn`/`vfork`/`CLONE_VM` 子进程路径不兼容（App 域实测 `python3 -c 'import os; os.posix_spawn("/bin/echo", ["/bin/echo","x"], os.environ)'` 与 `subprocess.run` 均以 SIGSYS exit 159 失败，普通 `fork+execv` 正常）；仍为 C 原型，未 Rust 化、未产出 `jniLibs`、未改生产 `.so`/APK/版本号。
 
 ## 3. 验证记录
 
@@ -81,7 +81,22 @@ $CC $CFLAGS -DSMOKE16_EXEC_TARGET -Wl,--image-base=0x600000 tools/zd-sv/smoke16.
 # 推到设备临时目录后，在 rootfs 内运行（App 域由真实 App 进程/探针注入；shell 域仅作人工调试）：
 #   PATH=... HOME=/root ZD_SV_ROOT=<rootfs> ZD_SV_BINDS=/dev=/dev,/proc=/proc,/sys=/sys \
 #   LD_PRELOAD=<out>/libzd_sv.so <out>/zd_sv_launch /bin/bash --noprofile --norc /tmp/smoke-debian.sh
+
+# App 域一键复验（探针源码/构建/运行脚本均在 tools/zd-sv/probe/；APK 现编不入仓）：
+bash tools/zd-sv/probe/build-probe.sh [out-dir]
+ANDROID_SERIAL=<serial> bash tools/zd-sv/probe/run-probe.sh [out-dir]
+# 并发 smoke（非 PTY/非交互，作为探针 SMOKE_MT 段在 App 域运行）：
+#   /bin/bash --noprofile --norc /tmp/zd_sv_smoke_mt.sh
 ```
+
+### 3.3 第 1 步：可复现真机探针与非 PTY 并发 smoke（2026-12-27）
+
+- 仓库内脚本收口：`tools/zd-sv/probe/`（`AndroidManifest.xml`、`MainActivity.java`、`build-probe.sh`、`run-probe.sh`）与 `tools/zd-sv/smoke-mt.sh`；探针 APK 由脚本现编现签名，不将二进制入仓。
+- 复验入口：`ANDROID_SERIAL=<serial> bash tools/zd-sv/probe/run-probe.sh`；脚本从当前 HEAD 构建 `libzd_sv.so` 与探针 APK，安装/更新探针，把库与 smoke 脚本部署到 App 私有目录，触发 `MainActivity` 在 `untrusted_app` 域执行并校验 `files/app_result.txt`。
+- 真机结果（PGT-AN10 / Android 17 API37 / arm64 / 4KB，域 `u:r:untrusted_app_34`，最终 arm64 `libzd_sv.so` 24,872 B，SHA-256 `86119993…0ac34`）：`DIAG`、`TRUE`、`ECHO`、`BASH_C`、`BUSYBOX`、`SMOKE`、`SMOKE_FULL`、`SMOKE_MT`、`APT`、`DPKG`、`PYTHON`、`NODE`、`NPM`、`PY_SCRIPT`、`UV` 全部 exit 0；`ZD_SV_DEBIAN_SMOKE_OK`、`ZD_SV_FULL_ROOTFS_SMOKE_OK`、`ZD_SV_MT_SMOKE_OK`、`ALL_EXIT_OK=1`、`ZD_SV_APP_DOMAIN_PROBE_OK`。
+- `smoke-mt.sh`：8 个 shell 并行作业 + 8 线程 Python 并发路径操作（每线程 60 轮 open/stat/read/symlink/readlink/rename/unlink）+ 每线程 12 次 `fork+execv`（共 96 次并发 exec）全部通过，输出 `MT_PY_OK threads=8`。
+- 并发 smoke 发现（未在本步修，登记 `docs/ZD-SV-ROADMAP.md` P1）：`os.posix_spawn`/`subprocess.run` 走的 vfork/`CLONE_VM` 路径在 App 域下直接 SIGSYS exit 159；对照实验 `os.fork+os.execv` 正常。`smoke-mt.sh` 因此使用 `fork+execv` 并注释说明。
+- 范围：PTY 与交互未做（用户明确先不急）；x86_64 16KB 探针分支本次只验证构建通过，未重启模拟器重跑（16KB 结论仍沿用 §3.2，库哈希一致）。
 
 ### 残余风险
 
@@ -89,3 +104,4 @@ $CC $CFLAGS -DSMOKE16_EXEC_TARGET -Wl,--image-base=0x600000 tools/zd-sv/smoke16.
 - x86_64 分支仅用于 16KB 模拟器验证；未在 arm64 16KB 真机与完整 Debian rootfs 上跑 16KB 场景。
 - 旧映像不主动 munmap、未清理其他线程、不支持 `execveat`、不持久化 guest 的信号掩码状态（原型边界）。
 - App 域对外层 seccomp 拦截的 syscall 只能优雅返回 `-ENOSYS`（不保证与原生 Android 行为逐位一致）；SELinux 拒绝的硬链等操作按内核返回错误透传。
+- `posix_spawn`/`vfork`/`CLONE_VM` 子进程路径尚未支持（SIGSYS exit 159）；依赖 `subprocess`/`posix_spawn` 的程序在修复前会失败，只能走 `fork+execv`。
