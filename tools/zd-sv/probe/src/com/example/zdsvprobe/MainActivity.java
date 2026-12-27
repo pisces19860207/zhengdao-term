@@ -108,6 +108,8 @@ public class MainActivity extends Activity {
                         "/tmp/zd_sv_smoke_paths.sh") ? 0 : 1;
                 fails += runGuest("SMOKE_PATHFUZZ", "/bin/bash", "--noprofile", "--norc",
                         "/tmp/zd_sv_smoke_pathfuzz.sh") ? 0 : 1;
+                fails += runGuest("SMOKE_POLICY", "/bin/bash", "--noprofile", "--norc",
+                        "/tmp/zd_sv_smoke_policy.sh") ? 0 : 1;
                 try {
                     byte[] guardAfter = Files.readAllBytes(pathfuzzGuard.toPath());
                     if (!java.util.Arrays.equals(guardAfter, pathfuzzGuardBytes)) {

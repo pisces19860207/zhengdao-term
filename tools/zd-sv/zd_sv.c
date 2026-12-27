@@ -251,10 +251,15 @@ __asm__(
     ".size zdsv_gate_start, .-zdsv_gate_start\n");
 #endif
 
+#define ZD_BIND_NORMAL 0
+#define ZD_BIND_PROC 1
+#define ZD_BIND_SYS 2
+
 struct bind_ent {
     char guest[128];
     char host[512];
     int fd;
+    int kind;
 };
 
 static int g_rootfd = -1;
@@ -597,16 +602,168 @@ static int match_bind(const char *path, const struct bind_ent **out, size_t *out
     return -1;
 }
 
+static int fd_to_host_path(int fd, char *out, size_t cap);
+
+static int zgetpid(void)
+{
+    return (int)gate6(__NR_getpid, 0, 0, 0, 0, 0, 0);
+}
+
+static int policy_comp_eq(const char *s, size_t n, const char *lit)
+{
+    size_t ll = zslen(lit);
+    return n == ll && zsncmp(s, lit, ll) == 0;
+}
+
+static int proc_subpath_blocked(const char *sub)
+{
+    // Block entries that expose host mounts, host executable paths, or
+    // process memory/image metadata even for the guest's own pid.
+    static const char *blocked[] = {
+        "exe", "mounts", "mountinfo", "mountstats", "smaps",
+        "smaps_rollup", "numa_maps", "pagemap", "mem", "map_files",
+    };
+    const char *p = sub;
+    while (p && *p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *e = p;
+        while (*e && *e != '/') e++;
+        size_t n = (size_t)(e - p);
+        for (unsigned i = 0; i < sizeof(blocked) / sizeof(blocked[0]); i++) {
+            if (policy_comp_eq(p, n, blocked[i])) return 1;
+        }
+        p = e;
+    }
+    return 0;
+}
+
+static int proc_suffix_allowed(const char *suf)
+{
+    if (!suf || suf[0] != '/') return 0;
+    const char *p = suf + 1;
+    if (!*p) return 0;
+    const char *slash = p;
+    while (*slash && *slash != '/') slash++;
+    size_t c1 = (size_t)(slash - p);
+    const char *rest = slash;
+    if (policy_comp_eq(p, c1, "self") || policy_comp_eq(p, c1, "thread-self")) {
+        // Magic links resolve to the caller's own pid; the final host path is
+        // checked again after resolution.
+        return 1;
+    }
+    static const char *static_files[] = {
+        "cpuinfo", "meminfo", "stat", "loadavg",
+    };
+    if (*rest == 0) {
+        for (unsigned i = 0; i < sizeof(static_files) / sizeof(static_files[0]); i++) {
+            if (policy_comp_eq(p, c1, static_files[i])) return 1;
+        }
+    }
+    int pid = 0, digits = 0;
+    for (size_t i = 0; i < c1; i++) {
+        if (p[i] < '0' || p[i] > '9') return 0;
+        if (++digits > 9) return 0;
+        pid = pid * 10 + (p[i] - '0');
+    }
+    if (digits == 0 || pid != zgetpid()) return 0;
+    if (*rest == 0) return 1;
+    if (*rest != '/') return 0;
+    const char *sub = rest + 1;
+    if (!*sub) return 1;
+    return !proc_subpath_blocked(sub);
+}
+
+static int sys_suffix_allowed(const char *suf)
+{
+    static const char *allowed[] = {
+        "/devices/system/cpu/online",
+        "/devices/system/cpu/present",
+        "/devices/system/cpu/possible",
+    };
+    if (!suf) return 0;
+    for (unsigned i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++) {
+        if (zscmp(suf, allowed[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+// Enforce the /proc and /sys exposure policy on a resolved target. Returns 0
+// when allowed (and marks the resolution read-only for protected binds), or
+// -ENOENT when hidden; fail closed if the host path cannot be derived.
+static int policy_check_resolved(const struct bind_ent *b, int dirfd,
+                                 const char *name, int *out_ro)
+{
+    if (!b || b->kind == ZD_BIND_NORMAL) return 0;
+    char dir[1024];
+    if (fd_to_host_path(dirfd, dir, sizeof(dir)) != 0) return -ENOENT;
+    size_t dl = zslen(dir);
+    while (dl > 1 && dir[dl - 1] == '/') dir[--dl] = 0;
+    char host[2048];
+    int dot = (!name || !name[0] || zscmp(name, ".") == 0);
+    if (!dot) {
+        size_t nl = zslen(name);
+        if (dl + 1 + nl + 1 > sizeof(host)) return -ENOENT;
+        zmemcpy(host, dir, dl);
+        host[dl] = '/';
+        zmemcpy(host + dl + 1, name, nl + 1);
+    } else {
+        if (dl + 1 > sizeof(host)) return -ENOENT;
+        zmemcpy(host, dir, dl);
+        host[dl] = 0;
+    }
+    size_t bh = zslen(b->host);
+    while (bh > 1 && b->host[bh - 1] == '/') bh--;
+    if (bh == 0 || zslen(host) < bh || zsncmp(host, b->host, bh) != 0) {
+        return -ENOENT;
+    }
+    if (host[bh] != 0 && host[bh] != '/') return -ENOENT;
+    const char *suf = host + bh;
+    int ok = (b->kind == ZD_BIND_PROC) ? proc_suffix_allowed(suf)
+                                       : sys_suffix_allowed(suf);
+    if (!ok) return -ENOENT;
+    if (out_ro) *out_ro = 1;
+    return 0;
+}
+
+static int open_flags_need_write(int flags)
+{
+    if ((flags & O_ACCMODE) != O_RDONLY) return 1;
+    if (flags & (O_CREAT | O_TRUNC | O_APPEND)) return 1;
+#ifdef O_TMPFILE
+    if ((flags & O_TMPFILE) == O_TMPFILE) return 1;
+#endif
+    return 0;
+}
+
+static int policy_guest_path_protected(const char *gp)
+{
+    if (!gp) return 0;
+    if (zsncmp(gp, "/proc", 5) == 0 && (gp[5] == 0 || gp[5] == '/')) return 1;
+    if (zsncmp(gp, "/sys", 4) == 0 && (gp[4] == 0 || gp[4] == '/')) return 1;
+    return 0;
+}
+
+static int policy_finish_resolve(const struct bind_ent *b, int dirfd,
+                                 int owned, const char *name, int *out_ro)
+{
+    int pr = policy_check_resolved(b, dirfd, name, out_ro);
+    if (pr != 0 && owned) gate6(__NR_close, dirfd, 0, 0, 0, 0, 0);
+    return pr;
+}
+
 // Resolve an absolute guest path into (dirfd, final component).
 // On success returns 0 and sets *out_owned to 1 if caller must close *out_dirfd.
 static int resolve_abs_ex(const char *path, int follow_final, int reject_symlinks,
                           int *out_dirfd, int *out_owned,
-                          char *out_name, size_t out_cap)
+                          char *out_name, size_t out_cap, int *out_ro)
 {
     char work[ZD_MAX_PATH];
     char tmp[ZD_MAX_PATH];
     char linkbuf[ZD_MAX_PATH];
     int links = 0;
+    int ro = 0;
+    if (out_ro) *out_ro = 0;
 
     if (!path || path[0] != '/') return -ENOENT;
     if (g_spawn_child) ensure_rootfd();
@@ -617,11 +774,13 @@ static int resolve_abs_ex(const char *path, int follow_final, int reject_symlink
     if (match_bind(path, &b, &skip) == 0 && b != NULL) {
         base_fd = b->fd;
     } else {
+        b = NULL;
         skip = 0;
     }
     const char *p = skip_slashes(path + skip);
     if (zscpy(work, sizeof(work), p) != 0) return -ENAMETOOLONG;
 
+    const struct bind_ent *cur_bind = b;
     int cur_fd = base_fd;
     int owned = 0;
     int depth = 0;
@@ -631,6 +790,9 @@ static int resolve_abs_ex(const char *path, int follow_final, int reject_symlink
         while (*s == '/') s++;
         if (*s == 0) {
             // path resolves to current directory
+            int pr = policy_finish_resolve(cur_bind, cur_fd, owned, ".", &ro);
+            if (pr != 0) return pr;
+            if (out_ro) *out_ro = ro;
             if (out_owned) *out_owned = owned;
             *out_dirfd = cur_fd;
             return zscpy(out_name, out_cap, ".");
@@ -669,6 +831,9 @@ static int resolve_abs_ex(const char *path, int follow_final, int reject_symlink
         if (!has_more) {
             // final component
             if (!follow_final) {
+                int pr = policy_finish_resolve(cur_bind, cur_fd, owned, comp, &ro);
+                if (pr != 0) return pr;
+                if (out_ro) *out_ro = ro;
                 if (out_owned) *out_owned = owned;
                 *out_dirfd = cur_fd;
                 return zscpy(out_name, out_cap, comp);
@@ -692,6 +857,7 @@ static int resolve_abs_ex(const char *path, int follow_final, int reject_symlink
                         nskip = 0;
                     }
                     base_fd = (nb != NULL) ? nb->fd : g_rootfd;
+                    cur_bind = nb;
                     cur_fd = base_fd;
                     depth = 0;
                     const char *np = skip_slashes(linkbuf + nskip);
@@ -701,6 +867,11 @@ static int resolve_abs_ex(const char *path, int follow_final, int reject_symlink
                 }
                 continue;
             }
+            {
+                int pr = policy_finish_resolve(cur_bind, cur_fd, owned, comp, &ro);
+                if (pr != 0) return pr;
+            }
+            if (out_ro) *out_ro = ro;
             if (out_owned) *out_owned = owned;
             *out_dirfd = cur_fd;
             return zscpy(out_name, out_cap, comp);
@@ -726,6 +897,7 @@ static int resolve_abs_ex(const char *path, int follow_final, int reject_symlink
                     base_fd = g_rootfd;
                     nskip = 0;
                 }
+                cur_bind = (nb != NULL) ? nb : NULL;
                 cur_fd = base_fd;
                 depth = 0;
                 const char *np = skip_slashes(linkbuf + nskip);
@@ -757,7 +929,7 @@ static int resolve_abs(const char *path, int follow_final,
                        int *out_dirfd, int *out_owned,
                        char *out_name, size_t out_cap)
 {
-    return resolve_abs_ex(path, follow_final, 0, out_dirfd, out_owned, out_name, out_cap);
+    return resolve_abs_ex(path, follow_final, 0, out_dirfd, out_owned, out_name, out_cap, NULL);
 }
 
 // Convert a host fd into its current host path via /proc/self/fd.
@@ -789,14 +961,15 @@ static int fd_to_host_path(int fd, char *out, size_t cap)
 // Resolve an absolute guest path to a host path. Used by path-only syscalls
 // that have no dirfd argument (statfs, inotify_add_watch, AF_UNIX addr).
 static int resolve_abs_host_path(const char *path, int follow_final,
-                                 int reject_symlinks, char *out, size_t cap)
+                                 int reject_symlinks, char *out, size_t cap,
+                                 int *out_ro)
 {
     if (!path || path[0] != '/') return -ENOENT;
     int dfd = -1, owned = 0;
     char name[256];
     char dir[1024];
     int rr = resolve_abs_ex(path, follow_final, reject_symlinks,
-                            &dfd, &owned, name, sizeof(name));
+                            &dfd, &owned, name, sizeof(name), out_ro);
     if (rr != 0) return rr;
     rr = fd_to_host_path(dfd, dir, sizeof(dir));
     if (rr != 0) {
@@ -914,7 +1087,7 @@ static int guest_abs_for_at(int dirfd, const char *path, char *out, size_t cap)
 static int resolve_at_ex(int dirfd, const char *path, int follow_final,
                          int reject_symlinks,
                          int *out_dirfd, int *out_owned,
-                         char *out_name, size_t out_cap)
+                         char *out_name, size_t out_cap, int *out_ro)
 {
     if (!path) return -EFAULT;
     if (path[0] == 0) return -ENOENT;
@@ -922,21 +1095,22 @@ static int resolve_at_ex(int dirfd, const char *path, int follow_final,
     int rr = guest_abs_for_at(dirfd, path, abs, sizeof(abs));
     if (rr != 0) return rr;
     return resolve_abs_ex(abs, follow_final, reject_symlinks,
-                          out_dirfd, out_owned, out_name, out_cap);
+                          out_dirfd, out_owned, out_name, out_cap, out_ro);
 }
 
 static int resolve_at(int dirfd, const char *path, int follow_final,
                       int *out_dirfd, int *out_owned,
-                      char *out_name, size_t out_cap)
+                      char *out_name, size_t out_cap, int *out_ro)
 {
     return resolve_at_ex(dirfd, path, follow_final, 0,
-                         out_dirfd, out_owned, out_name, out_cap);
+                         out_dirfd, out_owned, out_name, out_cap, out_ro);
 }
 
 // Resolve an absolute or relative guest path to a host path (for path-only
 // syscalls and AF_UNIX addresses). Uses dirfd/AT_FDCWD as the relative base.
 static int resolve_at_host_path(int dirfd, const char *path, int follow_final,
-                                int reject_symlinks, char *out, size_t cap)
+                                int reject_symlinks, char *out, size_t cap,
+                                int *out_ro)
 {
     if (!path) return -EFAULT;
     if (path[0] == 0) return -ENOENT;
@@ -944,7 +1118,7 @@ static int resolve_at_host_path(int dirfd, const char *path, int follow_final,
     char name[256];
     char dir[1024];
     int rr = resolve_at_ex(dirfd, path, follow_final, reject_symlinks,
-                           &dfd, &owned, name, sizeof(name));
+                           &dfd, &owned, name, sizeof(name), out_ro);
     if (rr != 0) return rr;
     rr = fd_to_host_path(dfd, dir, sizeof(dir));
     if (rr != 0) {
@@ -2260,9 +2434,9 @@ static int translate_unix_sockaddr(const struct sockaddr *uaddr, socklen_t ulen,
     if (path[0] == 0) return 1;       // abstract namespace or unnamed
     char host[128];
     int rr = (path[0] == '/')
-                 ? resolve_abs_host_path(path, follow_final, 0, host, sizeof(host))
+                 ? resolve_abs_host_path(path, follow_final, 0, host, sizeof(host), NULL)
                  : resolve_at_host_path(AT_FDCWD, path, follow_final, 0,
-                                        host, sizeof(host));
+                                        host, sizeof(host), NULL);
     if (rr != 0) return rr;
     size_t hl = zslen(host);
     if (hl + 1 > sizeof(out->sun_path)) return -ENAMETOOLONG;
@@ -2560,7 +2734,7 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         const char *path = (const char *)(uintptr_t)r[0];
         if (path != NULL) {
             char host[4096];
-            int rr = resolve_at_host_path(AT_FDCWD, path, 1, 0, host, sizeof(host));
+            int rr = resolve_at_host_path(AT_FDCWD, path, 1, 0, host, sizeof(host), NULL);
             if (rr != 0) ret = rr;
             else ret = gate6(nr, (long)(uintptr_t)host, (long)r[1], 0, 0, 0, 0);
         } else {
@@ -2575,7 +2749,7 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         if (path != NULL) {
             char host[4096];
             int follow = ((r[2] & IN_DONT_FOLLOW) == 0);
-            int rr = resolve_at_host_path(AT_FDCWD, path, follow, 0, host, sizeof(host));
+            int rr = resolve_at_host_path(AT_FDCWD, path, follow, 0, host, sizeof(host), NULL);
             if (rr != 0) ret = rr;
             else ret = gate6(nr, (long)r[0], (long)(uintptr_t)host, (long)r[2], 0, 0, 0);
         } else {
@@ -2602,12 +2776,14 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
                 int follow = ((how.flags & O_NOFOLLOW) == 0) &&
                              ((how.resolve & RESOLVE_NO_SYMLINKS) == 0);
                 int reject = ((how.resolve & RESOLVE_NO_SYMLINKS) != 0);
-                int dfd = -1, owned = 0;
+                int dfd = -1, owned = 0, ro = 0;
                 char name[256];
                 int rr = resolve_at_ex((int)r[0], path, follow, reject,
-                                       &dfd, &owned, name, sizeof(name));
+                                       &dfd, &owned, name, sizeof(name), &ro);
                 if (rr != 0) {
                     ret = rr;
+                } else if (ro && open_flags_need_write((int)how.flags)) {
+                    ret = -EACCES;
                 } else {
                     ret = gate6(nr, dfd, (long)(uintptr_t)name,
                                 (long)r[2], (long)r[3], 0, 0);
@@ -2633,9 +2809,15 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             follow = 0;
         }
         char host[4096];
-        int rr = resolve_at_host_path(AT_FDCWD, path, follow, 0, host, sizeof(host));
+        int ro = 0;
+        int rr = resolve_at_host_path(AT_FDCWD, path, follow, 0, host, sizeof(host), &ro);
         if (rr != 0) {
             ret = rr;
+        } else if (ro &&
+                   (nr == __NR_truncate || nr == __NR_setxattr ||
+                    nr == __NR_lsetxattr || nr == __NR_removexattr ||
+                    nr == __NR_lremovexattr)) {
+            ret = -EACCES;
         } else if (nr == __NR_truncate) {
             ret = gate6(nr, (long)(uintptr_t)host, (long)r[1], 0, 0, 0, 0);
         } else if (nr == __NR_setxattr || nr == __NR_lsetxattr) {
@@ -2834,11 +3016,13 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         } else if (nr == __NR_unlinkat || nr == __NR_mkdirat || nr == __NR_mknodat) {
             follow = 0;
         }
-        int dfd = -1, owned = 0;
+        int dfd = -1, owned = 0, ro = 0;
         char name[256];
-        int rr = resolve_at((int)r[0], path, follow, &dfd, &owned, name, sizeof(name));
+        int rr = resolve_at((int)r[0], path, follow, &dfd, &owned, name, sizeof(name), &ro);
         if (rr != 0) {
             ret = rr;
+        } else if (ro) {
+            ret = -EACCES;
         } else {
             if (nr == __NR_unlinkat) {
                 ret = gate6(__NR_unlinkat, dfd, (long)(uintptr_t)name, (long)r[2], 0, 0, 0);
@@ -2867,11 +3051,13 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             r[0] = (unsigned long)-EFAULT;
             return;
         }
-        int dfd = -1, owned = 0;
+        int dfd = -1, owned = 0, ro = 0;
         char name[256];
-        int rr = resolve_at((int)r[1], linkpath, 0, &dfd, &owned, name, sizeof(name));
+        int rr = resolve_at((int)r[1], linkpath, 0, &dfd, &owned, name, sizeof(name), &ro);
         if (rr != 0) {
             ret = rr;
+        } else if (ro) {
+            ret = -EACCES;
         } else {
             ret = gate6(__NR_symlinkat, (long)r[0], dfd, (long)(uintptr_t)name, 0, 0, 0);
         }
@@ -2889,13 +3075,18 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         }
         int odfd = -1, oowned = 0, ndfd = -1, nowned = 0;
         char oname[256], nname[256];
-        int rr1 = resolve_at((int)r[0], oldp, 0, &odfd, &oowned, oname, sizeof(oname));
+        int ro1 = 0, ro2 = 0;
+        int rr1 = resolve_at((int)r[0], oldp, 0, &odfd, &oowned, oname, sizeof(oname), &ro1);
         if (rr1 != 0) {
             ret = rr1;
+        } else if (ro1) {
+            ret = -EACCES;
         } else {
-            int rr2 = resolve_at((int)r[2], newp, 0, &ndfd, &nowned, nname, sizeof(nname));
+            int rr2 = resolve_at((int)r[2], newp, 0, &ndfd, &nowned, nname, sizeof(nname), &ro2);
             if (rr2 != 0) {
                 ret = rr2;
+            } else if (ro2) {
+                ret = -EACCES;
             } else if (nr == __NR_renameat) {
                 ret = gate6(__NR_renameat, odfd, (long)(uintptr_t)oname,
                             ndfd, (long)(uintptr_t)nname, 0, 0);
@@ -2919,11 +3110,13 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         }
         int flags = (int)r[4];
         if (oldp[0] == 0 && (flags & AT_EMPTY_PATH)) {
-            int ndfd = -1, nowned = 0;
+            int ndfd = -1, nowned = 0, ro = 0;
             char nname[256];
-            int rr = resolve_at((int)r[2], newp, 0, &ndfd, &nowned, nname, sizeof(nname));
+            int rr = resolve_at((int)r[2], newp, 0, &ndfd, &nowned, nname, sizeof(nname), &ro);
             if (rr != 0) {
                 ret = rr;
+            } else if (ro) {
+                ret = -EACCES;
             } else {
                 ret = gate6(__NR_linkat, (long)r[0], (long)r[1],
                             ndfd, (long)(uintptr_t)nname, (long)flags, 0);
@@ -2935,13 +3128,18 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         int odfd = -1, oowned = 0, ndfd = -1, nowned = 0;
         char oname[256], nname[256];
         int follow_old = ((flags & AT_SYMLINK_FOLLOW) != 0);
-        int rr1 = resolve_at((int)r[0], oldp, follow_old, &odfd, &oowned, oname, sizeof(oname));
+        int ro1 = 0, ro2 = 0;
+        int rr1 = resolve_at((int)r[0], oldp, follow_old, &odfd, &oowned, oname, sizeof(oname), &ro1);
         if (rr1 != 0) {
             ret = rr1;
+        } else if (ro1) {
+            ret = -EACCES;
         } else {
-            int rr2 = resolve_at((int)r[2], newp, 0, &ndfd, &nowned, nname, sizeof(nname));
+            int rr2 = resolve_at((int)r[2], newp, 0, &ndfd, &nowned, nname, sizeof(nname), &ro2);
             if (rr2 != 0) {
                 ret = rr2;
+            } else if (ro2) {
+                ret = -EACCES;
             } else {
                 ret = gate6(__NR_linkat, odfd, (long)(uintptr_t)oname,
                             ndfd, (long)(uintptr_t)nname, (long)flags, 0);
@@ -2962,6 +3160,8 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         int rr = fd_to_guest_path(fd, gp, sizeof(gp));
         if (rr != 0) {
             ret = zfd_alive(fd) ? -EXDEV : -EBADF;
+        } else if (policy_guest_path_protected(gp)) {
+            ret = -EACCES;
         } else {
             ret = gate6(__NR_fchdir, fd, 0, 0, 0, 0, 0);
             if (ret == 0) (void)zscpy(g_guest_cwd, sizeof(g_guest_cwd), gp);
@@ -2989,11 +3189,16 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
                 have_logical = 1;
             }
         }
-        int dfd = -1, owned = 0;
+        int dfd = -1, owned = 0, ro = 0;
         char name[256];
-        int rr = resolve_at(AT_FDCWD, path, 1, &dfd, &owned, name, sizeof(name));
+        int rr = resolve_at(AT_FDCWD, path, 1, &dfd, &owned, name, sizeof(name), &ro);
         if (rr != 0) {
             r[0] = (unsigned long)rr;
+            return;
+        }
+        if (ro) {
+            if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+            r[0] = (unsigned long)-EACCES;
             return;
         }
         long fd = gate6(__NR_openat, dfd, (long)(uintptr_t)name,
@@ -3088,13 +3293,17 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         } else if (nr == __NR_faccessat2) {
             follow = ((r[3] & AT_SYMLINK_NOFOLLOW) == 0);
         }
-        int dfd = -1, owned = 0;
+        int dfd = -1, owned = 0, ro = 0;
         char name[256];
-        int rr = resolve_at((int)r[0], path, follow, &dfd, &owned, name, sizeof(name));
+        int rr = resolve_at((int)r[0], path, follow, &dfd, &owned, name, sizeof(name), &ro);
         if (rr != 0) {
             ret = rr;
         } else if (nr == __NR_openat) {
-            ret = gate5(__NR_openat, dfd, (long)(uintptr_t)name, (long)r[2], (long)r[3]);
+            if (ro && open_flags_need_write((int)r[2])) {
+                ret = -EACCES;
+            } else {
+                ret = gate5(__NR_openat, dfd, (long)(uintptr_t)name, (long)r[2], (long)r[3]);
+            }
         } else if (nr == __NR_newfstatat) {
             ret = gate5(__NR_newfstatat, dfd, (long)(uintptr_t)name, (long)r[2], (long)r[3]);
         } else if (nr == __NR_readlinkat) {
@@ -3363,6 +3572,9 @@ static void zdsv_init(void)
                         zscpy(g_binds[g_nbinds].guest, sizeof(g_binds[g_nbinds].guest), p);
                         zscpy(g_binds[g_nbinds].host, sizeof(g_binds[g_nbinds].host), host);
                         g_binds[g_nbinds].fd = fd;
+                        if (zscmp(p, "/proc") == 0) g_binds[g_nbinds].kind = ZD_BIND_PROC;
+                        else if (zscmp(p, "/sys") == 0) g_binds[g_nbinds].kind = ZD_BIND_SYS;
+                        else g_binds[g_nbinds].kind = ZD_BIND_NORMAL;
                         g_nbinds++;
                     }
                 }
