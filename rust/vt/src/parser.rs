@@ -46,6 +46,7 @@ pub(crate) struct Parser {
     csi_private: u8,
     csi_started: bool,
     csi_params: CsiParams,
+    csi_drop_value: bool,
     csi_interm: Vec<u8>,
     str_buf: Vec<u8>,
     str_overflow: bool,
@@ -69,6 +70,7 @@ impl Parser {
             csi_private: 0,
             csi_started: false,
             csi_params: Vec::new(),
+            csi_drop_value: false,
             csi_interm: Vec::new(),
             str_buf: Vec::new(),
             str_overflow: false,
@@ -96,6 +98,7 @@ impl Parser {
         self.csi_private = 0;
         self.csi_started = false;
         self.csi_params.clear();
+        self.csi_drop_value = false;
         self.csi_interm.clear();
     }
 
@@ -295,12 +298,14 @@ impl Parser {
                                 return;
                             }
                         }
-                        if let Some(last_param) = self.csi_params.last_mut() {
-                            if let Some(last_sub) = last_param.last_mut() {
-                                *last_sub = last_sub
-                                    .saturating_mul(10)
-                                    .saturating_add((b - b'0') as u32)
-                                    .min(CSI_MAX_VALUE);
+                        if !self.csi_drop_value {
+                            if let Some(last_param) = self.csi_params.last_mut() {
+                                if let Some(last_sub) = last_param.last_mut() {
+                                    *last_sub = last_sub
+                                        .saturating_mul(10)
+                                        .saturating_add((b - b'0') as u32)
+                                        .min(CSI_MAX_VALUE);
+                                }
                             }
                         }
                     }
@@ -314,9 +319,17 @@ impl Parser {
                         }
                         if self.csi_params.len() < CSI_MAX_PARAMS {
                             self.csi_params.push(vec![0]);
+                            self.csi_drop_value = false;
+                        } else {
+                            // 超出参数个数上限：后续参数（包括其数字）整段忽略，
+                            // 不能把数字折进最后一个有效参数里冒充它。
+                            self.csi_drop_value = true;
                         }
                     }
                     b':' => {
+                        if self.csi_drop_value {
+                            return;
+                        }
                         if !self.csi_started {
                             if !self.csi_interm.is_empty() {
                                 return;
@@ -327,6 +340,9 @@ impl Parser {
                         if let Some(last_param) = self.csi_params.last_mut() {
                             if last_param.len() < CSI_MAX_SUBPARAMS {
                                 last_param.push(0);
+                            } else {
+                                // 子参数溢出同理：多余子参数不回填、不污染最后一个子参数。
+                                self.csi_drop_value = true;
                             }
                         }
                     }
@@ -516,6 +532,36 @@ mod tests {
         p.feed(b"\x1bP+q544e\x1b\\\x1b_apc\x1b\\q", &mut r);
         assert_eq!(r.dcss, vec![b"+q544e".to_vec()]);
         assert_eq!(r.prints, vec!['q' as u32]);
+    }
+
+    #[test]
+    fn csi_param_and_subparam_overflow_ignores_extra_digits() {
+        let mut p = Parser::new();
+        let mut r = Recorder::default();
+        let mut seq = String::from("\x1b[");
+        for i in 0..CSI_MAX_PARAMS {
+            if i > 0 {
+                seq.push(';');
+            }
+            seq.push('1');
+        }
+        // 第 33 个参数：;7 应被整段忽略，不能把 7 折进第 32 个参数（1 → 17）
+        seq.push_str(";7m");
+        p.feed(seq.as_bytes(), &mut r);
+        assert_eq!(r.csis.len(), 1);
+        let (_, params, _, final_byte) = &r.csis[0];
+        assert_eq!(*final_byte, b'm');
+        assert_eq!(params.len(), CSI_MAX_PARAMS);
+        assert_eq!(params.last().unwrap(), &vec![1]);
+
+        // 子参数第 9 个起忽略：不能把 8/9 折进第 8 个子参数
+        let mut p2 = Parser::new();
+        let mut r2 = Recorder::default();
+        p2.feed(b"\x1b[38:1:2:3:4:5:6:7:8:9m", &mut r2);
+        assert_eq!(r2.csis.len(), 1);
+        let params = &r2.csis[0].1;
+        assert_eq!(params.len(), 1);
+        assert_eq!(params[0], vec![38, 1, 2, 3, 4, 5, 6, 7]);
     }
 
     #[test]

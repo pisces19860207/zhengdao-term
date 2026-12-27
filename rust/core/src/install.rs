@@ -741,6 +741,13 @@ mod tests {
             read_first_member_text(&tar_path, ".zhengdao-patch-info", 1024 * 1024).unwrap().as_deref(),
             Some("zhengdao-patch v1\nbase=aaaa\nnew=bbbb\ndeletes=0\n")
         );
+        let body_len = body.len();
+        // 恰好等于上限：允许；超过上限：必须整条拒绝，不能截断后当成合法元数据解析
+        assert!(read_first_member_bytes(&tar_path, ".zhengdao-patch-info", body_len).unwrap().is_some());
+        match read_first_member_bytes(&tar_path, ".zhengdao-patch-info", body_len - 1) {
+            Err(ExtractError::BadArchive(msg)) => assert!(msg.contains("超过读取上限"), "{msg}"),
+            other => panic!("超限元数据应报 BadArchive，实际 {other:?}"),
+        }
         assert_eq!(read_first_member_text(&tar_path, "other", 1024).unwrap(), None);
         let missing = root.join("missing.tar");
         assert!(read_first_member_text(&missing, ".zhengdao-patch-info", 1024).is_err());

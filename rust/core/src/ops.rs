@@ -1740,8 +1740,20 @@ pub(crate) fn parse_patch_info(text: &str) -> Option<PatchInfo> {
     let count = declared?;
     let base = base?.to_ascii_lowercase();
     let new_id = new_id?.to_ascii_lowercase();
-    // 截断判定按原始删除行数，不能用去重后的条数：合法清单允许重复路径。
-    if deletes_raw.len() < count {
+    // 截断判定按原始删除行数，不能用去重后的条数：合法清单允许重复路径与注释行。
+    // 同时要求非注释行数与声明数完全相等：旧写法只查 `<`，会让「声明 1 条、实际多塞几行」
+    // 的畸形元数据蒙混过关（多出来的行若不存在还会被静默忽略）。
+    let delete_lines = deletes_raw
+        .iter()
+        .filter(|l| {
+            let t = l.trim();
+            !t.is_empty() && !t.starts_with('#')
+        })
+        .count();
+    if delete_lines != count {
+        return None;
+    }
+    if deletes_raw.iter().any(|l| l.contains('\0')) {
         return None;
     }
     let deletes = parse_deletes(&deletes_raw);
@@ -2562,6 +2574,21 @@ mod tests {
         assert_eq!(p.deletes, vec!["usr/lib/a", "usr/share/b"]);
         assert!(parse_patch_info("wrong").is_none());
         assert!(parse_patch_info("zhengdao-patch v1\nbase=a\nnew=b\ndeletes=2\nx\n").is_none());
+        // 声明数与实际非注释删除行必须严格一致：多出来的行不能被静默忽略
+        assert!(parse_patch_info(
+            "zhengdao-patch v1\nbase=a\nnew=b\ndeletes=1\nonly/one\nextra/two\n"
+        )
+        .is_none());
+        // 注释与空行仍允许，且不计入声明数
+        assert!(parse_patch_info(
+            "zhengdao-patch v1\nbase=a\nnew=b\ndeletes=1\n# note\n\nonly/one\n"
+        )
+        .is_some());
+        // 删除路径中出现 NUL 属于畸形元数据，整条拒绝
+        assert!(parse_patch_info(
+            "zhengdao-patch v1\nbase=a\nnew=b\ndeletes=1\nbad\0path\n"
+        )
+        .is_none());
     }
 
     #[test]

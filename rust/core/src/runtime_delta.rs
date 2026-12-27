@@ -589,6 +589,56 @@ mod tests {
     }
 
     #[test]
+    fn 畸形补丁元数据_超限或删除行数不符_动盘前拒绝且保留tmp() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = scratch("badmeta");
+        let rootfs = root.join("rootfs");
+        write_marker(&rootfs, Some("1111111111111111"));
+        fs::write(rootfs.join("keep"), b"keep-me").unwrap();
+        let marker_before = fs::read_to_string(rootfs.join(install::MARKER_NAME)).unwrap();
+        let tmp = root.join("rootfs.tmp");
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(tmp.join("sentinel"), b"s").unwrap();
+
+        // 1) 声明 1 条删除，却多塞了一条非注释行：必须在 patchinfo 阶段拒绝，不能静默忽略
+        let patch = root.join("extra-delete.tar");
+        make_patch(
+            &patch,
+            "zhengdao-patch v1\nbase=1111111111111111\nnew=2222222222222222\ndeletes=1\nonly/one\nextra/two\n",
+            &[("newfile", b"new")],
+        );
+        let req = request(&rootfs, &tmp, &patch, None);
+        let out = apply_delta_locked(&req, &mut Report::default());
+        assert_eq!(field(&out, "status"), "fail");
+        assert_eq!(field(&out, "failedStage"), "patchinfo");
+        assert_eq!(field(&out, "failureKind"), "patchinfo");
+        assert!(tmp.join("sentinel").is_file(), "元数据畸形不得清理 tmp");
+        assert_eq!(fs::read(rootfs.join("keep")).unwrap(), b"keep-me");
+        assert!(!rootfs.join("newfile").exists());
+
+        // 2) 元数据首成员超过读取上限：整条拒绝，不能截断后当成合法元数据解析
+        let huge = format!(
+            "zhengdao-patch v1\nbase=1111111111111111\nnew=2222222222222222\ndeletes=0\n# {}",
+            "x".repeat(PATCH_INFO_MAX_BYTES)
+        );
+        let patch2 = root.join("oversized.tar");
+        make_patch(&patch2, &huge, &[("newfile", b"new")]);
+        let req2 = request(&rootfs, &tmp, &patch2, None);
+        let out2 = apply_delta_locked(&req2, &mut Report::default());
+        assert_eq!(field(&out2, "status"), "fail");
+        assert_eq!(field(&out2, "failedStage"), "patchinfo");
+        assert_eq!(field(&out2, "failureKind"), "patchinfo");
+        assert!(tmp.join("sentinel").is_file(), "超限元数据不得清理 tmp");
+        assert_eq!(fs::read(rootfs.join("keep")).unwrap(), b"keep-me");
+        assert!(!rootfs.join("newfile").exists());
+        assert_eq!(
+            fs::read_to_string(rootfs.join(install::MARKER_NAME)).unwrap(),
+            marker_before
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn sha不符或解包损坏_清理tmp且旧环境原样保留() {
         let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let root = scratch("extract");

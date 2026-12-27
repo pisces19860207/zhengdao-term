@@ -454,10 +454,17 @@ pub fn read_first_member_bytes(
         return Ok(None);
     }
     let mut buf = Vec::new();
+    // 多读 1 字节判超限：宁可整条拒绝，也不能把被截断的元数据当成合法文本解析。
+    let limit = max_bytes.saturating_add(1);
     entry
-        .take(max_bytes as u64)
+        .take(limit as u64)
         .read_to_end(&mut buf)
         .map_err(ExtractError::Io)?;
+    if buf.len() > max_bytes {
+        return Err(ExtractError::BadArchive(format!(
+            "成员 {wanted_name} 超过读取上限 {max_bytes} 字节"
+        )));
+    }
     Ok(Some(buf))
 }
 
