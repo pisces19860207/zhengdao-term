@@ -5,9 +5,10 @@
 // 原型边界：绝对路径按 guest cwd/rootfs 解析并做根目录钳制；相对路径（含
 // dirfd 相对与 AF_UNIX 相对路径）同样先映射到 guest 路径再解析并钳制在
 // rootfs/bind 内，dirfd 越界返回 -EXDEV（fchdir 也走 trap 校验并同步 guest cwd）；
-// 47 个路径、exec、信号、事件与套接字相关 syscall 走 trap（legacy clone 另按
+// 51 个路径、exec、信号、事件与套接字相关 syscall 走 trap（legacy clone 另按
 // CLONE_VFORK 条件 trap；truncate/xattr 路径族/AF_UNIX sendto/sendmsg/sendmmsg
-// 走翻译，open_tree/io_uring_setup 返回 -ENOSYS 防止绕过路径翻译）；
+// 走翻译，recvfrom/recvmsg/accept/accept4 的 peer 地址回写为 guest 路径，
+// open_tree/io_uring_setup 返回 -ENOSYS 防止绕过路径翻译）；
 // clone3 回退 ENOSYS 让 glibc 用 legacy clone，vfork 风格
 // clone/vfork 在 trap 内转为私有 mm 的 fork 并用共享页同步 exec 结果（兼容
 // posix_spawn/subprocess）；进程内 execve/execveat 支持 ET_DYN/ET_EXEC + PT_INTERP，
@@ -689,6 +690,8 @@ static void stats_emit(void)
         { "renameat", __NR_renameat }, { "renameat2", __NR_renameat2 },
         { "linkat", __NR_linkat }, { "sendto", __NR_sendto },
         { "sendmsg", __NR_sendmsg }, { "sendmmsg", __NR_sendmmsg },
+        { "recvfrom", __NR_recvfrom }, { "recvmsg", __NR_recvmsg },
+        { "accept", __NR_accept }, { "accept4", __NR_accept4 },
         { "open_tree", __NR_open_tree }, { "io_uring_setup", __NR_io_uring_setup },
     };
     for (unsigned i = 0; i < sizeof(named) / sizeof(named[0]); i++) {
@@ -856,6 +859,7 @@ static int policy_finish_resolve(const struct bind_ent *b, int dirfd,
 // Resolve an absolute guest path into (dirfd, final component).
 // On success returns 0 and sets *out_owned to 1 if caller must close *out_dirfd.
 static int resolve_abs_ex(const char *path, int follow_final, int reject_symlinks,
+                          int no_magiclinks,
                           int *out_dirfd, int *out_owned,
                           char *out_name, size_t out_cap, int *out_ro)
 {
@@ -944,7 +948,14 @@ static int resolve_abs_ex(const char *path, int follow_final, int reject_symlink
             long rl = gate6(__NR_readlinkat, cur_fd, (long)(uintptr_t)comp,
                             (long)(uintptr_t)linkbuf, sizeof(linkbuf) - 1, 0, 0);
             if (rl > 0) {
-                if (reject_symlinks) return -ELOOP;
+                if (reject_symlinks) {
+                    if (owned) gate6(__NR_close, cur_fd, 0, 0, 0, 0, 0);
+                    return -ELOOP;
+                }
+                if (no_magiclinks && cur_bind && cur_bind->kind == ZD_BIND_PROC) {
+                    if (owned) gate6(__NR_close, cur_fd, 0, 0, 0, 0, 0);
+                    return -ELOOP;
+                }
                 if (g_stats_enabled) g_stats.symlinks++;
                 linkbuf[rl] = 0;
                 if (++links > ZD_MAX_LINKS) return -ELOOP;
@@ -985,7 +996,11 @@ static int resolve_abs_ex(const char *path, int follow_final, int reject_symlink
         long rl = gate6(__NR_readlinkat, cur_fd, (long)(uintptr_t)comp,
                         (long)(uintptr_t)linkbuf, sizeof(linkbuf) - 1, 0, 0);
         if (rl > 0) {
-            if (reject_symlinks) return -ELOOP;
+            if (reject_symlinks || (no_magiclinks && cur_bind &&
+                                    cur_bind->kind == ZD_BIND_PROC)) {
+                if (owned) gate6(__NR_close, cur_fd, 0, 0, 0, 0, 0);
+                return -ELOOP;
+            }
             if (g_stats_enabled) g_stats.symlinks++;
             linkbuf[rl] = 0;
             if (++links > ZD_MAX_LINKS) return -ELOOP;
@@ -1034,7 +1049,7 @@ static int resolve_abs(const char *path, int follow_final,
                        int *out_dirfd, int *out_owned,
                        char *out_name, size_t out_cap)
 {
-    return resolve_abs_ex(path, follow_final, 0, out_dirfd, out_owned, out_name, out_cap, NULL);
+    return resolve_abs_ex(path, follow_final, 0, 0, out_dirfd, out_owned, out_name, out_cap, NULL);
 }
 
 // Convert a host fd into its current host path via /proc/self/fd.
@@ -1074,7 +1089,7 @@ static int resolve_abs_host_path(const char *path, int follow_final,
     int dfd = -1, owned = 0;
     char name[256];
     char dir[1024];
-    int rr = resolve_abs_ex(path, follow_final, reject_symlinks,
+    int rr = resolve_abs_ex(path, follow_final, reject_symlinks, 0,
                             &dfd, &owned, name, sizeof(name), out_ro);
     if (rr != 0) return rr;
     rr = fd_to_host_path(dfd, dir, sizeof(dir));
@@ -1191,18 +1206,27 @@ static int guest_abs_for_at(int dirfd, const char *path, char *out, size_t cap)
     return 0;
 }
 
-static int resolve_at_ex(int dirfd, const char *path, int follow_final,
-                         int reject_symlinks,
-                         int *out_dirfd, int *out_owned,
-                         char *out_name, size_t out_cap, int *out_ro)
+static int resolve_at_ex_flags(int dirfd, const char *path, int follow_final,
+                               int reject_symlinks, int no_magiclinks,
+                               int *out_dirfd, int *out_owned,
+                               char *out_name, size_t out_cap, int *out_ro)
 {
     if (!path) return -EFAULT;
     if (path[0] == 0) return -ENOENT;
     char abs[ZD_MAX_PATH];
     int rr = guest_abs_for_at(dirfd, path, abs, sizeof(abs));
     if (rr != 0) return rr;
-    return resolve_abs_ex(abs, follow_final, reject_symlinks,
+    return resolve_abs_ex(abs, follow_final, reject_symlinks, no_magiclinks,
                           out_dirfd, out_owned, out_name, out_cap, out_ro);
+}
+
+static int resolve_at_ex(int dirfd, const char *path, int follow_final,
+                         int reject_symlinks,
+                         int *out_dirfd, int *out_owned,
+                         char *out_name, size_t out_cap, int *out_ro)
+{
+    return resolve_at_ex_flags(dirfd, path, follow_final, reject_symlinks, 0,
+                               out_dirfd, out_owned, out_name, out_cap, out_ro);
 }
 
 static int resolve_at(int dirfd, const char *path, int follow_final,
@@ -1244,6 +1268,228 @@ static int resolve_at_host_path(int dirfd, const char *path, int follow_final,
     zmemcpy(out + p, name, nl + 1);
     if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
     return 0;
+}
+
+static int guest_base_for_dirfd(int dirfd, char *out, size_t cap)
+{
+    if (dirfd == AT_FDCWD) return cwd_to_guest_base(out, cap);
+    int r = fd_to_guest_path(dirfd, out, cap);
+    if (r != 0) return zfd_alive(dirfd) ? -EXDEV : -EBADF;
+    return r;
+}
+
+static int guest_matches_bind(const char *gp, const char *bguest)
+{
+    size_t bl = zslen(bguest);
+    if (bl == 0) return 0;
+    if (bl == 1 && bguest[0] == '/') return 1;
+    if (zsncmp(gp, bguest, bl) != 0) return 0;
+    return gp[bl] == 0 || gp[bl] == '/';
+}
+
+static int guest_is_under_any_bind(const char *gp)
+{
+    for (int i = 0; i < g_nbinds; i++) {
+        if (guest_matches_bind(gp, g_binds[i].guest)) return 1;
+    }
+    return 0;
+}
+
+static int guest_mount_index(const char *gp)
+{
+    for (int i = 0; i < g_nbinds; i++) {
+        if (guest_matches_bind(gp, g_binds[i].guest)) return i;
+    }
+    return -1;
+}
+
+static int guest_is_bind_root(const char *gp)
+{
+    for (int i = 0; i < g_nbinds; i++) {
+        if (zscmp(gp, g_binds[i].guest) == 0) return 1;
+    }
+    return 0;
+}
+
+static int guest_path_from_resolution(int dfd, const char *name,
+                                      char *out, size_t cap)
+{
+    char dir[1024];
+    char host[2048];
+    int rr = fd_to_host_path(dfd, dir, sizeof(dir));
+    if (rr != 0) return rr;
+    size_t dl = zslen(dir), nl = zslen(name);
+    size_t need = dl + ((dl > 0 && dir[dl - 1] == '/') ? 0 : 1) + nl + 1;
+    if (need > sizeof(host)) return -ENAMETOOLONG;
+    zmemcpy(host, dir, dl);
+    size_t p = dl;
+    if (p == 0 || host[p - 1] != '/') host[p++] = '/';
+    zmemcpy(host + p, name, nl + 1);
+    return host_path_to_guest(host, out, cap);
+}
+
+// Resolve an openat2 path with RESOLVE_BENEATH or RESOLVE_IN_ROOT relative to
+// dirfd itself. This resolver intentionally stays inside the rootfs tree and
+// refuses bind roots/protected binds instead of crossing mount points; paths
+// that hit a guest bind root from "/" fail closed with -EXDEV.
+static int resolve_rooted_ex(int dirfd, int in_root, const char *path,
+                             int follow_final, int reject_symlinks,
+                             int *out_dirfd, int *out_owned,
+                             char *out_name, size_t out_cap, int *out_ro)
+{
+    if (!path) return -EFAULT;
+    if (path[0] == 0) return -ENOENT;
+    if (!in_root && path[0] == '/') return -EXDEV;
+    char base_guest[ZD_MAX_PATH];
+    int br = guest_base_for_dirfd(dirfd, base_guest, sizeof(base_guest));
+    if (br != 0) return br;
+    if (guest_is_under_any_bind(base_guest)) return -EACCES;
+    long bfd = gate6(__NR_openat, dirfd, (long)(uintptr_t)".",
+                     O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW, 0, 0, 0);
+    if (bfd < 0) return (int)bfd;
+    int base_fd = (int)bfd;
+    char work[ZD_MAX_PATH];
+    const char *start = in_root ? skip_slashes(path) : path;
+    if (zscpy(work, sizeof(work), start) != 0) {
+        gate6(__NR_close, base_fd, 0, 0, 0, 0, 0);
+        return -ENAMETOOLONG;
+    }
+    if (g_stats_enabled) g_stats.resolve_calls++;
+    int cur_fd = base_fd;
+    int cur_owned = 0;
+    int depth = 0;
+    int links = 0;
+    int err = 0;
+    for (;;) {
+        if (g_stats_enabled) g_stats.resolve_steps++;
+        char *s = work;
+        while (*s == '/') s++;
+        if (*s == 0) {
+            if (out_ro) *out_ro = 0;
+            if (out_owned) *out_owned = 1;
+            if (cur_owned) {
+                gate6(__NR_close, base_fd, 0, 0, 0, 0, 0);
+                *out_dirfd = cur_fd;
+            } else {
+                *out_dirfd = base_fd;
+            }
+            return zscpy(out_name, out_cap, ".");
+        }
+        char comp[256];
+        size_t clen = 0;
+        while (s[clen] && s[clen] != '/') {
+            if (clen + 1 >= sizeof(comp)) { err = -ENAMETOOLONG; goto fail; }
+            comp[clen] = s[clen];
+            clen++;
+        }
+        comp[clen] = 0;
+        const char *rest = s + clen;
+        while (*rest == '/') rest++;
+        int has_more = (*rest != 0);
+        if (zscmp(comp, ".") == 0) {
+            if (zscpy(work, sizeof(work), rest) != 0) {
+                err = -ENAMETOOLONG; goto fail;
+            }
+            continue;
+        }
+        if (zscmp(comp, "..") == 0) {
+            if (depth == 0) {
+                if (in_root) {
+                    if (zscpy(work, sizeof(work), rest) != 0) {
+                        err = -ENAMETOOLONG; goto fail;
+                    }
+                    continue;
+                }
+                err = -EXDEV; goto fail;
+            }
+            long nfd = gate6(__NR_openat, cur_fd, (long)(uintptr_t)"..",
+                             O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW,
+                             0, 0, 0);
+            if (nfd < 0) { err = (int)nfd; goto fail; }
+            if (cur_owned) gate6(__NR_close, cur_fd, 0, 0, 0, 0, 0);
+            cur_fd = (int)nfd;
+            cur_owned = 1;
+            depth--;
+            if (zscpy(work, sizeof(work), rest) != 0) {
+                err = -ENAMETOOLONG; goto fail;
+            }
+            continue;
+        }
+        if (depth == 0 && zscmp(base_guest, "/") == 0) {
+            char cand[260];
+            size_t cl = zslen(comp);
+            if (cl + 2 > sizeof(cand)) { err = -ENAMETOOLONG; goto fail; }
+            cand[0] = '/';
+            zmemcpy(cand + 1, comp, cl + 1);
+            if (guest_is_bind_root(cand)) { err = -EXDEV; goto fail; }
+        }
+        int try_follow = has_more || follow_final;
+        if (try_follow) {
+            char linkbuf[ZD_MAX_PATH];
+            long rl = gate6(__NR_readlinkat, cur_fd, (long)(uintptr_t)comp,
+                            (long)(uintptr_t)linkbuf,
+                            (long)(sizeof(linkbuf) - 1), 0, 0);
+            if (rl > 0) {
+                if (reject_symlinks) { err = -ELOOP; goto fail; }
+                linkbuf[rl] = 0;
+                if (++links > ZD_MAX_LINKS) { err = -ELOOP; goto fail; }
+                if (g_stats_enabled) g_stats.symlinks++;
+                if (linkbuf[0] == '/') {
+                    if (!in_root) { err = -EXDEV; goto fail; }
+                    if (cur_owned) {
+                        gate6(__NR_close, cur_fd, 0, 0, 0, 0, 0);
+                        cur_fd = base_fd;
+                        cur_owned = 0;
+                    }
+                    depth = 0;
+                    if (zscpy(work, sizeof(work), skip_slashes(linkbuf)) != 0) {
+                        err = -ENAMETOOLONG; goto fail;
+                    }
+                } else {
+                    char tmp[ZD_MAX_PATH];
+                    if (zscpy(tmp, sizeof(tmp), linkbuf) != 0) {
+                        err = -ENAMETOOLONG; goto fail;
+                    }
+                    if (*rest) {
+                        if (zscat(tmp, sizeof(tmp), "/") != 0 ||
+                            zscat(tmp, sizeof(tmp), rest) != 0) {
+                            err = -ENAMETOOLONG; goto fail;
+                        }
+                    }
+                    if (zscpy(work, sizeof(work), tmp) != 0) {
+                        err = -ENAMETOOLONG; goto fail;
+                    }
+                }
+                continue;
+            }
+        }
+        if (!has_more) {
+            if (out_ro) *out_ro = 0;
+            if (out_owned) *out_owned = 1;
+            if (cur_owned) {
+                gate6(__NR_close, base_fd, 0, 0, 0, 0, 0);
+                *out_dirfd = cur_fd;
+            } else {
+                *out_dirfd = base_fd;
+            }
+            return zscpy(out_name, out_cap, comp);
+        }
+        long nfd = gate6(__NR_openat, cur_fd, (long)(uintptr_t)comp,
+                         O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW,
+                         0, 0, 0);
+        if (nfd < 0) { err = (int)nfd; goto fail; }
+        if (cur_owned) gate6(__NR_close, cur_fd, 0, 0, 0, 0, 0);
+        cur_fd = (int)nfd;
+        cur_owned = 1;
+        depth++;
+        if (zscpy(work, sizeof(work), rest) != 0) {
+            err = -ENAMETOOLONG; goto fail;
+        }
+    }
+fail:
+    if (cur_owned) gate6(__NR_close, cur_fd, 0, 0, 0, 0, 0);
+    gate6(__NR_close, base_fd, 0, 0, 0, 0, 0);
+    return err;
 }
 
 static int make_guest_abs(const char *base, const char *rel,
@@ -1806,19 +2052,40 @@ static uint64_t current_thread_pointer(void)
 #endif
 }
 
-static int anon_find_cb(const char *line, void *vctx)
+static int map_path_has_prefix(const char *path, const char *prefix)
+{
+    size_t pl = zslen(prefix);
+    if (pl == 0 || zsncmp(path, prefix, pl) != 0) return 0;
+    return path[pl] == 0 || path[pl] == '/' || path[pl] == ' ' || path[pl] == ':';
+}
+
+static int guest_map_reclaimable_path(const char *path)
+{
+    if (!path || path[0] == 0) return 1; // unnamed anonymous mapping
+    if (path[0] == '[' && zsncmp(path, "[anon:", 6) == 0) return 1;
+    // Guest memfd / /dev/zero mappings are not under the rootfs path but are
+    // file-backed allocations owned by the previous guest image.
+    if (zsncmp(path, "/memfd:", 7) == 0) return 1;
+    if (map_path_has_prefix(path, "/dev/zero")) return 1;
+    if (g_root_host[0] && map_path_has_prefix(path, g_root_host)) return 1;
+    for (int i = 0; i < g_nbinds; i++) {
+        if (g_binds[i].host[0] && map_path_has_prefix(path, g_binds[i].host))
+            return 1;
+    }
+    return 0;
+}
+
+static int guest_map_find_cb(const char *line, void *vctx)
 {
     struct zd_anon_find_ctx *c = (struct zd_anon_find_ctx *)vctx;
     uint64_t a = 0, b = 0;
     const char *path = NULL;
     if (!maps_line_range(line, &a, &b, &path)) return 0;
-    // Only unnamed mappings and explicitly anonymous [anon:*] mappings are
-    // candidates. [heap] is handled separately by restoring the baseline brk;
-    // [stack]/[vdso]/[vvar]/[sigpage] etc. belong to the host or are protected
-    // by the baseline snapshot.
-    int is_anon = (path && (path[0] == 0 ||
-                  (path[0] == '[' && zsncmp(path, "[anon:", 6) == 0)));
-    if (!is_anon) return 0;
+    // Reclaim unknown anonymous mappings, [anon:*], guest memfd//dev/zero
+    // mappings, and mappings under rootfs/binds. [heap] is handled separately
+    // by restoring the baseline brk; [stack]/[vdso]/[vvar]/[sigpage] belong to
+    // the host or are protected by the baseline snapshot.
+    if (!guest_map_reclaimable_path(path)) return 0;
     if (range_overlaps_list(a, b, g_base_maps, g_nbase_maps)) return 0;
     if (range_overlaps_list(a, b, g_reclaim_keep, g_reclaim_nkeep)) return 0;
     c->a = a;
@@ -1827,12 +2094,12 @@ static int anon_find_cb(const char *line, void *vctx)
     return 1;
 }
 
-// Reclaim anonymous mappings that belong to the previous guest image. Called
-// only when an image was already running (old_was_mapped), after the old ELF
-// regions and rootfs file mappings have been removed, and with every mapping
-// needed by the new image / current handler / baseline host runtime in
-// g_reclaim_keep. Fails closed: if the baseline snapshot is unavailable or
-// overflowed, nothing is reclaimed.
+// Reclaim mappings that belong to the previous guest image. Called only when
+// an image was already running (old_was_mapped), after the old ELF regions and
+// rootfs file mappings have been removed, and with every mapping needed by the
+// new image / current handler / baseline host runtime in g_reclaim_keep. Fails
+// closed: if the baseline snapshot is unavailable or overflowed, nothing is
+// reclaimed.
 static void reclaim_guest_anon_mappings(void)
 {
     if (!g_base_maps_ready || g_base_maps_overflow || g_nbase_maps <= 0) return;
@@ -1845,7 +2112,7 @@ static void reclaim_guest_anon_mappings(void)
     for (int i = 0; i < 2048; i++) {
         struct zd_anon_find_ctx c;
         memset(&c, 0, sizeof(c));
-        scan_self_maps(anon_find_cb, &c);
+        scan_self_maps(guest_map_find_cb, &c);
         if (!c.found) break;
         long r = gate6(__NR_munmap, (long)c.a, (long)(c.b - c.a), 0, 0, 0, 0);
         if (r != 0) break;
@@ -2847,6 +3114,64 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         return;
     }
 
+    if (nr == __NR_recvfrom) {
+        socklen_t cap = 0;
+        int has_addr = (r[4] && r[5]);
+        if (has_addr) zmemcpy(&cap, (const void *)(uintptr_t)r[5], sizeof(cap));
+        ret = gate6(nr, (long)r[0], (long)r[1], (long)r[2],
+                    (long)r[3], (long)r[4], (long)r[5]);
+        if (ret >= 0 && has_addr && cap >= (socklen_t)sizeof(sa_family_t)) {
+            rewrite_unix_sockname((void *)(uintptr_t)r[4],
+                                  (void *)(uintptr_t)r[5], cap);
+        }
+        r[0] = (unsigned long)ret;
+        return;
+    }
+
+    if (nr == __NR_recvmsg) {
+        struct zd_msghdr mh;
+        socklen_t cap = 0;
+        int have_mh = (r[1] != 0);
+        if (have_mh) {
+            zmemcpy(&mh, (const void *)(uintptr_t)r[1], sizeof(mh));
+            if (mh.msg_name && mh.msg_namelen) cap = mh.msg_namelen;
+        }
+        ret = gate6(nr, (long)r[0], (long)r[1], (long)r[2], 0, 0, 0);
+        if (ret >= 0 && have_mh && mh.msg_name &&
+            cap >= (socklen_t)sizeof(sa_family_t)) {
+            struct zd_msghdr after;
+            zmemcpy(&after, (const void *)(uintptr_t)r[1], sizeof(after));
+            if (after.msg_name && after.msg_namelen) {
+                socklen_t wrote = after.msg_namelen;
+                rewrite_unix_sockname(after.msg_name, &wrote, cap);
+                if (wrote != after.msg_namelen) {
+                    unsigned char *base = (unsigned char *)(uintptr_t)r[1];
+                    zmemcpy(base + offsetof(struct zd_msghdr, msg_namelen),
+                            &wrote, sizeof(wrote));
+                }
+            }
+        }
+        r[0] = (unsigned long)ret;
+        return;
+    }
+
+    if (nr == __NR_accept || nr == __NR_accept4) {
+        socklen_t cap = 0;
+        int has_addr = (r[1] && r[2]);
+        if (has_addr) zmemcpy(&cap, (const void *)(uintptr_t)r[2], sizeof(cap));
+        // aarch64 kernels may return ENOSYS for legacy accept; accept4 with
+        // flags=0 has identical semantics and is wired on all supported ABIs.
+        long flags = (nr == __NR_accept4) ? (long)r[3] : 0;
+        ret = gate6(__NR_accept4, (long)r[0], (long)r[1], (long)r[2],
+                    flags, 0, 0);
+        if (ret >= 0 && has_addr && cap >= (socklen_t)sizeof(sa_family_t)) {
+            rewrite_unix_sockname((void *)(uintptr_t)r[1],
+                                  (void *)(uintptr_t)r[2], cap);
+        }
+        r[0] = (unsigned long)ret;
+        return;
+    }
+
     if (nr == __NR_statfs) {
         const char *path = (const char *)(uintptr_t)r[0];
         if (path != NULL) {
@@ -2879,33 +3204,83 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
     if (nr == __NR_openat2) {
         const char *path = (const char *)(uintptr_t)r[1];
         struct zd_open_how how;
+        const uint64_t known_resolve =
+            RESOLVE_NO_XDEV | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_SYMLINKS |
+            RESOLVE_BENEATH | RESOLVE_IN_ROOT | RESOLVE_CACHED;
         if (r[3] < sizeof(how)) {
             ret = -EINVAL;
         } else if (!r[2]) {
             ret = -EFAULT;
         } else {
             zmemcpy(&how, (const void *)(uintptr_t)r[2], sizeof(how));
+            int in_root = ((how.resolve & RESOLVE_IN_ROOT) != 0);
+            int beneath = ((how.resolve & RESOLVE_BENEATH) != 0);
             if (path == NULL) {
                 ret = -EFAULT;
-            } else if (path[0] == '/' && (how.resolve & RESOLVE_BENEATH)) {
-                ret = -EXDEV;
+            } else if (path[0] == 0) {
+                ret = -ENOENT;
+            } else if ((how.resolve & ~known_resolve) != 0 ||
+                       (in_root && beneath)) {
+                ret = -EINVAL;
+            } else if ((how.resolve & RESOLVE_CACHED) != 0) {
+                // No kernel dcache visibility in the in-process resolver;
+                // claiming a cache-only lookup is unsafe, so tell callers to
+                // retry without RESOLVE_CACHED.
+                ret = -EAGAIN;
             } else {
                 int follow = ((how.flags & O_NOFOLLOW) == 0) &&
                              ((how.resolve & RESOLVE_NO_SYMLINKS) == 0);
                 int reject = ((how.resolve & RESOLVE_NO_SYMLINKS) != 0);
                 int dfd = -1, owned = 0, ro = 0;
                 char name[256];
-                int rr = resolve_at_ex((int)r[0], path, follow, reject,
-                                       &dfd, &owned, name, sizeof(name), &ro);
+                char base_guest[ZD_MAX_PATH];
+                int check_xdev = ((how.resolve & RESOLVE_NO_XDEV) != 0);
+                int rr = 0;
+                if (check_xdev) {
+                    if (path[0] == '/') {
+                        rr = zscpy(base_guest, sizeof(base_guest), "/");
+                    } else {
+                        rr = guest_base_for_dirfd((int)r[0], base_guest,
+                                                  sizeof(base_guest));
+                    }
+                }
+                if (rr == 0) {
+                    if (in_root || beneath) {
+                        rr = resolve_rooted_ex((int)r[0], in_root, path,
+                                               follow, reject, &dfd, &owned,
+                                               name, sizeof(name), &ro);
+                    } else {
+                        rr = resolve_at_ex_flags(
+                            (int)r[0], path, follow, reject,
+                            ((how.resolve & RESOLVE_NO_MAGICLINKS) != 0),
+                            &dfd, &owned, name, sizeof(name), &ro);
+                    }
+                }
                 if (rr != 0) {
                     ret = rr;
-                } else if (ro && open_flags_need_write((int)how.flags)) {
-                    ret = -EACCES;
                 } else {
-                    ret = gate6(nr, dfd, (long)(uintptr_t)name,
-                                (long)r[2], (long)r[3], 0, 0);
+                    int xdev_fail = 0;
+                    if (check_xdev) {
+                        char final_guest[ZD_MAX_PATH];
+                        int fr = guest_path_from_resolution(dfd, name,
+                                                            final_guest,
+                                                            sizeof(final_guest));
+                        if (fr != 0 ||
+                            guest_mount_index(base_guest) !=
+                                guest_mount_index(final_guest)) {
+                            xdev_fail = 1;
+                        }
+                    }
+                    if (xdev_fail) {
+                        ret = -EXDEV;
+                    } else if (ro && open_flags_need_write((int)how.flags)) {
+                        ret = -EACCES;
+                    } else {
+                        ret = gate6(nr, dfd, (long)(uintptr_t)name,
+                                    (long)r[2], (long)r[3], 0, 0);
+                    }
+                    if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
                 }
-                if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
             }
         }
         r[0] = (unsigned long)ret;
@@ -3564,6 +3939,7 @@ static int install_filter(void)
         __NR_truncate, __NR_setxattr, __NR_lsetxattr, __NR_getxattr,
         __NR_lgetxattr, __NR_listxattr, __NR_llistxattr, __NR_removexattr,
         __NR_lremovexattr, __NR_sendto, __NR_sendmsg, __NR_sendmmsg,
+        __NR_recvfrom, __NR_recvmsg, __NR_accept, __NR_accept4,
         __NR_open_tree, __NR_io_uring_setup,
 #ifdef __NR_vfork
         __NR_vfork,

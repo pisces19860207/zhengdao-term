@@ -9,9 +9,11 @@ python3 - <<'PY'
 import ctypes
 import errno
 import os
+import platform
 import select
 import socket
 import stat
+import struct
 import sys
 
 fails = 0
@@ -23,7 +25,13 @@ SYS_openat2 = 437
 O_RDONLY = os.O_RDONLY
 O_DIRECTORY = os.O_DIRECTORY
 O_CLOEXEC = getattr(os, "O_CLOEXEC", 0x80000)
+RESOLVE_NO_XDEV = 0x01
+RESOLVE_NO_MAGICLINKS = 0x02
 RESOLVE_NO_SYMLINKS = 0x04
+RESOLVE_BENEATH = 0x08
+RESOLVE_IN_ROOT = 0x10
+RESOLVE_CACHED = 0x20
+SYS_accept = 202 if platform.machine() in ("aarch64", "arm64") else 43
 
 created = []
 dirs = []
@@ -102,6 +110,83 @@ def unix_roundtrip(path):
         if c is not None:
             c.close()
         s.close()
+
+
+def unix_peer_rewrite(base):
+    """Exercise recvfrom/recvmsg/accept/accept4 peer sockaddr rewriting."""
+    paths = {
+        "dg_srv": base + "_dg_srv.sock",
+        "dg_cli": base + "_dg_cli.sock",
+        "st_srv": base + "_st_srv.sock",
+        "st_cli": base + "_st_cli.sock",
+        "raw_srv": base + "_raw_srv.sock",
+        "raw_cli": base + "_raw_cli.sock",
+    }
+    for p in paths.values():
+        socks.append(p)
+        rm(p)
+    try:
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        cli = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        try:
+            srv.bind(paths["dg_srv"])
+            cli.bind(paths["dg_cli"])
+            cli.sendto(b"F", paths["dg_srv"])
+            data, addr = srv.recvfrom(16)
+            check("unix_recvfrom_peer_rewrite",
+                  data == b"F" and addr == paths["dg_cli"],
+                  "data=%r addr=%r want=%r" % (data, addr, paths["dg_cli"]))
+            cli.sendto(b"M", paths["dg_srv"])
+            data, anc, flags, addr = srv.recvmsg(16)
+            check("unix_recvmsg_peer_rewrite",
+                  data == b"M" and addr == paths["dg_cli"],
+                  "data=%r addr=%r want=%r" % (data, addr, paths["dg_cli"]))
+        finally:
+            srv.close()
+            cli.close()
+
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        cli = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        acc = None
+        try:
+            srv.bind(paths["st_srv"])
+            srv.listen(2)
+            cli.bind(paths["st_cli"])
+            cli.connect(paths["st_srv"])
+            acc, addr = srv.accept()
+            check("unix_accept4_peer_rewrite", addr == paths["st_cli"],
+                  "addr=%r want=%r" % (addr, paths["st_cli"]))
+            acc.close()
+            acc = None
+
+            # Raw accept syscall path (glibc accept() may use accept4).
+            cli2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            cli2.bind(paths["raw_cli"])
+            cli2.connect(paths["st_srv"])
+            buf = ctypes.create_string_buffer(128)
+            alen = ctypes.c_uint(128)
+            ctypes.set_errno(0)
+            fd = libc.syscall(ctypes.c_long(SYS_accept), ctypes.c_int(srv.fileno()),
+                              ctypes.cast(buf, ctypes.c_void_p), ctypes.byref(alen))
+            err = ctypes.get_errno()
+            got = None
+            if fd >= 0:
+                raw = buf.raw[:alen.value]
+                fam = struct.unpack_from("<H", raw, 0)[0]
+                got = raw[2:].split(b"\0", 1)[0].decode(errors="replace")
+                os.close(int(fd))
+            cli2.close()
+            check("unix_accept_raw_peer_rewrite",
+                  fd >= 0 and fam == socket.AF_UNIX and got == paths["raw_cli"],
+                  "fd=%d errno=%d fam=%s got=%r want=%r" %
+                  (fd, err, fam if fd >= 0 else None, got, paths["raw_cli"]))
+        finally:
+            if acc is not None:
+                acc.close()
+            srv.close()
+            cli.close()
+    except Exception as e:
+        check("unix_peer_rewrite_exception", False, repr(e))
 
 
 def main():
@@ -400,6 +485,166 @@ def main():
     finally:
         os.chdir(old_cwd)
 
+    # 6b) openat2 其余 resolve 标志：BENEATH / IN_ROOT / NO_XDEV / NO_MAGICLINKS / CACHED。
+    try:
+        base_dir = "/tmp/zd_sv_path_%d_o2" % pid
+        sub = base_dir + "/sub"
+        dirs.extend([base_dir, sub])
+        rmdir(sub)
+        rmdir(base_dir)
+        os.makedirs(sub, exist_ok=True)
+        with open(base_dir + "/inroot", "w") as f:
+            f.write("INROOT_OK")
+        link_out = base_dir + "/link_out"
+        link_abs_in = base_dir + "/abs_in"
+        created.extend([link_out, link_abs_in])
+        rm(link_out)
+        rm(link_abs_in)
+        os.symlink("/etc/debian_version", link_out)
+        os.symlink("/inroot", link_abs_in)
+        fd_base = os.open(base_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        fd_tmp = os.open("/tmp", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        fd_proc = os.open("/proc/self", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        try:
+            fd, err = openat2_raw(fd_base, b"inroot", O_RDONLY | O_CLOEXEC,
+                                  RESOLVE_BENEATH)
+            data = b""
+            if fd >= 0:
+                data = os.read(fd, 32)
+                os.close(fd)
+            check("openat2_beneath_inside_ok",
+                  fd >= 0 and data == b"INROOT_OK", "fd=%d errno=%d data=%r" %
+                  (fd, err, data))
+
+            fd, err = openat2_raw(fd_tmp, b"../etc/debian_version",
+                                  O_RDONLY | O_CLOEXEC, RESOLVE_BENEATH)
+            if fd >= 0:
+                os.close(fd)
+            check("openat2_beneath_dotdot_exdev",
+                  fd < 0 and err == errno.EXDEV, "fd=%d errno=%d" % (fd, err))
+
+            fd, err = openat2_raw(fd_base, b"link_out", O_RDONLY | O_CLOEXEC,
+                                  RESOLVE_BENEATH)
+            if fd >= 0:
+                os.close(fd)
+            check("openat2_beneath_symlink_exdev",
+                  fd < 0 and err == errno.EXDEV, "fd=%d errno=%d" % (fd, err))
+
+            fd, err = openat2_raw(fd_base, b"/etc/debian_version",
+                                  O_RDONLY | O_CLOEXEC, RESOLVE_BENEATH)
+            if fd >= 0:
+                os.close(fd)
+            check("openat2_beneath_abs_exdev",
+                  fd < 0 and err == errno.EXDEV, "fd=%d errno=%d" % (fd, err))
+
+            fd, err = openat2_raw(fd_base, b"/inroot", O_RDONLY | O_CLOEXEC,
+                                  RESOLVE_IN_ROOT)
+            data = b""
+            if fd >= 0:
+                data = os.read(fd, 32)
+                os.close(fd)
+            check("openat2_in_root_abs_ok",
+                  fd >= 0 and data == b"INROOT_OK", "fd=%d errno=%d data=%r" %
+                  (fd, err, data))
+
+            fd, err = openat2_raw(fd_base, b"../../inroot",
+                                  O_RDONLY | O_CLOEXEC, RESOLVE_IN_ROOT)
+            data = b""
+            if fd >= 0:
+                data = os.read(fd, 32)
+                os.close(fd)
+            check("openat2_in_root_dotdot_clamped",
+                  fd >= 0 and data == b"INROOT_OK", "fd=%d errno=%d data=%r" %
+                  (fd, err, data))
+
+            fd, err = openat2_raw(fd_base, b"abs_in", O_RDONLY | O_CLOEXEC,
+                                  RESOLVE_IN_ROOT)
+            data = b""
+            if fd >= 0:
+                data = os.read(fd, 32)
+                os.close(fd)
+            check("openat2_in_root_abs_symlink_ok",
+                  fd >= 0 and data == b"INROOT_OK", "fd=%d errno=%d data=%r" %
+                  (fd, err, data))
+
+            fd, err = openat2_raw(fd_base, b"/etc/debian_version",
+                                  O_RDONLY | O_CLOEXEC, RESOLVE_IN_ROOT)
+            if fd >= 0:
+                os.close(fd)
+            check("openat2_in_root_no_escape",
+                  fd < 0 and err == errno.ENOENT, "fd=%d errno=%d" % (fd, err))
+
+            fd, err = openat2_raw(AT_FDCWD, b"/dev/null", O_RDONLY | O_CLOEXEC,
+                                  RESOLVE_NO_XDEV)
+            if fd >= 0:
+                os.close(fd)
+            check("openat2_no_xdev_bind_exdev",
+                  fd < 0 and err == errno.EXDEV, "fd=%d errno=%d" % (fd, err))
+
+            fd, err = openat2_raw(AT_FDCWD, b"/etc/debian_version",
+                                  O_RDONLY | O_CLOEXEC, RESOLVE_NO_XDEV)
+            data = b""
+            if fd >= 0:
+                data = os.read(fd, 32)
+                os.close(fd)
+            check("openat2_no_xdev_rootfs_ok",
+                  fd >= 0 and data.startswith(b"13."), "fd=%d errno=%d date=%r" %
+                  (fd, err, data))
+
+            fd, err = openat2_raw(AT_FDCWD,
+                                  b"/proc/self/root/etc/debian_version",
+                                  O_RDONLY | O_CLOEXEC, RESOLVE_NO_MAGICLINKS)
+            if fd >= 0:
+                os.close(fd)
+            check("openat2_no_magiclinks_eloop",
+                  fd < 0 and err == errno.ELOOP, "fd=%d errno=%d" % (fd, err))
+
+            fd, err = openat2_raw(AT_FDCWD, b"/etc/debian_version",
+                                  O_RDONLY | O_CLOEXEC, RESOLVE_NO_MAGICLINKS)
+            data = b""
+            if fd >= 0:
+                data = os.read(fd, 32)
+                os.close(fd)
+            check("openat2_no_magiclinks_normal_ok",
+                  fd >= 0 and data.startswith(b"13."), "fd=%d errno=%d" % (fd, err))
+
+            fd, err = openat2_raw(AT_FDCWD, b"/etc/debian_version",
+                                  O_RDONLY | O_CLOEXEC, RESOLVE_CACHED)
+            if fd >= 0:
+                os.close(fd)
+            check("openat2_cached_retry",
+                  fd < 0 and err == errno.EAGAIN, "fd=%d errno=%d" % (fd, err))
+
+            fd, err = openat2_raw(fd_base, b"inroot", O_RDONLY | O_CLOEXEC,
+                                  RESOLVE_IN_ROOT | RESOLVE_BENEATH)
+            if fd >= 0:
+                os.close(fd)
+            check("openat2_in_root_beneath_einval",
+                  fd < 0 and err == errno.EINVAL, "fd=%d errno=%d" % (fd, err))
+
+            fd, err = openat2_raw(AT_FDCWD, b"/etc/debian_version",
+                                  O_RDONLY | O_CLOEXEC, 0x40)
+            if fd >= 0:
+                os.close(fd)
+            check("openat2_unknown_flag_einval",
+                  fd < 0 and err == errno.EINVAL, "fd=%d errno=%d" % (fd, err))
+
+            fd, err = openat2_raw(fd_proc, b"status", O_RDONLY | O_CLOEXEC,
+                                  RESOLVE_IN_ROOT)
+            if fd >= 0:
+                os.close(fd)
+            check("openat2_in_root_bind_base_denied", fd < 0,
+                  "fd=%d errno=%d" % (fd, err))
+        finally:
+            os.close(fd_proc)
+            os.close(fd_tmp)
+            os.close(fd_base)
+            rm(link_out)
+            rm(link_abs_in)
+            rm(base_dir + "/inroot")
+    except Exception as e:
+        check("openat2_flags_exception", False, repr(e))
+
     # 7) AF_UNIX 相对路径同样钳制；getsockname 回写为绝对 guest 路径。
     try:
         root_sock = "/zd_sv_path_%d_root.sock" % pid
@@ -422,6 +667,13 @@ def main():
               "got=%r name=%r" % (got, name))
     except Exception as e:
         check("rel_unix_clamped", False, repr(e))
+    finally:
+        os.chdir(old_cwd)
+
+    # 7b) AF_UNIX peer 地址（recvfrom/recvmsg/accept/accept4）回写为 guest 路径。
+    try:
+        os.chdir("/tmp")
+        unix_peer_rewrite("/tmp/zd_sv_path_%d_peer" % pid)
     finally:
         os.chdir(old_cwd)
 

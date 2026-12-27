@@ -268,7 +268,10 @@ def mode_chain(n):
     lines = open("/proc/self/maps").read().splitlines()
     rcount = sum(1 for l in lines if root and root in l)
     anon = 0
+    memfd_maps = 0
     for l in lines:
+        if "/memfd:" in l or "/dev/zero" in l:
+            memfd_maps += 1
         parts = l.split(None, 5)
         if len(parts) < 6 or parts[5].startswith("[anon:"):
             anon += 1
@@ -277,13 +280,13 @@ def mode_chain(n):
         if l.startswith("VmSize:"):
             vmsize = int(l.split()[1])
             break
-    print("EXEC_CHAIN n=%d total_maps=%d rootfs_maps=%d anon_maps=%d vmsize_kb=%d" %
-          (n, len(lines), rcount, anon, vmsize), flush=True)
+    print("EXEC_CHAIN n=%d total_maps=%d rootfs_maps=%d anon_maps=%d "
+          "file_maps=%d vmsize_kb=%d" %
+          (n, len(lines), rcount, anon, memfd_maps, vmsize), flush=True)
     if n > 0:
-        # Keep four 1 MiB private anonymous mappings alive across exec in each
-        # generation; without reclamation these would accumulate every round.
-        # Call libc mmap directly: CPython's mmap(-1, ...) may be backed by a
-        # /dev/zero shm-like file instead of MAP_ANONYMOUS.
+        # Keep four 1 MiB private anonymous mappings and one 1 MiB memfd
+        # mapping alive across exec in each generation; without reclamation
+        # these would accumulate every round.
         mm = ctypes.CDLL(None, use_errno=True).mmap
         mm.restype = ctypes.c_void_p
         mm.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int,
@@ -295,6 +298,19 @@ def mode_chain(n):
                 raise OSError(ctypes.get_errno(), "mmap anonymous")
             ctypes.memset(p, 0x5A, 4096)
             leak.append(p)
+        if hasattr(os, "memfd_create"):
+            try:
+                mfd = os.memfd_create("zd_sv_leak", 0)
+                try:
+                    os.ftruncate(mfd, 1 << 20)
+                    p = mm(None, 1 << 20, 3, 0x02, mfd, 0)  # PROT_RW, PRIVATE
+                finally:
+                    os.close(mfd)
+                if p and p != ctypes.c_void_p(-1).value:
+                    ctypes.memset(p, 0x5A, 4096)
+                    leak.append(p)
+            except OSError as e:
+                print("EXEC_CHAIN_MEMFD_SKIP errno=%d" % e.errno, flush=True)
         os.execv("/usr/bin/python3",
                  ["/usr/bin/python3", PY_PATH, "chain", str(n - 1)])
     print("EXEC_CHAIN_DONE", flush=True)
@@ -369,6 +385,10 @@ vmmax=$(printf '%s\n' "$vmvals" | sort -n | tail -1)
 vmspread=$((vmmax - vmmin))
 echo "EXEC_CHAIN_vmsize_kb_SPREAD=$vmspread"
 [ "$vmspread" -le 12288 ]
+fvals=$(printf '%s\n' "$out" | awk -F'file_maps=' '/file_maps=/{split($2,a," "); print a[1]}')
+fmax=$(printf '%s\n' "$fvals" | sort -n | tail -1)
+echo "EXEC_CHAIN_file_maps_MAX=$fmax"
+[ "$fmax" -le 1 ]
 echo "EXEC_CHAIN_MAPS_STABLE=1"
 
 echo "== repeated self-exec (PIE bash)"
