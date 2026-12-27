@@ -77,6 +77,7 @@
 | T27 | **许可阅读页版式对齐微澜**：`LicenseScreen` 从「全部许可拼成一页」改为顶栏副标题 + 6 项分段 tabs（3×2）+ 单份正文卡片；整页滚动、正文可长按选择，默认首项仍为第一方 LICENSE；新增 `ZdSegmentedTabs` 公共组件与中英文文案 | ✅ **已完成（2026-12-24，未发版）** | 见 §6.30；仅 Kotlin / strings / 测试改动，零新增依赖，无 Rust/`.so` 变化；本地 `:app:testDebugUnitTest :app:assembleRelease` 通过；PGT-AN10 覆盖安装实测首项「第一方许可」与切换「第三方声明」正文更新、6 项分段 tabs 版式正常 |
 | T28 | **权限申请集中显化 + 终端常驻通知**：工作台「任务」页新增「权限申请」卡，按 通知权限 → 所有文件访问 → 电池优化白名单 排序逐项显示真实状态与申请/去设置按钮；明确**新装默认不授予**，首次进入即可逐项申请，不假设默认已有。通知权限走运行时申请，拒绝后转系统通知设置；会话常驻通知补贴并支持通知栏「停止会话」 | ✅ **已完成并真机验证（2026-12-24，未发版）** | 见 §6.31；新增 `PermissionsVisibilityGateTest`；本地单测与 release 构建通过；PGT-AN10 实测新装通知权限 `granted=false` → 卡片「未允许」→ 系统弹窗允许 → 状态变「已允许」→ 终端通知栏出现「证道 · 会话运行中」及「停止会话 / 暂停保活」 |
 | T29 | **OSC 133 语义提示 + 命令完成通知 + 命令时间线**：`zd_vt` 解析 OSC 133 A/B/C/D；来宾 bash 启动时注入 `zz-osc133.sh` 发标记；按 pane 追踪命令并在后台发完成/失败通知；命令时间线落管家面板「命令」页签，提示符提取优先使用 B 标记语义提示符 | ✅ **已完成（2026-12-24，未发版）** | 见 §6.35；`rust/vt` 96 passed；云主机 `rust/core` 324 passed / 3 ignored + 5 integration passed；本地 `:app:testDebugUnitTest :terminal-core:testDebugUnitTest` 与静态门禁全通过；NDK r27 重建 `libzd_jni.so` 13,979,456 B / `1bed9df7…fa107e`（4 个 PT_LOAD 均 0x4000 对齐）；未改版本号、未发版 |
+| T30 | **Debian 13 rootfs 适配层（overlay）P0+P1**：只放配置的 overlay，不改 Debian 包/二进制、不改版本号。**P0**＝overlay 清单化（文件+SHA-256+适用 Debian 版本，Rust 在 rootfs 安装/升级时重放、校验、自愈）＋ `/etc/apt/apt.conf.d/99zhengdao`（`APT::Sandbox::User "root"` 固化、非交互、不装 recommends、弱网重试）＋ `/usr/sbin/policy-rc.d` 写 `exit 101` ＋ `/etc/dpkg/dpkg.cfg.d/zz-zhengdao` 排除 doc/man（保留 `copyright`）。**P1**＝TERM/terminfo、`LANG=C.UTF-8`、inputrc（bracketed paste 按 VT 能力）、`/etc/profile.d/zz-*` 统一落点（PATH 防重置/npm registry/OSC 133 已有）＋ CI `dpkg -S` 冲突门禁 ＋ rootfs 升版重放冒烟（apt update/install、bash、locale、terminfo、curl、`tty`/`stty size`） | 🔜 **已登记待做（2026-12-27 用户定）** | 边界：overlay 全部走专用路径，必须覆盖 dpkg 文件时用 `dpkg-divert`；由 Rust 单一真源生成/校验，不散写 `build-rootfs.sh`；不动 Rust 核心/JNI/`.so`、零新增依赖。不含 P2（Rust 原生 `.deb` 解包、Codex 切 `direct` 均为可选，未立项）；详见 §6.5 D |
 
 ## 四、决定了不做
 
@@ -267,6 +268,7 @@
 
 **D. 已立项未实现**
 - **T23 内嵌 GUI 显示宿主**：方案定案（见 §七、§7.11 待实现清单），尚未开工；含单应用 Wayland compositor、`GuiSessionService`/`GuiActivity`、Agent 页签改造与安装器、ACP 入口下线。
+- **T30 Debian 13 rootfs 适配层（overlay）P0+P1**：2026-12-27 登记待做，范围与边界见 §三 T30；只做 P0（overlay 清单化 ＋ apt 沙箱用户/非交互/弱网参数 ＋ policy-rc.d ＋ dpkg 排除 doc/man）与 P1（TERM/terminfo、C.UTF-8、inputrc、profile.d 统一落点 ＋ `dpkg -S` 冲突门禁 ＋ rootfs 升版冒烟），不改 Debian 包与版本号；P2（Rust 原生 `.deb` 解包、Codex 切 `direct`）为可选未立项。
 - ~~**T28 权限申请集中显化（2026-12-24 用户定，先记不急着开工）**~~：已改为正式开工并完成（2026-12-24，见 §6.31）。在工作台「任务」页把通知、所有文件访问、电池优化白名单三项按顺序显化并逐项提供申请/去设置入口；新装默认未授予。
 
 **E. 已修缺陷（原「已知未修」）**
