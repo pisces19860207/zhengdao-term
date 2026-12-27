@@ -265,7 +265,7 @@
 - ~~**B14 OAuth token 响应改用统一 JSON AST**~~ **✅ 已完成（2026-12-23，T28）**：`oauth.rs` 删除手写 `json_get_string` / `json_get_u64`，改用 `providerstore::{parse_json, J}` 严格解析顶层字段，拒绝畸形 JSON、错类型字段与空 `access_token`，嵌套诱饵字段不再命中。
 - **B15 终端裸 URL 点击接入（可选 P2，以后再说）**：将 `TerminalLinkScanner` / `link.scan` 的裸 URL 识别接入终端点击命中链路（当前 `TerminalView.linkAt` 只认 OSC 8 超链接，`ComposeTerminalActivity.openLink` 已有 `ACTION_VIEW` 跳转能力）；接入后普通 `https://…` 可轻点打开系统浏览器，需与选字/滚屏互斥并沿用未滚动且位移小于 `touchSlop` 的点击判定。2026-12-23 用户定「以后再说」，暂不实现。
 - **B16 终端核心自研加固后续（盘点剩余项，未开工）**：① rootfs 安装/更新/验签链负例与故障注入（索引或归档改一字节、删 `.sig`、公钥错配、截断包、磁盘满、原子替换失败回滚等）；② `rust/session`/`rust/pty`、`rust/zdjni`、`docbridge` 轻量审计。2026-12-27 盘点登记；本轮只完成 T31 第一批（补丁元数据与 VT CSI 防畸形输入），其余尚未实现、未打勾。
-- **B17 终端核心自研加固与优化候选补充（仅 B17⑥ 步骤①基线首测完成，其余未开工，2026-12-27 盘点登记）**：① 信任根 `rust/core/src/ed25519.rs` 验签补 RFC 8032 官方向量与负例（非规范 S、小阶点、截断/错长度），以及 `rootfs-index`/`agents.json` 校验 fail-closed 的变异测试（与 B16① 的故障注入互补，不重复）；② `zd_proot` 策略绕过面与 `probe` 扩展：T33 前明确拦截或纳入 `io_uring_setup/enter/register`，定期核对“表外 syscall 默认透传”清单，扩展 `rust/probe` 探测 openat2/Landlock/seccomp-unotify/io_uring 并落真机能力表；③ 自研协议/解析器健壮性：`zdhttp` 补 chunked/头部/重定向/代理 CONNECT 的 fuzz 与负例并复跑 A1 真机 3 项 `#[ignore]`；`acpsession.rs` 补畸形 JSON-RPC、超大消息、流式增量、取消/超时与子进程回收；`docbridge`/`textdoc` 补超大文件/路径越界/外部修改竞态压测；`rust/vt` 补整字节流 fuzz 与大吞吐渲染基准；④ `session`/`pty` 长跑与边界：200 轮 `#[ignore]` soak 进定期 CI/真机，补 PTY 背压、pane 快速 split/close 竞态、EOF/EIO/winsize 边界（`pty` 轻量审计与 B16② 合并）；⑤ `zdjni` 边界压测与 `jni_compat.rs` 审查：大数组/大字符串、句柄表打满/并发释放、teardown 后回调、local ref 表溢出（审计与 B16② 合并）；⑥ `zd_proot` 性能基线与热路径优化：先建可复现基准（`/bin/true` 启动循环、2000 次 `openat`、`git status`/`npm install` 等路径密集负载、大输出、多线程编译）并统计热点 syscall，再评估 cwd/dirfd 反查与 bind/rootfs 前缀表缓存（严格随 `chdir`/`close`/`dup2`/`fork`/`exec` 失效，不缓存会过期的解析结果）、短路径栈缓冲/减少分配、supervisor worker 与唤醒调优、高频只读元数据 syscall 迁 USER_NOTIF 的可行性、结合 T32 openat2 锚定式做安全＋性能对照，以及构建级 LTO/`codegen-units=1`（需重建 `.so` 并同步 `PROVENANCE.md`/`PINNED`）；任何优化以不退化 T32 路径边界和 2000 次 `openat` 回归门槛为前提。详见 §6.46。
+- **B17 终端核心自研加固与优化候选补充（仅 B17⑥ 步骤①基线及剩余场景补测完成，其余未开工，2026-12-27 盘点登记）**：① 信任根 `rust/core/src/ed25519.rs` 验签补 RFC 8032 官方向量与负例（非规范 S、小阶点、截断/错长度），以及 `rootfs-index`/`agents.json` 校验 fail-closed 的变异测试（与 B16① 的故障注入互补，不重复）；② `zd_proot` 策略绕过面与 `probe` 扩展：T33 前明确拦截或纳入 `io_uring_setup/enter/register`，定期核对“表外 syscall 默认透传”清单，扩展 `rust/probe` 探测 openat2/Landlock/seccomp-unotify/io_uring 并落真机能力表；③ 自研协议/解析器健壮性：`zdhttp` 补 chunked/头部/重定向/代理 CONNECT 的 fuzz 与负例并复跑 A1 真机 3 项 `#[ignore]`；`acpsession.rs` 补畸形 JSON-RPC、超大消息、流式增量、取消/超时与子进程回收；`docbridge`/`textdoc` 补超大文件/路径越界/外部修改竞态压测；`rust/vt` 补整字节流 fuzz 与大吞吐渲染基准；④ `session`/`pty` 长跑与边界：200 轮 `#[ignore]` soak 进定期 CI/真机，补 PTY 背压、pane 快速 split/close 竞态、EOF/EIO/winsize 边界（`pty` 轻量审计与 B16② 合并）；⑤ `zdjni` 边界压测与 `jni_compat.rs` 审查：大数组/大字符串、句柄表打满/并发释放、teardown 后回调、local ref 表溢出（审计与 B16② 合并）；⑥ `zd_proot` 性能基线与热路径优化：先建可复现基准（`/bin/true` 启动循环、2000 次 `openat`、`git status`/`npm install` 等路径密集负载、大输出、多线程编译）并统计热点 syscall，再评估 cwd/dirfd 反查与 bind/rootfs 前缀表缓存（严格随 `chdir`/`close`/`dup2`/`fork`/`exec` 失效，不缓存会过期的解析结果）、短路径栈缓冲/减少分配、supervisor worker 与唤醒调优、高频只读元数据 syscall 迁 USER_NOTIF 的可行性、结合 T32 openat2 锚定式做安全＋性能对照，以及构建级 LTO/`codegen-units=1`（需重建 `.so` 并同步 `PROVENANCE.md`/`PINNED`）；任何优化以不退化 T32 路径边界和 2000 次 `openat` 回归门槛为前提。详见 §6.46。
 
 **C. 冻结 / 有意保留（不算待办）**
 - **T5 3D 工作台后续**（正交相机、角色参数读档、Mali/PowerVR 兼容矩阵、长时发热曲线）处于冻结状态；用户 2026-12-18 定「3D 的事以后再说」，解冻前不做；工作台入口已随 T15 撤下，代码与资产保留。
@@ -1003,7 +1003,7 @@ Compose UI / Android 壳（Kotlin）
 
 ### 6.46 待做盘点：终端核心自研加固与优化候选补充（B17，2026-12-27 登记，未实现）
 
-- **定位**：承接 T31 第一批与 B16 盘点，记录尚未进入 T 编号排期的自研健壮化/优化候选；不改变既有顺序（T32 → T33/T34 → B17）。2026-12-27 仅落地 B17⑥ 步骤①的基线夹具/脚本与真机首测，其余候选及 B17⑥ 热路径优化仍未开工。
+- **定位**：承接 T31 第一批与 B16 盘点，记录尚未进入 T 编号排期的自研健壮化/优化候选；不改变既有顺序（T32 → T33/T34 → B17）。2026-12-27 落地 B17⑥ 步骤①的基线夹具/脚本、真机首测与剩余场景补测/热点 syscall 计数，其余候选及 B17⑥ 热路径优化仍未开工。
 - **① 信任根与验签回归**：`rust/core/src/ed25519.rs`（自研 Ed25519 验签，20,944 B）补 RFC 8032 官方向量 + 负例（非规范 S、小阶点、截断/错长度）+ 变异测试；`rootfs-index` 与 `agents.json` 签名校验的 fail-closed 负例一起固化。与 B16① 分工：B17① 管“验签算法/逻辑错”，B16① 管“安装/更新链的坏输入与故障注入”。
 - **② proot 策略绕过面与 `probe` 扩展**：T33 落地前明确拦截或纳入 `io_uring_setup/enter/register`（避免 io_uring 绕过路径策略）；「表外 syscall 默认透传」按新内核定期核对，新增带路径/身份语义的 syscall 必须入矩阵与夹具；扩展 `rust/probe`（当前 3 文件/573 行/6 `#[test]`，全仓最薄）探测 openat2/Landlock/seccomp-unotify/io_uring 并落真机能力表，作为 T32/T33 与故障排查依据。
 - **③ 自研协议/解析器健壮性**：`zdhttp` 补 chunked/头部/重定向/代理 CONNECT 的 fuzz 与负例，并复跑 B 项 A1 的真机 3 项 `#[ignore]` 外网实测；`acpsession.rs`（110,287 B，全仓最大单文件）补畸形 JSON-RPC、超大消息、流式增量、取消/超时与子进程回收健壮性（DSH 等仅 ACP 的 agent 依赖此路径）；`docbridge`/`textdoc` 补超大文件、路径越界、外部修改竞态压测；`rust/vt` 在现有 97 `#[test]` 与 grapheme fuzz 基础上补整字节流 fuzz（OSC/DCS/APC/CSI 超长与组合、鼠标编码、括号粘贴、resize 竞态）和大吞吐渲染基准。
@@ -1012,11 +1012,11 @@ Compose UI / Android 壳（Kotlin）
 - **⑥ `zd_proot` 性能基线与热路径优化**：目标是在保持 T32 路径边界、零新增依赖、不碰永久排除的 P3（proroot/LD_PRELOAD/二进制 patch、glibc-runner、chroot/VM）的前提下，降低路径密集负载耗时与终端体感延迟，不改语义。
   - **现状读数**：P0/P1/P2 已完成；剩余开销集中在必须翻译的 syscall——`openat` 的 USER_NOTIF 唤醒＋worker 解析＋代开 fd 注入、其余路径 syscall 的 ptrace 停靠、`execve` 每次的路径翻译与 ELF/PT_INTERP 解析，以及路径字符串分配与 supervisor 锁竞争。`rust/build-android.sh` 当前只调 `cargo build --release --locked`（RUSTFLAGS 仅 16KB 页对齐链接参数），未开 LTO/`codegen-units=1`。
   - **步骤**：① 先建可复现基准（`/bin/true` 启动循环、2000 次 `openat`、`git status`/`npm install`、大输出、多线程编译，含真机与 CI 子集）并统计热点 syscall 占比，不凭感觉优化；② 零语义变化 micro-opt：cwd/dirfd 反查与 bind/rootfs 前缀表缓存（严格随 `chdir`/`close`/`dup2`/`fork`/`exec` 失效，不缓存会过期的解析结果以免制造新 TOCTOU）、短路径栈缓冲、减少 `read_mem → resolve → CString` 分配拷贝、supervisor worker 数与唤醒/锁竞争调优；③ 把 T32 的 openat2 锚定式设计成安全＋性能联合项做 A/B（纯 rootfs 路径优先内核在 rootfs dirfd 下解析，bind 路径仍用户态映射）；④ 评估把 `statx`/`newfstatat` 等高频只读元数据 syscall 迁到多线程 USER_NOTIF 的收益与风险；⑤ 构建级优化：LTO、`codegen-units = 1`（再评估 `panic = \"abort\"`/PGO），必须重建 `.so`、更新 `PROVENANCE.md`/`ProotBinaries.kt` 并过安全门禁；⑥ 体感侧同步看 VT 输出合批/脏行重绘/减少 JNI 往返（与 B17③ 合并）。
-  - **首轮基线（2026-12-27，步骤①部分完成）**：新增 `tools/proot-fixtures/bench_proot.c` 与 `tools/proot-bench.sh`；在 PGT-AN10 / Android 17 / arm64-v8a 真机以 `adb shell`（shell 域）与外部最小 rootfs 对原生和 `zd_proot` 各跑 5 轮取中位数，读数、条件、方差与未验项见 §6.47。本轮未改 `rust/proot` 源码、未重建 `libzd_proot.so`；`tools/proot-bench.sh` 面向 aarch64 Linux/CI，尚未在该环境实跑；syscall 级计数/占比尚未加（发布构建无调试计数）。
+  - **首轮基线（2026-12-27，步骤①完成）**：新增 `tools/proot-fixtures/bench_proot.c`、`tools/proot-fixtures/bench_workloads.c` 与 `tools/proot-bench.sh`；在 PGT-AN10 / Android 17 / arm64-v8a 真机以 `adb shell`（shell 域）与外部最小 rootfs 对原生和 `zd_proot` 采样取中位数，读数、条件、方差与未验项见 §6.47。本轮未改 `rust/proot` 源码、未重建 `libzd_proot.so`；`tools/proot-bench.sh` 面向 aarch64 Linux/CI，尚未在该环境实跑；热点 syscall 占比已用仓库外临时统计副本采一次（非发布构建，不入仓），真机与 CI 仍需在后续优化迭代固化。
   - **门槛**：基准脚本可复现；2000 次 `openat` 无显著回退且 T32 攻击夹具全过；未实测真机项不得写成已达标。
   - **PRoot 绕过方案调研附注（2026-12-27 检索）**：原厂未 root 且无虚拟化的 Android 上，任意 Debian rootfs 必须做路径翻译，未找到可替代 PRoot 的通用路线——Termux 原生走 bionic 且非 FHS，需要重编包；root + chroot/LXC/Droidspaces 需解锁并常需定制内核；Android 16 的 AVF Debian VM 只覆盖部分芯片/机型且仅平台签名应用可申请 pVM；QEMU 用户态不解决路径隔离；fakechroot/LD_PRELOAD/glibc-runner/patchelf 对静态二进制、直接 syscall、绝对路径不通用且属 P3 永久排除；Syscall User Dispatch 仍是用户态拦截路线，信号开销与兼容性未见替换 PRoot 的成熟方案。结论：维持 PRoot 路线，优化与 T32/T33 是正路；AVF 仅作为特定机型的未来可选方向观察，不立项。
 - **建议顺序**：T32 → T33/T34 → B17①（短平快、护信任根）→ B17②（T33 前置）→ B17⑥（先建基准，可与 T32 同步做）→ B17③ → B17④/B17⑤（与 B16② 合并）。
-- **状态**：仅 B17⑥ 步骤①的基线夹具/脚本与真机首测已完成（2026-12-27，见 §6.47），其余候选及性能优化未开工；未改 Rust 源码与入库 `.so`。
+- **状态**：仅 B17⑥ 步骤①的基线夹具/脚本、真机首测与剩余场景补测/热点 syscall 计数已完成（2026-12-27，见 §6.47），其余候选及性能优化未开工；未改 Rust 源码与入库 `.so`。
 
 ### 6.47 B17⑥ 步骤①：zd_proot 性能基线首测（2026-12-27，真机读数）
 
@@ -1054,5 +1054,39 @@ Compose UI / Android 壳（Kotlin）
   - 4 线程并发 open 的 PRoot 墙钟 ns/op 从单线程 160 µs 降到 56 µs（约 2.9x 吞吐收益），说明多线程 supervisor/并发重叠已减轻唤醒等待，但仍离原生 1.63 µs/op 很远；worker 数/唤醒/锁竞争调优有空间。
   - 动态 ELF 的 `fork+exec` 每进程约 52.5 ms（原生 15.0 ms，+37.5 ms/进程）；本夹具总耗时约 5.25 s 花在 `exec_100`（约占 PRoot 总耗时一半），命令密集负载首要看 `execve` 路径翻译与 ELF/PT_INTERP 解析，文件密集负载则看 `openat`/元数据 syscall。
   - 真机 shell 域方差明显（`readlink` 与 `walk_2000` 最大值约为中位数 3 倍量级），该表用于确定优化方向与量级，不宜当作严格回归门禁；后续回归应固定轮数、取中位数，并在 aarch64 Linux CI 用 `tools/proot-bench.sh` 与真机复测双轨对照。
-  - `zd_proot` 发布构建没有 syscall 级计数；本轮未产出热点 syscall 次数占比（B17⑥ 步骤①的“统计热点 syscall 占比”仍留待后续加 opt-in 调试计数/性能剖析），不把场景耗时当成 syscall 占比。
+  - `zd_proot` 发布构建没有 syscall 级计数；首轮未产出热点 syscall 次数占比，随后在“剩余场景补测”中用仓库外临时统计副本补齐（非发布构建能力，不入仓）；不把场景耗时当成 syscall 占比。
   - 门槛核对：夹具与脚本已入仓，真机可复现；`tools/proot-bench.sh` 待 aarch64 Linux 实跑；2000 次 `openat` 回归门槛与 T32 攻击夹具对照待进入优化迭代时执行；T32/T33 策略边界本轮未触碰。
+
+- **剩余场景补测（同日第二轮，步骤①收尾）**：
+  - **新增夹具**：`tools/proot-fixtures/bench_workloads.c`（第一方 C，Linux/aarch64 与 Android 通用）：`--prepare-tree` 生成 20 目录 × 100 文件的 2000 文件树；`--synth` 跑 `open_unique_2000`（2000 个不同文件各 open+close 一次）、`write_16m`、`read_16m`、`stdout_16m`（写到 `/dev/null`）；`--spawn NAME RUNS CWD PROG [ARGS...]` 以 fork+exec+wait 重复启动进程，统一输出 `BENCH <name> <ops> <nanoseconds>`。用 NDK r27 `-O2 -Wall -Wextra` 构建无告警；真机二进制 13,576 B，SHA-256 `c9555f84ea9b4705ec4d9137cc5fa1f26c1f9b26bbf508f819d5a542e65b3efa`。
+  - **测试条件**：同为 PGT-AN10 / Android 17（API 37）/ arm64-v8a、`adb shell`（shell 域）；`zd_proot` 仍为 HEAD `f2f655d` 源码临时 release 构建（785,960 B，SHA-256 `c65711968e70a0076d84392e1b3d333d36e8dfb3057f474c3ce862f68fcda6a4`，与首轮同一份，未回填入库 `.so`）。外部 rootfs 用 TUNA Debian trixie arm64 镜像的 487 个 `.deb` 重组为**最小子集**（设备上 642 MB；git 2.47.3 / gcc 14.2.0 / GNU Make 4.4.1 / Node v20.19.2 / npm 9.2.0；无 dpkg 数据库、无 docs/locales，不是官方完整 Debian 13.8 rootfs）；guest 为 `uid=2000(shell)`。
+  - **环境限制与规避**：`/data/local/tmp` 上 shell 域 SELinux 拒绝 `mkfifo` 与 `link()`（proot 内外均如此）；因此 `make -j4` 用 `--jobserver-style=pipe`（默认 FIFO jobserver 在 `/tmp/GmFifo*` 报 Permission denied），`npm install` 仅在临时测试中用 `NODE_OPTIONS=--require /opt/zd-link-fallback.cjs` 把 cacache 的 `fs.link` 在 `EACCES/EPERM/EXDEV` 时降级为复制（shim 未入仓，不改 proot 源码，不把宿主 SELinux 限制当成 proot 性能问题）。
+  - **采样**：合成场景与 `/bin/true` 各 5 轮；`git status`、`npm install`、`make -j4` 各 5 轮；`make -j1` 3 轮；均取中位数，未做 taskset/热控锁定。
+  - **读数（中位数；括号内为 PRoot 5 轮最小–最大，`make -j1` 为 3 轮）**：
+
+| 场景 | 原生 | PRoot | 倍数 / 说明 |
+|---|---:|---:|---:|
+| `open_unique_2000`（2000 个不同文件 open+close） | 15.31 ms（7,654 ns/op） | 612.73 ms / 306,363 ns/op（202.4–634.1 ms） | 40.03x |
+| `write_16m` | 17.43 ms | 46.77 ms（19.77–55.34 ms） | 2.68x |
+| `read_16m` | 6.65 ms | 10.12 ms（7.92–11.71 ms） | 1.52x |
+| `stdout_16m`（重定向 `/dev/null`） | 0.051 ms | 0.093 ms（0.071–0.111 ms） | 1.81x |
+| `/bin/true` 启动循环（10 次 spawn/轮） | toybox 28.02 ms/次（10 次合计 280.2 ms） | toybox 107.70 ms/次（10 次合计 1,077.0 ms）；Debian `/bin/true` 65.38 ms/次（10 次合计 653.8 ms） | 同二进制 toybox 3.84x；Debian `/bin/true` 无原生对照 |
+| `git status --porcelain`（2000 文件 clean repo，含进程启动） | —（Debian ELF 无法在 bionic 原生运行） | 361.6 ms（344.7–396.5 ms） | 仅 PRoot 读数 |
+| `npm install --offline`（40 个本地 `file:` 依赖，冷 cache） | — | 4,215.9 ms（3,886.8–4,422.0 ms），rc=0，40 包 | 仅 PRoot 读数；带 link→copy shim |
+| `make -j4 --jobserver-style=pipe`（12 个 gcc `-O2 -c` 文件） | — | 3,196.9 ms（3,158.5–3,246.8 ms），12 个 `.o` | 仅 PRoot 读数 |
+| `make -j1`（对照） | — | 10,358.8 ms（10,171.1–10,459.9 ms） | j4 相对 j1 约 3.24x |
+
+  - **热点 syscall 占比（临时统计构建，单次采样）**：在仓库外复制 `rust/proot`，临时在 `on_syscall_entry`（非 loader 模式）与 `handle_openat_notif` 加原子计数后编译（副本二进制 786,432 B，SHA-256 `c5b073444c21d5e85be032816270c0d6caccbb2e7258a8d0a8490332388c35ec`；仓库内 Rust 源码未改、统计构建不入仓）。计数口径是**被 proot 拦截/翻译的 syscall**（`openat` 走 USER_NOTIF，其余走 `TRACE_SYSCALLS`；`read/write/close` 等直接放行项不计），含各负载进程动态加载器启动时的少量拦截：
+
+| 负载 | 被拦截总数 | 主要 syscall（次数 / 占比） |
+|---|---:|---|
+| 合成 `--synth` | 2,081 | `openat` 2,031 / 97.6%；`faccessat` 29 / 1.4%；`newfstatat` 10 / 0.5%；`readlinkat` 10 / 0.5% |
+| `git status` | 2,174 | `newfstatat` 2,076 / 95.5%；`openat` 65 / 3.0%；`faccessat` 16 / 0.7%；`getcwd` 6 / 0.3%；`clone` 4 / 0.2% |
+| `make -j4` | 2,461 | `newfstatat` 891 / 36.2%；`readlinkat` 744 / 30.2%；`openat` 333 / 13.5%；`faccessat` 269 / 10.9%；`execve` 74 / 3.0%；`clone` 37、`clone3` 36 |
+| `npm install` | 9,758 | `statx` 4,858 / 49.8%；`openat` 3,544 / 36.3%；`mkdirat` 587 / 6.0%；`unlinkat` 401 / 4.1%；`newfstatat` 213 / 2.2% |
+
+  - **结论与下一步依据**：
+    - 合成 2000 次不同文件 open 的 PRoot 约 306 µs/op，高于首轮单文件 `open_close` 的 160 µs/op，说明不同路径的重复解析/反查开销更重；PRoot 方差也大（202–634 ms）。
+    - 真实负载不是只靠 `openat`：`git status` 95.5% 是 `newfstatat`，`npm install` 49.8% 是 `statx`（再加 36.3% `openat`），`make -j4` 还有 `readlinkat` 30.2% + `faccessat` 10.9%；B17⑥ 步骤②的路径解析缓存与元数据快路径、步骤④评估 `statx`/`newfstatat` 迁多线程 USER_NOTIF 都有必要，不能只盯 `openat`。
+    - 大块 I/O 与 `/dev/null` 输出接近原生（1.5–2.7x，数据路径不经路径翻译）；进程启动仍是固定成本大头（`/bin/true` 65–108 ms/次），`execve`/loader 路径与并行 supervisor 唤醒仍值得在步骤②/④ 跟踪。
+  - **未验与残余风险**：`tools/proot-bench.sh` 仍未在 aarch64 Linux/CI 实跑；剩余场景尚未做成入仓的一键脚本，npm link→copy shim 与最小 rootfs 只在临时目录；Debian ELF 负载无原生对照；syscall 计数为单次临时构建采样，不是回归门禁；App 私有完整 rootfs、aarch64 Linux CI 与真实 agent 负载仍需复测。B17⑥ 只完成步骤①基线，步骤②–⑥（热路径优化）未开工。
