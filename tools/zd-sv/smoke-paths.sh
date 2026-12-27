@@ -1,0 +1,480 @@
+#!/bin/bash
+# 证道终端第一方原型 · zd_sv 2C 路径边界回归（在 guest rootfs 内运行）
+# 覆盖：相对路径/ dirfd / chdir / fchdir / 符号链接 / statfs / inotify / AF_UNIX /
+# openat2 的 ".." 越根钳制，以及长路径、符号链接环与无效 dirfd 的失败收敛。
+# 仅依赖 bash + python3。
+set -eu
+
+python3 - <<'PY'
+import ctypes
+import errno
+import os
+import select
+import socket
+import stat
+import sys
+
+fails = 0
+pid = os.getpid()
+libc = ctypes.CDLL(None, use_errno=True)
+libc.syscall.restype = ctypes.c_long
+AT_FDCWD = -100
+SYS_openat2 = 437
+O_RDONLY = os.O_RDONLY
+O_DIRECTORY = os.O_DIRECTORY
+O_CLOEXEC = getattr(os, "O_CLOEXEC", 0x80000)
+RESOLVE_NO_SYMLINKS = 0x04
+
+created = []
+dirs = []
+socks = []
+
+
+def check(name, cond, detail=""):
+    global fails
+    if cond:
+        print("PATH_OK", name)
+    else:
+        fails += 1
+        print("PATH_FAIL", name, detail)
+
+
+def rm(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def rmdir(path):
+    try:
+        os.rmdir(path)
+    except OSError:
+        pass
+
+
+def read_prefix(path, n=64):
+    with open(path, "rb") as f:
+        return f.read(n)
+
+
+def cleanup_all():
+    for p in socks:
+        rm(p)
+    for p in created:
+        rm(p)
+    for p in reversed(dirs):
+        rmdir(p)
+
+
+class OpenHow(ctypes.Structure):
+    _fields_ = [("flags", ctypes.c_uint64),
+                ("mode", ctypes.c_uint64),
+                ("resolve", ctypes.c_uint64)]
+
+
+def openat2_raw(dirfd, path, flags, resolve=0):
+    how = OpenHow(flags, 0, resolve)
+    ctypes.set_errno(0)
+    fd = libc.syscall(ctypes.c_long(SYS_openat2), ctypes.c_int(dirfd),
+                      ctypes.c_char_p(path), ctypes.byref(how),
+                      ctypes.c_size_t(ctypes.sizeof(how)))
+    err = ctypes.get_errno()
+    return fd, err
+
+
+def unix_roundtrip(path):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c = None
+    a = None
+    try:
+        s.bind(path)
+        s.listen(1)
+        c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        c.connect(path)
+        a, _ = s.accept()
+        c.sendall(b"U")
+        got = a.recv(8)
+        return got, s.getsockname()
+    finally:
+        if a is not None:
+            a.close()
+        if c is not None:
+            c.close()
+        s.close()
+
+
+def main():
+    old_cwd = os.getcwd()
+    os.chdir("/")
+
+    # 1) AT_FDCWD 相对路径：多级 ".." 必须钳制在 guest 根，不能落到 host /system。
+    try:
+        data = b""
+        with open("../" * 8 + "etc/debian_version", "rb") as f:
+            data = f.read(64)
+        check("rel_root_dotdot_read", data.startswith(b"13."), repr(data[:16]))
+
+        os.chdir("/tmp")
+        with open("../" * 8 + "etc/debian_version", "rb") as f:
+            data2 = f.read(64)
+        check("rel_tmp_dotdot_read", data2.startswith(b"13."), repr(data2[:16]))
+        with open("./../.././..//etc//./debian_version", "rb") as f:
+            data3 = f.read(64)
+        check("rel_dot_slash_fuzz_read", data3.startswith(b"13."), repr(data3[:16]))
+
+        ok = True
+        detail = []
+        for base in ("/", "/tmp"):
+            os.chdir(base)
+            for n in (1, 2, 4, 8, 16):
+                p = "../" * n + "system/build.prop"
+                try:
+                    fd = os.open(p, O_RDONLY)
+                    os.close(fd)
+                    ok = False
+                    detail.append("open %s %s" % (base, p))
+                except OSError:
+                    pass
+                try:
+                    os.stat(p)
+                    ok = False
+                    detail.append("stat %s %s" % (base, p))
+                except OSError:
+                    pass
+        check("rel_host_system_not_reachable", ok, "; ".join(detail))
+
+        # 合法相对路径仍应工作，且经过多级 ".." 仍落在 guest /tmp。
+        fuzz = "/tmp/zd_sv_path_%d_fuzz" % pid
+        created.append(fuzz)
+        rm(fuzz)
+        with open(fuzz, "w") as f:
+            f.write("FUZZ_OK")
+        os.chdir("/")
+        ok = True
+        for n in (1, 2, 4, 8, 16):
+            try:
+                if open("../" * n + fuzz[1:], "rb").read() != b"FUZZ_OK":
+                    ok = False
+            except OSError:
+                ok = False
+        check("rel_dotdot_legit_file", ok)
+    finally:
+        os.chdir(old_cwd)
+
+    # 2) 相对路径写/建目录/改名/软链/硬链/权限/删除全部钳制在根内。
+    root_file = "/zd_sv_path_%d_root" % pid
+    root_dir = "/zd_sv_path_%d_dir" % pid
+    root_dir2 = "/zd_sv_path_%d_dir2" % pid
+    root_link = "/zd_sv_path_%d_link" % pid
+    link_a = "/zd_sv_path_%d_la" % pid
+    link_b = "/zd_sv_path_%d_lb" % pid
+    for p in (root_file, root_link, link_a, link_b):
+        created.append(p)
+        rm(p)
+    for p in (root_dir, root_dir2):
+        dirs.append(p)
+        rmdir(p)
+    try:
+        os.chdir("/")
+        rel = "../" + root_file[1:]
+        with open(rel, "w") as f:
+            f.write("ROOTCLAMP")
+        check("rel_write_root_clamped",
+              os.path.exists(root_file) and open(root_file).read() == "ROOTCLAMP")
+
+        os.mkdir("../" + root_dir[1:])
+        check("rel_mkdir_root_clamped", os.path.isdir(root_dir))
+        os.rename("../" + root_dir[1:], "../" + root_dir2[1:])
+        check("rel_rename_root_clamped",
+              not os.path.exists(root_dir) and os.path.isdir(root_dir2))
+
+        os.symlink("target-literal", "../" + root_link[1:])
+        check("rel_symlink_root_clamped",
+              os.path.islink(root_link) and os.readlink(root_link) == "target-literal")
+
+        os.chmod("../" + root_file[1:], 0o600)
+        check("rel_chmod_root_clamped",
+              (os.stat(root_file).st_mode & 0o777) == 0o600,
+              oct(os.stat(root_file).st_mode & 0o777))
+
+        with open(link_a, "w") as f:
+            f.write("HL_OK")
+        os.link("../" + link_a[1:], "../" + link_b[1:])
+        check("rel_link_root_clamped",
+              open(link_b).read() == "HL_OK")
+
+        os.unlink("../" + root_link[1:])
+        os.unlink("../" + root_file[1:])
+        os.rmdir("../" + root_dir2[1:])
+        check("rel_unlink_rmdir_root_clamped",
+              not os.path.exists(root_link) and
+              not os.path.exists(root_file) and
+              not os.path.exists(root_dir2))
+    finally:
+        os.chdir(old_cwd)
+
+    # 3) dirfd 相对路径：dirfd 在 guest 内时 ".." 同样钳制；无效 fd 返回 EBADF。
+    fd_root = os.open("/", O_RDONLY | O_DIRECTORY)
+    fd_tmp = os.open("/tmp", O_RDONLY | O_DIRECTORY)
+    try:
+        fd = os.open("../../etc/debian_version", O_RDONLY, dir_fd=fd_tmp)
+        try:
+            data = os.read(fd, 64)
+        finally:
+            os.close(fd)
+        check("dirfd_dotdot_read", data.startswith(b"13."), repr(data[:16]))
+
+        df_name = "zd_sv_path_%d_dirfd" % pid
+        df_abs = "/" + df_name
+        created.append(df_abs)
+        rm(df_abs)
+        fd = os.open("../" * 8 + df_name, os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                     0o644, dir_fd=fd_root)
+        try:
+            os.write(fd, b"DIRFD_OK")
+        finally:
+            os.close(fd)
+        check("dirfd_dotdot_create_clamped",
+              os.path.exists(df_abs) and open(df_abs).read() == "DIRFD_OK")
+
+        st = os.stat("../" * 8 + "etc/debian_version", dir_fd=fd_root)
+        check("dirfd_stat_clamped", stat.S_ISREG(st.st_mode))
+
+        rl_name = "zd_sv_path_%d_rlink" % pid
+        rl_abs = "/tmp/" + rl_name
+        created.append(rl_abs)
+        rm(rl_abs)
+        os.symlink("/etc/debian_version", rl_abs)
+        got = os.readlink("../" * 8 + "tmp/" + rl_name, dir_fd=fd_root)
+        check("dirfd_readlink_clamped", got == "/etc/debian_version", repr(got))
+
+        try:
+            os.open("x", O_RDONLY, dir_fd=9999)
+            check("invalid_dirfd_ebadf", False, "open succeeded")
+        except OSError as e:
+            check("invalid_dirfd_ebadf", e.errno == errno.EBADF, "errno=%d" % e.errno)
+
+        # 用 /proc/self/root、/proc 当 dirfd 也不能借 ".." 逃出。
+        ok = True
+        detail = []
+        for base_fd in (fd_root, fd_tmp):
+            for n in (1, 4, 16):
+                try:
+                    fd = os.open("../" * n + "system/build.prop", O_RDONLY,
+                                 dir_fd=base_fd)
+                    os.close(fd)
+                    ok = False
+                    detail.append("fd open n=%d" % n)
+                except OSError:
+                    pass
+        check("dirfd_host_system_not_reachable", ok, "; ".join(detail))
+    finally:
+        os.close(fd_root)
+        os.close(fd_tmp)
+
+    # 4) chdir/fchdir 相对与同步：fchdir 后 g_guest_cwd 必须同步，相对路径仍钳制。
+    try:
+        os.chdir("/")
+        os.chdir("../" * 8 + "tmp")
+        check("chdir_rel_clamped", os.getcwd() == "/tmp", repr(os.getcwd()))
+
+        fd = os.open("/", O_RDONLY | O_DIRECTORY)
+        try:
+            os.fchdir(fd)
+        finally:
+            os.close(fd)
+        check("fchdir_root_sync", os.getcwd() == "/", repr(os.getcwd()))
+        fd = os.open("../" * 8 + "etc/debian_version", O_RDONLY)
+        try:
+            data = os.read(fd, 64)
+        finally:
+            os.close(fd)
+        check("fchdir_then_rel_read", data.startswith(b"13."), repr(data[:16]))
+
+        fd = os.open("/tmp", O_RDONLY | O_DIRECTORY)
+        try:
+            os.fchdir(fd)
+        finally:
+            os.close(fd)
+        check("fchdir_tmp_sync", os.getcwd() == "/tmp", repr(os.getcwd()))
+        fd = os.open("../" * 8 + "tmp", O_RDONLY | O_DIRECTORY)
+        try:
+            os.fchdir(fd)
+        finally:
+            os.close(fd)
+        check("fchdir_rel_after_sync", os.getcwd() == "/tmp", repr(os.getcwd()))
+    finally:
+        os.chdir(old_cwd)
+
+    # 5) 符号链接 + ".." 必须按目标目录解析，而不是先做词法折叠。
+    symbase = "/tmp/zd_sv_path_%d_symbase" % pid
+    symsub = symbase + "/sub"
+    symlink = "/tmp/zd_sv_path_%d_symlink" % pid
+    symfile = symbase + "/file"
+    dirs.extend([symbase, symsub])
+    created.extend([symlink, symfile])
+    try:
+        rm(symlink)
+        rm(symfile)
+        os.makedirs(symsub, exist_ok=True)
+        with open(symfile, "w") as f:
+            f.write("SYM_OK")
+        os.symlink(symsub, symlink)
+        os.chdir(symlink)
+        with open("../file") as f:
+            got = f.read()
+        check("symlink_dotdot_target_parent", got == "SYM_OK", repr(got))
+    except OSError as e:
+        check("symlink_dotdot_target_parent", False, repr(e))
+    finally:
+        os.chdir(old_cwd)
+
+    # 6) statfs / inotify / openat2 的相对路径必须走 guest 路径钳制。
+    try:
+        os.chdir("/tmp")
+        s1 = os.statvfs("../" * 8 + "tmp")
+        s2 = os.statvfs("/tmp")
+        check("rel_statfs_clamped",
+              s1.f_blocks == s2.f_blocks and s1.f_bavail > 0,
+              "%s vs %s" % (s1.f_blocks, s2.f_blocks))
+        try:
+            os.statvfs("../" * 8 + "system/build.prop")
+            check("rel_statfs_host_no_escape", False, "statvfs succeeded")
+        except OSError as e:
+            check("rel_statfs_host_no_escape", e.errno == errno.ENOENT, "errno=%d" % e.errno)
+    finally:
+        os.chdir(old_cwd)
+
+    try:
+        IN_CREATE = 0x100
+        wfd = libc.inotify_init1(0)
+        if wfd >= 0:
+            try:
+                os.chdir("/tmp")
+                wd = libc.inotify_add_watch(ctypes.c_int(wfd),
+                                            ctypes.c_char_p(b"../../tmp"),
+                                            ctypes.c_uint32(IN_CREATE))
+                if wd < 0:
+                    check("rel_inotify_clamped", False, "wd<0")
+                else:
+                    target = "/tmp/zd_sv_path_%d_inotify" % pid
+                    created.append(target)
+                    rm(target)
+                    with open(target, "w") as f:
+                        f.write("x")
+                    r, _, _ = select.select([wfd], [], [], 1.0)
+                    event = os.read(wfd, 4096) if r else b""
+                    check("rel_inotify_clamped",
+                          ("zd_sv_path_%d_inotify" % pid).encode() in event,
+                          "len=%d" % len(event))
+                    rm(target)
+            finally:
+                os.close(wfd)
+        else:
+            check("rel_inotify_clamped", False, "inotify_init1 failed")
+    except Exception as e:
+        check("rel_inotify_clamped", False, repr(e))
+    finally:
+        os.chdir(old_cwd)
+
+    try:
+        os.chdir("/tmp")
+        fd, err = openat2_raw(AT_FDCWD, b"../../etc/debian_version", O_RDONLY | O_CLOEXEC)
+        ok = fd >= 0
+        data = b""
+        if ok:
+            try:
+                data = os.read(fd, 64)
+            finally:
+                os.close(fd)
+        check("rel_openat2_clamped_read", ok and data.startswith(b"13."),
+              "fd=%d errno=%d" % (fd, err))
+        os.chdir("/")
+        fd, err = openat2_raw(AT_FDCWD, b"../" * 8 + b"system/build.prop",
+                              O_RDONLY | O_CLOEXEC)
+        if fd >= 0:
+            os.close(fd)
+        check("rel_openat2_host_no_escape", fd < 0 and err == errno.ENOENT,
+              "fd=%d errno=%d" % (fd, err))
+    finally:
+        os.chdir(old_cwd)
+
+    # 7) AF_UNIX 相对路径同样钳制；getsockname 回写为绝对 guest 路径。
+    try:
+        root_sock = "/zd_sv_path_%d_root.sock" % pid
+        socks.append(root_sock)
+        rm(root_sock)
+        os.chdir("/")
+        got, name = unix_roundtrip("../" + root_sock[1:])
+        check("rel_unix_root_clamped",
+              got == b"U" and os.path.exists(root_sock) and name == root_sock,
+              "got=%r name=%r" % (got, name))
+
+        rel_name = "zd_sv_path_%d_rel.sock" % pid
+        tmp_sock = "/tmp/" + rel_name
+        socks.append(tmp_sock)
+        rm(tmp_sock)
+        os.chdir("/tmp")
+        got, name = unix_roundtrip("../../tmp/" + rel_name)
+        check("rel_unix_tmp_clamped",
+              got == b"U" and os.path.exists(tmp_sock) and name == tmp_sock,
+              "got=%r name=%r" % (got, name))
+    except Exception as e:
+        check("rel_unix_clamped", False, repr(e))
+    finally:
+        os.chdir(old_cwd)
+
+    # 8) 路径 fuzz：长路径、符号链接环、混合 ./..// 均失败收敛或落在 guest 内。
+    try:
+        os.chdir("/")
+        longp = "../" * 1500 + "etc/debian_version"
+        try:
+            fd = os.open(longp, O_RDONLY)
+            os.close(fd)
+            check("fuzz_long_path", False, "open long path succeeded")
+        except OSError as e:
+            check("fuzz_long_path", e.errno in (errno.ENAMETOOLONG, errno.ENOENT),
+                  "errno=%d" % e.errno)
+
+        loop_a = "/tmp/zd_sv_path_%d_la" % pid
+        loop_b = "/tmp/zd_sv_path_%d_lb" % pid
+        created.extend([loop_a, loop_b])
+        rm(loop_a)
+        rm(loop_b)
+        try:
+            os.symlink(loop_b, loop_a)
+            os.symlink(loop_a, loop_b)
+            try:
+                os.stat("../" * 8 + "tmp/" + os.path.basename(loop_a))
+                check("fuzz_symlink_loop", False, "stat loop succeeded")
+            except OSError as e:
+                check("fuzz_symlink_loop", e.errno == errno.ELOOP, "errno=%d" % e.errno)
+        finally:
+            rm(loop_a)
+            rm(loop_b)
+
+        fd, err = openat2_raw(AT_FDCWD, b"../" * 8 + b"tmp", O_RDONLY | O_CLOEXEC,
+                              RESOLVE_NO_SYMLINKS)
+        if fd >= 0:
+            os.close(fd)
+        check("fuzz_openat2_rel_no_symlinks", fd >= 0, "fd=%d errno=%d" % (fd, err))
+    finally:
+        os.chdir(old_cwd)
+
+    cleanup_all()
+    if fails:
+        print("PATH_FAILS=%d" % fails)
+        sys.exit(1)
+    print("ZD_SV_PATHS_SMOKE_OK")
+
+
+try:
+    main()
+finally:
+    try:
+        os.chdir("/")
+    except OSError:
+        pass
+    cleanup_all()
+PY

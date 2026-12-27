@@ -5,7 +5,7 @@
 ## 1. 命名与归属
 
 - 项目内名称：**`zd_sv`**（Zhengdao Syscall Virtualizer，证道系统调用虚拟化原型）。
-- 产物：`libzd_sv.so`（拦截与路径/ELF 虚拟化库）、`zd_sv_launch`（Android/bionic 启动器）；`smoke16.c` 为 16KB 页验证用的第一方 guest 源文件（非 `zd_sv` 本体，不打包 APK）；`smoke-mt.sh` 为非交互/非 PTY 并发 smoke；`smoke-exec.sh` 为 execve/execveat 收尾、多线程 exec 与畸形 ELF 确定性回归；`smoke-gaps.sh` 为 2A 能力/边界回归（cwd/statfs/openat2/inotify/AF_UNIX/硬链兜底）；`smoke-install.sh` 为离线安装场景回归（dpkg/npm/uv/python/node/apt）；`probe/` 为真机 App 域验证探针源码与脚本（仅测试用，APK 二进制不入仓）。
+- 产物：`libzd_sv.so`（拦截与路径/ELF 虚拟化库）、`zd_sv_launch`（Android/bionic 启动器）；`smoke16.c` 为 16KB 页验证用的第一方 guest 源文件（非 `zd_sv` 本体，不打包 APK）；`smoke-mt.sh` 为非交互/非 PTY 并发 smoke；`smoke-exec.sh` 为 execve/execveat 收尾、多线程 exec 与畸形 ELF 确定性回归；`smoke-gaps.sh` 为 2A 能力/边界回归（cwd/statfs/openat2/inotify/AF_UNIX/硬链兜底）；`smoke-install.sh` 为离线安装场景回归（dpkg/npm/uv/python/node/apt）；`smoke-paths.sh` 为 2C-1 相对路径越根钳制/路径 fuzz 回归（AT_FDCWD/dirfd/chdir/fchdir/symlink/statfs/inotify/AF_UNIX/openat2）；`probe/` 为真机 App 域验证探针源码与脚本（仅测试用，APK 二进制不入仓）。
 - 环境变量统一用 `ZD_SV_*` 前缀：`ZD_SV_ROOT`（guest rootfs）、`ZD_SV_BINDS`（逗号分隔的 `host=guest` 绑定）、`LD_PRELOAD` 仅作为原型注入通道。
 - 所有源码文件带独立开发声明；许可沿用仓库根 `LICENSE`（第一方专有，保留所有权利），`tools/**` 已在 `LICENSE` 覆盖范围内。
 
@@ -15,8 +15,13 @@
 
 当前原型状态（`tools/zd-sv/zd_sv.c`）：
 
-- 拦截 32 项路径/信号/exec/clone/事件/套接字相关 syscall（aarch64 口径）：`openat`、`openat2`、`newfstatat`、`readlinkat`、`statx`、`statfs`、`faccessat`、`faccessat2`、`unlinkat`、`mkdirat`、`mknodat`、`fchmodat`、`fchmodat2`、`fchownat`、`utimensat`、`symlinkat`、`renameat`、`renameat2`、`linkat`、`inotify_add_watch`、`bind`、`connect`、`getsockname`、`getpeername`、`chdir`、`getcwd`、`execve`、`execveat`、`rt_sigaction`、`rt_sigprocmask`、`clone3`（返回 `-ENOSYS`）、`vfork`，另按 flags 条件 trap legacy `clone`（仅含 `CLONE_VFORK` 时）；`rt_sigreturn` 始终放行，`mprotect` 不拦截。
-- 路径解析支持绝对路径、bind 前缀、逐组件 symlink、`.`/`..`、相对 `chdir` 按 guest cwd 解析并在 rootfs 根处钳制；相对 `execve`/`execveat` 路径同样按 guest cwd/dirfd 解析；`getcwd` 按 ABI 返回含 NUL 的长度。rootfs 根路径在安装 seccomp 前用 `realpath` 规范化（例如 `/data/user/0/...` 与 `/data/data/...` 是同一目录），`getcwd` 结果按规范根剥离回 guest 路径；逻辑 guest cwd 取代 fallback，在外层 seccomp 拦截 `getcwd` 时仍能工作。启动器若从 rootfs 外启动（例如 App 进程 cwd `/`），`zdsv_init` 用 `fchdir(g_rootfd)` 将宿主 cwd 锚定到 rootfs，逻辑 cwd 为 `/`，相对路径 syscall 不再落到宿主根目录。
+- 拦截 33 项路径/信号/exec/clone/事件/套接字相关 syscall（aarch64 口径）：`openat`、`openat2`、`newfstatat`、`readlinkat`、`statx`、`statfs`、`faccessat`、`faccessat2`、`unlinkat`、`mkdirat`、`mknodat`、`fchmodat`、`fchmodat2`、`fchownat`、`utimensat`、`symlinkat`、`renameat`、`renameat2`、`linkat`、`inotify_add_watch`、`bind`、`connect`、`getsockname`、`getpeername`、`chdir`、`fchdir`、`getcwd`、`execve`、`execveat`、`rt_sigaction`、`rt_sigprocmask`、`clone3`（返回 `-ENOSYS`）、`vfork`，另按 flags 条件 trap legacy `clone`（仅含 `CLONE_VFORK` 时）；`rt_sigreturn` 始终放行，`mprotect` 不拦截。
+- 路径解析支持绝对路径、bind 前缀、逐组件 symlink、`.`/`..`、相对路径按 guest cwd/dirfd 解析并在 rootfs/bind 根处钳制；相对 `execve`/`execveat` 路径同样按 guest cwd/dirfd 解析；`getcwd` 按 ABI 返回含 NUL 的长度。rootfs 根路径在安装 seccomp 前用 `realpath` 规范化（例如 `/data/user/0/...` 与 `/data/data/...` 是同一目录），`getcwd` 结果按规范根剥离回 guest 路径；逻辑 guest cwd 取代 fallback，在外层 seccomp 拦截 `getcwd` 时仍能工作。启动器若从 rootfs 外启动（例如 App 进程 cwd `/`），`zdsv_init` 用 `fchdir(g_rootfd)` 将宿主 cwd 锚定到 rootfs，逻辑 cwd 为 `/`，相对路径 syscall 不再落到宿主根目录。
+- 2C-1 相对路径越根钳制（2026-12-27）：
+  - 所有带路径的 trap syscall（`openat`/`openat2`/`newfstatat`/`readlinkat`/`statx`/`faccessat*`/`unlinkat`/`mkdirat`/`mknodat`/`fchmodat*`/`fchownat`/`utimensat`/`symlinkat`/`renameat*`/`linkat`/`statfs`/`inotify_add_watch`/`bind`/`connect`/`chdir`/`fchdir`）统一先按 `AT_FDCWD` 的 guest cwd 或 dirfd 反查出的 guest 目录拼成 guest 绝对路径，再走 `resolve_abs_ex` 逐组件 symlink 解析，`..` 在 rootfs/bind 根处钳制；相对路径不再直接透传给内核。
+  - `fchdir` 加入 trap：校验 fd 在 rootfs/bind 内（否则 `-EXDEV`，已关闭 fd `-EBADF`），成功后同步 `g_guest_cwd`；`chdir` 也按同样方式钳制并同步。`getcwd` 处理与 `fd_to_guest_path` 共用根/bind 映射，宿主 cwd 不在 guest 内时回退逻辑 guest cwd，不泄漏宿主路径。
+  - `AT_EMPTY_PATH` 的 fd 操作（`newfstatat`/`statx`/`faccessat2`/`fchmodat2`/`fchownat`/`utimensat`/`linkat` 空 oldpath）保持直接走 fd；AF_UNIX 相对 pathname 先解析成宿主路径再绑定/连接，`getsockname`/`getpeername` 回写为绝对 guest 路径（与原生保留相对字符串不同）。
+  - 残余语义：`openat2` 相对路径的 `RESOLVE_BENEATH` 以 rootfs/bind 边界钳制，不按起始 dirfd 边界拒绝上跳；dirfd 通过 `/proc/self/fd` 反查路径，已 rename 的目录可能映射不准、已 unlink 的目录返回 `-EXDEV` 失败收敛；宿主 cwd 不在 rootfs/bind 时相对路径回退逻辑 guest cwd 而非真实宿主 cwd。
 - 2A 能力与边界（2026-12-27）：
   - `statfs`：绝对 guest 路径按 rootfs/bind 解析为宿主路径后转发；`df`/`os.statvfs`/`shutil.disk_usage` 不再看到宿主 `/` 或宿主 `/tmp`。
   - `openat2`：绝对 guest 路径按 rootfs 解析；`RESOLVE_BENEATH` 遇绝对路径返回 `EXDEV`；`RESOLVE_NO_SYMLINKS` 拒绝中间/最终 symlink（`ELOOP`），`O_NOFOLLOW` 透传；其余 resolve 标志随原始 `open_how` 交给最终内核调用，未完整模拟跨挂载/魔链语义；相对路径仍由内核按 rootfs 内宿主 cwd/dirfd 解析。
@@ -34,7 +39,7 @@
   - 外来 trap（Android 自带策略触发的 SIGSYS）最终兜底返回 `-ENOSYS`，不再重发未知 syscall；`set_robust_list` 直接返回 0；`rt_sigprocmask` 转发后由 `rt_sigreturn` 恢复 trap 前掩码（guest 不能长期屏蔽驱动翻译的 SIGSYS）。
   - 处理器安装 `SA_NODEFER`：`gate6` 在 SIGSYS 处理器内转发 syscall 时，若外层（Android App）seccomp 再次 trap 该 syscall，会重入处理器而不是因 SIGSYS 被阻塞而杀进程；重入时检测指令指针位于 `zdsv_gate_start..zdsv_gate_end_sym` 内，直接给该次转发返回 `-ENOSYS`。因此在 App 域被外层策略挡住的具体 syscall（实测 x86_64 模拟器上为 `faccessat2`、`fchmodat2`）会优雅失败，guest 可走 glibc fallback。
   - x86_64 分支为验证用测试路径（`ZD_AUDIT_ARCH`/`ZD_ELF_MACHINE`/`ZD_PLATFORM` 与对应汇编 gate/ucontext），与 aarch64 共用同一套翻译语义。
-- 已知未做/限制：不恢复 guest 自带 `LD_PRELOAD`；guest 匿名 mmap 不随 exec 回收（连续自 exec 时 `/proc/self/maps` 总映射数仍缓慢增长，rootfs 文件映射数保持稳定）；`ET_EXEC` 旧映像 unmap 后若新映像映射失败只能 `exit_group(127)` 终止，不能把错误回传旧 guest；`AT_EMPTY_PATH` 对已 unlink fd 不保证；`/proc/self/task` 不可读时线程清理直接返回错误；guest 信号掩码/信号处置不持久化；相对路径 syscall（如 `openat(AT_FDCWD, "../../...")`）仍按宿主 cwd 放行，`..` 越过 rootfs 根的钳制尚未硬化（2C 路径逃逸/fuzz 处理）；`/proc`、`/sys` bind 暴露宿主信息（仅登记边界，未隔离）；硬链兜底为复制语义，不保留硬链身份/xattrs/时间戳；AF_UNIX 的 `sendto`/`sendmsg` 目标地址未翻译且受 `sun_path` 长度限制；`openat2` 未完整模拟所有 resolve 标志；`clone3` 新特性/pidfd 不支持，统一返回 `ENOSYS` 让 glibc 回退 legacy clone；`vfork`/`CLONE_VFORK` 已按 B 方案模拟为私有 mm fork + 共享通知页 futex 同步，vfork 子进程在 exec 前再 fork 的极端情形共享通知页可能被孙进程继承，子进程未通知直接退出时父进程返回 pid 由调用方 wait，不可执行文件 `execve` 返回 `ENOEXEC` 而非 `EACCES`；只 trap 32 项 syscall，挂载类等其余 syscall 仍未覆盖；仍为 C 原型，未 Rust 化、未产出 `jniLibs`、未改生产 `.so`/APK/版本号。
+- 已知未做/限制：不恢复 guest 自带 `LD_PRELOAD`；guest 匿名 mmap 不随 exec 回收（连续自 exec 时 `/proc/self/maps` 总映射数仍缓慢增长，rootfs 文件映射数保持稳定）；`ET_EXEC` 旧映像 unmap 后若新映像映射失败只能 `exit_group(127)` 终止，不能把错误回传旧 guest；`AT_EMPTY_PATH` 对已 unlink fd 不保证；`/proc/self/task` 不可读时线程清理直接返回错误；guest 信号掩码/信号处置不持久化；`/proc`、`/sys` bind 暴露宿主信息（仅登记边界，未隔离）；硬链兜底为复制语义，不保留硬链身份/xattrs/时间戳；AF_UNIX 的 `sendto`/`sendmsg` 目标地址未翻译且受 `sun_path` 长度限制，相对路径 `getsockname` 返回绝对 guest 路径；`openat2` 未完整模拟所有 resolve 标志（相对 `RESOLVE_BENEATH` 仅按 rootfs/bind 边界钳制），dirfd 通过 `/proc/self/fd` 反查在目录 rename/unlink 后可能失真或失败收敛；`clone3` 新特性/pidfd 不支持，统一返回 `ENOSYS` 让 glibc 回退 legacy clone；`vfork`/`CLONE_VFORK` 已按 B 方案模拟为私有 mm fork + 共享通知页 futex 同步，vfork 子进程在 exec 前再 fork 的极端情形共享通知页可能被孙进程继承，子进程未通知直接退出时父进程返回 pid 由调用方 wait，不可执行文件 `execve` 返回 `ENOEXEC` 而非 `EACCES`；只 trap 33 项 syscall，挂载类等其余 syscall 仍未覆盖；仍为 C 原型，未 Rust 化、未产出 `jniLibs`、未改生产 `.so`/APK/版本号。
 
 ## 3. 验证记录
 
@@ -101,6 +106,8 @@ ANDROID_SERIAL=<serial> bash tools/zd-sv/probe/run-probe.sh [out-dir]
 # 2A 能力/边界与离线安装 smoke（探针 SMOKE_GAPS / SMOKE_INSTALL 段）：
 #   /bin/bash --noprofile --norc /tmp/zd_sv_smoke_gaps.sh
 #   /bin/bash --noprofile --norc /tmp/zd_sv_smoke_install.sh
+# 2C-1 相对路径越根钳制/路径 fuzz smoke（探针 SMOKE_PATHS 段）：
+#   /bin/bash --noprofile --norc /tmp/zd_sv_smoke_paths.sh
 ```
 
 ### 3.3 第 1 步：可复现真机探针与非 PTY 并发 smoke（2026-12-27）
@@ -139,7 +146,21 @@ ANDROID_SERIAL=<serial> bash tools/zd-sv/probe/run-probe.sh [out-dir]
 - **新增回归**：`tools/zd-sv/smoke-gaps.sh`（16 项断言：启动相对路径、statfs 同文件系统/可用空间、openat2 绝对/`..`/宿主路径拒绝/`RESOLVE_BENEATH`/`NO_SYMLINKS`、inotify 事件、AF_UNIX 绝对/相对 bind+connect+getsockname、硬链复制/`EEXIST`/符号链接兜底）；`tools/zd-sv/smoke-install.sh`（dpkg 本地包构建+临时 root 安装+`dpkg-query`、硬链条目 .deb 解包、npm 本地离线安装、uv 离线 venv、Python tempfile/disk_usage、Node `statfsSync`、`apt-get check`/`-s install bash`）；接入 `probe/MainActivity.java` 的 `SMOKE_GAPS`/`SMOKE_INSTALL` 段与 `probe/run-probe.sh` 部署/标记校验；`PROVENANCE.md` 登记两脚本。
 - **真机验收**：PGT-AN10 / Android 17 API37 / arm64 4KB / App 域 `u:r:untrusted_app_34:s0:c161,c256,c512,c768`（`Seccomp: 2; Seccomp_filters: 1`）。最终 arm64 `libzd_sv.so` 40,832 B，SHA-256 `ea22079db6df815e029c209b72ed48ef6e0b89f04f1dc04e4b40c32c35613a86`；`ANDROID_SERIAL=AD3J023824001723 bash tools/zd-sv/probe/run-probe.sh` 全量通过：`DIAG`/`TRUE`/`ECHO`/`BASH_C`/`BUSYBOX`/`SMOKE`/`SMOKE_FULL`/`SMOKE_MT`/`SMOKE_EXEC`/`SMOKE_GAPS`/`SMOKE_INSTALL`/`APT`/`DPKG`/`PYTHON`/`NODE`/`NPM`/`PY_SCRIPT`/`UV` 全 exit 0，`ZD_SV_GAPS_SMOKE_OK`、`ZD_SV_INSTALL_SMOKE_OK`、`ALL_EXIT_OK=1`、`ZD_SV_APP_DOMAIN_PROBE_OK`。`SMOKE_GAPS` 16 项全 `GAP_OK`；`SMOKE_INSTALL` 输出 `DPKG_INSTALL_OK`、`DPKG_HARDLINK_EXTRACT_OK`、`NPM_INSTALL_OK 42`、`UV_VENV_OK`、`PYTHON_TMP_DISK_OK`、`NODE_STATFS_OK`、`APT_SIM_OK`。
 - **x86_64**：最终 `libzd_sv.so` 43,576 B，SHA-256 `74d8b33ee863cf5e9ca8dd3098a5804b075e4c7e907bd63d9a6e40ea751982b4`，NDK r27.2 编译通过；未在 x86_64 模拟器复跑本轮新用例。
-- **残余**：相对路径 `..` 越过 rootfs 根的钳制仍未硬化；`/proc`/`/sys` 仍为宿主只读 bind 暴露（仅登记边界）；硬链兜底是复制语义，不保留 inode/link count/xattrs/时间戳，特殊文件返回 `EPERM`，`AT_EMPTY_PATH`/`EXDEV` 不兜底；AF_UNIX `sendto`/`sendmsg` 目标地址未翻译且受 `sun_path` 长度限制；`openat2` 未完整模拟所有 resolve 标志；`postinst` 脚本执行、网络 apt/npm/uv 安装未在本轮验证（App 域无 INTERNET 权限，全部离线）。
+- **残余**（2C-1 已补相对路径 `..` 越根钳制，见 §3.7；其余仍保留）：`/proc`/`/sys` 仍为宿主只读 bind 暴露（仅登记边界）；硬链兜底是复制语义，不保留 inode/link count/xattrs/时间戳，特殊文件返回 `EPERM`，`AT_EMPTY_PATH`/`EXDEV` 不兜底；AF_UNIX `sendto`/`sendmsg` 目标地址未翻译且受 `sun_path` 长度限制；`openat2` 未完整模拟所有 resolve 标志；`postinst` 脚本执行、网络 apt/npm/uv 安装未在本轮验证（App 域无 INTERNET 权限，全部离线）。
+
+### 3.7 第 2 步 2C-1：相对路径越根钳制与路径 fuzz（2026-12-27）
+
+- **问题**：2A 只把启动宿主 cwd 锚定进 rootfs，相对路径 syscall（`openat(AT_FDCWD, "../../...")`、dirfd 相对、相对 `chdir`/`fchdir`、相对 `statfs`/`inotify`/AF_UNIX）仍直接交给内核按宿主 cwd 解析，`..` 可越过 rootfs 根命中宿主文件；相对 AF_UNIX 路径也可能在 host 侧建 socket。
+- **实现**（`tools/zd-sv/zd_sv.c`）：
+  - 新增 `host_path_to_guest`、`cwd_to_guest_base`、`guest_abs_for_at`、`resolve_at_ex`、`resolve_at_host_path`；所有带路径 trap syscall 统一把绝对/相对路径转成 guest 绝对路径后走 `resolve_abs_ex`，逐组件解析 symlink 并在 rootfs/bind 根钳制 `..`。
+  - `fchdir` 加入 trap（总 trap 33 项）：fd 必须在 rootfs/bind 内，否则 `-EXDEV`/已关闭 `-EBADF`；成功后同步 `g_guest_cwd`。`chdir` 同样钳制并同步。
+  - `getcwd` / `fd_to_guest_path` 共用根/bind 映射；宿主 cwd 不在 guest 内时回退逻辑 guest cwd，不泄漏宿主路径。
+  - `AT_EMPTY_PATH` 的 fd 操作保持直接走 fd；`linkat` 空 oldpath + `AT_EMPTY_PATH` 不参与复制兜底；相对 AF_UNIX 路径解析为宿主路径后绑定/连接，`getsockname` 回写绝对 guest 路径。
+  - 相对 `openat2` 走同一解析；`RESOLVE_NO_SYMLINKS` 仍拒绝 symlink，`RESOLVE_BENEATH` 相对路径仅按 rootfs/bind 边界钳制（不按起始 dirfd 边界，已记残余）。
+- **新增回归**：`tools/zd-sv/smoke-paths.sh`（34 项 `PATH_OK`）：AT_FDCWD 多级 `..` 读/写/建目录/rename/symlink/link/chmod/unlink；多级 `..` + `system/build.prop` 宿主路径全部拒绝；dirfd 多级 `..`、stat、readlink、无效 fd `EBADF`；`chdir`/`fchdir` 钳制与 guest cwd 同步；symlink + `..` 按目标父目录解析；相对 `statfs`、`inotify_add_watch`、`openat2`、AF_UNIX bind/connect；长路径、符号链接环、`RESOLVE_NO_SYMLINKS` 相对 openat2。接入 `probe/MainActivity.java` 的 `SMOKE_PATHS` 与 `probe/run-probe.sh` 部署/标记校验，`PROVENANCE.md` 登记。
+- **真机验收**：PGT-AN10 / Android 17 API37 / arm64 4KB / App 域 `u:r:untrusted_app_34:s0:c161,c256,c512,c768`；最终 arm64 `libzd_sv.so` 42,504 B，SHA-256 `8fc204ad5d1a7851d921261c7076b2b9b8356b998c4b98301786e99953f1f4e2`。`ANDROID_SERIAL=AD3J023824001723 bash tools/zd-sv/probe/run-probe.sh` 全量通过：`SMOKE_PATHS_EXIT=0`、34 项 `PATH_OK`、`ZD_SV_PATHS_SMOKE_OK`、`ALL_EXIT_OK=1`、`ZD_SV_APP_DOMAIN_PROBE_OK`；既有 `SMOKE`/`SMOKE_FULL`/`SMOKE_MT`/`SMOKE_EXEC`/`SMOKE_GAPS`/`SMOKE_INSTALL` 等全部保持通过。探针 APK 21,042 B，SHA-256 `1e7d1284f297506bf6131861aecc9bab4d9b50efb44d6a61e91bee6eedb00320`（仅测试包，不入仓）。
+- **x86_64**：最终 `libzd_sv.so` 45,104 B，SHA-256 `9232172ea8ae940fcac888af391f2875d9774e5e9742d8ce7bbb28b08ebf66f8`，仅编译通过，未在 x86_64 模拟器复跑。
+- **残余**：相对 `openat2` 的 `RESOLVE_BENEATH` 精确起始 dirfd 边界未模拟；dirfd 通过 `/proc/self/fd` 反查路径，目录 rename 后可能映射不准、unlink 后返回 `EXDEV` 失败收敛；相对 AF_UNIX `getsockname` 返回绝对 guest 路径；覆盖率驱动的路径 fuzz 与 guest 匿名映射跨 exec 回收仍属 2C 后续；`/proc`、`/sys` 暴露面仍仅登记；本轮确定性 fuzz 不代表覆盖率驱动完备性。
 
 ### 残余风险
 
@@ -148,4 +169,4 @@ ANDROID_SERIAL=<serial> bash tools/zd-sv/probe/run-probe.sh [out-dir]
 - guest 匿名 mmap 不随 exec 回收（`total_maps` 缓慢增长）；`ET_EXEC` unmap 后映射失败只能 `exit_group(127)`；guest 信号掩码/处置不持久化；`AT_EMPTY_PATH` 对 unlinked fd、`/proc/self/task` 异常路径未做额外加固。
 - App 域对外层 seccomp 拦截的 syscall 只能优雅返回 `-ENOSYS`（不保证与原生 Android 行为逐位一致）；SELinux 拒绝的硬链改走复制兜底，语义与原硬链不同。
 - `clone3` 新特性/pidfd 不支持，统一返回 `ENOSYS` 触发 glibc 回退；`vfork` 子进程在 exec 前再 fork 的共享通知页继承、未通知即退出等极端路径未做额外加固；不可执行文件 `execve` 返回 `ENOEXEC` 而非 `EACCES`。
-- 只 trap 32 项 syscall；挂载类、AF_UNIX `sendto`/`sendmsg` 地址、`openat2` 全部 resolve 标志未完整覆盖；相对路径 `..` 越根钳制、`/proc`/`/sys` 暴露面与畸形 ELF/路径 fuzz（覆盖率驱动）尚未收口。
+- 只 trap 33 项 syscall；挂载类、AF_UNIX `sendto`/`sendmsg` 地址、`openat2` 全部 resolve 标志（相对 `RESOLVE_BENEATH` 边界）未完整覆盖；dirfd 路径反查在 rename/unlink 后的极端场景可能失真或失败收敛；`/proc`/`/sys` 暴露面、覆盖率驱动路径 fuzz 与 guest 匿名映射跨 exec 回收尚未收口。
