@@ -80,6 +80,7 @@
 | T30 | **Debian 13 rootfs 适配层（overlay）P0+P1**：只放配置的 overlay，不改 Debian 包/二进制、不改版本号。**P0**＝overlay 清单化（文件+SHA-256+适用 Debian 版本，Rust 在 rootfs 安装/升级时重放、校验、自愈）＋ `/etc/apt/apt.conf.d/99zhengdao`（`APT::Sandbox::User "root"` 固化、非交互、不装 recommends、弱网重试）＋ `/usr/sbin/policy-rc.d` 写 `exit 101` ＋ `/etc/dpkg/dpkg.cfg.d/zz-zhengdao` 排除 doc/man（保留 `copyright`）。**P1**＝TERM/terminfo、`LANG=C.UTF-8`、inputrc（bracketed paste 按 VT 能力）、`/etc/profile.d/zz-*` 统一落点（PATH 防重置/npm registry/OSC 133 已有）＋ CI `dpkg -S` 冲突门禁 ＋ rootfs 升版重放冒烟（apt update/install、bash、locale、terminfo、curl、`tty`/`stty size`） | 🔜 **已登记待做（2026-12-27 用户定）** | 边界：overlay 全部走专用路径，必须覆盖 dpkg 文件时用 `dpkg-divert`；由 Rust 单一真源生成/校验，不散写 `build-rootfs.sh`；不动 Rust 核心/JNI/`.so`、零新增依赖。不含 P2（Rust 原生 `.deb` 解包、Codex 切 `direct` 均为可选，未立项）；详见 §6.5 D |
 | T31 | **终端核心防畸形输入加固第一批**：补丁元数据首成员超限 fail-closed；`parse_patch_info` 严格校验非注释删除行数并拒绝 NUL；VT CSI 参数/子参数溢出丢弃多余数字；补边界与动盘前拒绝回归测试 | ✅ **已完成并真机验证（2026-12-27，未发版）** | 见 §6.43；提交 `34a0739`、`1a86e39`；`rust/core` 325 passed / 3 ignored + 5 integration passed、`rust/vt` 97 passed；静态门禁全过；重建 `libzd_jni.so` 13,934,368 B / `66714b1e…`，APK 真机覆盖安装并执行终端 `echo zd_ok` 通过；CI run `52062289442` 的 `build` 与 `proot-integration-arm64` 均 success |
 | T32 | **proot 路径解析 TOCTOU 加固（B 类转待做，分阶段）**：不改内核/不加依赖，只在 `zd_proot` 第一方 Rust 里做。① 攻击/回归夹具：并发把路径组件换成指向宿主绝对路径的软链，openat supervisor 与 ptrace tracer 各一条（测试构建可在 resolve 与 open 之间加可控停顿做确定性复现），断言无法读写 rootfs/bind 外宿主文件；② `openat` 热路径（`seccomp.rs::handle_openat_notif`）从「`resolve_bytes` → 宿主路径字符串 → `libc::openat`」改为 openat2 锚定式（rootfs/bind 各锚点 fd + `RESOLVE_IN_ROOT`/`RESOLVE_BENEATH` + `RESOLVE_NO_MAGICLINKS`，保留 `/proc` `/sys` `/dev`、identity bind 与跨挂载绝对软链语义；落地前真机确认 App 域 seccomp 允许 `openat2`）；③ 按 `PROOT-SYSCALL-MATRIX` 清点其余 tracer 路径类 syscall（含 `O_PATH`，不能靠 ADDFD 注 fd），逐个评估 fd 锚定或 supervisor on-behalf 代执行 | 🔜 **已登记待做（2026-12-27 用户定）** | 调研结论见 §6.41；Landlock 在 5.15/6.1/6.6 GKI 无 `CONFIG_SECURITY_LANDLOCK`（16-6.12 才有），本机 5.15 不指望；**TOCTOU 加固≠沙箱**：策略档（只读/只写工作区）、可信的进程树标记、网络管控另立项未记；③ 未完成前不宣称硬安全边界；零新增依赖、不改版本号、不发版 |
+| T33 | **proot 策略沙箱（整会话档先行）**：叠在 T32 边界上的策略层，零新增依赖，仍走 `zd_proot` 第一方 Rust。**第一批（整会话档）**：启动参数给整个 proot 会话带 profile（`read-only` / `workspace-write`）；`workspace-write` 写白名单 ＝ `/root/work`（`/workspace`）＋ `/tmp` ＋ 各 agent 配置/状态目录白名单，其余一律只读；判定挂在 `resolve_bytes`/`handle_openat_notif`/`translate_path` 现有收口点，拒绝返回 `EACCES`；`policy.rs` 放纯逻辑判定 + 跨宿主单测，aarch64 集成夹具覆盖读写档。**后续另行评估**：按进程子树挂 profile（`zd_session`/App 可信通道下发并核验 pid，不接受 guest 自报环境变量）；网络档（整会话禁网会断模型 API，不做）。 | 🔜 **已登记待做（2026-12-27 用户定，仅立项未开工）** | 设计要点与验收设想见 §6.44，背景见 §6.41；依赖 T32 边界可信，T32 第③阶段完成前只算防误操作/常规策略、不宣称硬安全边界；不做读拒绝（首批只限写）、不做内核 namespace/bubblewrap/VM 隔离、不含 T23 GUI 沙箱；不改版本号、不发版 |
 
 ## 四、决定了不做
 
@@ -273,6 +274,7 @@
 - **T23 内嵌 GUI 显示宿主**：方案定案（见 §七、§7.11 待实现清单），尚未开工；含单应用 Wayland compositor、`GuiSessionService`/`GuiActivity`、Agent 页签改造与安装器、ACP 入口下线。
 - **T30 Debian 13 rootfs 适配层（overlay）P0+P1**：2026-12-27 登记待做，范围与边界见 §三 T30；只做 P0（overlay 清单化 ＋ apt 沙箱用户/非交互/弱网参数 ＋ policy-rc.d ＋ dpkg 排除 doc/man）与 P1（TERM/terminfo、C.UTF-8、inputrc、profile.d 统一落点 ＋ `dpkg -S` 冲突门禁 ＋ rootfs 升版冒烟），不改 Debian 包与版本号；P2（Rust 原生 `.deb` 解包、Codex 切 `direct`）为可选未立项。
 - **T32 proot 路径解析 TOCTOU 加固（B 类转待做，2026-12-27 登记）**：先写攻击/回归夹具，再把 `openat` 热路径改 openat2 锚定式，再按矩阵清点其余 tracer 路径类 syscall；范围与边界见 §三 T32，调研结论见 §6.41；不含沙箱策略层（只读/只写工作区档、进程树标记、网络管控另立项未记）。
+- **T33 proot 策略沙箱（整会话档先行，2026-12-27 登记）**：叠在 T32 边界上的策略层；第一批整会话 `read-only` / `workspace-write` 档（写白名单 + 复用现有拦截点判定），进程子树标记与网络档另行评估；范围与边界见 §三 T33、设计要点见 §6.44；不含内核 namespace 隔离与 T23 GUI 沙箱。
 - ~~**T28 权限申请集中显化（2026-12-24 用户定，先记不急着开工）**~~：已改为正式开工并完成（2026-12-24，见 §6.31）。在工作台「任务」页把通知、所有文件访问、电池优化白名单三项按顺序显化并逐项提供申请/去设置入口；新装默认未授予。
 
 **E. 已修缺陷（原「已知未修」）**
@@ -974,3 +976,15 @@ Compose UI / Android 壳（Kotlin）
 - **VT CSI 参数/子参数溢出语义修正**：`rust/vt/src/parser.rs` 新增 `csi_drop_value` 状态，参数达到 32 个或子参数达到 8 个后，忽略多余数字与 `;` 直到开新参数或序列结束，不再把溢出数字折入末尾参数；新增 `csi_param_and_subparam_overflow_ignores_extra_digits` 单测。
 - **本地测试 / 门禁**：Linux 宿主 `cargo test --manifest-path rust/core/Cargo.toml --quiet --locked` → 325 passed / 0 failed / 3 ignored + 5 integration passed；`rust/vt` → 97 passed / 0 failed。`check-security-gates.py`、`check-purity-and-deps.py`、`check-unsafe.py`、`jni_bridge_manifest.py --check`（84 项）、`check_jni_signatures.py`（84 个方法）、`check-proot-matrix.py`（61 syscalls / 63 PASS / 12 unit refs）全 rc=0。
 - **产物与验证**：NDK r27c（27.2.12479018）aarch64-linux-android release 重建 `libzd_jni.so` 为 13,934,368 B / `66714b1e32d404a1401caac5169f44c7da48d0779c3b12fc6033b0e501bd69d3`（4 个 PT_LOAD 均 0x4000 对齐），`PROVENANCE.md` §4 已同步；`libzd_proot.so` 未重编（785,960 B / `c6571196…` 不变）。`app-release.apk` 11,802,253 B 内 `lib/arm64-v8a/libzd_jni.so` 与仓内逐字节一致；真机 PGT-AN10（Android 17 / API 37）覆盖安装后打开终端执行 `echo zd_ok` 正常回显、无 AndroidRuntime 异常；GitHub Actions run `52062289442` 的 `build` 与 `proot-integration-arm64` 均 success。未改 `versionCode`/`versionName`、未发版。
+
+### 6.44 待做设计：proot 策略沙箱（T33，2026-12-27 登记，未实现）
+
+- **目标**：在 `zd_proot` 内给终端/agent 会话提供确定性读写策略（语义对齐 Codex 的 `read-only` / `workspace-write`），不引第三方 crate、不改 Debian 包/二进制、不改 `versionCode`/`versionName`；与 T32 共用同一张路径 syscall 覆盖表，先做「整会话档」，进程子树与网络档后置。
+- **第一批（整会话档）**：
+  - profile 由 `zd_session`/启动参数传给 `zd_proot`，整个 proot 会话生效；`read-only` 全盘只读；`workspace-write` 只允许写 `/root/work`（bind 自 `/workspace`）、`/tmp` 与各 agent 配置/状态目录白名单（具体目录按已装 agent 定），其余只读；读取仍全放行（首批不做 denyRead）。
+  - 判定点复用现有收口：`Rootfs::resolve_bytes`（翻译后按 guest 规范化路径判定，防 `..`/软链绕过）、`seccomp.rs::handle_openat_notif`（按 openat flags 判读写）、`tracer.rs::translate_path` 及各路径 syscall 分发（openat2/O_PATH open、unlink/rename/link/symlink/mkdir/mknod/chmod/truncate/utimensat/xattr 等写类与元数据类）；拒绝返回 `EACCES`。
+  - 纯判定逻辑放 `policy.rs`（跨宿主编译 + 单测）；`zd-proot` 集成夹具覆盖读写档语义；真机冒烟（工作区内读写正常、`/etc` 等系统路径写被拒、agent 配置目录可写）。
+- **后续另行评估**：① 按进程子树挂 profile（`zd_session`/App 可信通道下发并核验 pid，不接受 guest 自报环境变量；覆盖「agent 本体可写配置、它派生的命令受限」场景）；② 网络档（整会话禁网会断模型 API，需按子树/目的地或代理白名单设计）；③ 读拒绝/敏感路径（如凭据目录）。
+- **非目标/边界**：不做内核 namespace / bubblewrap / VM 隔离；不替代 T32（T32 第③阶段完成前只算防误操作/常规策略，不宣称硬安全边界）；不含 T23 GUI 沙箱；首批不做域名代理白名单。
+- **验收设想**：单测覆盖前缀边界（`/root/workx` 不算 `/root/work` 内）、`..` 归一、软链解析后落点判定、白名单目录内写/外写；集成夹具覆盖 `read-only` 下 `touch /etc/x` 报 EACCES、`workspace-write` 下工作区与 `/tmp` 写成功、`ln -s /etc/passwd work/l && echo x > work/l` 拒绝、append/truncate/rename 覆盖同样拒绝；性能回归看 2000 次 openat 循环读数无显著回退。
+- **状态**：仅立项，未开工；未改任何代码或产物。
