@@ -81,6 +81,7 @@
 | T31 | **终端核心防畸形输入加固第一批**：补丁元数据首成员超限 fail-closed；`parse_patch_info` 严格校验非注释删除行数并拒绝 NUL；VT CSI 参数/子参数溢出丢弃多余数字；补边界与动盘前拒绝回归测试 | ✅ **已完成并真机验证（2026-12-27，未发版）** | 见 §6.43；提交 `34a0739`、`1a86e39`；`rust/core` 325 passed / 3 ignored + 5 integration passed、`rust/vt` 97 passed；静态门禁全过；重建 `libzd_jni.so` 13,934,368 B / `66714b1e…`，APK 真机覆盖安装并执行终端 `echo zd_ok` 通过；CI run `52062289442` 的 `build` 与 `proot-integration-arm64` 均 success |
 | T32 | **proot 路径解析 TOCTOU 加固（B 类转待做，分阶段）**：不改内核/不加依赖，只在 `zd_proot` 第一方 Rust 里做。① 攻击/回归夹具：并发把路径组件换成指向宿主绝对路径的软链，openat supervisor 与 ptrace tracer 各一条（测试构建可在 resolve 与 open 之间加可控停顿做确定性复现），断言无法读写 rootfs/bind 外宿主文件；② `openat` 热路径（`seccomp.rs::handle_openat_notif`）从「`resolve_bytes` → 宿主路径字符串 → `libc::openat`」改为 openat2 锚定式（rootfs/bind 各锚点 fd + `RESOLVE_IN_ROOT`/`RESOLVE_BENEATH` + `RESOLVE_NO_MAGICLINKS`，保留 `/proc` `/sys` `/dev`、identity bind 与跨挂载绝对软链语义；落地前真机确认 App 域 seccomp 允许 `openat2`）；③ 按 `PROOT-SYSCALL-MATRIX` 清点其余 tracer 路径类 syscall（含 `O_PATH`，不能靠 ADDFD 注 fd），逐个评估 fd 锚定或 supervisor on-behalf 代执行 | 🔜 **已登记待做（2026-12-27 用户定）** | 调研结论见 §6.41；Landlock 在 5.15/6.1/6.6 GKI 无 `CONFIG_SECURITY_LANDLOCK`（16-6.12 才有），本机 5.15 不指望；**TOCTOU 加固≠沙箱**：策略档（只读/只写工作区）、可信的进程树标记、网络管控另立项未记；③ 未完成前不宣称硬安全边界；零新增依赖、不改版本号、不发版 |
 | T33 | **proot 策略沙箱（整会话档先行）**：叠在 T32 边界上的策略层，零新增依赖，仍走 `zd_proot` 第一方 Rust。**第一批（整会话档）**：启动参数给整个 proot 会话带 profile（`read-only` / `workspace-write`）；`workspace-write` 写白名单 ＝ `/root/work`（`/workspace`）＋ `/tmp` ＋ 各 agent 配置/状态目录白名单，其余一律只读；判定挂在 `resolve_bytes`/`handle_openat_notif`/`translate_path` 现有收口点，拒绝返回 `EACCES`；`policy.rs` 放纯逻辑判定 + 跨宿主单测，aarch64 集成夹具覆盖读写档。**后续另行评估**：按进程子树挂 profile（`zd_session`/App 可信通道下发并核验 pid，不接受 guest 自报环境变量）；网络档（整会话禁网会断模型 API，不做）。 | 🔜 **已登记待做（2026-12-27 用户定，仅立项未开工）** | 设计要点与验收设想见 §6.44，背景见 §6.41；依赖 T32 边界可信，T32 第③阶段完成前只算防误操作/常规策略、不宣称硬安全边界；不做读拒绝（首批只限写）、不做内核 namespace/bubblewrap/VM 隔离、不含 T23 GUI 沙箱；不改版本号、不发版 |
+| T34 | **Debian rootfs 自动清理（T33 配套，非沙箱策略本体）**：宿主侧（`zd_session`/`zd_core`，不靠 guest 自己跑脚本）按白名单回收可再生空间：`/var/cache/apt/archives/*.deb`、apt lists（可选）、`/var/log` 旧日志、`/tmp`、`/var/tmp` 过期文件、npm/uv/pip 缓存、`~/.cache` 内可再生项；**不碰** `/root/work`、`/sdcard`、`~/.ssh`、agent 配置/凭据与已装 agent 本体。触发：会话结束、应用空闲、低存储、环境页手动；默认只清可再生缓存，先干跑报可释放字节；`read-only`/`workspace-write` 策略档下也能执行（宿主可信动作，不经 guest 写策略） | 🔜 **已登记待做（2026-12-27 用户定，仅立项未开工）** | 与 T33 正交：T33 管「能不能写」，T34 管「已占的怎么回收」；不自动 `autoremove` 防拆环境，不动 dpkg 数据库与已装包；设计与验收见 §6.45；零新增依赖、不改版本号、不发版 |
 
 ## 四、决定了不做
 
@@ -275,6 +276,7 @@
 - **T30 Debian 13 rootfs 适配层（overlay）P0+P1**：2026-12-27 登记待做，范围与边界见 §三 T30；只做 P0（overlay 清单化 ＋ apt 沙箱用户/非交互/弱网参数 ＋ policy-rc.d ＋ dpkg 排除 doc/man）与 P1（TERM/terminfo、C.UTF-8、inputrc、profile.d 统一落点 ＋ `dpkg -S` 冲突门禁 ＋ rootfs 升版冒烟），不改 Debian 包与版本号；P2（Rust 原生 `.deb` 解包、Codex 切 `direct`）为可选未立项。
 - **T32 proot 路径解析 TOCTOU 加固（B 类转待做，2026-12-27 登记）**：先写攻击/回归夹具，再把 `openat` 热路径改 openat2 锚定式，再按矩阵清点其余 tracer 路径类 syscall；范围与边界见 §三 T32，调研结论见 §6.41；不含沙箱策略层（只读/只写工作区档、进程树标记、网络管控另立项未记）。
 - **T33 proot 策略沙箱（整会话档先行，2026-12-27 登记）**：叠在 T32 边界上的策略层；第一批整会话 `read-only` / `workspace-write` 档（写白名单 + 复用现有拦截点判定），进程子树标记与网络档另行评估；范围与边界见 §三 T33、设计要点见 §6.44；不含内核 namespace 隔离与 T23 GUI 沙箱。
+- **T34 Debian rootfs 自动清理（T33 配套，2026-12-27 登记）**：宿主侧按白名单回收可再生空间（apt 缓存/lists、旧日志、过期临时文件、npm/uv/pip 缓存等），不碰工作区/凭据/已装 agent；与 T33 正交，见 §三 T34 与 §6.45。
 - ~~**T28 权限申请集中显化（2026-12-24 用户定，先记不急着开工）**~~：已改为正式开工并完成（2026-12-24，见 §6.31）。在工作台「任务」页把通知、所有文件访问、电池优化白名单三项按顺序显化并逐项提供申请/去设置入口；新装默认未授予。
 
 **E. 已修缺陷（原「已知未修」）**
@@ -987,4 +989,13 @@ Compose UI / Android 壳（Kotlin）
 - **后续另行评估**：① 按进程子树挂 profile（`zd_session`/App 可信通道下发并核验 pid，不接受 guest 自报环境变量；覆盖「agent 本体可写配置、它派生的命令受限」场景）；② 网络档（整会话禁网会断模型 API，需按子树/目的地或代理白名单设计）；③ 读拒绝/敏感路径（如凭据目录）。
 - **非目标/边界**：不做内核 namespace / bubblewrap / VM 隔离；不替代 T32（T32 第③阶段完成前只算防误操作/常规策略，不宣称硬安全边界）；不含 T23 GUI 沙箱；首批不做域名代理白名单。
 - **验收设想**：单测覆盖前缀边界（`/root/workx` 不算 `/root/work` 内）、`..` 归一、软链解析后落点判定、白名单目录内写/外写；集成夹具覆盖 `read-only` 下 `touch /etc/x` 报 EACCES、`workspace-write` 下工作区与 `/tmp` 写成功、`ln -s /etc/passwd work/l && echo x > work/l` 拒绝、append/truncate/rename 覆盖同样拒绝；性能回归看 2000 次 openat 循环读数无显著回退。
+- **状态**：仅立项，未开工；未改任何代码或产物。
+
+### 6.45 待做设计：Debian rootfs 自动清理（T34，2026-12-27 登记，未实现）
+
+- **定位**：T33 的配套能力，不是策略沙箱本体——T33 决定「能不能写」，T34 决定「已经占下来的空间怎么回收」；由宿主侧 Rust（`zd_session`/`zd_core`）直接按白名单删宿主路径，不执行 guest 里的 `apt-get autoremove` 等脚本。
+- **默认清理白名单（只清可再生缓存）**：`/var/cache/apt/archives/*.deb`（对应 `apt-get clean`）、`/var/log` 旧日志（保留近期/轮转上限）、`/tmp` 与 `/var/tmp` 中超过时限的普通文件、npm/uv/pip 缓存目录（现有实现已落私有 f2fs）、`~/.cache` 下明确可再生子项；apt lists 默认保留，可选「深度清理」再清（代价是下次 `apt update` 重新下载）。
+- **绝不触碰**：`/root/work`、`/workspace`、`/sdcard`、`/storage`、`~/.ssh`、各 agent 配置/凭据目录、已装 agent 本体、rootfs 系统文件与 dpkg 数据库、当前会话仍在用的临时文件。
+- **触发与安全**：触发点＝会话正常退出后、应用空闲/后台、宿主存储低于阈值、环境页/设置页手动按钮；默认只清可再生缓存，执行前先干跑统计可释放字节并返回报告；自动任务不 `autoremove`、不删已装包；清理动作由宿主发起，因此在 `read-only`/`workspace-write` 策略档下也可工作（不经过 guest 的写策略，也不接受 guest 传任意路径）。
+- **验收设想**：单测覆盖白名单/禁区路径判定（前缀边界、软链不跟随、`..` 归一）、干跑报告字节数与实际删除一致；集成/真机验证清理后 `apt install` 仍可用、工作区与 agent 可正常运行、已装包未少；性能上清理只做目录遍历与删除，不阻塞终端会话退出。
 - **状态**：仅立项，未开工；未改任何代码或产物。
