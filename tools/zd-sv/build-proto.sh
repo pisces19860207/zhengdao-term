@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 证道终端第一方原型 · zd_sv 构建脚本（仅 aarch64 Android 原型，不产出 jniLibs）
+# 证道终端第一方原型 · zd_sv 构建脚本（Android 原型，不产出 jniLibs）
+# ANDROID_TARGET 默认 aarch64-linux-android35；16KB 页模拟器/验证可传 x86_64-linux-android35。
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -27,7 +28,7 @@ if [[ ! -x "$CC_BIN" && ! -f "$CC_BIN" ]]; then
 fi
 
 mkdir -p "$OUT"
-CFLAGS=("--target=$TARGET" -O2 -fno-stack-protector -fno-builtin)
+CFLAGS=("--target=$TARGET" -O2 -fno-stack-protector -fno-builtin -Wl,-z,max-page-size=16384)
 "$CC_BIN" "${CFLAGS[@]}" -shared -fPIC -o "$OUT/libzd_sv.so" "$HERE/zd_sv.c"
 "$CC_BIN" "${CFLAGS[@]}" -o "$OUT/zd_sv_launch" "$HERE/zd_sv_launch.c"
 echo "已构建: $OUT/libzd_sv.so"

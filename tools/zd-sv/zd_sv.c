@@ -2,9 +2,11 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝，也未链接 PRoot 或其衍生组件。
 // 仅用于 aarch64 Android 原型验证（进程内 SECCOMP_RET_TRAP + SIGSYS 系统调用虚拟化），
 // 不进入 APK 生产路径；许可见仓库根 LICENSE（保留所有权利）。
-// 原型边界：路径按 guest cwd/rootfs 解析并做根目录钳制；21 个路径、exec 与信号
-// 相关 syscall 走 trap；进程内 execve 仅支持 ET_DYN + PT_INTERP，脚本 shebang 由
-// 调用方按 ENOEXEC 回退处理。#define _GNU_SOURCE
+// 原型边界：路径按 guest cwd/rootfs 解析并做根目录钳制；22 个路径、exec 与信号
+// 相关 syscall 走 trap；进程内 execve 仅支持 ET_DYN/ET_EXEC + PT_INTERP，脚本
+// shebang 由调用方按 ENOEXEC 回退处理；Android App 域叠加 seccomp 的外来 trap
+// 在最终兜底返回 -ENOSYS（set_robust_list 返回 0），不再重发未知 syscall。
+#define _GNU_SOURCE
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -43,7 +45,11 @@
 #define AT_PLATFORM 15
 #endif
 #ifndef __NR_statx
+#if defined(__aarch64__)
 #define __NR_statx 291
+#elif defined(__x86_64__)
+#define __NR_statx 332
+#endif
 #endif
 #ifndef __NR_faccessat2
 #define __NR_faccessat2 439
@@ -61,6 +67,18 @@
 #ifndef AUDIT_ARCH_AARCH64
 #define AUDIT_ARCH_AARCH64 0xC00000B7
 #endif
+#ifndef AUDIT_ARCH_X86_64
+#define AUDIT_ARCH_X86_64 0xC000003E
+#endif
+#if defined(__aarch64__)
+#define ZD_AUDIT_ARCH AUDIT_ARCH_AARCH64
+#define ZD_ELF_MACHINE EM_AARCH64
+#define ZD_PLATFORM "aarch64"
+#else
+#define ZD_AUDIT_ARCH AUDIT_ARCH_X86_64
+#define ZD_ELF_MACHINE EM_X86_64
+#define ZD_PLATFORM "x86_64"
+#endif
 #ifndef AT_SYMLINK_NOFOLLOW
 #define AT_SYMLINK_NOFOLLOW 0x100
 #endif
@@ -75,6 +93,7 @@
 extern long zdsv_gate_start(long nr, long a0, long a1, long a2, long a3, long a4, long a5);
 extern char zdsv_gate_end_sym[];
 
+#if defined(__aarch64__)
 __asm__(
     ".text\n"
     ".hidden zdsv_gate_start\n"
@@ -93,6 +112,26 @@ __asm__(
     ".global zdsv_gate_end_sym\n"
     "zdsv_gate_end_sym:\n"
     ".size zdsv_gate_start, .-zdsv_gate_start\n");
+#else
+__asm__(
+    ".text\n"
+    ".hidden zdsv_gate_start\n"
+    ".global zdsv_gate_start\n"
+    ".type zdsv_gate_start, @function\n"
+    "zdsv_gate_start:\n"
+    "movq %rdi, %rax\n"
+    "movq %rsi, %rdi\n"
+    "movq %rdx, %rsi\n"
+    "movq %rcx, %rdx\n"
+    "movq %r8, %r10\n"
+    "movq %r9, %r8\n"
+    "movq 8(%rsp), %r9\n"
+    "syscall\n"
+    "ret\n"
+    ".global zdsv_gate_end_sym\n"
+    "zdsv_gate_end_sym:\n"
+    ".size zdsv_gate_start, .-zdsv_gate_start\n");
+#endif
 
 struct bind_ent {
     char guest[128];
@@ -104,6 +143,9 @@ static struct bind_ent g_binds[ZD_MAX_BINDS];
 static int g_nbinds;
 static int g_filter_ready;
 static char g_root_host[512];
+// Logical guest cwd, used as a fallback when the host getcwd syscall is
+// trapped by an outer (e.g. Android app) seccomp filter and returns -ENOSYS.
+static char g_guest_cwd[ZD_MAX_PATH] = "/";
 
 // Values captured before seccomp is installed, used to build a kernel-like
 // auxv / stack for in-process execve.
@@ -116,6 +158,7 @@ static uint64_t g_uid, g_euid, g_gid, g_egid;
 static unsigned char g_random[16];
 
 extern void zdsv_jump_raw(uint64_t entry, uint64_t sp);
+#if defined(__aarch64__)
 __asm__(
     ".text\n"
     ".hidden zdsv_jump_raw\n"
@@ -156,6 +199,32 @@ __asm__(
     "mov x30, xzr\n"
     "br x16\n"
     ".size zdsv_jump_raw, .-zdsv_jump_raw\n");
+#else
+__asm__(
+    ".text\n"
+    ".hidden zdsv_jump_raw\n"
+    ".global zdsv_jump_raw\n"
+    ".type zdsv_jump_raw, @function\n"
+    "zdsv_jump_raw:\n"
+    "movq %rdi, %rax\n"
+    "movq %rsi, %rsp\n"
+    "xorq %rbx, %rbx\n"
+    "xorq %rbp, %rbp\n"
+    "xorq %rcx, %rcx\n"
+    "xorq %rdx, %rdx\n"
+    "xorq %rdi, %rdi\n"
+    "xorq %rsi, %rsi\n"
+    "xorq %r8, %r8\n"
+    "xorq %r9, %r9\n"
+    "xorq %r10, %r10\n"
+    "xorq %r11, %r11\n"
+    "xorq %r12, %r12\n"
+    "xorq %r13, %r13\n"
+    "xorq %r14, %r14\n"
+    "xorq %r15, %r15\n"
+    "jmp *%rax\n"
+    ".size zdsv_jump_raw, .-zdsv_jump_raw\n");
+#endif
 
 static inline long gate6(long nr, long a0, long a1, long a2, long a3, long a4, long a5)
 {
@@ -207,6 +276,43 @@ static int zscat(char *dst, size_t cap, const char *src)
     size_t n = zslen(dst);
     if (n >= cap) return -1;
     return zscpy(dst + n, cap - n, src);
+}
+
+static void zmemcpy(void *dst, const void *src, size_t n);
+
+// Lexically normalize an absolute path ("." and ".." collapsed, no trailing
+// slash except root). Used only for the logical guest cwd fallback.
+static int zlex_norm(const char *in, char *out, size_t outsz)
+{
+    if (!in || in[0] != '/' || outsz < 2) return -1;
+    size_t o = 1;
+    out[0] = '/';
+    const char *p = in;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *s = p;
+        while (*p && *p != '/') p++;
+        size_t len = (size_t)(p - s);
+        if (len == 1 && s[0] == '.') continue;
+        if (len == 2 && s[0] == '.' && s[1] == '.') {
+            if (o > 1) {
+                o--;
+                while (o > 1 && out[o - 1] != '/') o--;
+                if (o > 1) o--;
+            }
+            continue;
+        }
+        if (o > 1) {
+            if (o + 1 >= outsz) return -1;
+            out[o++] = '/';
+        }
+        if (o + len >= outsz) return -1;
+        zmemcpy(out + o, s, len);
+        o += len;
+    }
+    out[o] = 0;
+    return 0;
 }
 
 // Trim leading slashes; return pointer to first non-slash char.
@@ -456,10 +562,12 @@ static int map_elf_fd(int fd, struct mapped_obj *out)
     if (eh.e_ident[0] != 0x7f || eh.e_ident[1] != 'E' ||
         eh.e_ident[2] != 'L' || eh.e_ident[3] != 'F' ||
         eh.e_ident[EI_CLASS] != ELFCLASS64 ||
-        eh.e_machine != EM_AARCH64 || eh.e_type != ET_DYN ||
+        eh.e_machine != ZD_ELF_MACHINE ||
+        (eh.e_type != ET_DYN && eh.e_type != ET_EXEC) ||
         eh.e_phentsize != sizeof(Elf64_Phdr) || eh.e_phnum > 32) {
         return -ENOEXEC;
     }
+    int is_exec = (eh.e_type == ET_EXEC);
     Elf64_Phdr ph[32];
     r = pread_exact(fd, ph, (size_t)eh.e_phnum * sizeof(Elf64_Phdr), eh.e_phoff);
     if (r != 0) return r;
@@ -473,39 +581,69 @@ static int map_elf_fd(int fd, struct mapped_obj *out)
         if (b > max_v) max_v = b;
     }
     if (min_v >= max_v) return -ENOEXEC;
+    // ET_EXEC (non-PIE, e.g. Debian python3.13) must load at fixed link-time
+    // addresses; MAP_FIXED_NOREPLACE refuses to overwrite existing mappings.
+    if (is_exec && min_v < g_pagesz) return -ENOEXEC;
     uint64_t span = max_v - min_v;
-    long base_res = gate6(__NR_mmap, 0, (long)span, PROT_NONE,
-                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    int se = syscall_err(base_res);
-    if (se) return se;
+    uint64_t map_start;
+    if (is_exec) {
+        long m = gate6(__NR_mmap, (long)min_v, (long)span,
+                       PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE,
+                       -1, 0);
+        int se = syscall_err(m);
+        if (se) return se;
+        if ((uint64_t)m != min_v) return -EEXIST;
+        map_start = min_v;
+    } else {
+        long m = gate6(__NR_mmap, 0, (long)span, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        int se = syscall_err(m);
+        if (se) return se;
+        map_start = (uint64_t)m;
+    }
 
+    // Map the whole load span once and copy each segment into its place.
+    // Guest binaries may be linked with 4 KB p_align while the host kernel
+    // uses 16 KB pages; separate per-segment mappings would let adjacent
+    // segments overwrite each other inside a shared host page.
     for (uint16_t i = 0; i < eh.e_phnum; i++) {
         if (ph[i].p_type != PT_LOAD || ph[i].p_memsz == 0) continue;
-        uint64_t seg_start = align_down_u(ph[i].p_vaddr, g_pagesz);
-        uint64_t seg_end = align_up_u(ph[i].p_vaddr + ph[i].p_memsz, g_pagesz);
-        uint64_t len = seg_end - seg_start;
-        uint64_t where = (uint64_t)base_res + (seg_start - min_v);
-        long m = gate6(__NR_mmap, (long)where, (long)len,
-                       PROT_READ | PROT_WRITE,
-                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
-        se = syscall_err(m);
-        if (se) return se;
-        if ((long)ph[i].p_filesz > 0) {
-            void *dst = (void *)(uintptr_t)(where + (ph[i].p_vaddr - seg_start));
+        if (ph[i].p_filesz > ph[i].p_memsz) return -ENOEXEC;
+        uint64_t dst_off = ph[i].p_vaddr - min_v;
+        unsigned char *dst = (unsigned char *)(uintptr_t)(map_start + dst_off);
+        if (ph[i].p_filesz > 0) {
             r = pread_exact(fd, dst, (size_t)ph[i].p_filesz, ph[i].p_offset);
             if (r != 0) return r;
         }
+        if (ph[i].p_memsz > ph[i].p_filesz) {
+            memset(dst + ph[i].p_filesz, 0,
+                   (size_t)(ph[i].p_memsz - ph[i].p_filesz));
+        }
+    }
+
+    // A host page shared by two guest segments gets the union of their
+    // protections (e.g. R + RX -> RX, RX + RW -> RWX). On a 4 KB host this
+    // normally degenerates to the original per-segment permissions.
+    for (uint64_t pg = min_v; pg < max_v; pg += g_pagesz) {
         int prot = 0;
-        if (ph[i].p_flags & PF_R) prot |= PROT_READ;
-        if (ph[i].p_flags & PF_W) prot |= PROT_WRITE;
-        if (ph[i].p_flags & PF_X) prot |= PROT_EXEC;
+        for (uint16_t i = 0; i < eh.e_phnum; i++) {
+            if (ph[i].p_type != PT_LOAD || ph[i].p_memsz == 0) continue;
+            uint64_t a = align_down_u(ph[i].p_vaddr, g_pagesz);
+            uint64_t b = align_up_u(ph[i].p_vaddr + ph[i].p_memsz, g_pagesz);
+            if (pg < a || pg >= b) continue;
+            if (ph[i].p_flags & PF_R) prot |= PROT_READ;
+            if (ph[i].p_flags & PF_W) prot |= PROT_WRITE;
+            if (ph[i].p_flags & PF_X) prot |= PROT_EXEC;
+        }
         if (prot == 0) prot = PROT_READ;
-        long pm = gate6(__NR_mprotect, (long)where, (long)len, prot, 0, 0, 0);
-        se = syscall_err(pm);
+        long pm = gate6(__NR_mprotect, (long)(map_start + (pg - min_v)),
+                        (long)g_pagesz, prot, 0, 0, 0);
+        int se = syscall_err(pm);
         if (se) return se;
     }
 
-    uint64_t load_bias = (uint64_t)base_res - min_v;
+    uint64_t load_bias = map_start - min_v;
     uint64_t phdr_vaddr = 0;
     int have_phdr = 0;
     for (uint16_t i = 0; i < eh.e_phnum; i++) {
@@ -563,23 +701,76 @@ static uint64_t push_bytes(uint64_t sp, const void *src, size_t n)
     return sp;
 }
 
-static int do_execve(const char *guest_path, char *const argv[], char *const envp[],
-                     uint64_t *out_entry, uint64_t *out_sp)
+static int read_shebang(int fd, char *interp, size_t interp_cap,
+                        char *opt, size_t opt_cap)
 {
+    char buf[256];
+    long n = gate6(__NR_pread64, fd, (long)(uintptr_t)buf,
+                   (long)(sizeof(buf) - 1), 0, 0, 0);
+    if (n < 3 || buf[0] != '#' || buf[1] != '!') return 0;
+    buf[n] = 0;
+    char *p = buf + 2;
+    while (*p == ' ' || *p == '\t') p++;
+    char *start = p;
+    while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') p++;
+    size_t ilen = (size_t)(p - start);
+    if (ilen == 0 || ilen >= interp_cap) return 0;
+    for (size_t i = 0; i < ilen; i++) interp[i] = start[i];
+    interp[ilen] = 0;
+    while (*p == ' ' || *p == '\t') p++;
+    size_t olen = 0;
+    while (*p && *p != '\n' && *p != '\r') {
+        if (olen + 1 < opt_cap) opt[olen++] = *p;
+        p++;
+    }
+    while (olen > 0 && (opt[olen - 1] == ' ' || opt[olen - 1] == '\t')) olen--;
+    opt[olen] = 0;
+    return 1;
+}
+
+static int do_execve_depth(const char *guest_path, char *const argv[],
+                           char *const envp[], uint64_t *out_entry,
+                           uint64_t *out_sp, int depth)
+{
+    if (depth > 4) return -ELOOP;
     int tfd = open_guest_file(guest_path);
     if (tfd < 0) return tfd;
     struct mapped_obj main_obj;
     int r = map_elf_fd(tfd, &main_obj);
+    if (r == -ENOEXEC) {
+        // Kernel binfmt_script equivalent: rewrite "#!interp [arg]" into
+        // [interp, (arg), guest_path, argv[1]...] and load interp in-process.
+        char interp[256], opt[256];
+        if (read_shebang(tfd, interp, sizeof(interp), opt, sizeof(opt)) == 1) {
+            gate6(__NR_close, tfd, 0, 0, 0, 0, 0);
+            char *nargv[132];
+            size_t n = 0;
+            nargv[n++] = interp;
+            if (opt[0]) nargv[n++] = opt;
+            nargv[n++] = (char *)guest_path;
+            if (argv) {
+                for (size_t i = 1; argv[i] && n < 131; i++) nargv[n++] = argv[i];
+            }
+            nargv[n] = NULL;
+            return do_execve_depth(interp, nargv, envp, out_entry, out_sp,
+                                   depth + 1);
+        }
+    }
     gate6(__NR_close, tfd, 0, 0, 0, 0, 0);
     if (r != 0) return r;
-    if (main_obj.interp[0] == 0) return -ENOEXEC;
-
-    int ifd = open_guest_file((const char *)main_obj.interp);
-    if (ifd < 0) return ifd;
+    int is_static = (main_obj.interp[0] == 0);
     struct mapped_obj interp_obj;
-    r = map_elf_fd(ifd, &interp_obj);
-    gate6(__NR_close, ifd, 0, 0, 0, 0, 0);
-    if (r != 0) return r;
+    memset(&interp_obj, 0, sizeof(interp_obj));
+    if (is_static) {
+        interp_obj.base = 0;
+        interp_obj.entry = main_obj.entry;
+    } else {
+        int ifd = open_guest_file((const char *)main_obj.interp);
+        if (ifd < 0) return ifd;
+        r = map_elf_fd(ifd, &interp_obj);
+        gate6(__NR_close, ifd, 0, 0, 0, 0, 0);
+        if (r != 0) return r;
+    }
 
     size_t argc = 0, envc = 0;
     const char *env_src[128];
@@ -614,7 +805,7 @@ static int do_execve(const char *guest_path, char *const argv[], char *const env
     }
     sp = push_bytes(sp, guest_path, zslen(guest_path) + 1);
     uint64_t execfn_ptr = sp;
-    const char plat[] = "aarch64";
+    const char plat[] = ZD_PLATFORM;
     sp = push_bytes(sp, plat, sizeof(plat));
     uint64_t platform_ptr = sp;
     sp = push_bytes(sp, g_random, sizeof(g_random));
@@ -627,7 +818,7 @@ static int do_execve(const char *guest_path, char *const argv[], char *const env
     ADD_AUX(AT_PHENT, main_obj.phent);
     ADD_AUX(AT_PHNUM, main_obj.phnum);
     ADD_AUX(AT_PAGESZ, g_pagesz);
-    ADD_AUX(AT_BASE, interp_obj.base);
+    ADD_AUX(AT_BASE, is_static ? 0 : interp_obj.base);
     ADD_AUX(AT_FLAGS, 0);
     ADD_AUX(AT_ENTRY, main_obj.entry);
     ADD_AUX(AT_UID, g_uid);
@@ -667,14 +858,44 @@ static int do_execve(const char *guest_path, char *const argv[], char *const env
     return 0;
 }
 
-static void sigsys_handler(int sig, siginfo_t *info, void *uctx)
+static int do_execve(const char *guest_path, char *const argv[],
+                     char *const envp[], uint64_t *out_entry, uint64_t *out_sp)
 {
-    (void)sig;
-    (void)info;
-    ucontext_t *uc = (ucontext_t *)uctx;
-    unsigned long *r = (unsigned long *)uc->uc_mcontext.regs;
-    long nr = (long)r[8];
+    return do_execve_depth(guest_path, argv, envp, out_entry, out_sp, 0);
+}
+
+static void zd_exec_success(ucontext_t *uc, unsigned long *r,
+                            uint64_t entry, uint64_t newsp)
+{
+#if defined(__x86_64__)
+    (void)r;
+    greg_t *g = uc->uc_mcontext.gregs;
+    g[REG_RAX] = 0; g[REG_RBX] = 0; g[REG_RCX] = 0; g[REG_RDX] = 0;
+    g[REG_RSI] = 0; g[REG_RDI] = 0; g[REG_RBP] = 0;
+    g[REG_R8] = 0; g[REG_R9] = 0; g[REG_R10] = 0; g[REG_R11] = 0;
+    g[REG_R12] = 0; g[REG_R13] = 0; g[REG_R14] = 0; g[REG_R15] = 0;
+    g[REG_RIP] = (greg_t)entry;
+    g[REG_RSP] = (greg_t)newsp;
+#else
+    for (int i = 0; i < 31; i++) r[i] = 0;
+    uc->uc_mcontext.sp = newsp;
+    uc->uc_mcontext.pc = entry;
+#endif
+}
+
+static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumped)
+{
+    *jumped = 0;
     long ret = -ENOSYS;
+
+    if (nr == __NR_rt_sigprocmask) {
+        // Forward inside the handler, then let the signal frame restore the
+        // pre-trap mask (minus SIGSYS), so guest mask changes cannot block
+        // the SIGSYS traps that drive path translation.
+        long rr = gate6(__NR_rt_sigprocmask, (long)r[0], (long)r[1], (long)r[2], (long)r[3], 0, 0);
+        r[0] = (unsigned long)rr;
+        return;
+    }
 
     if (nr == __NR_execve) {
         const char *epath = (const char *)(uintptr_t)r[0];
@@ -684,9 +905,8 @@ static void sigsys_handler(int sig, siginfo_t *info, void *uctx)
             uint64_t entry = 0, newsp = 0;
             long er = do_execve(epath, eargv, eenvp, &entry, &newsp);
             if (er == 0) {
-                for (int i = 0; i < 31; i++) r[i] = 0;
-                uc->uc_mcontext.sp = newsp;
-                uc->uc_mcontext.pc = entry;
+                zd_exec_success(uc, r, entry, newsp);
+                *jumped = 1;
                 return;
             }
             r[0] = (unsigned long)er;
@@ -845,17 +1065,18 @@ static void sigsys_handler(int sig, siginfo_t *info, void *uctx)
         } else {
             char cwd[2048];
             long gr = gate6(__NR_getcwd, (long)(uintptr_t)cwd, sizeof(cwd), 0, 0, 0, 0);
-            if (gr < 0) {
+            const char *gcwd = g_guest_cwd;
+            if (gr >= 0) {
+                size_t cl = zslen(cwd), rl = zslen(g_root_host);
+                int in_root = (rl > 0 && cl >= rl && (cl == rl || cwd[rl] == '/'));
+                for (size_t i = 0; in_root && i < rl; i++) {
+                    if (cwd[i] != g_root_host[i]) in_root = 0;
+                }
+                gcwd = (in_root && cl > rl) ? cwd + rl : "/";
+            } else if (gr != -ENOSYS) {
                 r[0] = (unsigned long)gr;
                 return;
             }
-            size_t cl = zslen(cwd), rl = zslen(g_root_host);
-            int in_root = (rl > 0 && cl >= rl && (cl == rl || cwd[rl] == '/'));
-            for (size_t i = 0; in_root && i < rl; i++) {
-                if (cwd[i] != g_root_host[i]) in_root = 0;
-            }
-            const char *gcwd = "/";
-            if (in_root && cl > rl) gcwd = cwd + rl;
             size_t gl = zslen(gcwd);
             if (gl + 1 + pl + 1 > sizeof(abs)) {
                 r[0] = (unsigned long)-ENAMETOOLONG;
@@ -882,6 +1103,27 @@ static void sigsys_handler(int sig, siginfo_t *info, void *uctx)
         }
         long cr = gate6(__NR_fchdir, fd, 0, 0, 0, 0, 0);
         gate6(__NR_close, fd, 0, 0, 0, 0, 0);
+        if (cr == 0) {
+            char real[2048];
+            long gr = gate6(__NR_getcwd, (long)(uintptr_t)real, sizeof(real), 0, 0, 0, 0);
+            int updated = 0;
+            if (gr >= 0) {
+                size_t cl = zslen(real), rl = zslen(g_root_host);
+                int in_root = (rl > 0 && cl >= rl && (cl == rl || real[rl] == '/'));
+                for (size_t i = 0; in_root && i < rl; i++) {
+                    if (real[i] != g_root_host[i]) in_root = 0;
+                }
+                if (in_root) {
+                    updated = (cl == rl) ? (zscpy(g_guest_cwd, sizeof(g_guest_cwd), "/") == 0)
+                                         : (zscpy(g_guest_cwd, sizeof(g_guest_cwd), real + rl) == 0);
+                }
+            }
+            if (!updated) {
+                if (zlex_norm(abs, g_guest_cwd, sizeof(g_guest_cwd)) != 0) {
+                    (void)zscpy(g_guest_cwd, sizeof(g_guest_cwd), "/");
+                }
+            }
+        }
         r[0] = (unsigned long)cr;
         return;
     }
@@ -890,25 +1132,31 @@ static void sigsys_handler(int sig, siginfo_t *info, void *uctx)
         char *ubuf = (char *)(uintptr_t)r[0];
         size_t usize = (size_t)r[1];
         char tmp[2048];
+        char rewritten[2048];
+        const char *out = tmp;
         long gr = gate6(__NR_getcwd, (long)(uintptr_t)tmp, sizeof(tmp), 0, 0, 0, 0);
         if (gr < 0) {
-            r[0] = (unsigned long)gr;
-            return;
-        }
-        size_t tl = zslen(tmp), rl = zslen(g_root_host);
-        const char *out = tmp;
-        char rewritten[2048];
-        int match = (rl > 0 && tl >= rl && (tl == rl || tmp[rl] == '/'));
-        for (size_t i = 0; match && i < rl; i++) {
-            if (tmp[i] != g_root_host[i]) match = 0;
-        }
-        if (match) {
-            if (tl == rl) {
-                rewritten[0] = '/';
-                rewritten[1] = 0;
-                out = rewritten;
-            } else {
-                out = tmp + rl;
+            if (gr != -ENOSYS) {
+                r[0] = (unsigned long)gr;
+                return;
+            }
+            // Outer seccomp filter traps the host getcwd syscall; serve the
+            // tracked logical guest cwd instead of failing the guest.
+            out = g_guest_cwd;
+        } else {
+            size_t tl = zslen(tmp), rl = zslen(g_root_host);
+            int match = (rl > 0 && tl >= rl && (tl == rl || tmp[rl] == '/'));
+            for (size_t i = 0; match && i < rl; i++) {
+                if (tmp[i] != g_root_host[i]) match = 0;
+            }
+            if (match) {
+                if (tl == rl) {
+                    rewritten[0] = '/';
+                    rewritten[1] = 0;
+                    out = rewritten;
+                } else {
+                    out = tmp + rl;
+                }
             }
         }
         size_t ol = zslen(out) + 1;
@@ -974,8 +1222,59 @@ static void sigsys_handler(int sig, siginfo_t *info, void *uctx)
         return;
     }
 
-    ret = gate6(nr, (long)r[0], (long)r[1], (long)r[2], (long)r[3], (long)r[4], (long)r[5]);
+    if (nr == __NR_set_robust_list) {
+        // Android app domains trap set_robust_list; guest static/dynamic
+        // runtimes may call it during startup, so accept as a no-op.
+        r[0] = 0;
+        return;
+    }
+
+    // Foreign seccomp traps (e.g. Android app policy) stay -ENOSYS so the
+    // guest runtime can fall back without recursing or escaping the jail.
     r[0] = (unsigned long)ret;
+}
+
+static void sigsys_handler(int sig, siginfo_t *info, void *uctx)
+{
+    (void)sig;
+    ucontext_t *uc = (ucontext_t *)uctx;
+    // SA_NODEFER lets a trap raised while gate6 is forwarding a syscall
+    // re-enter this handler instead of killing the process. A trap whose
+    // instruction pointer is inside the gate can only come from an outer
+    // (e.g. Android app) seccomp filter; never re-translate it, fail it.
+    uintptr_t gate_lo = (uintptr_t)&zdsv_gate_start;
+    uintptr_t gate_hi = (uintptr_t)&zdsv_gate_end_sym;
+#if defined(__x86_64__)
+    greg_t *g = uc->uc_mcontext.gregs;
+    uintptr_t gate_ip = (uintptr_t)g[REG_RIP];
+#else
+    unsigned long *r = (unsigned long *)uc->uc_mcontext.regs;
+    uintptr_t gate_ip = (uintptr_t)uc->uc_mcontext.pc;
+#endif
+    if (gate_ip >= gate_lo && gate_ip < gate_hi) {
+#if defined(__x86_64__)
+        g[REG_RAX] = (greg_t)(-ENOSYS);
+#else
+        r[0] = (unsigned long)(-ENOSYS);
+#endif
+        return;
+    }
+#if defined(__x86_64__)
+    unsigned long rb[6] = {
+        (unsigned long)g[REG_RDI], (unsigned long)g[REG_RSI],
+        (unsigned long)g[REG_RDX], (unsigned long)g[REG_R10],
+        (unsigned long)g[REG_R8], (unsigned long)g[REG_R9],
+    };
+    long nr = (long)info->si_syscall;
+    int jumped = 0;
+    handle_syscall(uc, rb, nr, &jumped);
+    if (!jumped) g[REG_RAX] = (greg_t)rb[0];
+#else
+    (void)info;
+    long nr = (long)r[8];
+    int jumped = 0;
+    handle_syscall(uc, r, nr, &jumped);
+#endif
 }
 
 static int install_filter(void)
@@ -990,35 +1289,40 @@ static int install_filter(void)
         return -1;
     }
 
-    struct sock_filter filter[64];
+    struct sock_filter filter[80];
     int n = 0, ntrap = 0;
     int trap_jeq[32];
     int sigret_jeq = -1;
 
     filter[n++] = (struct sock_filter){ .code = BPF_LD | BPF_W | BPF_ABS,
                                          .k = offsetof(struct seccomp_data, arch) };
+    int arch_jeq = n;
     filter[n++] = (struct sock_filter){ .code = BPF_JMP | BPF_JEQ | BPF_K,
-                                         .jt = 0, .jf = 0, .k = AUDIT_ARCH_AARCH64 };
+                                         .jt = 0, .jf = 0, .k = ZD_AUDIT_ARCH };
     filter[n++] = (struct sock_filter){ .code = BPF_LD | BPF_W | BPF_ABS,
                                          .k = offsetof(struct seccomp_data, instruction_pointer) + 4 };
+    int gate_hi_jeq = n;
     filter[n++] = (struct sock_filter){ .code = BPF_JMP | BPF_JEQ | BPF_K,
-                                         .jt = 0, .jf = 4, .k = gate_hi };
+                                         .jt = 0, .jf = 0, .k = gate_hi };
     filter[n++] = (struct sock_filter){ .code = BPF_LD | BPF_W | BPF_ABS,
                                          .k = offsetof(struct seccomp_data, instruction_pointer) };
+    int gate_lo_jge = n;
     filter[n++] = (struct sock_filter){ .code = BPF_JMP | BPF_JGE | BPF_K,
-                                         .jt = 0, .jf = 2, .k = gate_lo };
+                                         .jt = 0, .jf = 0, .k = gate_lo };
     filter[n++] = (struct sock_filter){ .code = BPF_JMP | BPF_JGE | BPF_K,
                                          .jt = 1, .jf = 0, .k = gate_end_lo };
+    int gate_allow = n;
     filter[n++] = (struct sock_filter){ .code = BPF_RET | BPF_K, .k = SECCOMP_RET_ALLOW };
+    int normal_ld_nr = n;
     filter[n++] = (struct sock_filter){ .code = BPF_LD | BPF_W | BPF_ABS,
                                          .k = offsetof(struct seccomp_data, nr) };
-
     static const int trapped[] = {
         __NR_openat, __NR_newfstatat, __NR_readlinkat, __NR_statx,
         __NR_faccessat, __NR_faccessat2, __NR_unlinkat, __NR_mkdirat,
         __NR_mknodat, __NR_fchmodat, __NR_fchmodat2, __NR_fchownat,
         __NR_utimensat, __NR_symlinkat, __NR_renameat, __NR_renameat2,
         __NR_linkat, __NR_chdir, __NR_getcwd, __NR_execve, __NR_rt_sigaction,
+        __NR_rt_sigprocmask,
     };
     for (unsigned i = 0; i < sizeof(trapped) / sizeof(trapped[0]); i++) {
         trap_jeq[ntrap++] = n;
@@ -1034,11 +1338,14 @@ static int install_filter(void)
     int allow2_idx = n;
     filter[n++] = (struct sock_filter){ .code = BPF_RET | BPF_K, .k = SECCOMP_RET_ALLOW };
 
-    filter[1].jf = (uint8_t)(allow2_idx - 2);
+    filter[arch_jeq].jf = (uint8_t)(allow2_idx - arch_jeq - 1);
+    filter[gate_hi_jeq].jf = (uint8_t)(normal_ld_nr - gate_hi_jeq - 1);
+    filter[gate_lo_jge].jf = (uint8_t)(normal_ld_nr - gate_lo_jge - 1);
     for (int i = 0; i < ntrap; i++) {
         filter[trap_jeq[i]].jt = (uint8_t)(trap_idx - trap_jeq[i] - 1);
     }
     filter[sigret_jeq].jt = (uint8_t)(allow2_idx - sigret_jeq - 1);
+    (void)gate_allow;
 
     struct sock_fprog prog = {
         .len = (unsigned short)n,
@@ -1072,8 +1379,31 @@ static void zdsv_init(void)
     else memset(g_random, 0x5a, sizeof(g_random));
 
     if (zslen(root) < sizeof(g_root_host)) zscpy(g_root_host, sizeof(g_root_host), root);
+    {
+        // Canonicalize the root path so host getcwd() output (which resolves
+        // aliases such as /data/user/0 -> /data/data) can be stripped back to
+        // a guest-relative cwd.
+        char realroot[2048];
+        if (realpath(root, realroot) && zslen(realroot) < sizeof(g_root_host)) {
+            zscpy(g_root_host, sizeof(g_root_host), realroot);
+        }
+    }
     g_rootfd = open(root, O_PATH | O_DIRECTORY | O_CLOEXEC);
     if (g_rootfd < 0) return;
+    {
+        char hc[2048];
+        long gr = gate6(__NR_getcwd, (long)(uintptr_t)hc, sizeof(hc), 0, 0, 0, 0);
+        if (gr >= 0) {
+            size_t cl = zslen(hc), rl = zslen(g_root_host);
+            int in_root = (rl > 0 && cl >= rl && (cl == rl || hc[rl] == '/'));
+            for (size_t i = 0; in_root && i < rl; i++) {
+                if (hc[i] != g_root_host[i]) in_root = 0;
+            }
+            if (in_root && cl > rl) {
+                (void)zscpy(g_guest_cwd, sizeof(g_guest_cwd), hc + rl);
+            }
+        }
+    }
 
     const char *binds = getenv("ZD_SV_BINDS");
     if (binds && *binds) {
@@ -1108,7 +1438,7 @@ static void zdsv_init(void)
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = sigsys_handler;
-    sa.sa_flags = SA_SIGINFO | SA_RESTART;
+    sa.sa_flags = SA_SIGINFO | SA_RESTART | SA_NODEFER;
     sigemptyset(&sa.sa_mask);
     if (sigaction(SIGSYS, &sa, NULL) != 0) return;
     (void)install_filter();
