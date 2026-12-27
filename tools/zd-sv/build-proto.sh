@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# 证道终端第一方原型 · zd_sv 构建脚本（仅 aarch64 Android 原型，不产出 jniLibs）
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+OUT="${1:-$HERE/out}"
+CC_BIN="${CC:-}"
+TARGET="${ANDROID_TARGET:-aarch64-linux-android35}"
+
+if [[ -z "$CC_BIN" ]]; then
+  NDK="${ANDROID_NDK_HOME:-}"
+  if [[ -z "$NDK" ]]; then
+    echo "用法: ANDROID_NDK_HOME=/path/to/ndk/27.2.12479018 $0 [out-dir]" >&2
+    echo "或: CC=/path/to/clang $0 [out-dir]" >&2
+    exit 2
+  fi
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) HOST=windows-x86_64 ;;
+    Darwin) HOST=darwin-x86_64 ;;
+    *) HOST=linux-x86_64 ;;
+  esac
+  CC_BIN="$NDK/toolchains/llvm/prebuilt/$HOST/bin/clang"
+fi
+if [[ ! -x "$CC_BIN" && ! -f "$CC_BIN" ]]; then
+  echo "找不到 clang: $CC_BIN" >&2
+  exit 2
+fi
+
+mkdir -p "$OUT"
+CFLAGS=("--target=$TARGET" -O2 -fno-stack-protector -fno-builtin)
+"$CC_BIN" "${CFLAGS[@]}" -shared -fPIC -o "$OUT/libzd_sv.so" "$HERE/zd_sv.c"
+"$CC_BIN" "${CFLAGS[@]}" -o "$OUT/zd_sv_launch" "$HERE/zd_sv_launch.c"
+echo "已构建: $OUT/libzd_sv.so"
+echo "已构建: $OUT/zd_sv_launch"
