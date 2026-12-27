@@ -1196,3 +1196,28 @@ Compose UI / Android 壳（Kotlin）
 - **x86_64**：最终 `libzd_sv.so` 48,840 B，SHA-256 `c36f4ac2b0906f8767b57e806df2904e14d6250267a0c8214dc485963dcc6da1`，仅 NDK 编译通过，未在 x86_64 模拟器复跑。
 - **残余**：仅回收无名/`[anon:*]` 映射，`/dev/zero (deleted)`/memfd/bind 文件型映射不回收；当前线程栈/TLS 保护使上一代 TLS 与非主线程栈延迟到下一次 exec 回收（恒定小偏移，不逐轮增长）；基线快照上限 512 项、溢出 fail-closed；未写 syscall/开销计数；覆盖率驱动路径 fuzz、`/proc`/`/sys` 边界收敛、`postinst`/联网安装仍未做。
 - **门禁**：`bash -n tools/zd-sv/smoke-exec.sh tools/zd-sv/smoke-mt.sh tools/zd-sv/smoke-install.sh`、`git diff --check`、`python3 tools/check-security-gates.py`、`python3 tools/check-purity-and-deps.py` 均通过。
+
+### 6.56 zd_sv 第 2 步 2C 收尾：路径逃逸 fuzz、漏 trap 加固与覆盖率驱动回归（2026-12-27，真机 App 域通过）
+
+- **范围**：`tools/zd-sv/zd_sv.c`（新增 14 项 trap 与翻译/拦截）、新增 `tools/zd-sv/smoke-pathfuzz.sh`、探针 `SMOKE_PATHFUZZ` 与宿主哨兵读写校验、`probe/run-probe.sh` 部署/标记、`PROVENANCE.md` 登记、文档更新；仍只在本地 `proto/zd-sv`，不改 `main`/`v0.2.7`/生产 `libzd_proot.so`/APK/版本号、不 push、不引入第三方依赖。
+- **基线探测发现（真机 App 域 run-as 域，先在 rootfs 外准备 `files/host_outside_sentinel`）**：
+  - `truncate` 未 trap：guest `os.truncate("../host_outside_sentinel", 0)` 成功把宿主哨兵截成 0 字节。
+  - xattr 路径族未 trap：`setxattr("../host_outside_sentinel", "user.zdtest", "ESCAPE")` 成功，`getxattr` 读回 `ESCAPE`。
+  - AF_UNIX `sendto`/`sendmsg`/`sendmmsg` 目标地址未翻译：对宿主哨兵路径发送返回 `ECONNREFUSED(111)` 而非 `ENOENT`，说明内核解析到了宿主路径。
+  - `open_tree(428)` 在 App 域可用且返回 O_PATH fd 指向任意外部路径（`../host_outside_sentinel`、`..`、`/` 均可拿到，`/proc/self/fd/N` 显示宿主路径）；`io_uring_setup(425)` 返回 fd，构成绕过 seccomp 路径翻译的入口。
+- **修复（trap 33→47；`trap_jeq` 48→64）**：
+  - `zd_sv.c` 补 `__NR_open_tree 428`/`__NR_io_uring_setup 425` 兜底宏与 64 位 `zd_msghdr`/`zd_mmsghdr` 布局。
+  - `sendto`：目标地址为 AF_UNIX pathname 时 `translate_unix_sockaddr(..., follow=1)` 到栈上 `sockaddr_un` 再转发；其他地址透传；翻译错误返回负 errno。`sendmsg`：拷贝消息头、翻译 `msg_name` 后转发本地副本。`sendmmsg`：`vlen==0` 或 >1024 原样转发；先扫描数组，无需翻译则原样转发；否则逐条 `__NR_sendmsg` 发送并回写 `msg_len`、保留部分成功计数。
+  - 新增 path-only 分支：`truncate` 与 8 个 xattr 路径族（`setxattr`/`lsetxattr`/`getxattr`/`lgetxattr`/`listxattr`/`llistxattr`/`removexattr`/`lremovexattr`）经 `resolve_at_host_path(AT_FDCWD, path, follow, ...)` 解析后再转发；`truncate` 与 xattr 非 `l*` 用 `follow=1`，`l*` 用 `follow=0`。
+  - `open_tree`、`io_uring_setup` 直接返回 `-ENOSYS`。
+  - 头部注释同步 47 项 trap 与新增语义。
+- **新增回归**（`tools/zd-sv/smoke-pathfuzz.sh`，固定种子/轮次）：
+  - 宿主侧由探针写入 `files/zd_sv_escape_guard`（内容 `ZD_SV_HOST_GUARD\n`）；`SMOKE_PATHFUZZ` 结束后读回比对，篡改/删除即写 `PATHFUZZ_GUARD_TAMPERED=1` 并计入失败。
+  - 固定种子 `ZD_SV_FUZZ_SEED=1515803734`（`0x5A445356`）、`ZD_SV_FUZZ_ROUNDS=420`、`MIN_CELLS=300`；guest 侧创建 `/tmp/zd_sv_pf_<pid>` 夹具（真实文件/目录、相对/绝对宿主目标/`/proc/self/root` 魔链/`sym3/esc_dir` 越界目标 symlink、符号链接环、长路径）。
+  - 214 项确定性逃逸断言：4 cwd ×（`open/stat/readlink/statfs/openat2/faccessat2/truncate/8 xattr/sendto/sendmsg/sendmmsg`）+ 7 条绝对/符号链接/魔链/根链接路径 × 路径 API + 8 个 dirfd（`/`、`/tmp`、probe、real、link_in_rel、`/proc`、`/sys`、`/dev`）× 路径 API + `open_tree`（绝对/相对）与 `io_uring_setup` 必须 `ENOSYS`；guest 正常 `truncate`/`setxattr`/`getxattr`/`removexattr` 断言；l* xattr 对“最终组件是 guest symlink”场景跳过（只测试中间 symlink 逃逸或缺失最终组件），避免把对 guest symlink 自身的合法操作误判为逃逸。
+  - 覆盖单元 `(api, 基址, 路径形状, 结果)`；种子覆盖关键轴，420 轮确定性变异（追加/替换组件、多级 `..`、`//`、尾斜杠、类型切换）仅保留产生新单元的语料；断言关键 API/形状/结果全覆盖、单元数 ≥300、novelty >0；输出 `PATHFUZZ_SEED/ROUNDS/CASES/CORPUS/COV_CELLS/COV_NOVEL/ESCAPE_CHECKS`。真机读数 `PATHFUZZ_CASES=1040`、`PATHFUZZ_CORPUS=255`、`PATHFUZZ_COV_CELLS=580`、`PATHFUZZ_COV_NOVEL=165`、`PATHFUZZ_ESCAPE_CHECKS=214`，连续两次运行结果一致。
+  - 首次真机草稿暴露出 oracle 问题（l* xattr 在最终 symlink 夹具上成功/`EPERM`、`ENODATA` 属正常；脚本 `record_cell="none"` 被当作真值导致 novelty 误计为 0），均已修正后复跑通过。
+- **真机验证**：PGT-AN10 / Android 17 API37 / arm64-v8a / 4KB / App 域 `u:r:untrusted_app_34:s0:c161,c256,c512,c768`（`Seccomp: 2; Seccomp_filters: 1`）。最终 arm64 `libzd_sv.so` 47,160 B，SHA-256 `b63319f7e546a2e0dbe15b1b4106a66a7cdbbeaf7d5a432f090c436739a7cc0c`；`ANDROID_SERIAL=AD3J023824001723 bash tools/zd-sv/probe/run-probe.sh` 全量通过：`SMOKE_PATHFUZZ_EXIT=0`、`ZD_SV_PATHFUZZ_SMOKE_OK`、`PATHFUZZ_ESCAPE_MATRIX_OK=1`、`PATHFUZZ_BLOCKERS_OK=1`、`PATHFUZZ_GUEST_OPS_OK=1`，既有 `SMOKE`/`SMOKE_FULL`/`SMOKE_MT`/`SMOKE_EXEC`/`SMOKE_GAPS`/`SMOKE_INSTALL`/`SMOKE_PATHS`/APT/DPKG/PYTHON/NODE/NPM/PY_SCRIPT/UV 全 exit 0，`ALL_EXIT_OK=1`、`ZD_SV_APP_DOMAIN_PROBE_OK`，宿主哨兵比对无 `PATHFUZZ_GUARD_TAMPERED`/`PATHFUZZ_GUARD_CHECK_ERR`。探针 APK 21,042 B，SHA-256 `03359dc0f78367f83442cfe4ea9460fc88ad1301be9734bd687229fdc22e6abd`（仅测试包，不入仓）。
+- **x86_64**：最终 `libzd_sv.so` 50,576 B，SHA-256 `84b46792fa2124710ab55e14065caa976927460c061e21a3d6d002b78b091c23`，NDK r27.2 编译通过；未在 x86_64 模拟器复跑本轮新用例。
+- **残余**：`recvfrom`/`recvmsg`/`accept` 返回的 peer sockaddr 尚未回写 guest 路径；`sendmmsg` 需翻译地址时逐条转 `sendmsg`，部分失败/并发语义与内核原生批处理可能有细微差异；`open_tree`/`io_uring_setup` 统一 `ENOSYS`，未验证确实依赖它们的 guest 工具（当前完整 Debian 工具链 smoke 未受影响）；覆盖 fuzz 为特征空间覆盖（API×基址×路径形状×结果），非编译器插桩代码覆盖率；`/proc`、`/sys` 暴露面仍仅登记；`openat2` 相对 `RESOLVE_BENEATH` 精确 dirfd 边界、dirfd 反查 rename/unlink 失真仍在；`postinst`/联网安装未验；未做 syscall 计数与性能基准（第 3 步）。
+- **门禁**：`bash -n tools/zd-sv/smoke-pathfuzz.sh tools/zd-sv/probe/run-probe.sh`、`git diff --check`、`python3 tools/check-security-gates.py`、`python3 tools/check-purity-and-deps.py` 均通过（见本轮交付记录）。

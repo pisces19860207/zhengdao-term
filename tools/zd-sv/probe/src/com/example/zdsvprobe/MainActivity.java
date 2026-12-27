@@ -67,6 +67,16 @@ public class MainActivity extends Activity {
             guestEnv.put("ZD_SV_BINDS", "/dev=/dev,/proc=/proc,/sys=/sys");
             guestEnv.put("LD_PRELOAD", new File(filesDir, "libzd_sv.so").getAbsolutePath());
 
+            File pathfuzzGuard = new File(filesDir, "zd_sv_escape_guard");
+            final byte[] pathfuzzGuardBytes =
+                    "ZD_SV_HOST_GUARD\n".getBytes(StandardCharsets.UTF_8);
+            try {
+                Files.write(pathfuzzGuard.toPath(), pathfuzzGuardBytes);
+            } catch (Throwable t) {
+                write("PATHFUZZ_GUARD_PREP_ERR=" + t + "\n");
+                fails += 1;
+            }
+
             fails += runGuest("TRUE", "/bin/true") ? 0 : 1;
             fails += runGuest("ECHO", "/bin/echo", "ECHO_OK") ? 0 : 1;
 
@@ -96,6 +106,18 @@ public class MainActivity extends Activity {
                         "/tmp/zd_sv_smoke_install.sh") ? 0 : 1;
                 fails += runGuest("SMOKE_PATHS", "/bin/bash", "--noprofile", "--norc",
                         "/tmp/zd_sv_smoke_paths.sh") ? 0 : 1;
+                fails += runGuest("SMOKE_PATHFUZZ", "/bin/bash", "--noprofile", "--norc",
+                        "/tmp/zd_sv_smoke_pathfuzz.sh") ? 0 : 1;
+                try {
+                    byte[] guardAfter = Files.readAllBytes(pathfuzzGuard.toPath());
+                    if (!java.util.Arrays.equals(guardAfter, pathfuzzGuardBytes)) {
+                        write("PATHFUZZ_GUARD_TAMPERED=1\n");
+                        fails += 1;
+                    }
+                } catch (Throwable t) {
+                    write("PATHFUZZ_GUARD_CHECK_ERR=" + t + "\n");
+                    fails += 1;
+                }
                 fails += runGuest("APT", "/usr/bin/apt-get", "--version") ? 0 : 1;
                 fails += runGuest("DPKG", "/usr/bin/dpkg-query", "--show", "bash") ? 0 : 1;
                 fails += runGuest("PYTHON", "/usr/bin/python3", "-c",

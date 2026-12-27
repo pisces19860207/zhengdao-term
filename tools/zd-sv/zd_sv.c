@@ -5,8 +5,9 @@
 // 原型边界：绝对路径按 guest cwd/rootfs 解析并做根目录钳制；相对路径（含
 // dirfd 相对与 AF_UNIX 相对路径）同样先映射到 guest 路径再解析并钳制在
 // rootfs/bind 内，dirfd 越界返回 -EXDEV（fchdir 也走 trap 校验并同步 guest cwd）；
-// 33 个路径、exec、信号、事件与套接字相关 syscall 走 trap（legacy clone 另按
-// CLONE_VFORK 条件 trap）；
+// 47 个路径、exec、信号、事件与套接字相关 syscall 走 trap（legacy clone 另按
+// CLONE_VFORK 条件 trap；truncate/xattr 路径族/AF_UNIX sendto/sendmsg/sendmmsg
+// 走翻译，open_tree/io_uring_setup 返回 -ENOSYS 防止绕过路径翻译）；
 // clone3 回退 ENOSYS 让 glibc 用 legacy clone，vfork 风格
 // clone/vfork 在 trap 内转为私有 mm 的 fork 并用共享页同步 exec 结果（兼容
 // posix_spawn/subprocess）；进程内 execve/execveat 支持 ET_DYN/ET_EXEC + PT_INTERP，
@@ -104,6 +105,12 @@
 #endif
 #ifndef IN_DONT_FOLLOW
 #define IN_DONT_FOLLOW 0x02000000
+#endif
+#ifndef __NR_open_tree
+#define __NR_open_tree 428
+#endif
+#ifndef __NR_io_uring_setup
+#define __NR_io_uring_setup 425
 #endif
 #ifndef RESOLVE_NO_SYMLINKS
 #define RESOLVE_NO_SYMLINKS 0x04
@@ -2208,6 +2215,26 @@ struct zd_open_how {
     uint64_t resolve;
 };
 
+// Linux 64-bit struct msghdr / mmsghdr layouts for AF_UNIX destination
+// translation in sendto/sendmsg/sendmmsg.
+struct zd_msghdr {
+    void *msg_name;
+    socklen_t msg_namelen;
+    unsigned int __zd_pad1;
+    void *msg_iov;
+    size_t msg_iovlen;
+    void *msg_control;
+    size_t msg_controllen;
+    unsigned int msg_flags;
+    unsigned int __zd_pad2;
+};
+
+struct zd_mmsghdr {
+    struct zd_msghdr msg;
+    unsigned int msg_len;
+    unsigned int __zd_pad;
+};
+
 // Translate an AF_UNIX pathname sockaddr (absolute or relative) into its host
 // path. Returns 0 on translation, 1 when the address should be passed through
 // (non-UNIX, abstract, unnamed), negative errno on failure. Relative pathnames
@@ -2383,6 +2410,123 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
     }
 #endif
 
+    if (nr == __NR_sendto) {
+        if (!r[4] || r[5] == 0) {
+            ret = gate6(nr, (long)r[0], (long)r[1], (long)r[2], (long)r[3],
+                        (long)r[4], (long)r[5]);
+        } else {
+            struct sockaddr_un su;
+            socklen_t sul = 0;
+            int tr = translate_unix_sockaddr((const struct sockaddr *)(uintptr_t)r[4],
+                                             (socklen_t)r[5], 1, &su, &sul);
+            if (tr == 0) {
+                ret = gate6(nr, (long)r[0], (long)r[1], (long)r[2], (long)r[3],
+                            (long)(uintptr_t)&su, (long)sul);
+            } else if (tr < 0) {
+                ret = tr;
+            } else {
+                ret = gate6(nr, (long)r[0], (long)r[1], (long)r[2], (long)r[3],
+                            (long)r[4], (long)r[5]);
+            }
+        }
+        r[0] = (unsigned long)ret;
+        return;
+    }
+
+    if (nr == __NR_sendmsg) {
+        if (!r[1]) {
+            ret = gate6(nr, (long)r[0], 0, (long)r[2], 0, 0, 0);
+        } else {
+            struct zd_msghdr mh;
+            zmemcpy(&mh, (const void *)(uintptr_t)r[1], sizeof(mh));
+            int tr = 1;
+            struct sockaddr_un su;
+            socklen_t sul = 0;
+            if (mh.msg_name && mh.msg_namelen) {
+                tr = translate_unix_sockaddr((const struct sockaddr *)mh.msg_name,
+                                             mh.msg_namelen, 1, &su, &sul);
+            }
+            if (tr == 0) {
+                mh.msg_name = &su;
+                mh.msg_namelen = sul;
+                ret = gate6(nr, (long)r[0], (long)(uintptr_t)&mh, (long)r[2], 0, 0, 0);
+            } else if (tr < 0) {
+                ret = tr;
+            } else {
+                ret = gate6(nr, (long)r[0], (long)r[1], (long)r[2], 0, 0, 0);
+            }
+        }
+        r[0] = (unsigned long)ret;
+        return;
+    }
+
+    if (nr == __NR_sendmmsg) {
+        unsigned int vlen = (unsigned int)r[2];
+        struct zd_mmsghdr *arr = (struct zd_mmsghdr *)(uintptr_t)r[1];
+        if (!arr || vlen == 0 || vlen > 1024) {
+            ret = gate6(nr, (long)r[0], (long)r[1], (long)r[2], (long)r[3], 0, 0);
+        } else {
+            int need = 0;
+            int scan_err = 0;
+            for (unsigned int i = 0; i < vlen; i++) {
+                struct zd_mmsghdr mm;
+                zmemcpy(&mm, &arr[i], sizeof(mm));
+                if (mm.msg.msg_name && mm.msg.msg_namelen) {
+                    struct sockaddr_un su;
+                    socklen_t sul = 0;
+                    int tr = translate_unix_sockaddr(
+                        (const struct sockaddr *)mm.msg.msg_name,
+                        mm.msg.msg_namelen, 1, &su, &sul);
+                    if (tr < 0) {
+                        scan_err = tr;
+                        break;
+                    }
+                    if (tr == 0) need = 1;
+                }
+            }
+            if (scan_err != 0) {
+                ret = scan_err;
+            } else if (!need) {
+                ret = gate6(nr, (long)r[0], (long)r[1], (long)r[2], (long)r[3], 0, 0);
+            } else {
+                int sent = 0;
+                ret = 0;
+                for (unsigned int i = 0; i < vlen; i++) {
+                    struct zd_mmsghdr mm;
+                    zmemcpy(&mm, &arr[i], sizeof(mm));
+                    struct sockaddr_un su;
+                    socklen_t sul = 0;
+                    int tr = 1;
+                    if (mm.msg.msg_name && mm.msg.msg_namelen) {
+                        tr = translate_unix_sockaddr(
+                            (const struct sockaddr *)mm.msg.msg_name,
+                            mm.msg.msg_namelen, 1, &su, &sul);
+                    }
+                    if (tr < 0) {
+                        ret = sent ? sent : tr;
+                        break;
+                    }
+                    if (tr == 0) {
+                        mm.msg.msg_name = &su;
+                        mm.msg.msg_namelen = sul;
+                    }
+                    long sr = gate6(__NR_sendmsg, (long)r[0],
+                                    (long)(uintptr_t)&mm.msg, (long)r[3], 0, 0, 0);
+                    if (sr < 0) {
+                        ret = sent ? sent : (int)sr;
+                        break;
+                    }
+                    unsigned int ulen = (unsigned int)sr;
+                    zmemcpy(&arr[i].msg_len, &ulen, sizeof(ulen));
+                    sent++;
+                    ret = sent;
+                }
+            }
+        }
+        r[0] = (unsigned long)ret;
+        return;
+    }
+
     if (nr == __NR_bind || nr == __NR_connect) {
         struct sockaddr_un su;
         socklen_t sul = 0;
@@ -2472,6 +2616,50 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             }
         }
         r[0] = (unsigned long)ret;
+        return;
+    }
+
+    if (nr == __NR_truncate || nr == __NR_setxattr || nr == __NR_lsetxattr ||
+        nr == __NR_getxattr || nr == __NR_lgetxattr || nr == __NR_listxattr ||
+        nr == __NR_llistxattr || nr == __NR_removexattr || nr == __NR_lremovexattr) {
+        const char *path = (const char *)(uintptr_t)r[0];
+        if (path == NULL) {
+            r[0] = (unsigned long)-EFAULT;
+            return;
+        }
+        int follow = 1;
+        if (nr == __NR_lsetxattr || nr == __NR_lgetxattr ||
+            nr == __NR_llistxattr || nr == __NR_lremovexattr) {
+            follow = 0;
+        }
+        char host[4096];
+        int rr = resolve_at_host_path(AT_FDCWD, path, follow, 0, host, sizeof(host));
+        if (rr != 0) {
+            ret = rr;
+        } else if (nr == __NR_truncate) {
+            ret = gate6(nr, (long)(uintptr_t)host, (long)r[1], 0, 0, 0, 0);
+        } else if (nr == __NR_setxattr || nr == __NR_lsetxattr) {
+            ret = gate6(nr, (long)(uintptr_t)host, (long)r[1], (long)r[2],
+                        (long)r[3], (long)r[4], 0);
+        } else if (nr == __NR_getxattr || nr == __NR_lgetxattr) {
+            ret = gate6(nr, (long)(uintptr_t)host, (long)r[1], (long)r[2],
+                        (long)r[3], 0, 0);
+        } else if (nr == __NR_listxattr || nr == __NR_llistxattr) {
+            ret = gate6(nr, (long)(uintptr_t)host, (long)r[1], (long)r[2],
+                        0, 0, 0);
+        } else {
+            ret = gate6(nr, (long)(uintptr_t)host, (long)r[1], 0, 0, 0, 0);
+        }
+        r[0] = (unsigned long)ret;
+        return;
+    }
+
+    if (nr == __NR_open_tree || nr == __NR_io_uring_setup) {
+        // Both syscalls can bypass seccomp path translation: open_tree()
+        // returns an O_PATH fd to an arbitrary host path resolved by the
+        // kernel, and io_uring submits path operations after seccomp. Fail
+        // with ENOSYS so callers use the checked syscall paths.
+        r[0] = (unsigned long)-ENOSYS;
         return;
     }
 
@@ -3004,7 +3192,7 @@ static int install_filter(void)
 
     struct sock_filter filter[128];
     int n = 0, ntrap = 0;
-    int trap_jeq[48];
+    int trap_jeq[64];
     int sigret_jeq = -1;
 
     filter[n++] = (struct sock_filter){ .code = BPF_LD | BPF_W | BPF_ABS,
@@ -3038,6 +3226,10 @@ static int install_filter(void)
         __NR_rt_sigaction, __NR_rt_sigprocmask, __NR_clone3,
         __NR_openat2, __NR_statfs, __NR_inotify_add_watch,
         __NR_bind, __NR_connect, __NR_getsockname, __NR_getpeername,
+        __NR_truncate, __NR_setxattr, __NR_lsetxattr, __NR_getxattr,
+        __NR_lgetxattr, __NR_listxattr, __NR_llistxattr, __NR_removexattr,
+        __NR_lremovexattr, __NR_sendto, __NR_sendmsg, __NR_sendmmsg,
+        __NR_open_tree, __NR_io_uring_setup,
 #ifdef __NR_vfork
         __NR_vfork,
 #endif
