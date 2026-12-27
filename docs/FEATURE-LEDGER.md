@@ -78,6 +78,7 @@
 | T28 | **权限申请集中显化 + 终端常驻通知**：工作台「任务」页新增「权限申请」卡，按 通知权限 → 所有文件访问 → 电池优化白名单 排序逐项显示真实状态与申请/去设置按钮；明确**新装默认不授予**，首次进入即可逐项申请，不假设默认已有。通知权限走运行时申请，拒绝后转系统通知设置；会话常驻通知补贴并支持通知栏「停止会话」 | ✅ **已完成并真机验证（2026-12-24，未发版）** | 见 §6.31；新增 `PermissionsVisibilityGateTest`；本地单测与 release 构建通过；PGT-AN10 实测新装通知权限 `granted=false` → 卡片「未允许」→ 系统弹窗允许 → 状态变「已允许」→ 终端通知栏出现「证道 · 会话运行中」及「停止会话 / 暂停保活」 |
 | T29 | **OSC 133 语义提示 + 命令完成通知 + 命令时间线**：`zd_vt` 解析 OSC 133 A/B/C/D；来宾 bash 启动时注入 `zz-osc133.sh` 发标记；按 pane 追踪命令并在后台发完成/失败通知；命令时间线落管家面板「命令」页签，提示符提取优先使用 B 标记语义提示符 | ✅ **已完成（2026-12-24，未发版）** | 见 §6.35；`rust/vt` 96 passed；云主机 `rust/core` 324 passed / 3 ignored + 5 integration passed；本地 `:app:testDebugUnitTest :terminal-core:testDebugUnitTest` 与静态门禁全通过；NDK r27 重建 `libzd_jni.so` 13,979,456 B / `1bed9df7…fa107e`（4 个 PT_LOAD 均 0x4000 对齐）；未改版本号、未发版 |
 | T30 | **Debian 13 rootfs 适配层（overlay）P0+P1**：只放配置的 overlay，不改 Debian 包/二进制、不改版本号。**P0**＝overlay 清单化（文件+SHA-256+适用 Debian 版本，Rust 在 rootfs 安装/升级时重放、校验、自愈）＋ `/etc/apt/apt.conf.d/99zhengdao`（`APT::Sandbox::User "root"` 固化、非交互、不装 recommends、弱网重试）＋ `/usr/sbin/policy-rc.d` 写 `exit 101` ＋ `/etc/dpkg/dpkg.cfg.d/zz-zhengdao` 排除 doc/man（保留 `copyright`）。**P1**＝TERM/terminfo、`LANG=C.UTF-8`、inputrc（bracketed paste 按 VT 能力）、`/etc/profile.d/zz-*` 统一落点（PATH 防重置/npm registry/OSC 133 已有）＋ CI `dpkg -S` 冲突门禁 ＋ rootfs 升版重放冒烟（apt update/install、bash、locale、terminfo、curl、`tty`/`stty size`） | 🔜 **已登记待做（2026-12-27 用户定）** | 边界：overlay 全部走专用路径，必须覆盖 dpkg 文件时用 `dpkg-divert`；由 Rust 单一真源生成/校验，不散写 `build-rootfs.sh`；不动 Rust 核心/JNI/`.so`、零新增依赖。不含 P2（Rust 原生 `.deb` 解包、Codex 切 `direct` 均为可选，未立项）；详见 §6.5 D |
+| T31 | **终端核心防畸形输入加固第一批**：补丁元数据首成员超限 fail-closed；`parse_patch_info` 严格校验非注释删除行数并拒绝 NUL；VT CSI 参数/子参数溢出丢弃多余数字；补边界与动盘前拒绝回归测试 | ✅ **已完成并真机验证（2026-12-27，未发版）** | 见 §6.43；提交 `34a0739`、`1a86e39`；`rust/core` 325 passed / 3 ignored + 5 integration passed、`rust/vt` 97 passed；静态门禁全过；重建 `libzd_jni.so` 13,934,368 B / `66714b1e…`，APK 真机覆盖安装并执行终端 `echo zd_ok` 通过；CI run `52062289442` 的 `build` 与 `proot-integration-arm64` 均 success |
 
 ## 四、决定了不做
 
@@ -260,6 +261,7 @@
 - **B13 ProviderStore API Key 独立存储 / Android Keystore 主密钥评估**：仅完成列表脱敏与事务化，未做。
 - ~~**B14 OAuth token 响应改用统一 JSON AST**~~ **✅ 已完成（2026-12-23，T28）**：`oauth.rs` 删除手写 `json_get_string` / `json_get_u64`，改用 `providerstore::{parse_json, J}` 严格解析顶层字段，拒绝畸形 JSON、错类型字段与空 `access_token`，嵌套诱饵字段不再命中。
 - **B15 终端裸 URL 点击接入（可选 P2，以后再说）**：将 `TerminalLinkScanner` / `link.scan` 的裸 URL 识别接入终端点击命中链路（当前 `TerminalView.linkAt` 只认 OSC 8 超链接，`ComposeTerminalActivity.openLink` 已有 `ACTION_VIEW` 跳转能力）；接入后普通 `https://…` 可轻点打开系统浏览器，需与选字/滚屏互斥并沿用未滚动且位移小于 `touchSlop` 的点击判定。2026-12-23 用户定「以后再说」，暂不实现。
+- **B16 终端核心自研加固后续（盘点剩余项，未开工）**：① rootfs 安装/更新/验签链负例与故障注入（索引或归档改一字节、删 `.sig`、公钥错配、截断包、磁盘满、原子替换失败回滚等）；② `rust/session`/`rust/pty`、`rust/zdjni`、`docbridge` 轻量审计。2026-12-27 盘点登记；本轮只完成 T31 第一批（补丁元数据与 VT CSI 防畸形输入），其余尚未实现、未打勾。
 
 **C. 冻结 / 有意保留（不算待办）**
 - **T5 3D 工作台后续**（正交相机、角色参数读档、Mali/PowerVR 兼容矩阵、长时发热曲线）处于冻结状态；用户 2026-12-18 定「3D 的事以后再说」，解冻前不做；工作台入口已随 T15 撤下，代码与资产保留。
