@@ -2,7 +2,7 @@
 
 > 范围：仅本地 `proto/zd-sv` 分支上的 `zd_sv` 原型（`tools/zd-sv/`）。不改 `main`、不改 `v0.2.7` 及后续提交、不 push、不改生产 `.so`/APK/版本号、不替换现网 `zd_proot`。第一方 clean-room 边界与 `docs/ZD-SV-PROTOTYPE.md` §4 一致。
 >
-> 执行状态：第 1 步已完成（2026-12-27）；第 1 步发现的 P1 `posix_spawn`/`vfork` 兼容问题已按 B 方案修复并通过真机 App 域探针（2026-12-27，见 §3 第 1 步补充）；第 2 步“1+3”范围（execve 收尾 + execveat + 多线程 exec + 畸形 ELF 确定性回归）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 2A/2B（openat2/statfs/inotify/AF_UNIX、启动 cwd 锚定、SELinux 硬链复制兜底与离线安装回归）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 2C-1（相对路径/ dirfd 越根钳制、`fchdir` trap、对应路径边界 smoke 与确定性 fuzz）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步剩余（覆盖率驱动路径 fuzz、guest 匿名映射回收、`/proc`/`/sys` 边界收敛评估）及后续步骤未启动，等用户指令。
+> 执行状态：第 1 步已完成（2026-12-27）；第 1 步发现的 P1 `posix_spawn`/`vfork` 兼容问题已按 B 方案修复并通过真机 App 域探针（2026-12-27，见 §3 第 1 步补充）；第 2 步“1+3”范围（execve 收尾 + execveat + 多线程 exec + 畸形 ELF 确定性回归）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 2A/2B（openat2/statfs/inotify/AF_UNIX、启动 cwd 锚定、SELinux 硬链复制兜底与离线安装回归）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 2C-1（相对路径/ dirfd 越根钳制、`fchdir` trap、对应路径边界 smoke 与确定性 fuzz）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 2C-2（guest 匿名映射跨 exec 回收、映射/VmSize 稳定性回归）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步剩余（覆盖率驱动路径 fuzz、`/proc`/`/sys` 边界收敛评估）及后续步骤未启动，等用户指令。
 
 ## 0. 原则与用户口径
 
@@ -29,9 +29,9 @@
 - trap 列表已含 33 项路径/信号/exec/事件/套接字相关 syscall（`openat2`、`statfs`、`inotify_add_watch`、`bind`、`connect`、`getsockname`、`getpeername` 与 `fchdir` 已加入）；相对路径/ dirfd 相对/AF_UNIX 相对路径已统一按 guest cwd/dirfd 解析并钳制在 rootfs/bind 内，dirfd 越界返回 `-EXDEV`，`fchdir` 校验并同步 guest cwd；挂载类、AF_UNIX `sendto`/`sendmsg` 目标地址、`openat2` 全部 resolve 标志未覆盖（相对 `RESOLVE_BENEATH` 仅按 rootfs/bind 边界钳制）；dirfd 通过 `/proc/self/fd` 反查在目录 rename/unlink 后可能失真或失败收敛。
 - `/proc/self/exe`、`/proc/self/maps`、`/proc/self/fd/*` 仍暴露宿主进程；`/proc`、`/sys` bind 暴露宿主信息；当前仅文档化边界，未做隔离收敛。
 - （2026-12-27 已处理）SELinux 拒绝 `untrusted_app` 对 App 私有目录建硬链（`linkat` 返回 `EACCES`）时，`zd_sv` 回退复制普通文件/重建符号链接；dpkg 本地安装、硬链条目 .deb 解包、npm 离线安装、uv 离线 venv 与 apt 模拟通过。残余：复制语义不保留 inode/link count/xattrs/时间戳，特殊文件返回 `EPERM`，`AT_EMPTY_PATH`/`EXDEV` 不兜底。
-- （2026-12-27 已完成主体，残余见 §6.52）`execve` 旧映像 unmap、guest 旧文件映射清理、旧栈 trampoline 释放、多线程 exec 线程清理与 `execveat` 已实现；`ET_DYN` 映像与栈带双侧 guard page 防 VMA 合并导致 `mprotect(PROT_EXEC)` 间歇 `EACCES`。残余：guest 匿名 mmap 未回收（连续自 exec 时 `total_maps` 每轮约 +2~5）；`ET_EXEC` 旧映像 unmap 后建图失败走 `exit_group(127)` 而非回传旧 guest；信号掩码/处置不持久化；不恢复 guest 自带 `LD_PRELOAD`；`AT_EMPTY_PATH` 对 unlinked fd 不保证；`/proc/self/task` 异常时线程清理返回错误而不继续。
+- （2026-12-27 已完成主体，残余见 §6.52）`execve` 旧映像 unmap、guest 旧文件映射清理、旧栈 trampoline 释放、多线程 exec 线程清理与 `execveat` 已实现；`ET_DYN` 映像与栈带双侧 guard page 防 VMA 合并导致 `mprotect(PROT_EXEC)` 间歇 `EACCES`。2C-2 已补 guest 匿名映射跨 exec 回收（无名/`[anon:*]` 与 `brk` 收缩，见 §6.55）；残余：只回收匿名映射，`/dev/zero (deleted)`/memfd/bind 文件型映射不回收；当前线程栈/TLS 保护使上一代 TLS / 非主线程栈延迟一轮回收；`ET_EXEC` 旧映像 unmap 后建图失败走 `exit_group(127)` 而非回传旧 guest；信号掩码/处置不持久化；不恢复 guest 自带 `LD_PRELOAD`；`AT_EMPTY_PATH` 对 unlinked fd 不保证；`/proc/self/task` 异常时线程清理返回错误而不继续。
 - `mprotect` 不拦截；4KB `p_align` ELF 在 16KB 宿主页上可能产生 RWX 权限并集页。
-- 畸形 ELF 已有 19 项确定性拒绝回归（`smoke-exec.sh`）；2C-1 新增 `smoke-paths.sh` 34 项相对路径越根/长路径/符号链接环/无效 dirfd 回归；覆盖率驱动的路径逃逸 fuzz 尚未做。
+- 畸形 ELF 已有 19 项确定性拒绝回归（`smoke-exec.sh`）；2C-1 新增 `smoke-paths.sh` 34 项相对路径越根/长路径/符号链接环/无效 dirfd 回归；2C-2 在 `smoke-exec.sh` 增加 Python 自 exec 链真匿名 mmap 压力与 `total_maps`/`anon_maps`/`vmsize_kb` 稳定性断言及 PIE bash 链 maps 稳定性断言；覆盖率驱动的路径逃逸 fuzz 尚未做。
 
 ### P2 · 性能与回归门禁
 - 早期基准（非当前代码）文件类 syscall 约 1.5x–4.25x 原生、`exec_100` 约 0.88x；方差大，不是回归门禁。
@@ -62,7 +62,7 @@
 - 验收：最终 arm64 `libzd_sv.so` 25,928 B（SHA-256 `5a010349…834bd`）在 PGT-AN10 / Android 17 API37 / arm64 4KB / App 域 `untrusted_app_34` 通过 `run-probe.sh` 一键复验：`MT_SPAWN_OK`、`ZD_SV_MT_SMOKE_OK`、`ZD_SV_APP_DOMAIN_PROBE_OK`，`ALL_EXIT_OK=1`；x86_64 `libzd_sv.so` 29,040 B（SHA-256 `514e88b7…b0fe1`）仅编译通过，未在 x86_64 模拟器复跑。
 - 残余：`clone3` 新特性/pidfd 不支持（返回 `ENOSYS`）；vfork 子进程 exec 前再 fork 的共享通知页继承边界；不可执行文件返回 `ENOEXEC` 而非 `EACCES`（既有）；App 域探针已跑，但 PTY/交互/性能/生产接入仍未做。
 
-### 第 2 步（2A/2B/2C-1 已完成，2C 其余待做，2026-12-27）：能力与安全边界
+### 第 2 步（2A/2B/2C-1/2C-2 已完成，2C 其余待做，2026-12-27）：能力与安全边界
 - **已完成（“1+3”范围）**：
   - `execve` 收尾：旧 argv/envp/guest_path 在 unmap 前快照；旧 guest 主映像/解释器与旧文件映射清理；`ET_DYN` 与栈双侧 guard page；`ET_DYN` 先映射、旧映像后 unmap；`ET_EXEC` 固定地址映射；多线程 exec 终止其他线程；旧栈经 trampoline 延迟 munmap。另修复 `vfork` 模拟子进程早期错误路径未通知父进程、父进程 `waitid` 判断错误导致 `subprocess` 在缺失命令时挂起的问题。
   - `execveat`：绝对路径、`AT_FDCWD` 相对、dirfd 相对、`AT_EMPTY_PATH`（普通 fd / `O_PATH` fd）、symlink follow 与 `AT_SYMLINK_NOFOLLOW`、缺失路径/坏 fd 错误码。
@@ -78,9 +78,12 @@
   - 所有带路径 trap syscall 的相对路径统一按 guest cwd/dirfd 解析，走 `resolve_abs_ex` 逐组件 symlink 解析并把 `..` 钳制在 rootfs/bind 根；`fchdir` 加入 trap 并校验/同步 guest cwd；`getcwd`/dirfd 路径反查共用根/bind 映射，宿主 cwd 越界时回退逻辑 guest cwd。
   - 新增 `tools/zd-sv/smoke-paths.sh`（34 项 `PATH_OK`）：AT_FDCWD/dirfd 多级 `..`、写/建目录/rename/symlink/link/chmod/unlink、`chdir`/`fchdir`、symlink+`..`、相对 `statfs`/`inotify`/AF_UNIX/`openat2`、长路径、符号链接环、无效 dirfd；接入 `SMOKE_PATHS`；真机 App 域通过。
   - 残余：相对 `openat2` `RESOLVE_BENEATH` 仅按 rootfs/bind 边界；dirfd 反查在 rename/unlink 后可能失真/失败收敛；相对 AF_UNIX `getsockname` 返回绝对 guest 路径。
+- **已完成（2C-2）**：
+  - 宿主 `/proc/self/maps` 基线快照（上限 512 项，`zdsv_init` 与首次真正 exec 前刷新）+ `g_base_brk`；旧映像清理后以 keep-set 保护新 main/interp、新栈、旧主栈、通知页、当前调用线程栈/TLS，回收不属于基线与 keep-set 的无名/`[anon:*]` 映射并收缩 guest `brk`；基线缺失/溢出时 fail-closed 不回收。
+  - 修复首次真机全量探针中 `SMOKE_MT`（worker 线程栈被误 unmap 导致子进程 SIGSEGV）与 `SMOKE_INSTALL`（主线程 TLS 被误 unmap 导致 `uv` 无法探测 glibc/musl）；`smoke-exec.sh` 增加 4×1MiB 匿名 mmap 压力与 maps/VmSize spread 断言、bash 自 exec maps 稳定性断言；真机 App 域全量通过（`total_maps 174~175`、`anon_maps 90~91`、`rootfs_maps=0`、`vmsize_kb` spread=92KB、`BASH_CHAIN maps=153` spread=1、`ALL_EXIT_OK=1`）。
+  - 残余：仅回收无名/`[anon:*]`，`/dev/zero (deleted)`/memfd/bind 文件型映射不回收；当前线程栈/TLS 保护使上一代 TLS/非主线程栈延迟一轮回收；未写 syscall 计数；详见 §6.55。
 - **待做（第 2 步剩余，2C）**：
-  - 覆盖率驱动的路径逃逸 fuzz；guest 匿名映射跨 exec 回收（详见 §6.52）。
-  - `/proc`/`/sys` 暴露面收敛或只读限制（当前仅登记）；可选补 `openat2` 其余 resolve 标志、AF_UNIX `sendto`/`sendmsg` 目标地址；`postinst` 脚本执行/联网安装尚未在 App 域验证（探针无 INTERNET 权限）。
+  - 覆盖率驱动的路径逃逸 fuzz；可选评估 `/dev/zero`/memfd/文件型映射回收、`/proc`/`/sys` 暴露面收敛或只读限制（当前仅登记）；可选补 `openat2` 其余 resolve 标志、AF_UNIX `sendto`/`sendmsg` 目标地址；`postinst` 脚本执行/联网安装尚未在 App 域验证（探针无 INTERNET 权限）。
 
 ### 第 3 步：性能复测与回归门禁
 - 用当前 `zd_sv.c` 重跑 7 场景基准，加可开关计数/计时，定位路径解析、SIGSYS 往返、ELF 映射热点。

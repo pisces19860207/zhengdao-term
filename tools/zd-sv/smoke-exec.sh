@@ -267,9 +267,34 @@ def mode_chain(n):
     root = os.environ.get("ZD_SV_ROOT", "")
     lines = open("/proc/self/maps").read().splitlines()
     rcount = sum(1 for l in lines if root and root in l)
-    print("EXEC_CHAIN n=%d total_maps=%d rootfs_maps=%d" %
-          (n, len(lines), rcount), flush=True)
+    anon = 0
+    for l in lines:
+        parts = l.split(None, 5)
+        if len(parts) < 6 or parts[5].startswith("[anon:"):
+            anon += 1
+    vmsize = 0
+    for l in open("/proc/self/status"):
+        if l.startswith("VmSize:"):
+            vmsize = int(l.split()[1])
+            break
+    print("EXEC_CHAIN n=%d total_maps=%d rootfs_maps=%d anon_maps=%d vmsize_kb=%d" %
+          (n, len(lines), rcount, anon, vmsize), flush=True)
     if n > 0:
+        # Keep four 1 MiB private anonymous mappings alive across exec in each
+        # generation; without reclamation these would accumulate every round.
+        # Call libc mmap directly: CPython's mmap(-1, ...) may be backed by a
+        # /dev/zero shm-like file instead of MAP_ANONYMOUS.
+        mm = ctypes.CDLL(None, use_errno=True).mmap
+        mm.restype = ctypes.c_void_p
+        mm.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int,
+                       ctypes.c_int, ctypes.c_int, ctypes.c_long]
+        leak = []
+        for _ in range(4):
+            p = mm(None, 1 << 20, 3, 0x22, -1, 0)  # PROT_RW, PRIVATE|ANON
+            if not p or p == ctypes.c_void_p(-1).value:
+                raise OSError(ctypes.get_errno(), "mmap anonymous")
+            ctypes.memset(p, 0x5A, 4096)
+            leak.append(p)
         os.execv("/usr/bin/python3",
                  ["/usr/bin/python3", PY_PATH, "chain", str(n - 1)])
     print("EXEC_CHAIN_DONE", flush=True)
@@ -328,15 +353,31 @@ echo "== repeated self-exec (ET_EXEC python)"
 out=$(python3 "$PY" chain 8)
 printf '%s\n' "$out"
 printf '%s\n' "$out" | grep -q '^EXEC_CHAIN_DONE$'
-uniq_count=$(printf '%s\n' "$out" | awk -F'rootfs_maps=' '/rootfs_maps=/{print $2}' | sort -u | wc -l)
+uniq_count=$(printf '%s\n' "$out" | awk -F'rootfs_maps=' '/rootfs_maps=/{split($2,a," "); print a[1]}' | sort -u | wc -l)
 [ "$uniq_count" -eq 1 ]
+for field in total_maps anon_maps; do
+  vals=$(printf '%s\n' "$out" | awk -F"${field}=" -v f="$field" '$0 ~ (f "="){split($2,a," "); print a[1]}')
+  min=$(printf '%s\n' "$vals" | sort -n | head -1)
+  max=$(printf '%s\n' "$vals" | sort -n | tail -1)
+  spread=$((max - min))
+  echo "EXEC_CHAIN_${field}_SPREAD=$spread"
+  [ "$spread" -le 4 ]
+done
+vmvals=$(printf '%s\n' "$out" | awk -F'vmsize_kb=' '/vmsize_kb=/{split($2,a," "); print a[1]}')
+vmmin=$(printf '%s\n' "$vmvals" | sort -n | head -1)
+vmmax=$(printf '%s\n' "$vmvals" | sort -n | tail -1)
+vmspread=$((vmmax - vmmin))
+echo "EXEC_CHAIN_vmsize_kb_SPREAD=$vmspread"
+[ "$vmspread" -le 12288 ]
 echo "EXEC_CHAIN_MAPS_STABLE=1"
 
 echo "== repeated self-exec (PIE bash)"
 cat > /tmp/zd_sv_bash_chain.sh <<'SH'
 #!/bin/bash
 n="$1"
-echo "BASH_CHAIN n=$n"
+m=0
+while IFS= read -r _; do m=$((m + 1)); done < /proc/self/maps
+echo "BASH_CHAIN n=$n maps=$m"
 if [ "$n" -gt 0 ]; then
   exec /bin/bash /tmp/zd_sv_bash_chain.sh $((n - 1))
 fi
@@ -346,6 +387,13 @@ chmod 755 /tmp/zd_sv_bash_chain.sh
 out=$(/bin/bash /tmp/zd_sv_bash_chain.sh 8)
 printf '%s\n' "$out" | tail -2
 printf '%s\n' "$out" | grep -q '^BASH_CHAIN_DONE$'
+bvals=$(printf '%s\n' "$out" | awk -F'maps=' '/^BASH_CHAIN /{print $2}')
+bmin=$(printf '%s\n' "$bvals" | sort -n | head -1)
+bmax=$(printf '%s\n' "$bvals" | sort -n | tail -1)
+bspread=$((bmax - bmin))
+echo "BASH_CHAIN_MAPS_SPREAD=$bspread"
+[ "$bspread" -le 4 ]
+echo "BASH_CHAIN_MAPS_STABLE=1"
 
 echo "== multi-thread exec cleanup"
 out=$(python3 "$PY" mt)

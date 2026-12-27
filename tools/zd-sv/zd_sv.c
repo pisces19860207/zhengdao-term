@@ -192,6 +192,8 @@
 #define ZD_MAX_LINKS 40
 #define ZD_MAX_PHDR 32
 #define ZD_MAX_EXEC_REGIONS 4
+#define ZD_MAX_BASE_MAPS 512
+#define ZD_MAX_RECLAIM_KEEP 8
 #define ZD_ELF_SPAN_MAX (1ULL << 30)
 
 struct exec_region {
@@ -264,6 +266,18 @@ static int g_exec_nregions;
 static struct exec_region g_exec_stack_region;
 static uint64_t g_pending_stack_addr;
 static uint64_t g_pending_stack_len;
+// Host/launcher mapping snapshot captured before the first guest image and
+// refreshed just before the first in-process exec. Anonymous mappings outside
+// this baseline (plus the active exec keep-set) are guest allocations left by
+// the previous image and can be reclaimed at the next exec.
+static struct exec_region g_base_maps[ZD_MAX_BASE_MAPS];
+static int g_nbase_maps;
+static int g_base_maps_ready;
+static int g_base_maps_overflow;
+static uint64_t g_base_brk;
+static int g_base_brk_valid;
+static struct exec_region g_reclaim_keep[ZD_MAX_RECLAIM_KEEP];
+static int g_reclaim_nkeep;
 static volatile int g_exec_kill_owner;
 // Snapshot of guest argv/envp strings taken before the old guest image is
 // unmapped. Some shells (e.g. dash's exec builtin) keep argv strings in heap
@@ -1336,6 +1350,220 @@ static void unmap_guest_file_mappings(void)
     }
 }
 
+typedef int (*zd_maps_cb)(const char *line, void *ctx);
+
+static void scan_self_maps(zd_maps_cb cb, void *ctx)
+{
+    long fd = gate6(__NR_openat, AT_FDCWD, (long)(uintptr_t)"/proc/self/maps",
+                    O_RDONLY | O_CLOEXEC, 0, 0, 0);
+    if (fd < 0) return;
+    char buf[4096];
+    char line[1024];
+    size_t ll = 0;
+    int stop = 0;
+    while (!stop) {
+        long n = gate6(__NR_read, fd, (long)(uintptr_t)buf, sizeof(buf), 0, 0, 0);
+        if (n <= 0) break;
+        for (long i = 0; i < n && !stop; i++) {
+            char c = buf[i];
+            if (c == '\n') {
+                line[ll] = 0;
+                if (cb(line, ctx)) stop = 1;
+                ll = 0;
+            } else if (ll + 1 < sizeof(line)) {
+                line[ll++] = c;
+            }
+        }
+    }
+    if (!stop && ll > 0) {
+        line[ll] = 0;
+        (void)cb(line, ctx);
+    }
+    gate6(__NR_close, fd, 0, 0, 0, 0, 0);
+}
+
+// Parse "start-end perms offset dev inode [pathname]" into range and the
+// remaining pathname pointer (possibly pointing at an empty string).
+static int maps_line_range(const char *line, uint64_t *out_a, uint64_t *out_b,
+                           const char **out_path)
+{
+    const char *p = line;
+    const char *q = NULL;
+    uint64_t a = hex_val(p, &q);
+    if (q == p || *q != '-') return 0;
+    p = q + 1;
+    uint64_t b = hex_val(p, &q);
+    if (q == p || b <= a) return 0;
+    p = q;
+    for (int i = 0; i < 4; i++) {
+        while (*p == ' ') p++;
+        while (*p && *p != ' ') p++;
+    }
+    while (*p == ' ') p++;
+    *out_a = a;
+    *out_b = b;
+    if (out_path) *out_path = p;
+    return 1;
+}
+
+struct zd_base_snap_ctx {
+    int n;
+    int overflow;
+};
+
+static int base_snap_cb(const char *line, void *vctx)
+{
+    struct zd_base_snap_ctx *c = (struct zd_base_snap_ctx *)vctx;
+    uint64_t a = 0, b = 0;
+    if (!maps_line_range(line, &a, &b, NULL)) return 0;
+    if (c->n >= ZD_MAX_BASE_MAPS) {
+        c->overflow = 1;
+        return 1;
+    }
+    g_base_maps[c->n].addr = a;
+    g_base_maps[c->n].len = b - a;
+    c->n++;
+    return 0;
+}
+
+static void snapshot_base_maps(void)
+{
+    g_base_maps_ready = 0;
+    g_base_maps_overflow = 0;
+    g_nbase_maps = 0;
+    long cur = gate6(__NR_brk, 0, 0, 0, 0, 0, 0);
+    if (!syscall_err(cur)) {
+        g_base_brk = (uint64_t)cur;
+        g_base_brk_valid = 1;
+    } else {
+        g_base_brk_valid = 0;
+    }
+    struct zd_base_snap_ctx c;
+    c.n = 0;
+    c.overflow = 0;
+    scan_self_maps(base_snap_cb, &c);
+    if (!c.overflow && c.n > 0) {
+        g_nbase_maps = c.n;
+        g_base_maps_ready = 1;
+    } else {
+        g_base_maps_overflow = c.overflow;
+    }
+}
+
+static int range_overlaps_list(uint64_t a, uint64_t b,
+                               const struct exec_region *list, int n)
+{
+    for (int i = 0; i < n; i++) {
+        if (!list[i].addr || !list[i].len) continue;
+        uint64_t x = list[i].addr;
+        uint64_t y = x + list[i].len;
+        if (a < y && x < b) return 1;
+    }
+    return 0;
+}
+
+struct zd_anon_find_ctx {
+    uint64_t a;
+    uint64_t b;
+    int found;
+};
+
+struct zd_find_addr_ctx {
+    uint64_t addr;
+    uint64_t a;
+    uint64_t b;
+    int found;
+};
+
+static int find_addr_cb(const char *line, void *vctx)
+{
+    struct zd_find_addr_ctx *c = (struct zd_find_addr_ctx *)vctx;
+    uint64_t a = 0, b = 0;
+    if (!maps_line_range(line, &a, &b, NULL)) return 0;
+    if (a <= c->addr && c->addr < b) {
+        c->a = a;
+        c->b = b;
+        c->found = 1;
+        return 1;
+    }
+    return 0;
+}
+
+static int find_mapping_containing(uint64_t addr, uint64_t *out_a, uint64_t *out_b)
+{
+    struct zd_find_addr_ctx c;
+    c.addr = addr;
+    c.a = 0;
+    c.b = 0;
+    c.found = 0;
+    scan_self_maps(find_addr_cb, &c);
+    if (!c.found) return 0;
+    *out_a = c.a;
+    *out_b = c.b;
+    return 1;
+}
+
+static uint64_t current_thread_pointer(void)
+{
+#if defined(__aarch64__)
+    uint64_t tp;
+    __asm__ volatile("mrs %0, tpidr_el0" : "=r"(tp));
+    return tp;
+#elif defined(__x86_64__)
+    uint64_t tp;
+    __asm__ volatile("mov %%fs:0, %0" : "=r"(tp));
+    return tp;
+#else
+    return 0;
+#endif
+}
+
+static int anon_find_cb(const char *line, void *vctx)
+{
+    struct zd_anon_find_ctx *c = (struct zd_anon_find_ctx *)vctx;
+    uint64_t a = 0, b = 0;
+    const char *path = NULL;
+    if (!maps_line_range(line, &a, &b, &path)) return 0;
+    // Only unnamed mappings and explicitly anonymous [anon:*] mappings are
+    // candidates. [heap] is handled separately by restoring the baseline brk;
+    // [stack]/[vdso]/[vvar]/[sigpage] etc. belong to the host or are protected
+    // by the baseline snapshot.
+    int is_anon = (path && (path[0] == 0 ||
+                  (path[0] == '[' && zsncmp(path, "[anon:", 6) == 0)));
+    if (!is_anon) return 0;
+    if (range_overlaps_list(a, b, g_base_maps, g_nbase_maps)) return 0;
+    if (range_overlaps_list(a, b, g_reclaim_keep, g_reclaim_nkeep)) return 0;
+    c->a = a;
+    c->b = b;
+    c->found = 1;
+    return 1;
+}
+
+// Reclaim anonymous mappings that belong to the previous guest image. Called
+// only when an image was already running (old_was_mapped), after the old ELF
+// regions and rootfs file mappings have been removed, and with every mapping
+// needed by the new image / current handler / baseline host runtime in
+// g_reclaim_keep. Fails closed: if the baseline snapshot is unavailable or
+// overflowed, nothing is reclaimed.
+static void reclaim_guest_anon_mappings(void)
+{
+    if (!g_base_maps_ready || g_base_maps_overflow || g_nbase_maps <= 0) return;
+    if (g_base_brk_valid) {
+        long cur = gate6(__NR_brk, 0, 0, 0, 0, 0, 0);
+        if (!syscall_err(cur) && (uint64_t)cur > g_base_brk) {
+            (void)gate6(__NR_brk, (long)g_base_brk, 0, 0, 0, 0, 0);
+        }
+    }
+    for (int i = 0; i < 2048; i++) {
+        struct zd_anon_find_ctx c;
+        memset(&c, 0, sizeof(c));
+        scan_self_maps(anon_find_cb, &c);
+        if (!c.found) break;
+        long r = gate6(__NR_munmap, (long)c.a, (long)(c.b - c.a), 0, 0, 0, 0);
+        if (r != 0) break;
+    }
+}
+
 struct zd_dirent64 {
     uint64_t d_ino;
     int64_t d_off;
@@ -1614,6 +1842,11 @@ static int do_execve_fd(int fd, int close_fd, const char *guest_path,
     int interp_is_exec = has_interp && iplan.is_exec;
     int main_mapped = 0, interp_mapped = 0;
     int old_was_mapped = g_exec_nregions > 0;
+    // Refresh the host baseline on the first actual exec, after launcher/libc
+    // lazy setup has settled and before any guest image is mapped. Later execs
+    // reuse it (including across fork children) to distinguish host mappings
+    // from guest anonymous mappings.
+    if (!old_was_mapped) snapshot_base_maps();
 
     // Stage ET_DYN mappings and the new stack before freeing the old guest
     // image, so ordinary allocation/mprotect failures can still return errno
@@ -1717,6 +1950,49 @@ static int do_execve_fd(int fd, int close_fd, const char *guest_path,
     // Drop file-backed mappings of the previous guest image (old ld.so/libc).
     // New main/interp/stack mappings are anonymous and are not touched.
     unmap_guest_file_mappings();
+
+    if (old_was_mapped) {
+        g_reclaim_nkeep = 0;
+#define ZD_KEEP_REGION(ra, rl) do { \
+            if (g_reclaim_nkeep < ZD_MAX_RECLAIM_KEEP) { \
+                g_reclaim_keep[g_reclaim_nkeep].addr = (uint64_t)(ra); \
+                g_reclaim_keep[g_reclaim_nkeep].len = (uint64_t)(rl); \
+                g_reclaim_nkeep++; \
+            } \
+        } while (0)
+        if (main_mapped) ZD_KEEP_REGION(mreg.addr, mreg.len);
+        if (interp_mapped) ZD_KEEP_REGION(ireg.addr, ireg.len);
+        ZD_KEEP_REGION((uint64_t)stk, stk_total);
+        if (g_exec_stack_region.addr) {
+            ZD_KEEP_REGION(g_exec_stack_region.addr, g_exec_stack_region.len);
+        }
+        if (g_exec_notify_active && g_exec_notify_page) {
+            ZD_KEEP_REGION((uint64_t)(uintptr_t)g_exec_notify_page, g_pagesz);
+        }
+        // Protect the calling thread's current stack and TLS mapping. On the
+        // main guest thread the stack is g_exec_stack_region, while its TLS is
+        // a separate anonymous mapping; a guest pthread calling exec (e.g. a
+        // fork child from a worker thread) has its own anonymous stack and TLS
+        // outside the baseline. Unmapping either would kill the handler mid-exec
+        // (observed as SMOKE_MT SIGSEGV and uv glibc detection failure).
+        {
+            volatile unsigned char stack_probe = 0;
+            uint64_t ka = 0, kb = 0;
+            if (find_mapping_containing((uint64_t)(uintptr_t)&stack_probe, &ka, &kb)) {
+                ZD_KEEP_REGION(ka, kb - ka);
+            }
+            uint64_t tp = current_thread_pointer();
+            if (tp && find_mapping_containing(tp, &ka, &kb)) {
+                ZD_KEEP_REGION(ka, kb - ka);
+            }
+        }
+#undef ZD_KEEP_REGION
+        // Reclaim anonymous mappings left by the old guest image (its heap via
+        // brk reset, libc/malloc anonymous bss, mmap allocations, thread
+        // stacks). Host mappings in the baseline snapshot and the active
+        // new-image/old-stack/notify-page ranges stay untouched.
+        reclaim_guest_anon_mappings();
+    }
 
     uint64_t sp = align_down_u(stk_usable + 1024 * 1024, 16);
 
@@ -2903,6 +3179,10 @@ static void zdsv_init(void)
             }
         }
     }
+
+    // Capture the initial host mapping baseline; it is refreshed once more
+    // right before the first guest exec after any launcher lazy setup.
+    snapshot_base_maps();
 
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));

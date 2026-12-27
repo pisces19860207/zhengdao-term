@@ -5,7 +5,7 @@
 ## 1. 命名与归属
 
 - 项目内名称：**`zd_sv`**（Zhengdao Syscall Virtualizer，证道系统调用虚拟化原型）。
-- 产物：`libzd_sv.so`（拦截与路径/ELF 虚拟化库）、`zd_sv_launch`（Android/bionic 启动器）；`smoke16.c` 为 16KB 页验证用的第一方 guest 源文件（非 `zd_sv` 本体，不打包 APK）；`smoke-mt.sh` 为非交互/非 PTY 并发 smoke；`smoke-exec.sh` 为 execve/execveat 收尾、多线程 exec 与畸形 ELF 确定性回归；`smoke-gaps.sh` 为 2A 能力/边界回归（cwd/statfs/openat2/inotify/AF_UNIX/硬链兜底）；`smoke-install.sh` 为离线安装场景回归（dpkg/npm/uv/python/node/apt）；`smoke-paths.sh` 为 2C-1 相对路径越根钳制/路径 fuzz 回归（AT_FDCWD/dirfd/chdir/fchdir/symlink/statfs/inotify/AF_UNIX/openat2）；`probe/` 为真机 App 域验证探针源码与脚本（仅测试用，APK 二进制不入仓）。
+- 产物：`libzd_sv.so`（拦截与路径/ELF 虚拟化库）、`zd_sv_launch`（Android/bionic 启动器）；`smoke16.c` 为 16KB 页验证用的第一方 guest 源文件（非 `zd_sv` 本体，不打包 APK）；`smoke-mt.sh` 为非交互/非 PTY 并发 smoke；`smoke-exec.sh` 为 execve/execveat 收尾、多线程 exec、畸形 ELF 确定性回归与 2C-2 跨 exec 匿名映射/VmSize 稳定性回归；`smoke-gaps.sh` 为 2A 能力/边界回归（cwd/statfs/openat2/inotify/AF_UNIX/硬链兜底）；`smoke-install.sh` 为离线安装场景回归（dpkg/npm/uv/python/node/apt）；`smoke-paths.sh` 为 2C-1 相对路径越根钳制/路径 fuzz 回归（AT_FDCWD/dirfd/chdir/fchdir/symlink/statfs/inotify/AF_UNIX/openat2）；`probe/` 为真机 App 域验证探针源码与脚本（仅测试用，APK 二进制不入仓）。
 - 环境变量统一用 `ZD_SV_*` 前缀：`ZD_SV_ROOT`（guest rootfs）、`ZD_SV_BINDS`（逗号分隔的 `host=guest` 绑定）、`LD_PRELOAD` 仅作为原型注入通道。
 - 所有源码文件带独立开发声明；许可沿用仓库根 `LICENSE`（第一方专有，保留所有权利），`tools/**` 已在 `LICENSE` 覆盖范围内。
 
@@ -22,6 +22,10 @@
   - `fchdir` 加入 trap：校验 fd 在 rootfs/bind 内（否则 `-EXDEV`，已关闭 fd `-EBADF`），成功后同步 `g_guest_cwd`；`chdir` 也按同样方式钳制并同步。`getcwd` 处理与 `fd_to_guest_path` 共用根/bind 映射，宿主 cwd 不在 guest 内时回退逻辑 guest cwd，不泄漏宿主路径。
   - `AT_EMPTY_PATH` 的 fd 操作（`newfstatat`/`statx`/`faccessat2`/`fchmodat2`/`fchownat`/`utimensat`/`linkat` 空 oldpath）保持直接走 fd；AF_UNIX 相对 pathname 先解析成宿主路径再绑定/连接，`getsockname`/`getpeername` 回写为绝对 guest 路径（与原生保留相对字符串不同）。
   - 残余语义：`openat2` 相对路径的 `RESOLVE_BENEATH` 以 rootfs/bind 边界钳制，不按起始 dirfd 边界拒绝上跳；dirfd 通过 `/proc/self/fd` 反查路径，已 rename 的目录可能映射不准、已 unlink 的目录返回 `-EXDEV` 失败收敛；宿主 cwd 不在 rootfs/bind 时相对路径回退逻辑 guest cwd 而非真实宿主 cwd。
+- 2C-2 guest 匿名映射跨 exec 回收（2026-12-27）：
+  - `zdsv_init` 与首次真正 exec 前对宿主 `/proc/self/maps` 全量快照（`g_base_maps`，上限 512 项）并记录 `g_base_brk`；后续各轮及 fork 子进程复用基线。
+  - 旧映像清理后，用 keep-set 保护新 main/interp、新栈、旧 guest 主栈、vfork 通知页、当前调用线程栈与 TLS 映射，再按 `/proc/self/maps` 回收所有不与基线/keep-set 重叠的无名与 `[anon:*]` 映射（循环上限 2048），并把 guest heap `brk` 收缩回基线；`[heap]` 只走 `brk` 复位，`[stack]`/`[vdso]`/`[vvar]`/`[sigpage]` 等命名映射不回收；基线快照缺失或溢出时 fail-closed 不回收任何映射。
+  - 当前线程栈/TLS 保护修复了多线程 worker 线程内 fork+exec 被误 unmap 栈/TLS 导致的子进程 SIGSEGV 与主线程 exec 后 `uv` glibc 探测失败；上一代 TLS 与非主线程栈延后到下一次 exec 回收，映射数保持常数偏移、不再逐轮增长。
 - 2A 能力与边界（2026-12-27）：
   - `statfs`：绝对 guest 路径按 rootfs/bind 解析为宿主路径后转发；`df`/`os.statvfs`/`shutil.disk_usage` 不再看到宿主 `/` 或宿主 `/tmp`。
   - `openat2`：绝对 guest 路径按 rootfs 解析；`RESOLVE_BENEATH` 遇绝对路径返回 `EXDEV`；`RESOLVE_NO_SYMLINKS` 拒绝中间/最终 symlink（`ELOOP`），`O_NOFOLLOW` 透传；其余 resolve 标志随原始 `open_how` 交给最终内核调用，未完整模拟跨挂载/魔链语义；相对路径仍由内核按 rootfs 内宿主 cwd/dirfd 解析。
@@ -39,7 +43,7 @@
   - 外来 trap（Android 自带策略触发的 SIGSYS）最终兜底返回 `-ENOSYS`，不再重发未知 syscall；`set_robust_list` 直接返回 0；`rt_sigprocmask` 转发后由 `rt_sigreturn` 恢复 trap 前掩码（guest 不能长期屏蔽驱动翻译的 SIGSYS）。
   - 处理器安装 `SA_NODEFER`：`gate6` 在 SIGSYS 处理器内转发 syscall 时，若外层（Android App）seccomp 再次 trap 该 syscall，会重入处理器而不是因 SIGSYS 被阻塞而杀进程；重入时检测指令指针位于 `zdsv_gate_start..zdsv_gate_end_sym` 内，直接给该次转发返回 `-ENOSYS`。因此在 App 域被外层策略挡住的具体 syscall（实测 x86_64 模拟器上为 `faccessat2`、`fchmodat2`）会优雅失败，guest 可走 glibc fallback。
   - x86_64 分支为验证用测试路径（`ZD_AUDIT_ARCH`/`ZD_ELF_MACHINE`/`ZD_PLATFORM` 与对应汇编 gate/ucontext），与 aarch64 共用同一套翻译语义。
-- 已知未做/限制：不恢复 guest 自带 `LD_PRELOAD`；guest 匿名 mmap 不随 exec 回收（连续自 exec 时 `/proc/self/maps` 总映射数仍缓慢增长，rootfs 文件映射数保持稳定）；`ET_EXEC` 旧映像 unmap 后若新映像映射失败只能 `exit_group(127)` 终止，不能把错误回传旧 guest；`AT_EMPTY_PATH` 对已 unlink fd 不保证；`/proc/self/task` 不可读时线程清理直接返回错误；guest 信号掩码/信号处置不持久化；`/proc`、`/sys` bind 暴露宿主信息（仅登记边界，未隔离）；硬链兜底为复制语义，不保留硬链身份/xattrs/时间戳；AF_UNIX 的 `sendto`/`sendmsg` 目标地址未翻译且受 `sun_path` 长度限制，相对路径 `getsockname` 返回绝对 guest 路径；`openat2` 未完整模拟所有 resolve 标志（相对 `RESOLVE_BENEATH` 仅按 rootfs/bind 边界钳制），dirfd 通过 `/proc/self/fd` 反查在目录 rename/unlink 后可能失真或失败收敛；`clone3` 新特性/pidfd 不支持，统一返回 `ENOSYS` 让 glibc 回退 legacy clone；`vfork`/`CLONE_VFORK` 已按 B 方案模拟为私有 mm fork + 共享通知页 futex 同步，vfork 子进程在 exec 前再 fork 的极端情形共享通知页可能被孙进程继承，子进程未通知直接退出时父进程返回 pid 由调用方 wait，不可执行文件 `execve` 返回 `ENOEXEC` 而非 `EACCES`；只 trap 33 项 syscall，挂载类等其余 syscall 仍未覆盖；仍为 C 原型，未 Rust 化、未产出 `jniLibs`、未改生产 `.so`/APK/版本号。
+- 已知未做/限制：不恢复 guest 自带 `LD_PRELOAD`；guest 匿名映射已按宿主基线回收（2C-2）：仅回收无名/`[anon:*]` 映射并复位 `brk`，`/dev/zero (deleted)`、memfd、bind 文件型映射不回收；回收时保护当前线程栈与 TLS，上一代 TLS / 非主线程栈延迟到下一次 exec 回收；基线快照上限 512 项，缺失或溢出时 fail-closed 不回收；`ET_EXEC` 旧映像 unmap 后若新映像映射失败只能 `exit_group(127)` 终止，不能把错误回传旧 guest；`AT_EMPTY_PATH` 对已 unlink fd 不保证；`/proc/self/task` 不可读时线程清理直接返回错误；guest 信号掩码/信号处置不持久化；`/proc`、`/sys` bind 暴露宿主信息（仅登记边界，未隔离）；硬链兜底为复制语义，不保留硬链身份/xattrs/时间戳；AF_UNIX 的 `sendto`/`sendmsg` 目标地址未翻译且受 `sun_path` 长度限制，相对路径 `getsockname` 返回绝对 guest 路径；`openat2` 未完整模拟所有 resolve 标志（相对 `RESOLVE_BENEATH` 仅按 rootfs/bind 边界钳制），dirfd 通过 `/proc/self/fd` 反查在目录 rename/unlink 后可能失真或失败收敛；`clone3` 新特性/pidfd 不支持，统一返回 `ENOSYS` 让 glibc 回退 legacy clone；`vfork`/`CLONE_VFORK` 已按 B 方案模拟为私有 mm fork + 共享通知页 futex 同步，vfork 子进程在 exec 前再 fork 的极端情形共享通知页可能被孙进程继承，子进程未通知直接退出时父进程返回 pid 由调用方 wait，不可执行文件 `execve` 返回 `ENOEXEC` 而非 `EACCES`；只 trap 33 项 syscall，挂载类等其余 syscall 仍未覆盖；仍为 C 原型，未 Rust 化、未产出 `jniLibs`、未改生产 `.so`/APK/版本号。
 
 ## 3. 验证记录
 
@@ -137,7 +141,7 @@ ANDROID_SERIAL=<serial> bash tools/zd-sv/probe/run-probe.sh [out-dir]
 - **新增回归**：`tools/zd-sv/smoke-exec.sh`（Python/ctypes + shell），覆盖 10 个 execve/execveat 用例（绝对、普通 fd `AT_EMPTY_PATH`、`O_PATH` fd、`AT_FDCWD` 相对、dirfd 相对、symlink follow、`AT_SYMLINK_NOFOLLOW`→`ELOOP`、缺失路径→`ENOENT`、坏 fd→`EBADF`、普通 `execv` 相对路径）、19 个畸形 ELF 确定性用例（空文件/坏魔数/截断头/ELFCLASS32/错机器/phentsize/phnum 0 或超限/phoff 越界/无 PT_LOAD/filesz>memsz/offset 越界/非 2 次幂 p_align/entry 不在可执行段/phdr 不在 PT_LOAD/PT_INTERP 相对路径/无 NUL/重复/跨度>1GB→`ENOMEM`）、shebang、bash `exec` builtin、ET_EXEC Python 自 exec 链 8 轮（校验 `rootfs_maps` 稳定）、PIE bash 自 exec 链 8 轮、4 忙循环线程后 exec 清理（线程数 5→1）。接入 `probe/MainActivity.java` 的 `SMOKE_EXEC` 段、`probe/run-probe.sh` 部署与标记校验；`PROVENANCE.md` 登记 `smoke-exec.sh`。
 - **真机验收**：PGT-AN10 / Android 17 API37 / arm64 4KB / App 域 `u:r:untrusted_app_34:s0:c161,c256,c512,c768`（`Seccomp: 2; Seccomp_filters: 1`）。最终 arm64 `libzd_sv.so` 35,960 B，SHA-256 `0712eb9edd6625a1aa12e8629ba72e810a0ab3ac8b3506f3529750a6af80c39f`；`ANDROID_SERIAL=AD3J023824001723 bash tools/zd-sv/probe/run-probe.sh` 全量通过：`DIAG`/`TRUE`/`ECHO`/`BASH_C`/`BUSYBOX`/`SMOKE`/`SMOKE_FULL`/`SMOKE_MT`/`SMOKE_EXEC`/`APT`/`DPKG`/`PYTHON`/`NODE`/`NPM`/`PY_SCRIPT`/`UV` 全部 exit 0，输出 `ZD_SV_DEBIAN_SMOKE_OK`、`ZD_SV_FULL_ROOTFS_SMOKE_OK`、`ZD_SV_MT_SMOKE_OK`、`ZD_SV_EXEC_SMOKE_OK`、`ALL_EXIT_OK=1`、`ZD_SV_APP_DOMAIN_PROBE_OK`。另在 `run-as` 域用最终库连跑 5 轮 `smoke-exec.sh` 全部 `ZD_SV_EXEC_SMOKE_OK`，3 轮 `smoke-mt.sh` 全部 `ZD_SV_MT_SMOKE_OK`；自 exec 链中 `total_maps` 从 173 增至 203，`rootfs_maps` 稳定为 26。
 - **x86_64**：最终 `libzd_sv.so` 39,808 B，SHA-256 `98c7a567d648e261e8e3f2f9a00002fbdcaa4edd477c016ee91b3b9d64855366`，NDK r27.2 编译通过；未在 x86_64 模拟器复跑本轮新用例（16KB 结论仍沿用 §3.2）。
-- **未验/残余**：19 个畸形 ELF 为确定性回归，不是覆盖率驱动 fuzz；未做路径逃逸/长路径/符号链接环 fuzz；guest 匿名 mmap 未回收（自 exec 时 `total_maps` 每轮约 +2~5，`rootfs_maps` 稳定）；`ET_EXEC` 旧映像 unmap 后建图失败走 `exit_group(127)`；`AT_EMPTY_PATH` 对 unlinked fd 不保证；`/proc/self/task` 异常时线程清理返回错误；openat2/Unix socket/inotify/statfs 未覆盖。
+- **未验/残余**：19 个畸形 ELF 为确定性回归，不是覆盖率驱动 fuzz；未做路径逃逸/长路径/符号链接环 fuzz；guest 匿名 mmap 跨 exec 回收在 2C-2 已补（见 §3.8）；`ET_EXEC` 旧映像 unmap 后建图失败走 `exit_group(127)`；`AT_EMPTY_PATH` 对 unlinked fd 不保证；`/proc/self/task` 异常时线程清理返回错误；openat2/Unix socket/inotify/statfs 未覆盖。
 
 ### 3.6 第 2 步 2A/2B：真实安装采样、syscall 缺口与硬链兜底（2026-12-27）
 
@@ -162,11 +166,26 @@ ANDROID_SERIAL=<serial> bash tools/zd-sv/probe/run-probe.sh [out-dir]
 - **x86_64**：最终 `libzd_sv.so` 45,104 B，SHA-256 `9232172ea8ae940fcac888af391f2875d9774e5e9742d8ce7bbb28b08ebf66f8`，仅编译通过，未在 x86_64 模拟器复跑。
 - **残余**：相对 `openat2` 的 `RESOLVE_BENEATH` 精确起始 dirfd 边界未模拟；dirfd 通过 `/proc/self/fd` 反查路径，目录 rename 后可能映射不准、unlink 后返回 `EXDEV` 失败收敛；相对 AF_UNIX `getsockname` 返回绝对 guest 路径；覆盖率驱动的路径 fuzz 与 guest 匿名映射跨 exec 回收仍属 2C 后续；`/proc`、`/sys` 暴露面仍仅登记；本轮确定性 fuzz 不代表覆盖率驱动完备性。
 
+### 3.8 第 2 步 2C-2：guest 匿名映射跨 exec 回收（2026-12-27）
+
+- **问题**：2C-1 及之前仅清理旧 guest ELF 映像/rootfs 文件映射和旧主栈，guest 运行时动态分配的匿名映射（heap 扩展、libc bss、malloc/mmap、线程栈等）跨 exec 持续残留，连续自 exec 时 `/proc/self/maps` 映射总数逐轮增长。
+- **实现**（`tools/zd-sv/zd_sv.c`）：
+  - `/proc/self/maps` 扫描基础设施：`scan_self_maps`、`maps_line_range`、`find_mapping_containing`、`current_thread_pointer`；基线快照 `snapshot_base_maps` 在 `zdsv_init` 和首次真正 exec 前（`!old_was_mapped`）各做一次，记录最多 512 项宿主机映射与 `g_base_brk`，之后各轮及 fork 子进程复用首次基线。
+  - `do_execve_fd` 在 `unmap_exec_regions` / `unmap_guest_file_mappings` 之后、`old_was_mapped` 时构造 keep-set（上限 8 项）：新 main/interp 映射、新栈 `[stk, stk_total]`、旧 guest 主栈、vfork 通知页（active 时）、调用线程当前栈映射（以栈上局部变量地址反查 `/proc/self/maps`）、调用线程 TLS 映射（aarch64 `tpidr_el0` / x86_64 `fs:0` 反查）。
+  - `reclaim_guest_anon_mappings`：若 `brk(0) > g_base_brk` 则先 `brk(g_base_brk)` 收缩 guest heap；再循环扫描 `/proc/self/maps`（上限 2048 次），仅对无路径名或 `[anon:*]` 且不与基线/keep-set 重叠的映射 `munmap`；`[heap]` 只走 brk 复位，`[stack]`/`[vdso]`/`[vvar]`/`[sigpage]` 等命名映射不回收；基线快照缺失或溢出时 fail-closed 不回收任何映射。
+  - 修复定位：首次真机全量探针中 `SMOKE_MT`（多线程 fork+exec 子进程 SIGSEGV）与 `SMOKE_INSTALL`（`uv` 无法探测 glibc/musl 版本）失败，根因是回收误 unmap 调用线程自身的匿名栈/TLS——主线程 TLS 与 worker 线程栈/TLS 都不在宿主基线内；加入当前线程栈/TLS 保护后两项均恢复通过。
+- **新增回归**（`tools/zd-sv/smoke-exec.sh`）：
+  - Python 自 exec 链每轮在 exec 前通过 libc `mmap(NULL, 1MiB, PROT_RW, MAP_PRIVATE|MAP_ANONYMOUS)` 分配 4 个 1 MiB 真匿名映射并 touch 首 4KB（CPython `mmap.mmap(-1, ...)` 在当前环境落到 `/dev/zero (deleted)` 文件型映射，不适用），每轮输出 `total_maps`/`anon_maps`/`rootfs_maps`/`vmsize_kb`；断言 `rootfs_maps` 唯一、`total_maps` 与 `anon_maps` spread ≤4、`vmsize_kb` spread ≤12288 KB。
+  - PIE bash 自 exec 链每轮读取 `/proc/self/maps` 统计 `maps=`，断言 spread ≤4。
+- **真机验收**：PGT-AN10 / Android 17 API37 / arm64-v8a / 4KB / App 域 `u:r:untrusted_app_34:s0:c161,c256,c512,c768`（`Seccomp: 2; Seccomp_filters: 1`）。最终 arm64 `libzd_sv.so` 46,016 B，SHA-256 `689f789c033870c2c80c4b4428f3ad55c93aff7f6cd76be8dae4f599ba4b4c9a`；`ANDROID_SERIAL=AD3J023824001723 bash tools/zd-sv/probe/run-probe.sh` 全量通过：`EXEC_CHAIN total_maps 174~175`（spread=1）、`anon_maps 90~91`（spread=1）、`rootfs_maps=0` 恒定、`vmsize_kb` spread=92 KB、`BASH_CHAIN maps=153`（spread=1）、`EXEC_MT_BEFORE=5`/`EXEC_MT_AFTER=1`、`SMOKE_MT_EXIT=0`（`MT_SPAWN_OK`/`MT_PY_OK`/`ZD_SV_MT_SMOKE_OK`）、`SMOKE_INSTALL_EXIT=0`（`UV_VENV_OK`/`ZD_SV_INSTALL_SMOKE_OK`），以及 `SMOKE`/`SMOKE_FULL`/`SMOKE_EXEC`/`SMOKE_GAPS`/`SMOKE_PATHS`/其余工具段全 exit 0，`ALL_EXIT_OK=1`、`ZD_SV_APP_DOMAIN_PROBE_OK`。探针 APK 21,042 B，SHA-256 `e98a7c90be763025c014db0f2c7948e8e9ca04e672a1c26cb669aa5c26385419`（仅测试包，不入仓）。
+- **x86_64**：最终 `libzd_sv.so` 48,840 B，SHA-256 `c36f4ac2b0906f8767b57e806df2904e14d6250267a0c8214dc485963dcc6da1`，仅 NDK 编译通过，未在 x86_64 模拟器复跑。
+- **残余与未做**：仅回收无名/`[anon:*]` 映射；`/dev/zero (deleted)`、memfd、bind 下的文件型映射不回收；当前线程栈/TLS 受保护，上一代 TLS 与非主线程栈延迟到下一次 exec 回收（表现为恒定 1 个映射级偏移，而非逐轮增长）；基线快照上限 512 项、溢出时 fail-closed 不回收；未写 syscall/开销计数；覆盖率驱动路径 fuzz、`/proc`/`/sys` 边界收敛、`postinst`/联网安装仍未做。
+
 ### 残余风险
 
 - 16KB 上 4KB `p_align` 的 ELF 经整段映射后，相邻段合并出的宿主页可能同时出现 R/W/X 并集（原型已修复覆盖问题，但未消除权限并集）。
 - x86_64 分支仅用于 16KB 模拟器验证；未在 arm64 16KB 真机与完整 Debian rootfs 上跑 16KB 场景。
-- guest 匿名 mmap 不随 exec 回收（`total_maps` 缓慢增长）；`ET_EXEC` unmap 后映射失败只能 `exit_group(127)`；guest 信号掩码/处置不持久化；`AT_EMPTY_PATH` 对 unlinked fd、`/proc/self/task` 异常路径未做额外加固。
+- guest 匿名映射回收只覆盖无名/`[anon:*]`，`/dev/zero (deleted)`/memfd/bind 文件型映射不回收；当前线程栈/TLS 保护使上一代 TLS/非主线程栈延迟一轮回收；`ET_EXEC` unmap 后映射失败只能 `exit_group(127)`；guest 信号掩码/处置不持久化；`AT_EMPTY_PATH` 对 unlinked fd、`/proc/self/task` 异常路径未做额外加固。
 - App 域对外层 seccomp 拦截的 syscall 只能优雅返回 `-ENOSYS`（不保证与原生 Android 行为逐位一致）；SELinux 拒绝的硬链改走复制兜底，语义与原硬链不同。
 - `clone3` 新特性/pidfd 不支持，统一返回 `ENOSYS` 触发 glibc 回退；`vfork` 子进程在 exec 前再 fork 的共享通知页继承、未通知即退出等极端路径未做额外加固；不可执行文件 `execve` 返回 `ENOEXEC` 而非 `EACCES`。
-- 只 trap 33 项 syscall；挂载类、AF_UNIX `sendto`/`sendmsg` 地址、`openat2` 全部 resolve 标志（相对 `RESOLVE_BENEATH` 边界）未完整覆盖；dirfd 路径反查在 rename/unlink 后的极端场景可能失真或失败收敛；`/proc`/`/sys` 暴露面、覆盖率驱动路径 fuzz 与 guest 匿名映射跨 exec 回收尚未收口。
+- 只 trap 33 项 syscall；挂载类、AF_UNIX `sendto`/`sendmsg` 地址、`openat2` 全部 resolve 标志（相对 `RESOLVE_BENEATH` 边界）未完整覆盖；dirfd 路径反查在 rename/unlink 后的极端场景可能失真或失败收敛；`/proc`/`/sys` 暴露面与覆盖率驱动路径 fuzz 尚未收口。
