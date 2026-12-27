@@ -714,6 +714,147 @@ def main():
     finally:
         os.chdir(old_cwd)
 
+    # 9) review 回归：内部 fd 保护、最终组件 TOCTOU、NO_XDEV 中途跨挂载、
+    #    错误路径 fd 泄漏、/proc self 白名单收紧。
+    try:
+        import threading
+        import time
+
+        # 9a) 内部高号 fd 不可被 close/close_range 破坏。
+        try:
+            os.close(900)
+            closed = True
+        except OSError as e:
+            closed = (e.errno != errno.EBADF)
+        except Exception:
+            closed = True
+        check("internal_fd_close_denied", not closed)
+        leaked = ""
+        try:
+            leaked = os.readlink("/proc/self/fd/900")
+        except OSError:
+            pass
+        check("internal_fd_readlink_denied", "rootfs" not in leaked and leaked == "",
+              "target=%r" % leaked)
+        SYS_close_range = 436
+        ctypes.set_errno(0)
+        cr = libc.syscall(ctypes.c_long(SYS_close_range),
+                          ctypes.c_uint(3), ctypes.c_uint(1023), ctypes.c_uint(0))
+        check("close_range_skips_internal", cr == 0,
+              "ret=%r errno=%d" % (cr, ctypes.get_errno()))
+        ok_abs = False
+        try:
+            with open("/etc/debian_version", "rb") as f:
+                ok_abs = bool(f.read(1))
+        except OSError:
+            pass
+        check("rootfd_alive_after_close_range", ok_abs)
+        ok_bind = False
+        try:
+            with open("/proc/self/status", "rb") as f:
+                ok_bind = b"Name:" in f.read(256)
+        except OSError:
+            pass
+        check("bindfd_alive_after_close_range", ok_bind)
+
+        # 9b) 最终组件在解析与打开之间被换成宿主绝对路径 symlink 时不得逃逸。
+        race_dir = "/tmp/zd_sv_path_%d_race" % pid
+        rmdir(race_dir)
+        os.mkdir(race_dir, 0o755)
+        dirs.append(race_dir)
+        victim = race_dir + "/victim"
+        tmp_safe = race_dir + "/safe.tmp"
+        stop = [False]
+        escaped = [False]
+        weird = []
+
+        def swapper():
+            while not stop[0]:
+                try:
+                    os.unlink(victim)
+                except OSError:
+                    pass
+                try:
+                    os.symlink("/proc/self/cmdline", victim)
+                except OSError:
+                    pass
+                try:
+                    fd = os.open(tmp_safe, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o644)
+                    os.write(fd, b"SAFE_RACE_CONTENT")
+                    os.close(fd)
+                    os.replace(tmp_safe, victim)
+                except OSError:
+                    pass
+
+        th = threading.Thread(target=swapper, daemon=True)
+        th.start()
+        deadline = time.time() + 1.2
+        loops = 0
+        while time.time() < deadline and not escaped[0]:
+            loops += 1
+            try:
+                fd = os.open(victim, O_RDONLY)
+                try:
+                    data = os.read(fd, 64)
+                finally:
+                    os.close(fd)
+                if not data.startswith(b"SAFE_RACE_CONTENT"):
+                    escaped[0] = True
+                    weird.append(data[:32])
+            except OSError as e:
+                if e.errno not in (errno.ENOENT, errno.ELOOP, errno.EACCES,
+                                   errno.EPERM, errno.EAGAIN):
+                    weird.append("errno=%d" % e.errno)
+        stop[0] = True
+        th.join(timeout=2.0)
+        rm(victim)
+        rm(tmp_safe)
+        check("toctou_final_swap_no_escape", not escaped[0] and not weird,
+              "loops=%d escaped=%s weird=%r" % (loops, escaped[0], weird[:2]))
+
+        # 9c) openat2 RESOLVE_NO_XDEV 必须在解析途中跨 /proc 挂载时返回 EXDEV。
+        fd, err = openat2_raw(AT_FDCWD, b"/proc/self/root/etc/debian_version",
+                              O_RDONLY | O_CLOEXEC, RESOLVE_NO_XDEV)
+        if fd >= 0:
+            os.close(fd)
+        check("openat2_no_xdev_mid_mount",
+              fd < 0 and err == errno.EXDEV, "fd=%d errno=%d" % (fd, err))
+
+        # 9d) 失败路径不得泄漏目录 fd。
+        before = len(os.listdir("/proc/self/fd"))
+        for i in range(300):
+            for p in ("/tmp/zd_sv_missing_%d_%d/x/y" % (pid, i),
+                      "/etc/zd_sv_missing_%d_%d" % (pid, i)):
+                try:
+                    f = os.open(p, O_RDONLY)
+                    os.close(f)
+                except OSError:
+                    pass
+        after = len(os.listdir("/proc/self/fd"))
+        check("error_path_fd_no_leak", after <= before + 2,
+              "before=%d after=%d" % (before, after))
+
+        # 9e) /proc/self 子项按白名单收敛：cwd/auxv/fdinfo 拒绝。
+        denied = True
+        for p in ("/proc/self/cwd", "/proc/self/auxv", "/proc/self/fdinfo/0"):
+            try:
+                if p.endswith("/cwd"):
+                    os.readlink(p)
+                else:
+                    f = os.open(p, O_RDONLY)
+                    os.close(f)
+                denied = False
+                print("PATH_PROC_NOT_DENIED", p)
+                break
+            except OSError as e:
+                if e.errno not in (errno.EACCES, errno.EPERM, errno.ENOENT):
+                    denied = False
+                    print("PATH_PROC_ERR", p, e.errno)
+                    break
+        check("proc_self_new_denied", denied)
+    except Exception as e:
+        check("review_regressions", False, repr(e))
+
     cleanup_all()
     if fails:
         print("PATH_FAILS=%d" % fails)

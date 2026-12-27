@@ -10,7 +10,9 @@ cat > "$PY" <<'PY'
 import ctypes
 import errno
 import os
+import signal
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -254,11 +256,81 @@ def test_malformed_elf():
     return ok
 
 
+def run_child_signal(name, fn, expect_signal):
+    pid = os.fork()
+    if pid == 0:
+        try:
+            fn()
+        except BaseException as e:
+            print("EXEC_CHILD_ERROR %s %r" % (name, e), flush=True)
+            os._exit(23)
+        os._exit(21)
+    _, st = os.waitpid(pid, 0)
+    if os.WIFSIGNALED(st) and os.WTERMSIG(st) == expect_signal:
+        print("EXEC_OK %s" % name, flush=True)
+        return True
+    if os.WIFSIGNALED(st):
+        print("EXEC_FAIL %s signal=%d want=%d" %
+              (name, os.WTERMSIG(st), expect_signal), flush=True)
+    else:
+        print("EXEC_FAIL %s exit=%d" % (name, os.WEXITSTATUS(st)), flush=True)
+    return False
+
+
+def test_exec_semantics():
+    ok = True
+
+    def t_cloexec():
+        fd = os.open("/etc/debian_version", os.O_RDONLY | os.O_CLOEXEC)
+        code = ("import os,sys\n"
+                "try:\n"
+                " os.fstat(int(sys.argv[1]))\n"
+                "except OSError as e:\n"
+                " sys.exit(0 if e.errno==9 else 2)\n"
+                "sys.exit(3)\n")
+        os.execv("/usr/bin/python3", ["/usr/bin/python3", "-c", code,
+                                      str(fd)])
+    ok &= run_child("exec_closes_cloexec_fd", t_cloexec)
+
+    def t_sigreset():
+        signal.signal(signal.SIGUSR2, lambda s, f: None)
+        os.execv("/bin/sh", ["/bin/sh", "-c", "kill -USR2 $$"])
+    ok &= run_child_signal("exec_resets_sigaction", t_sigreset,
+                           signal.SIGUSR2)
+
+    def t_mask_block():
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR2})
+        os.execv("/bin/sh", ["/bin/sh", "-c",
+                             "kill -USR2 $$; exit 0"])
+    ok &= run_child("exec_preserves_sigmask_block", t_mask_block)
+
+    def t_mask_unblock():
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR2})
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGUSR2})
+        os.execv("/bin/sh", ["/bin/sh", "-c", "kill -USR2 $$"])
+    ok &= run_child_signal("exec_sigmask_unblock_persists",
+                           t_mask_unblock, signal.SIGUSR2)
+
+    def t_spawn_error():
+        try:
+            subprocess.run(["/no/such/zd_sv_spawn_missing"],
+                           stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=10)
+        except FileNotFoundError:
+            os._exit(0)
+        except OSError as e:
+            os._exit(0 if e.errno == errno.ENOENT else 42)
+        os._exit(43)
+    ok &= run_child("vfork_spawn_error_reported", t_spawn_error)
+    return ok
+
+
 def mode_main():
     print("EXEC_REGRESS_START", flush=True)
     ok = True
     ok &= test_execveat()
     ok &= test_malformed_elf()
+    ok &= test_exec_semantics()
     print("EXEC_TESTS_FAIL=%d" % (0 if ok else 1), flush=True)
     return 0 if ok else 1
 

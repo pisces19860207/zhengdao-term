@@ -113,6 +113,33 @@
 #ifndef __NR_io_uring_setup
 #define __NR_io_uring_setup 425
 #endif
+#ifndef __NR_close_range
+#define __NR_close_range 436
+#endif
+#ifndef __NR_dup3
+#if defined(__aarch64__)
+#define __NR_dup3 24
+#elif defined(__x86_64__)
+#define __NR_dup3 292
+#endif
+#endif
+#ifndef __NR_timer_create
+#if defined(__aarch64__)
+#define __NR_timer_create 107
+#define __NR_timer_delete 111
+#define __NR_sigaltstack 132
+#else
+#define __NR_timer_create 222
+#define __NR_timer_delete 226
+#define __NR_sigaltstack 131
+#endif
+#endif
+#ifndef CLOSE_RANGE_CLOEXEC
+#define CLOSE_RANGE_CLOEXEC (1U << 2)
+#endif
+#ifndef CLOSE_RANGE_UNSHARE
+#define CLOSE_RANGE_UNSHARE (1U << 1)
+#endif
 #ifndef RESOLVE_NO_SYMLINKS
 #define RESOLVE_NO_SYMLINKS 0x04
 #endif
@@ -203,6 +230,25 @@
 #define ZD_MAX_BASE_MAPS 512
 #define ZD_MAX_RECLAIM_KEEP 8
 #define ZD_ELF_SPAN_MAX (1ULL << 30)
+#define ZD_INTERNAL_FD_MIN 900
+#define ZD_MAX_RETAINED_FDS 32
+#define ZD_MAX_TIMERS 64
+
+struct retained_fd {
+    int fd;
+    char host[512];
+    char guest[512];
+};
+static struct retained_fd g_retained[ZD_MAX_RETAINED_FDS];
+static int g_nretained;
+static char g_guest_sigmask[128];
+static int g_timer_ids[ZD_MAX_TIMERS];
+static int g_ntimers;
+struct zd_guest_sigaction {
+    uintptr_t handler;
+    unsigned long flags;
+};
+static struct zd_guest_sigaction g_guest_sigacts[65];
 
 struct exec_region {
     uint64_t addr;
@@ -586,24 +632,47 @@ static int zfd_alive(int fd)
     return r >= 0;
 }
 
-// After a child closes inherited descriptors (e.g. posix_spawn CLOSEFROM),
-// reopen its private copy of the rootfs/bind directory fds. Under the
-// fork-emulated spawn model the child has a private mm, so updating these
-// globals cannot leak back into the parent.
+static int is_internal_fd(int fd)
+{
+    if (fd < 0) return 0;
+    if (fd == g_rootfd) return 1;
+    for (int i = 0; i < g_nbinds; i++) {
+        if (fd == g_binds[i].fd) return 1;
+    }
+    for (int i = 0; i < g_nretained; i++) {
+        if (fd == g_retained[i].fd) return 1;
+    }
+    return 0;
+}
+
+static int zclaim_internal_fd_raw(long fd)
+{
+    if (fd < 0) return (int)fd;
+    if (fd >= ZD_INTERNAL_FD_MIN) return (int)fd;
+    long nf = gate6(__NR_fcntl, fd, F_DUPFD_CLOEXEC, ZD_INTERNAL_FD_MIN, 0, 0, 0);
+    if (nf < 0) {
+        gate6(__NR_close, fd, 0, 0, 0, 0, 0);
+        return -1;
+    }
+    gate6(__NR_close, fd, 0, 0, 0, 0, 0);
+    return (int)nf;
+}
+
 static void ensure_rootfd(void)
 {
-    if (zfd_alive(g_rootfd)) return;
+    if (g_rootfd >= 0 && zfd_alive(g_rootfd)) return;
     long nf = gate6(__NR_openat, AT_FDCWD, (long)(uintptr_t)g_root_host,
                     O_PATH | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
-    if (nf >= 0) g_rootfd = (int)nf;
+    if (nf >= 0) g_rootfd = zclaim_internal_fd_raw(nf);
 }
 
 static void ensure_bindfd(struct bind_ent *b)
 {
-    if (!b || zfd_alive(b->fd)) return;
+    if (!b) return;
+    if (b->fd >= 0 && zfd_alive(b->fd)) return;
     long nf = gate6(__NR_openat, AT_FDCWD, (long)(uintptr_t)b->host,
                     O_PATH | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
-    if (nf >= 0) b->fd = (int)nf;
+    if (nf >= 0) b->fd = zclaim_internal_fd_raw(nf);
 }
 
 static int match_bind(const char *path, const struct bind_ent **out, size_t *out_skip)
@@ -613,7 +682,8 @@ static int match_bind(const char *path, const struct bind_ent **out, size_t *out
         if (n == 0) continue;
         if (zsncmp(path, g_binds[i].guest, n) == 0 &&
             (path[n] == 0 || path[n] == '/')) {
-            if (g_spawn_child) ensure_bindfd(&g_binds[i]);
+            ensure_bindfd(&g_binds[i]);
+            if (g_binds[i].fd < 0) return -1;
             *out = &g_binds[i];
             *out_skip = n;
             return 0;
@@ -718,25 +788,30 @@ static int policy_comp_eq(const char *s, size_t n, const char *lit)
     return n == ll && zsncmp(s, lit, ll) == 0;
 }
 
-static int proc_subpath_blocked(const char *sub)
+static int proc_self_subpath_allowed(const char *sub)
 {
-    // Block entries that expose host mounts, host executable paths, or
-    // process memory/image metadata even for the guest's own pid.
-    static const char *blocked[] = {
-        "exe", "mounts", "mountinfo", "mountstats", "smaps",
-        "smaps_rollup", "numa_maps", "pagemap", "mem", "map_files",
-    };
+    if (!sub || !*sub) return 1;
     const char *p = sub;
-    while (p && *p) {
-        while (*p == '/') p++;
-        if (!*p) break;
-        const char *e = p;
-        while (*e && *e != '/') e++;
-        size_t n = (size_t)(e - p);
-        for (unsigned i = 0; i < sizeof(blocked) / sizeof(blocked[0]); i++) {
-            if (policy_comp_eq(p, n, blocked[i])) return 1;
+    while (*p == '/') p++;
+    if (!*p) return 1;
+    const char *e = p;
+    while (*e && *e != '/') e++;
+    size_t n = (size_t)(e - p);
+    const char *rest = e;
+    if (policy_comp_eq(p, n, "status") || policy_comp_eq(p, n, "maps") ||
+        policy_comp_eq(p, n, "comm") || policy_comp_eq(p, n, "task") ||
+        policy_comp_eq(p, n, "root")) {
+        return *rest == 0;
+    }
+    if (policy_comp_eq(p, n, "fd")) {
+        if (*rest == 0) return 1;
+        if (*rest != '/') return 0;
+        const char *q = rest + 1;
+        if (!*q) return 0;
+        for (const char *t = q; *t; t++) {
+            if (*t < '0' || *t > '9') return 0;
         }
-        p = e;
+        return 1;
     }
     return 0;
 }
@@ -744,6 +819,28 @@ static int proc_subpath_blocked(const char *sub)
 static int proc_suffix_allowed(const char *suf)
 {
     if (!suf || suf[0] != '/') return 0;
+    // Never expose zd_sv's own directory fds through /proc/self/fd/<n>.
+    {
+        const char *q = suf;
+        while (*q) {
+            while (*q == '/') q++;
+            const char *cs = q;
+            while (*q && *q != '/') q++;
+            size_t cl = (size_t)(q - cs);
+            if (policy_comp_eq(cs, cl, "fd")) {
+                while (*q == '/') q++;
+                const char *ds = q;
+                int fdn = 0, digits = 0;
+                while (*q >= '0' && *q <= '9') {
+                    if (++digits > 9) return 0;
+                    fdn = fdn * 10 + (*q - '0');
+                    q++;
+                }
+                if (digits && *q == 0 && is_internal_fd(fdn)) return 0;
+                break;
+            }
+        }
+    }
     const char *p = suf + 1;
     if (!*p) return 0;
     const char *slash = p;
@@ -751,9 +848,8 @@ static int proc_suffix_allowed(const char *suf)
     size_t c1 = (size_t)(slash - p);
     const char *rest = slash;
     if (policy_comp_eq(p, c1, "self") || policy_comp_eq(p, c1, "thread-self")) {
-        // Magic links resolve to the caller's own pid; the final host path is
-        // checked again after resolution.
-        return 1;
+        if (*rest == 0) return 1;
+        return proc_self_subpath_allowed(rest + 1);
     }
     static const char *static_files[] = {
         "cpuinfo", "meminfo", "stat", "loadavg",
@@ -772,9 +868,7 @@ static int proc_suffix_allowed(const char *suf)
     if (digits == 0 || pid != zgetpid()) return 0;
     if (*rest == 0) return 1;
     if (*rest != '/') return 0;
-    const char *sub = rest + 1;
-    if (!*sub) return 1;
-    return !proc_subpath_blocked(sub);
+    return proc_self_subpath_allowed(rest + 1);
 }
 
 static int sys_suffix_allowed(const char *suf)
@@ -859,7 +953,7 @@ static int policy_finish_resolve(const struct bind_ent *b, int dirfd,
 // Resolve an absolute guest path into (dirfd, final component).
 // On success returns 0 and sets *out_owned to 1 if caller must close *out_dirfd.
 static int resolve_abs_ex(const char *path, int follow_final, int reject_symlinks,
-                          int no_magiclinks,
+                          int no_magiclinks, int no_xdev,
                           int *out_dirfd, int *out_owned,
                           char *out_name, size_t out_cap, int *out_ro)
 {
@@ -868,11 +962,13 @@ static int resolve_abs_ex(const char *path, int follow_final, int reject_symlink
     char linkbuf[ZD_MAX_PATH];
     int links = 0;
     int ro = 0;
+    int err = 0;
     if (out_ro) *out_ro = 0;
 
     if (!path || path[0] != '/') return -ENOENT;
     if (g_stats_enabled) g_stats.resolve_calls++;
-    if (g_spawn_child) ensure_rootfd();
+    ensure_rootfd();
+    if (g_rootfd < 0) return -EBADF;
 
     const struct bind_ent *b = NULL;
     size_t skip = 0;
@@ -887,6 +983,7 @@ static int resolve_abs_ex(const char *path, int follow_final, int reject_symlink
     if (zscpy(work, sizeof(work), p) != 0) return -ENAMETOOLONG;
 
     const struct bind_ent *cur_bind = b;
+    int cur_mount = b ? (int)(b - g_binds) : -1;
     int cur_fd = base_fd;
     int owned = 0;
     int depth = 0;
@@ -897,19 +994,21 @@ static int resolve_abs_ex(const char *path, int follow_final, int reject_symlink
         while (*s == '/') s++;
         if (*s == 0) {
             // path resolves to current directory
-            int pr = policy_finish_resolve(cur_bind, cur_fd, owned, ".", &ro);
-            if (pr != 0) return pr;
+            int pr = policy_check_resolved(cur_bind, cur_fd, ".", &ro);
+            if (pr != 0) { err = pr; goto fail; }
+            int cr = zscpy(out_name, out_cap, ".");
+            if (cr != 0) { err = cr; goto fail; }
             if (out_ro) *out_ro = ro;
             if (out_owned) *out_owned = owned;
             *out_dirfd = cur_fd;
-            return zscpy(out_name, out_cap, ".");
+            return 0;
         }
 
         // extract component
         char comp[256];
         size_t clen = 0;
         while (s[clen] && s[clen] != '/') {
-            if (clen + 1 >= sizeof(comp)) return -ENAMETOOLONG;
+            if (clen + 1 >= sizeof(comp)) { err = -ENAMETOOLONG; goto fail; }
             comp[clen] = s[clen];
             clen++;
         }
@@ -919,77 +1018,84 @@ static int resolve_abs_ex(const char *path, int follow_final, int reject_symlink
         int has_more = (*rest != 0);
 
         if (zscmp(comp, ".") == 0) {
-            if (zscpy(work, sizeof(work), rest) != 0) return -ENAMETOOLONG;
+            if (zscpy(work, sizeof(work), rest) != 0) { err = -ENAMETOOLONG; goto fail; }
             continue;
         }
         if (zscmp(comp, "..") == 0) {
             if (owned && depth > 0) {
                 long nfd = gate6(__NR_openat, cur_fd, (long)(uintptr_t)"..",
                                  O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW, 0, 0, 0);
-                if (nfd < 0) return (int)nfd;
+                if (nfd < 0) { err = (int)nfd; goto fail; }
                 gate6(__NR_close, cur_fd, 0, 0, 0, 0, 0);
                 cur_fd = (int)nfd;
                 depth--;
             }
-            if (zscpy(work, sizeof(work), rest) != 0) return -ENAMETOOLONG;
+            if (zscpy(work, sizeof(work), rest) != 0) { err = -ENAMETOOLONG; goto fail; }
             continue;
         }
 
         if (!has_more) {
             // final component
             if (!follow_final) {
-                int pr = policy_finish_resolve(cur_bind, cur_fd, owned, comp, &ro);
-                if (pr != 0) return pr;
+                int pr = policy_check_resolved(cur_bind, cur_fd, comp, &ro);
+                if (pr != 0) { err = pr; goto fail; }
+                int cr = zscpy(out_name, out_cap, comp);
+                if (cr != 0) { err = cr; goto fail; }
                 if (out_ro) *out_ro = ro;
                 if (out_owned) *out_owned = owned;
                 *out_dirfd = cur_fd;
-                return zscpy(out_name, out_cap, comp);
+                return 0;
             }
             long rl = gate6(__NR_readlinkat, cur_fd, (long)(uintptr_t)comp,
                             (long)(uintptr_t)linkbuf, sizeof(linkbuf) - 1, 0, 0);
             if (rl > 0) {
-                if (reject_symlinks) {
-                    if (owned) gate6(__NR_close, cur_fd, 0, 0, 0, 0, 0);
-                    return -ELOOP;
-                }
+                if (reject_symlinks) { err = -ELOOP; goto fail; }
                 if (no_magiclinks && cur_bind && cur_bind->kind == ZD_BIND_PROC) {
-                    if (owned) gate6(__NR_close, cur_fd, 0, 0, 0, 0, 0);
-                    return -ELOOP;
+                    err = -ELOOP; goto fail;
                 }
                 if (g_stats_enabled) g_stats.symlinks++;
                 linkbuf[rl] = 0;
-                if (++links > ZD_MAX_LINKS) return -ELOOP;
+                if (++links > ZD_MAX_LINKS) { err = -ELOOP; goto fail; }
                 if (linkbuf[0] == '/') {
+                    const struct bind_ent *nb = NULL;
+                    size_t nskip = 0;
+                    if (match_bind(linkbuf, &nb, &nskip) == 0 && nb != NULL) {
+                        // keep nb
+                    } else {
+                        nb = NULL;
+                        nskip = 0;
+                    }
+                    int nmount = nb ? (int)(nb - g_binds) : -1;
+                    if (no_xdev && nmount != cur_mount) { err = -EXDEV; goto fail; }
                     if (owned) {
                         gate6(__NR_close, cur_fd, 0, 0, 0, 0, 0);
                         owned = 0;
                     }
-                    const struct bind_ent *nb = NULL;
-                    size_t nskip = 0;
-                    if (match_bind(linkbuf, &nb, &nskip) == 0 && nb != NULL) {
-                        base_fd = nb->fd;
-                    } else {
-                        nskip = 0;
-                    }
-                    base_fd = (nb != NULL) ? nb->fd : g_rootfd;
                     cur_bind = nb;
-                    cur_fd = base_fd;
+                    cur_mount = nmount;
+                    cur_fd = nb ? nb->fd : g_rootfd;
                     depth = 0;
                     const char *np = skip_slashes(linkbuf + nskip);
-                    if (zscpy(work, sizeof(work), np) != 0) return -ENAMETOOLONG;
+                    if (zscpy(work, sizeof(work), np) != 0) {
+                        err = -ENAMETOOLONG; goto fail;
+                    }
                 } else {
-                    if (zscpy(work, sizeof(work), linkbuf) != 0) return -ENAMETOOLONG;
+                    if (zscpy(work, sizeof(work), linkbuf) != 0) {
+                        err = -ENAMETOOLONG; goto fail;
+                    }
                 }
                 continue;
             }
             {
-                int pr = policy_finish_resolve(cur_bind, cur_fd, owned, comp, &ro);
-                if (pr != 0) return pr;
+                int pr = policy_check_resolved(cur_bind, cur_fd, comp, &ro);
+                if (pr != 0) { err = pr; goto fail; }
             }
+            int cr = zscpy(out_name, out_cap, comp);
+            if (cr != 0) { err = cr; goto fail; }
             if (out_ro) *out_ro = ro;
             if (out_owned) *out_owned = owned;
             *out_dirfd = cur_fd;
-            return zscpy(out_name, out_cap, comp);
+            return 0;
         }
 
         // intermediate component
@@ -998,58 +1104,75 @@ static int resolve_abs_ex(const char *path, int follow_final, int reject_symlink
         if (rl > 0) {
             if (reject_symlinks || (no_magiclinks && cur_bind &&
                                     cur_bind->kind == ZD_BIND_PROC)) {
-                if (owned) gate6(__NR_close, cur_fd, 0, 0, 0, 0, 0);
-                return -ELOOP;
+                err = -ELOOP; goto fail;
             }
             if (g_stats_enabled) g_stats.symlinks++;
             linkbuf[rl] = 0;
-            if (++links > ZD_MAX_LINKS) return -ELOOP;
+            if (++links > ZD_MAX_LINKS) { err = -ELOOP; goto fail; }
             if (linkbuf[0] == '/') {
+                const struct bind_ent *nb = NULL;
+                size_t nskip = 0;
+                if (match_bind(linkbuf, &nb, &nskip) == 0 && nb != NULL) {
+                    // keep nb
+                } else {
+                    nb = NULL;
+                    nskip = 0;
+                }
+                int nmount = nb ? (int)(nb - g_binds) : -1;
+                if (no_xdev && nmount != cur_mount) { err = -EXDEV; goto fail; }
                 if (owned) {
                     gate6(__NR_close, cur_fd, 0, 0, 0, 0, 0);
                     owned = 0;
                 }
-                const struct bind_ent *nb = NULL;
-                size_t nskip = 0;
-                if (match_bind(linkbuf, &nb, &nskip) == 0 && nb != NULL) {
-                    base_fd = nb->fd;
-                } else {
-                    base_fd = g_rootfd;
-                    nskip = 0;
-                }
-                cur_bind = (nb != NULL) ? nb : NULL;
-                cur_fd = base_fd;
+                cur_bind = nb;
+                cur_mount = nmount;
+                cur_fd = nb ? nb->fd : g_rootfd;
                 depth = 0;
                 const char *np = skip_slashes(linkbuf + nskip);
-                if (zscpy(tmp, sizeof(tmp), np) != 0) return -ENAMETOOLONG;
+                if (zscpy(tmp, sizeof(tmp), np) != 0) {
+                    err = -ENAMETOOLONG; goto fail;
+                }
             } else {
-                if (zscpy(tmp, sizeof(tmp), linkbuf) != 0) return -ENAMETOOLONG;
+                if (zscpy(tmp, sizeof(tmp), linkbuf) != 0) {
+                    err = -ENAMETOOLONG; goto fail;
+                }
             }
             // append remaining components
             if (*rest) {
                 if (zscat(tmp, sizeof(tmp), "/") != 0 ||
-                    zscat(tmp, sizeof(tmp), rest) != 0) return -ENAMETOOLONG;
+                    zscat(tmp, sizeof(tmp), rest) != 0) {
+                    err = -ENAMETOOLONG; goto fail;
+                }
             }
-            if (zscpy(work, sizeof(work), tmp) != 0) return -ENAMETOOLONG;
+            if (zscpy(work, sizeof(work), tmp) != 0) {
+                err = -ENAMETOOLONG; goto fail;
+            }
             continue;
         }
 
         long nfd = gate6(__NR_openat, cur_fd, (long)(uintptr_t)comp,
                          O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW, 0, 0, 0);
-        if (nfd < 0) return (int)nfd;
+        if (nfd < 0) { err = (int)nfd; goto fail; }
         if (owned) gate6(__NR_close, cur_fd, 0, 0, 0, 0, 0);
         cur_fd = (int)nfd;
         owned = 1;
         depth++;
-        if (zscpy(work, sizeof(work), rest) != 0) return -ENAMETOOLONG;
+        if (zscpy(work, sizeof(work), rest) != 0) {
+            err = -ENAMETOOLONG; goto fail;
+        }
     }
+
+fail:
+    if (owned) gate6(__NR_close, cur_fd, 0, 0, 0, 0, 0);
+    return err;
 }
 
 static int resolve_abs(const char *path, int follow_final,
                        int *out_dirfd, int *out_owned,
                        char *out_name, size_t out_cap)
 {
-    return resolve_abs_ex(path, follow_final, 0, 0, out_dirfd, out_owned, out_name, out_cap, NULL);
+    return resolve_abs_ex(path, follow_final, 0, 0, 0, out_dirfd, out_owned,
+                          out_name, out_cap, NULL);
 }
 
 // Convert a host fd into its current host path via /proc/self/fd.
@@ -1079,6 +1202,84 @@ static int fd_to_host_path(int fd, char *out, size_t cap)
     return 0;
 }
 
+static int fd_proc_path(int fd, char *out, size_t cap)
+{
+    if (fd < 0 || cap < 20) return -EINVAL;
+    const char *pfx = "/proc/self/fd/";
+    size_t p = 0;
+    while (pfx[p] && p + 12 < cap) { out[p] = pfx[p]; p++; }
+    char num[16];
+    int n = 0, v = fd;
+    if (v == 0) num[n++] = '0';
+    while (v > 0 && n < (int)sizeof(num) - 1) {
+        num[n++] = (char)('0' + (v % 10));
+        v /= 10;
+    }
+    if (n == 0 || p + (size_t)n + 1 > cap) return -ENAMETOOLONG;
+    for (int i = n - 1; i >= 0; i--) out[p++] = num[i];
+    out[p] = 0;
+    return 0;
+}
+
+static int resolution_proc_path(int dfd, const char *name, int with_name,
+                                char *out, size_t cap)
+{
+    int rr = fd_proc_path(dfd, out, cap);
+    if (rr != 0) return rr;
+    if (!with_name || !name || !name[0] || zscmp(name, ".") == 0) return 0;
+    size_t l = zslen(out);
+    size_t nl = zslen(name);
+    if (l + 1 + nl + 1 > cap) return -ENAMETOOLONG;
+    out[l++] = '/';
+    zmemcpy(out + l, name, nl + 1);
+    return 0;
+}
+
+// Open the resolved final component with O_PATH|O_NOFOLLOW and verify it is
+// not a symlink. A race that swaps in a symlink yields -EAGAIN so the caller
+// re-resolves from the guest path instead of following a host symlink.
+static int open_pinned_final(int dfd, const char *name, int *out_fd)
+{
+    long pfd = gate6(__NR_openat, dfd, (long)(uintptr_t)name,
+                     O_PATH | O_NOFOLLOW | O_CLOEXEC, 0, 0, 0);
+    if (pfd < 0) return (int)pfd;
+    struct stat st;
+    long fr = gate6(__NR_fstat, pfd, (long)(uintptr_t)&st, 0, 0, 0, 0);
+    if (fr < 0) {
+        gate6(__NR_close, pfd, 0, 0, 0, 0, 0);
+        return (int)fr;
+    }
+    if (S_ISLNK(st.st_mode)) {
+        gate6(__NR_close, pfd, 0, 0, 0, 0, 0);
+        return -EAGAIN;
+    }
+    *out_fd = (int)pfd;
+    return 0;
+}
+
+// Open a resolved final component atomically: when following symlinks was
+// already done by the resolver, O_NOFOLLOW prevents a racing final-component
+// symlink from escaping the guest. O_PATH needs an explicit fstat check
+// because Linux opens a symlink itself with O_PATH|O_NOFOLLOW.
+static long open_final_atomic(int dfd, const char *name, int flags,
+                              unsigned long mode, int follow, int *retry)
+{
+    int use = flags | (follow ? O_NOFOLLOW : 0);
+    long fd = gate6(__NR_openat, dfd, (long)(uintptr_t)name,
+                    (long)use, (long)mode, 0, 0);
+    *retry = 0;
+    if (follow && fd >= 0 && (flags & O_PATH)) {
+        struct stat st;
+        long fr = gate6(__NR_fstat, fd, (long)(uintptr_t)&st, 0, 0, 0, 0);
+        if (fr == 0 && S_ISLNK(st.st_mode)) {
+            gate6(__NR_close, fd, 0, 0, 0, 0, 0);
+            *retry = 1;
+            return -EAGAIN;
+        }
+    }
+    return fd;
+}
+
 // Resolve an absolute guest path to a host path. Used by path-only syscalls
 // that have no dirfd argument (statfs, inotify_add_watch, AF_UNIX addr).
 static int resolve_abs_host_path(const char *path, int follow_final,
@@ -1089,7 +1290,7 @@ static int resolve_abs_host_path(const char *path, int follow_final,
     int dfd = -1, owned = 0;
     char name[256];
     char dir[1024];
-    int rr = resolve_abs_ex(path, follow_final, reject_symlinks, 0,
+    int rr = resolve_abs_ex(path, follow_final, reject_symlinks, 0, 0,
                             &dfd, &owned, name, sizeof(name), out_ro);
     if (rr != 0) return rr;
     rr = fd_to_host_path(dfd, dir, sizeof(dir));
@@ -1108,6 +1309,13 @@ static int resolve_abs_host_path(const char *path, int follow_final,
     zmemcpy(out + p, name, zslen(name) + 1);
     if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
     return 0;
+}
+
+static int fd_is_memfd(int fd)
+{
+    char host[256];
+    if (fd_to_host_path(fd, host, sizeof(host)) != 0) return 0;
+    return zsncmp(host, "/memfd:", 7) == 0;
 }
 
 // Map a canonical host path under the rootfs or a bind back to its guest path.
@@ -1206,18 +1414,29 @@ static int guest_abs_for_at(int dirfd, const char *path, char *out, size_t cap)
     return 0;
 }
 
-static int resolve_at_ex_flags(int dirfd, const char *path, int follow_final,
-                               int reject_symlinks, int no_magiclinks,
-                               int *out_dirfd, int *out_owned,
-                               char *out_name, size_t out_cap, int *out_ro)
+static int resolve_at_ex_flags_xdev(int dirfd, const char *path, int follow_final,
+                                    int reject_symlinks, int no_magiclinks,
+                                    int no_xdev,
+                                    int *out_dirfd, int *out_owned,
+                                    char *out_name, size_t out_cap, int *out_ro)
 {
     if (!path) return -EFAULT;
     if (path[0] == 0) return -ENOENT;
     char abs[ZD_MAX_PATH];
     int rr = guest_abs_for_at(dirfd, path, abs, sizeof(abs));
     if (rr != 0) return rr;
-    return resolve_abs_ex(abs, follow_final, reject_symlinks, no_magiclinks,
+    return resolve_abs_ex(abs, follow_final, reject_symlinks, no_magiclinks, no_xdev,
                           out_dirfd, out_owned, out_name, out_cap, out_ro);
+}
+
+static int resolve_at_ex_flags(int dirfd, const char *path, int follow_final,
+                               int reject_symlinks, int no_magiclinks,
+                               int *out_dirfd, int *out_owned,
+                               char *out_name, size_t out_cap, int *out_ro)
+{
+    return resolve_at_ex_flags_xdev(dirfd, path, follow_final, reject_symlinks,
+                                    no_magiclinks, 0, out_dirfd, out_owned,
+                                    out_name, out_cap, out_ro);
 }
 
 static int resolve_at_ex(int dirfd, const char *path, int follow_final,
@@ -1334,6 +1553,7 @@ static int guest_path_from_resolution(int dfd, const char *name,
 // that hit a guest bind root from "/" fail closed with -EXDEV.
 static int resolve_rooted_ex(int dirfd, int in_root, const char *path,
                              int follow_final, int reject_symlinks,
+                             int no_magiclinks,
                              int *out_dirfd, int *out_owned,
                              char *out_name, size_t out_cap, int *out_ro)
 {
@@ -1432,6 +1652,10 @@ static int resolve_rooted_ex(int dirfd, int in_root, const char *path,
             if (rl > 0) {
                 if (reject_symlinks) { err = -ELOOP; goto fail; }
                 linkbuf[rl] = 0;
+                if (no_magiclinks && zsncmp(linkbuf, "/proc", 5) == 0 &&
+                    (linkbuf[5] == 0 || linkbuf[5] == '/')) {
+                    err = -ELOOP; goto fail;
+                }
                 if (++links > ZD_MAX_LINKS) { err = -ELOOP; goto fail; }
                 if (g_stats_enabled) g_stats.symlinks++;
                 if (linkbuf[0] == '/') {
@@ -1568,14 +1792,20 @@ static int pread_exact(int fd, void *buf, size_t len, uint64_t off)
 static int open_guest_file_follow(const char *guest_path, int follow)
 {
     if (!guest_path || guest_path[0] != '/') return -ENOENT;
-    int dfd = -1, owned = 0;
-    char name[256];
-    int rr = resolve_abs(guest_path, follow, &dfd, &owned, name, sizeof(name));
-    if (rr != 0) return rr;
-    int flags = O_RDONLY | O_CLOEXEC | (follow ? 0 : O_NOFOLLOW);
-    long fd = gate6(__NR_openat, dfd, (long)(uintptr_t)name, flags, 0, 0, 0);
-    if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
-    return (fd < 0) ? (int)fd : (int)fd;
+    for (int attempt = 0; attempt < 8; attempt++) {
+        int dfd = -1, owned = 0;
+        char name[256];
+        int rr = resolve_abs(guest_path, follow, &dfd, &owned, name, sizeof(name));
+        if (rr != 0) return rr;
+        int retry = 0;
+        long fd = open_final_atomic(dfd, name,
+                                    O_RDONLY | O_CLOEXEC | (follow ? 0 : O_NOFOLLOW),
+                                    0, follow, &retry);
+        if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+        if (follow && (fd == -ELOOP || (fd == -EAGAIN && retry))) continue;
+        return (int)fd;
+    }
+    return -ELOOP;
 }
 
 static int open_guest_file(const char *guest_path)
@@ -2208,7 +2438,7 @@ static int terminate_other_threads(void)
         ts.tv_nsec = 2 * 1000 * 1000;
         gate6(__NR_nanosleep, (long)(uintptr_t)&ts, 0, 0, 0, 0, 0);
     }
-    if (!sent) g_exec_kill_owner = 0;
+    g_exec_kill_owner = 0;
     return -EAGAIN;
 }
 
@@ -2254,6 +2484,87 @@ static int read_shebang(int fd, char *interp, size_t interp_cap,
     while (olen > 0 && (opt[olen - 1] == ' ' || opt[olen - 1] == '\t')) olen--;
     opt[olen] = 0;
     return 1;
+}
+
+static void zd_notify_exec_parent(int er)
+{
+    if (!g_exec_notify_active) return;
+    volatile int *sh = g_exec_notify_page;
+    g_exec_notify_active = 0;
+    g_exec_notify_page = NULL;
+    if (sh) {
+        *sh = (er == 0) ? 1 : (int)er;
+        gate6(__NR_futex, (long)(uintptr_t)sh, FUTEX_WAKE, 1, 0, 0, 0);
+        gate6(__NR_munmap, (long)(uintptr_t)sh, 4096, 0, 0, 0, 0);
+    }
+}
+
+static void zd_close_cloexec_fds(void)
+{
+    long dfd = gate6(__NR_openat, AT_FDCWD, (long)(uintptr_t)"/proc/self/fd",
+                     O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
+    if (dfd < 0) return;
+    int closelist[2048];
+    int nclose = 0;
+    unsigned char buf[4096] __attribute__((aligned(8)));
+    for (;;) {
+        long n = gate6(ZD_NR_getdents64, dfd, (long)(uintptr_t)buf,
+                       sizeof(buf), 0, 0, 0);
+        if (n < 0) {
+            if (n == -EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        long off = 0;
+        while (off < n) {
+            struct zd_dirent64 *de = (struct zd_dirent64 *)(buf + off);
+            if (de->d_reclen == 0 || off + (long)de->d_reclen > n) break;
+            int fd = parse_tid_name(de->d_name);
+            if (fd >= 3 && fd != (int)dfd && !is_internal_fd(fd) &&
+                nclose < (int)(sizeof(closelist) / sizeof(closelist[0]))) {
+                long fl = gate6(__NR_fcntl, fd, F_GETFD, 0, 0, 0, 0);
+                if (fl >= 0 && (fl & FD_CLOEXEC)) closelist[nclose++] = fd;
+            }
+            off += de->d_reclen;
+        }
+    }
+    gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+    for (int i = 0; i < nclose; i++) {
+        if (!is_internal_fd(closelist[i])) {
+            gate6(__NR_close, closelist[i], 0, 0, 0, 0, 0);
+        }
+    }
+}
+
+struct zd_ksigaction {
+    void (*handler)(int);
+    unsigned long flags;
+    void (*restorer)(void);
+    unsigned long mask;
+};
+
+static void zd_reset_guest_signals(void)
+{
+    for (int sig = 1; sig <= 64; sig++) {
+        if (sig == SIGKILL || sig == SIGSTOP || sig == SIGSYS) continue;
+        uintptr_t h = g_guest_sigacts[sig].handler;
+        if (h == 0 || h == (uintptr_t)SIG_IGN) continue;
+        struct zd_ksigaction ksa;
+        memset(&ksa, 0, sizeof(ksa));
+        ksa.handler = SIG_DFL;
+        (void)gate6(__NR_rt_sigaction, sig, (long)(uintptr_t)&ksa, 0,
+                    (long)sizeof(unsigned long), 0, 0);
+        g_guest_sigacts[sig].handler = 0;
+        g_guest_sigacts[sig].flags = 0;
+    }
+    stack_t ss;
+    memset(&ss, 0, sizeof(ss));
+    ss.ss_flags = SS_DISABLE;
+    (void)gate6(__NR_sigaltstack, (long)(uintptr_t)&ss, 0, 0, 0, 0, 0);
+    for (int i = 0; i < g_ntimers; i++) {
+        (void)gate6(__NR_timer_delete, g_timer_ids[i], 0, 0, 0, 0, 0);
+    }
+    g_ntimers = 0;
 }
 
 static int do_execve_path_depth(const char *guest_path, int follow,
@@ -2468,6 +2779,7 @@ static int do_execve_fd(int fd, int close_fd, const char *guest_path,
             gate6(__NR_munmap, (long)stk, (long)stk_total, 0, 0, 0, 0);
             if (interp_mapped) gate6(__NR_munmap, (long)ireg.addr, (long)ireg.len, 0, 0, 0, 0);
             if (old_was_mapped) {
+                zd_notify_exec_parent(r);
                 gate6(__NR_exit_group, 127, 0, 0, 0, 0, 0);
                 for (;;) { }
             }
@@ -2483,6 +2795,7 @@ static int do_execve_fd(int fd, int close_fd, const char *guest_path,
             gate6(__NR_munmap, (long)stk, (long)stk_total, 0, 0, 0, 0);
             if (main_mapped) gate6(__NR_munmap, (long)mreg.addr, (long)mreg.len, 0, 0, 0, 0);
             if (old_was_mapped) {
+                zd_notify_exec_parent(r);
                 gate6(__NR_exit_group, 127, 0, 0, 0, 0, 0);
                 for (;;) { }
             }
@@ -2625,6 +2938,12 @@ static int do_execve_fd(int fd, int close_fd, const char *guest_path,
     g_pending_stack_addr = old_stk_addr;
     g_pending_stack_len = old_stk_addr ? old_stk_len : 0;
 
+    // Kernel exec semantics: close FD_CLOEXEC descriptors, reset caught signal
+    // handlers to SIG_DFL (preserve SIG_IGN), drop alternate signal stack and
+    // POSIX timers. Internal zd_sv directory fds are protected from the scan.
+    zd_close_cloexec_fds();
+    zd_reset_guest_signals();
+
     *out_entry = interp_obj.entry;
     *out_sp = sp;
     return 0;
@@ -2732,6 +3051,7 @@ static void emulate_vfork_clone(ucontext_t *uc, unsigned long *r, int set_sp)
         return;
     }
 
+    int child_gone = 0;
     for (;;) {
         if (*sh != 0) break;
         struct timespec ts;
@@ -2743,8 +3063,14 @@ static void emulate_vfork_clone(ucontext_t *uc, unsigned long *r, int set_sp)
         memset(&si, 0, sizeof(si));
         long wi = gate6(__NR_waitid, P_PID, pid, (long)(uintptr_t)&si,
                         WEXITED | WNOHANG | WNOWAIT, 0, 0);
-        if (wi == -ECHILD) break;
-        if (wi == 0 && si.si_pid == pid) break;
+        if (wi == -ECHILD) {
+            child_gone = 1;
+            break;
+        }
+        if (wi == 0 && si.si_pid == pid) {
+            child_gone = 1;
+            break;
+        }
     }
     int v = *sh;
     gate6(__NR_munmap, (long)(uintptr_t)sh, 4096, 0, 0, 0, 0);
@@ -2752,6 +3078,10 @@ static void emulate_vfork_clone(ucontext_t *uc, unsigned long *r, int set_sp)
         int st = 0;
         gate6(__NR_wait4, pid, (long)(uintptr_t)&st, 0, 0, 0, 0);
         r[0] = (unsigned long)v;
+    } else if (v == 0 && child_gone) {
+        int st = 0;
+        gate6(__NR_wait4, pid, (long)(uintptr_t)&st, 0, 0, 0, 0);
+        r[0] = (unsigned long)-EIO;
     } else {
         r[0] = (unsigned long)pid;
     }
@@ -2783,14 +3113,44 @@ struct zd_mmsghdr {
     unsigned int __zd_pad;
 };
 
-// Translate an AF_UNIX pathname sockaddr (absolute or relative) into its host
-// path. Returns 0 on translation, 1 when the address should be passed through
-// (non-UNIX, abstract, unnamed), negative errno on failure. Relative pathnames
-// are anchored to the guest cwd and clamped at rootfs/bind just like file paths.
-static int translate_unix_sockaddr(const struct sockaddr *uaddr, socklen_t ulen,
-                                   int follow_final,
-                                   struct sockaddr_un *out, socklen_t *outlen)
+static int retain_internal_fd(int fd)
 {
+    if (is_internal_fd(fd)) return fd;
+    if (g_nretained >= ZD_MAX_RETAINED_FDS) return -1;
+    int hf = zclaim_internal_fd_raw(fd);
+    if (hf < 0) return -1;
+    g_retained[g_nretained].fd = hf;
+    g_retained[g_nretained].host[0] = 0;
+    g_retained[g_nretained].guest[0] = 0;
+    g_nretained++;
+    return hf;
+}
+
+static void unretain_internal_fd(int fd)
+{
+    for (int i = 0; i < g_nretained; i++) {
+        if (g_retained[i].fd == fd) {
+            g_retained[i] = g_retained[g_nretained - 1];
+            g_nretained--;
+            gate6(__NR_close, fd, 0, 0, 0, 0, 0);
+            return;
+        }
+    }
+}
+
+// Translate an AF_UNIX pathname sockaddr (absolute or relative) into a host
+// address that never re-resolves a guest path string. bind uses a retained
+// parent directory fd via /proc/self/fd/N/name; connect/send use an O_PATH
+// pinned final socket fd via /proc/self/fd/N. Returns 0 on translation, 1 when
+// the address should be passed through (non-UNIX, abstract, unnamed), negative
+// errno on failure.
+static int translate_unix_sockaddr(const struct sockaddr *uaddr, socklen_t ulen,
+                                   int is_bind, int follow_final,
+                                   struct sockaddr_un *out, socklen_t *outlen,
+                                   int *out_pin_fd, int *out_retained_fd)
+{
+    if (out_pin_fd) *out_pin_fd = -1;
+    if (out_retained_fd) *out_retained_fd = 0;
     if (!uaddr) return -EFAULT;
     if (ulen < (socklen_t)sizeof(sa_family_t)) return 1;
     sa_family_t fam = 0;
@@ -2806,23 +3166,127 @@ static int translate_unix_sockaddr(const struct sockaddr *uaddr, socklen_t ulen,
     zmemcpy(path, sp, plen);
     path[plen] = 0;
     if (path[0] == 0) return 1;       // abstract namespace or unnamed
-    char host[128];
-    int rr = (path[0] == '/')
-                 ? resolve_abs_host_path(path, follow_final, 0, host, sizeof(host), NULL)
-                 : resolve_at_host_path(AT_FDCWD, path, follow_final, 0,
-                                        host, sizeof(host), NULL);
+
+    char abspath[ZD_MAX_PATH];
+    int rr;
+    if (path[0] == '/') {
+        rr = zscpy(abspath, sizeof(abspath), path);
+    } else {
+        rr = guest_abs_for_at(AT_FDCWD, path, abspath, sizeof(abspath));
+    }
     if (rr != 0) return rr;
-    size_t hl = zslen(host);
-    if (hl + 1 > sizeof(out->sun_path)) return -ENAMETOOLONG;
-    memset(out, 0, sizeof(*out));
-    out->sun_family = AF_UNIX;
-    zmemcpy(out->sun_path, host, hl + 1);
-    *outlen = (socklen_t)(off + hl + 1);
-    return 0;
+
+    if (is_bind) {
+        int dfd = -1, owned = 0, ro = 0;
+        char name[256];
+        rr = resolve_abs_ex(abspath, 0, 0, 0, 0, &dfd, &owned,
+                            name, sizeof(name), &ro);
+        if (rr != 0) return rr;
+        if (ro) {
+            if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+            return -EACCES;
+        }
+        int keep_fd = dfd;
+        int added = 0;
+        if (owned) {
+            int hf = retain_internal_fd(dfd);
+            if (hf < 0) {
+                gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+                return -EMFILE;
+            }
+            keep_fd = hf;
+            added = 1;
+        }
+        char spath[128];
+        int pn = fd_proc_path(keep_fd, spath, sizeof(spath) - 2);
+        if (pn != 0) {
+            if (added) unretain_internal_fd(keep_fd);
+            return pn;
+        }
+        size_t sl = zslen(spath);
+        if (sl + 1 + zslen(name) + 1 > sizeof(out->sun_path)) {
+            if (added) unretain_internal_fd(keep_fd);
+            return -ENAMETOOLONG;
+        }
+        spath[sl++] = '/';
+        zmemcpy(spath + sl, name, zslen(name) + 1);
+        size_t hl = zslen(spath);
+        memset(out, 0, sizeof(*out));
+        out->sun_family = AF_UNIX;
+        zmemcpy(out->sun_path, spath, hl + 1);
+        *outlen = (socklen_t)(off + hl + 1);
+        if (out_retained_fd) *out_retained_fd = added ? keep_fd : 0;
+        return 0;
+    }
+
+    for (int attempt = 0; attempt < 8; attempt++) {
+        int dfd = -1, owned = 0, ro = 0;
+        char name[256];
+        rr = resolve_abs_ex(abspath, follow_final, 0, 0, 0, &dfd, &owned,
+                            name, sizeof(name), &ro);
+        if (rr != 0) return rr;
+        if (ro) {
+            if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+            return -EACCES;
+        }
+        int pfd = -1;
+        int pin = open_pinned_final(dfd, name, &pfd);
+        if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+        if (pin == -EAGAIN) continue;
+        if (pin != 0) return pin;
+        char spath[64];
+        int pn = fd_proc_path(pfd, spath, sizeof(spath));
+        if (pn != 0) {
+            gate6(__NR_close, pfd, 0, 0, 0, 0, 0);
+            return pn;
+        }
+        size_t hl = zslen(spath);
+        if (hl + 1 > sizeof(out->sun_path)) {
+            gate6(__NR_close, pfd, 0, 0, 0, 0, 0);
+            return -ENAMETOOLONG;
+        }
+        memset(out, 0, sizeof(*out));
+        out->sun_family = AF_UNIX;
+        zmemcpy(out->sun_path, spath, hl + 1);
+        *outlen = (socklen_t)(off + hl + 1);
+        if (out_pin_fd) *out_pin_fd = pfd;
+        else gate6(__NR_close, pfd, 0, 0, 0, 0, 0);
+        return 0;
+    }
+    return -ELOOP;
 }
 
-// Rewrite a getsockname/getpeername AF_UNIX path under the guest root back to
-// the guest-visible absolute path.
+// Map a stored AF_UNIX host address (either a direct host path or a pinned
+// /proc/self/fd/N[/name] path created by translate_unix_sockaddr) back to its
+// guest path. Returns 0 on success.
+static int unix_stored_to_guest(const char *stored, char *out, size_t cap)
+{
+    if (!stored || stored[0] != '/') return -ENOENT;
+    if (zsncmp(stored, "/proc/self/fd/", 14) == 0) {
+        const char *q = stored + 14;
+        int fd = 0, digits = 0;
+        while (*q >= '0' && *q <= '9') {
+            if (++digits > 9) return -ENOENT;
+            fd = fd * 10 + (*q - '0');
+            q++;
+        }
+        if (digits == 0) return -ENOENT;
+        if (*q && *q != '/') return -ENOENT;
+        char host[ZD_MAX_PATH];
+        int rr = fd_to_host_path(fd, host, sizeof(host));
+        if (rr != 0) return rr;
+        size_t hl = zslen(host);
+        if (*q) {
+            if (hl + zslen(q) + 1 > sizeof(host)) return -ENAMETOOLONG;
+            zmemcpy(host + hl, q, zslen(q) + 1);
+        }
+        return host_path_to_guest(host, out, cap);
+    }
+    return host_path_to_guest(stored, out, cap);
+}
+
+// Rewrite a getsockname/getpeername AF_UNIX path under the guest root or a bind
+// back to the guest-visible absolute path.
 static void rewrite_unix_sockname(void *ubuf, void *ulenp, socklen_t cap)
 {
     if (!ubuf || !ulenp) return;
@@ -2840,10 +3304,11 @@ static void rewrite_unix_sockname(void *ubuf, void *ulenp, socklen_t cap)
     size_t plen = 0;
     while (plen < maxp && p[plen]) plen++;
     if (plen == maxp) return;
-    size_t rl = zslen(g_root_host);
-    if (rl == 0 || plen < rl || zsncmp(p, g_root_host, rl) != 0) return;
-    if (p[rl] != 0 && p[rl] != '/') return;
-    const char *guest = (p[rl] == 0) ? "/" : (p + rl);
+    char stored[sizeof(sa->sun_path) + 1];
+    zmemcpy(stored, p, plen);
+    stored[plen] = 0;
+    char guest[ZD_MAX_PATH];
+    if (unix_stored_to_guest(stored, guest, sizeof(guest)) != 0) return;
     size_t gl = zslen(guest);
     size_t newlen = off + gl + 1;
     if (newlen > sizeof(sa->sun_path) + off) return;
@@ -2932,15 +3397,176 @@ static int copy_link_fallback(int odfd, const char *oname,
     return 0;
 }
 
+static long close_range_skip_internal(unsigned int first, unsigned int last,
+                                      unsigned int flags)
+{
+    unsigned int internal[ZD_MAX_BINDS + ZD_MAX_RETAINED_FDS + 2];
+    int n = 0;
+    if (first > last) {
+        return gate6(__NR_close_range, first, last, flags, 0, 0, 0);
+    }
+    if (flags & ~(CLOSE_RANGE_CLOEXEC | CLOSE_RANGE_UNSHARE)) {
+        return gate6(__NR_close_range, first, last, flags, 0, 0, 0);
+    }
+    if (g_rootfd >= 0 && (unsigned int)g_rootfd >= first &&
+        (unsigned int)g_rootfd <= last) internal[n++] = (unsigned int)g_rootfd;
+    for (int i = 0; i < g_nbinds; i++) {
+        if (g_binds[i].fd >= 0 && (unsigned int)g_binds[i].fd >= first &&
+            (unsigned int)g_binds[i].fd <= last) {
+            internal[n++] = (unsigned int)g_binds[i].fd;
+        }
+    }
+    for (int i = 0; i < g_nretained; i++) {
+        if (g_retained[i].fd >= 0 && (unsigned int)g_retained[i].fd >= first &&
+            (unsigned int)g_retained[i].fd <= last) {
+            internal[n++] = (unsigned int)g_retained[i].fd;
+        }
+    }
+    if (n == 0) return gate6(__NR_close_range, first, last, flags, 0, 0, 0);
+    for (int i = 0; i < n; i++) {
+        for (int j = i + 1; j < n; j++) {
+            if (internal[j] < internal[i]) {
+                unsigned int t = internal[i];
+                internal[i] = internal[j];
+                internal[j] = t;
+            }
+        }
+    }
+    unsigned int cur = first;
+    long rr = 0;
+    for (int i = 0; i < n; i++) {
+        unsigned int fd = internal[i];
+        if (fd < cur) continue;
+        if (fd > last) break;
+        if (cur < fd) {
+            rr = gate6(__NR_close_range, cur, fd - 1, flags, 0, 0, 0);
+            if (rr < 0) return rr;
+        }
+        if (fd == last) {
+            return rr;
+        }
+        cur = fd + 1;
+    }
+    if (cur <= last) {
+        rr = gate6(__NR_close_range, cur, last, flags, 0, 0, 0);
+    }
+    return rr;
+}
+
 static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumped)
 {
     *jumped = 0;
     long ret = -ENOSYS;
 
-    if (nr == __NR_exit_group && g_stats_enabled) {
-        stats_emit();
+    if (nr == __NR_close) {
+        int fd = (int)r[0];
+        if (is_internal_fd(fd)) {
+            r[0] = (unsigned long)-EBADF;
+            return;
+        }
+        ret = gate6(__NR_close, (long)r[0], 0, 0, 0, 0, 0);
+        r[0] = (unsigned long)ret;
+        return;
+    }
+    if (nr == __NR_dup) {
+        if (is_internal_fd((int)r[0])) {
+            r[0] = (unsigned long)-EBADF;
+            return;
+        }
+        ret = gate6(__NR_dup, (long)r[0], 0, 0, 0, 0, 0);
+        r[0] = (unsigned long)ret;
+        return;
+    }
+#ifdef __NR_dup2
+    if (nr == __NR_dup2) {
+        if (is_internal_fd((int)r[0]) || is_internal_fd((int)r[1])) {
+            r[0] = (unsigned long)-EBADF;
+            return;
+        }
+        ret = gate6(__NR_dup2, (long)r[0], (long)r[1], 0, 0, 0, 0);
+        r[0] = (unsigned long)ret;
+        return;
+    }
+#endif
+    if (nr == __NR_dup3) {
+        if (is_internal_fd((int)r[0]) || is_internal_fd((int)r[1])) {
+            r[0] = (unsigned long)-EBADF;
+            return;
+        }
+        ret = gate6(__NR_dup3, (long)r[0], (long)r[1], (long)r[2], 0, 0, 0);
+        r[0] = (unsigned long)ret;
+        return;
+    }
+    if (nr == __NR_fcntl) {
+        if (is_internal_fd((int)r[0])) {
+            r[0] = (unsigned long)-EBADF;
+            return;
+        }
+        ret = gate6(__NR_fcntl, (long)r[0], (long)r[1], (long)r[2], 0, 0, 0);
+        r[0] = (unsigned long)ret;
+        return;
+    }
+    if (nr == __NR_close_range) {
+        ret = close_range_skip_internal((unsigned int)r[0], (unsigned int)r[1],
+                                        (unsigned int)r[2]);
+        r[0] = (unsigned long)ret;
+        return;
+    }
+#ifdef __NR_dup2
+    if (nr == __NR_dup2) {
+        if (is_internal_fd((int)r[0]) || is_internal_fd((int)r[1])) {
+            r[0] = (unsigned long)-EBADF;
+            return;
+        }
+        ret = gate6(__NR_dup2, (long)r[0], (long)r[1], 0, 0, 0, 0);
+        r[0] = (unsigned long)ret;
+        return;
+    }
+#endif
+    if (nr == __NR_dup3) {
+        if (is_internal_fd((int)r[0]) || is_internal_fd((int)r[1])) {
+            r[0] = (unsigned long)-EBADF;
+            return;
+        }
+        ret = gate6(__NR_dup3, (long)r[0], (long)r[1], (long)r[2], 0, 0, 0);
+        r[0] = (unsigned long)ret;
+        return;
+    }
+    if (nr == __NR_exit_group) {
+        if (g_exec_notify_active) zd_notify_exec_parent(-EIO);
+        if (g_stats_enabled) stats_emit();
         ret = gate6(__NR_exit_group, (long)r[0], 0, 0, 0, 0, 0);
         r[0] = (unsigned long)ret;
+        return;
+    }
+    if (nr == __NR_exit) {
+        if (g_exec_notify_active) zd_notify_exec_parent(-EIO);
+        ret = gate6(__NR_exit, (long)r[0], 0, 0, 0, 0, 0);
+        r[0] = (unsigned long)ret;
+        return;
+    }
+    if (nr == __NR_timer_create) {
+        long rr = gate6(nr, (long)r[0], (long)r[1], (long)r[2], 0, 0, 0);
+        if (rr == 0 && r[2] && g_ntimers < ZD_MAX_TIMERS) {
+            int id = 0;
+            zmemcpy(&id, (const void *)(uintptr_t)r[2], sizeof(id));
+            g_timer_ids[g_ntimers++] = id;
+        }
+        r[0] = (unsigned long)rr;
+        return;
+    }
+    if (nr == __NR_timer_delete) {
+        int id = (int)r[0];
+        long rr = gate6(nr, (long)r[0], 0, 0, 0, 0, 0);
+        if (rr == 0 || rr == -EINVAL) {
+            for (int i = 0; i < g_ntimers; i++) {
+                if (g_timer_ids[i] == id) {
+                    g_timer_ids[i] = g_timer_ids[--g_ntimers];
+                    break;
+                }
+            }
+        }
+        r[0] = (unsigned long)rr;
         return;
     }
 
@@ -2975,11 +3601,15 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         } else {
             struct sockaddr_un su;
             socklen_t sul = 0;
+            int pin = -1, keep = 0;
             int tr = translate_unix_sockaddr((const struct sockaddr *)(uintptr_t)r[4],
-                                             (socklen_t)r[5], 1, &su, &sul);
+                                             (socklen_t)r[5], 0, 1, &su, &sul,
+                                             &pin, &keep);
             if (tr == 0) {
                 ret = gate6(nr, (long)r[0], (long)r[1], (long)r[2], (long)r[3],
                             (long)(uintptr_t)&su, (long)sul);
+                if (pin >= 0) gate6(__NR_close, pin, 0, 0, 0, 0, 0);
+                if (ret < 0 && keep > 0) unretain_internal_fd(keep);
             } else if (tr < 0) {
                 ret = tr;
             } else {
@@ -3000,14 +3630,18 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             int tr = 1;
             struct sockaddr_un su;
             socklen_t sul = 0;
+            int pin = -1, keep = 0;
             if (mh.msg_name && mh.msg_namelen) {
                 tr = translate_unix_sockaddr((const struct sockaddr *)mh.msg_name,
-                                             mh.msg_namelen, 1, &su, &sul);
+                                             mh.msg_namelen, 0, 1, &su, &sul,
+                                             &pin, &keep);
             }
             if (tr == 0) {
                 mh.msg_name = &su;
                 mh.msg_namelen = sul;
                 ret = gate6(nr, (long)r[0], (long)(uintptr_t)&mh, (long)r[2], 0, 0, 0);
+                if (pin >= 0) gate6(__NR_close, pin, 0, 0, 0, 0, 0);
+                if (ret < 0 && keep > 0) unretain_internal_fd(keep);
             } else if (tr < 0) {
                 ret = tr;
             } else {
@@ -3024,61 +3658,40 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         if (!arr || vlen == 0 || vlen > 1024) {
             ret = gate6(nr, (long)r[0], (long)r[1], (long)r[2], (long)r[3], 0, 0);
         } else {
-            int need = 0;
-            int scan_err = 0;
+            int sent = 0;
+            ret = 0;
             for (unsigned int i = 0; i < vlen; i++) {
                 struct zd_mmsghdr mm;
                 zmemcpy(&mm, &arr[i], sizeof(mm));
+                struct sockaddr_un su;
+                socklen_t sul = 0;
+                int pin = -1, keep = 0;
+                int tr = 1;
                 if (mm.msg.msg_name && mm.msg.msg_namelen) {
-                    struct sockaddr_un su;
-                    socklen_t sul = 0;
-                    int tr = translate_unix_sockaddr(
+                    tr = translate_unix_sockaddr(
                         (const struct sockaddr *)mm.msg.msg_name,
-                        mm.msg.msg_namelen, 1, &su, &sul);
-                    if (tr < 0) {
-                        scan_err = tr;
-                        break;
-                    }
-                    if (tr == 0) need = 1;
+                        mm.msg.msg_namelen, 0, 1, &su, &sul, &pin, &keep);
                 }
-            }
-            if (scan_err != 0) {
-                ret = scan_err;
-            } else if (!need) {
-                ret = gate6(nr, (long)r[0], (long)r[1], (long)r[2], (long)r[3], 0, 0);
-            } else {
-                int sent = 0;
-                ret = 0;
-                for (unsigned int i = 0; i < vlen; i++) {
-                    struct zd_mmsghdr mm;
-                    zmemcpy(&mm, &arr[i], sizeof(mm));
-                    struct sockaddr_un su;
-                    socklen_t sul = 0;
-                    int tr = 1;
-                    if (mm.msg.msg_name && mm.msg.msg_namelen) {
-                        tr = translate_unix_sockaddr(
-                            (const struct sockaddr *)mm.msg.msg_name,
-                            mm.msg.msg_namelen, 1, &su, &sul);
-                    }
-                    if (tr < 0) {
-                        ret = sent ? sent : tr;
-                        break;
-                    }
-                    if (tr == 0) {
-                        mm.msg.msg_name = &su;
-                        mm.msg.msg_namelen = sul;
-                    }
-                    long sr = gate6(__NR_sendmsg, (long)r[0],
-                                    (long)(uintptr_t)&mm.msg, (long)r[3], 0, 0, 0);
-                    if (sr < 0) {
-                        ret = sent ? sent : (int)sr;
-                        break;
-                    }
-                    unsigned int ulen = (unsigned int)sr;
-                    zmemcpy(&arr[i].msg_len, &ulen, sizeof(ulen));
-                    sent++;
-                    ret = sent;
+                if (tr < 0) {
+                    ret = sent ? sent : tr;
+                    break;
                 }
+                if (tr == 0) {
+                    mm.msg.msg_name = &su;
+                    mm.msg.msg_namelen = sul;
+                }
+                long sr = gate6(__NR_sendmsg, (long)r[0],
+                                (long)(uintptr_t)&mm.msg, (long)r[3], 0, 0, 0);
+                if (pin >= 0) gate6(__NR_close, pin, 0, 0, 0, 0, 0);
+                if (sr < 0) {
+                    if (keep > 0) unretain_internal_fd(keep);
+                    ret = sent ? sent : (int)sr;
+                    break;
+                }
+                unsigned int ulen = (unsigned int)sr;
+                zmemcpy(&arr[i].msg_len, &ulen, sizeof(ulen));
+                sent++;
+                ret = sent;
             }
         }
         r[0] = (unsigned long)ret;
@@ -3088,11 +3701,16 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
     if (nr == __NR_bind || nr == __NR_connect) {
         struct sockaddr_un su;
         socklen_t sul = 0;
+        int pin = -1, keep = 0;
+        int is_bind = (nr == __NR_bind);
         int tr = translate_unix_sockaddr((const struct sockaddr *)(uintptr_t)r[1],
                                          (socklen_t)r[2],
-                                         nr == __NR_connect, &su, &sul);
+                                         is_bind, is_bind ? 0 : 1,
+                                         &su, &sul, &pin, &keep);
         if (tr == 0) {
             ret = gate6(nr, (long)r[0], (long)(uintptr_t)&su, (long)sul, 0, 0, 0);
+            if (pin >= 0) gate6(__NR_close, pin, 0, 0, 0, 0, 0);
+            if (ret < 0 && keep > 0) unretain_internal_fd(keep);
         } else if (tr < 0) {
             ret = tr;
         } else {
@@ -3174,13 +3792,27 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
 
     if (nr == __NR_statfs) {
         const char *path = (const char *)(uintptr_t)r[0];
-        if (path != NULL) {
-            char host[4096];
-            int rr = resolve_at_host_path(AT_FDCWD, path, 1, 0, host, sizeof(host), NULL);
-            if (rr != 0) ret = rr;
-            else ret = gate6(nr, (long)(uintptr_t)host, (long)r[1], 0, 0, 0, 0);
-        } else {
-            ret = -EFAULT;
+        ret = -EFAULT;
+        if (path != NULL && path[0]) {
+            ret = -ENOENT;
+            for (int attempt = 0; attempt < 8; attempt++) {
+                int dfd = -1, owned = 0, ro = 0;
+                char name[256];
+                int rr = resolve_at(AT_FDCWD, path, 1, &dfd, &owned, name,
+                                    sizeof(name), &ro);
+                if (rr != 0) { ret = rr; break; }
+                int pfd = -1;
+                int pin = open_pinned_final(dfd, name, &pfd);
+                if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+                if (pin == -EAGAIN) continue;
+                if (pin != 0) { ret = pin; break; }
+                char host[ZD_MAX_PATH];
+                fd_proc_path(pfd, host, sizeof(host));
+                ret = (int)gate6(__NR_statfs, (long)(uintptr_t)host,
+                                  (long)r[1], 0, 0, 0, 0);
+                gate6(__NR_close, pfd, 0, 0, 0, 0, 0);
+                break;
+            }
         }
         r[0] = (unsigned long)ret;
         return;
@@ -3188,14 +3820,41 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
 
     if (nr == __NR_inotify_add_watch) {
         const char *path = (const char *)(uintptr_t)r[1];
-        if (path != NULL) {
-            char host[4096];
+        ret = -EFAULT;
+        if (path != NULL && path[0]) {
             int follow = ((r[2] & IN_DONT_FOLLOW) == 0);
-            int rr = resolve_at_host_path(AT_FDCWD, path, follow, 0, host, sizeof(host), NULL);
-            if (rr != 0) ret = rr;
-            else ret = gate6(nr, (long)r[0], (long)(uintptr_t)host, (long)r[2], 0, 0, 0);
-        } else {
-            ret = -EFAULT;
+            ret = -ENOENT;
+            int attempts = follow ? 8 : 1;
+            for (int attempt = 0; attempt < attempts; attempt++) {
+                int dfd = -1, owned = 0, ro = 0;
+                char name[256];
+                int rr = resolve_at(AT_FDCWD, path, follow, &dfd, &owned,
+                                    name, sizeof(name), &ro);
+                if (rr != 0) { ret = rr; break; }
+                if (!follow) {
+                    char host[ZD_MAX_PATH];
+                    int pr = resolution_proc_path(dfd, name, 1, host,
+                                                  sizeof(host));
+                    if (pr != 0) ret = pr;
+                    else ret = (int)gate6(__NR_inotify_add_watch, (long)r[0],
+                                           (long)(uintptr_t)host, (long)r[2],
+                                           0, 0, 0);
+                    if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+                    break;
+                }
+                int pfd = -1;
+                int pin = open_pinned_final(dfd, name, &pfd);
+                if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+                if (pin == -EAGAIN) continue;
+                if (pin != 0) { ret = pin; break; }
+                char host[ZD_MAX_PATH];
+                fd_proc_path(pfd, host, sizeof(host));
+                ret = (int)gate6(__NR_inotify_add_watch, (long)r[0],
+                                  (long)(uintptr_t)host,
+                                  (long)(r[2] & ~IN_DONT_FOLLOW), 0, 0, 0);
+                gate6(__NR_close, pfd, 0, 0, 0, 0, 0);
+                break;
+            }
         }
         r[0] = (unsigned long)ret;
         return;
@@ -3209,6 +3868,8 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             RESOLVE_BENEATH | RESOLVE_IN_ROOT | RESOLVE_CACHED;
         if (r[3] < sizeof(how)) {
             ret = -EINVAL;
+        } else if (r[3] > sizeof(how)) {
+            ret = -E2BIG;
         } else if (!r[2]) {
             ret = -EFAULT;
         } else {
@@ -3231,10 +3892,9 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
                 int follow = ((how.flags & O_NOFOLLOW) == 0) &&
                              ((how.resolve & RESOLVE_NO_SYMLINKS) == 0);
                 int reject = ((how.resolve & RESOLVE_NO_SYMLINKS) != 0);
-                int dfd = -1, owned = 0, ro = 0;
-                char name[256];
-                char base_guest[ZD_MAX_PATH];
                 int check_xdev = ((how.resolve & RESOLVE_NO_XDEV) != 0);
+                int no_magic = ((how.resolve & RESOLVE_NO_MAGICLINKS) != 0);
+                char base_guest[ZD_MAX_PATH];
                 int rr = 0;
                 if (check_xdev) {
                     if (path[0] == '/') {
@@ -3244,42 +3904,63 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
                                                   sizeof(base_guest));
                     }
                 }
-                if (rr == 0) {
-                    if (in_root || beneath) {
-                        rr = resolve_rooted_ex((int)r[0], in_root, path,
-                                               follow, reject, &dfd, &owned,
-                                               name, sizeof(name), &ro);
-                    } else {
-                        rr = resolve_at_ex_flags(
-                            (int)r[0], path, follow, reject,
-                            ((how.resolve & RESOLVE_NO_MAGICLINKS) != 0),
-                            &dfd, &owned, name, sizeof(name), &ro);
-                    }
-                }
                 if (rr != 0) {
                     ret = rr;
                 } else {
-                    int xdev_fail = 0;
-                    if (check_xdev) {
-                        char final_guest[ZD_MAX_PATH];
-                        int fr = guest_path_from_resolution(dfd, name,
-                                                            final_guest,
-                                                            sizeof(final_guest));
-                        if (fr != 0 ||
-                            guest_mount_index(base_guest) !=
-                                guest_mount_index(final_guest)) {
-                            xdev_fail = 1;
+                    int done = 0;
+                    int attempts = follow ? 8 : 1;
+                    for (int attempt = 0; attempt < attempts && !done; attempt++) {
+                        int dfd = -1, owned = 0, ro = 0;
+                        char name[256];
+                        rr = (in_root || beneath)
+                                 ? resolve_rooted_ex((int)r[0], in_root, path,
+                                                     follow, reject, no_magic,
+                                                     &dfd, &owned, name,
+                                                     sizeof(name), &ro)
+                                 : resolve_at_ex_flags_xdev(
+                                       (int)r[0], path, follow, reject,
+                                       no_magic, check_xdev, &dfd, &owned,
+                                       name, sizeof(name), &ro);
+                        if (rr != 0) {
+                            ret = rr;
+                            done = 1;
+                            break;
                         }
+                        int xdev_fail = 0;
+                        if (check_xdev) {
+                            char final_guest[ZD_MAX_PATH];
+                            int fr = guest_path_from_resolution(dfd, name,
+                                                                final_guest,
+                                                                sizeof(final_guest));
+                            if (fr != 0 ||
+                                guest_mount_index(base_guest) !=
+                                    guest_mount_index(final_guest)) {
+                                xdev_fail = 1;
+                            }
+                        }
+                        if (xdev_fail) {
+                            ret = -EXDEV;
+                            done = 1;
+                        } else if (ro && open_flags_need_write((int)how.flags)) {
+                            ret = -EACCES;
+                            done = 1;
+                        } else {
+                            struct zd_open_how how2 = how;
+                            if (follow) how2.resolve |= RESOLVE_NO_SYMLINKS;
+                            long oret = gate6(nr, dfd, (long)(uintptr_t)name,
+                                              (long)(uintptr_t)&how2,
+                                              (long)sizeof(how2), 0, 0);
+                            if (follow && oret == -ELOOP) {
+                                // final component raced into a symlink; retry
+                                // from the guest path instead of following it.
+                                ret = -ELOOP;
+                            } else {
+                                ret = oret;
+                                done = 1;
+                            }
+                        }
+                        if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
                     }
-                    if (xdev_fail) {
-                        ret = -EXDEV;
-                    } else if (ro && open_flags_need_write((int)how.flags)) {
-                        ret = -EACCES;
-                    } else {
-                        ret = gate6(nr, dfd, (long)(uintptr_t)name,
-                                    (long)r[2], (long)r[3], 0, 0);
-                    }
-                    if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
                 }
             }
         }
@@ -3295,34 +3976,68 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             r[0] = (unsigned long)-EFAULT;
             return;
         }
+        if (path[0] == 0) {
+            r[0] = (unsigned long)-ENOENT;
+            return;
+        }
         int follow = 1;
         if (nr == __NR_lsetxattr || nr == __NR_lgetxattr ||
             nr == __NR_llistxattr || nr == __NR_lremovexattr) {
             follow = 0;
         }
-        char host[4096];
-        int ro = 0;
-        int rr = resolve_at_host_path(AT_FDCWD, path, follow, 0, host, sizeof(host), &ro);
-        if (rr != 0) {
-            ret = rr;
-        } else if (ro &&
-                   (nr == __NR_truncate || nr == __NR_setxattr ||
-                    nr == __NR_lsetxattr || nr == __NR_removexattr ||
-                    nr == __NR_lremovexattr)) {
-            ret = -EACCES;
-        } else if (nr == __NR_truncate) {
-            ret = gate6(nr, (long)(uintptr_t)host, (long)r[1], 0, 0, 0, 0);
-        } else if (nr == __NR_setxattr || nr == __NR_lsetxattr) {
-            ret = gate6(nr, (long)(uintptr_t)host, (long)r[1], (long)r[2],
-                        (long)r[3], (long)r[4], 0);
-        } else if (nr == __NR_getxattr || nr == __NR_lgetxattr) {
-            ret = gate6(nr, (long)(uintptr_t)host, (long)r[1], (long)r[2],
-                        (long)r[3], 0, 0);
-        } else if (nr == __NR_listxattr || nr == __NR_llistxattr) {
-            ret = gate6(nr, (long)(uintptr_t)host, (long)r[1], (long)r[2],
-                        0, 0, 0);
-        } else {
-            ret = gate6(nr, (long)(uintptr_t)host, (long)r[1], 0, 0, 0, 0);
+        int is_write = (nr == __NR_truncate || nr == __NR_setxattr ||
+                        nr == __NR_lsetxattr || nr == __NR_removexattr ||
+                        nr == __NR_lremovexattr);
+        int attempts = follow ? 8 : 1;
+        ret = -ENOENT;
+        for (int attempt = 0; attempt < attempts; attempt++) {
+            int dfd = -1, owned = 0, ro = 0;
+            char name[256];
+            int rr = resolve_at(AT_FDCWD, path, follow, &dfd, &owned, name,
+                                sizeof(name), &ro);
+            if (rr != 0) { ret = rr; break; }
+            if (ro && is_write) {
+                ret = -EACCES;
+                if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+                break;
+            }
+            char host[ZD_MAX_PATH];
+            int pfd = -1;
+            int pr = 0;
+            if (follow) {
+                int pin = open_pinned_final(dfd, name, &pfd);
+                if (pin == -EAGAIN) {
+                    if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+                    continue;
+                }
+                if (pin != 0) {
+                    ret = pin;
+                    if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+                    break;
+                }
+                pr = fd_proc_path(pfd, host, sizeof(host));
+            } else {
+                pr = resolution_proc_path(dfd, name, 1, host, sizeof(host));
+            }
+            if (pr != 0) {
+                ret = pr;
+            } else if (nr == __NR_truncate) {
+                ret = gate6(nr, (long)(uintptr_t)host, (long)r[1], 0, 0, 0, 0);
+            } else if (nr == __NR_setxattr || nr == __NR_lsetxattr) {
+                ret = gate6(nr, (long)(uintptr_t)host, (long)r[1], (long)r[2],
+                            (long)r[3], (long)r[4], 0);
+            } else if (nr == __NR_getxattr || nr == __NR_lgetxattr) {
+                ret = gate6(nr, (long)(uintptr_t)host, (long)r[1], (long)r[2],
+                            (long)r[3], 0, 0);
+            } else if (nr == __NR_listxattr || nr == __NR_llistxattr) {
+                ret = gate6(nr, (long)(uintptr_t)host, (long)r[1], (long)r[2],
+                            0, 0, 0);
+            } else {
+                ret = gate6(nr, (long)(uintptr_t)host, (long)r[1], 0, 0, 0, 0);
+            }
+            if (pfd >= 0) gate6(__NR_close, pfd, 0, 0, 0, 0, 0);
+            if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+            break;
         }
         r[0] = (unsigned long)ret;
         return;
@@ -3338,11 +4053,42 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
     }
 
     if (nr == __NR_rt_sigprocmask) {
-        // Forward inside the handler, then let the signal frame restore the
-        // pre-trap mask (minus SIGSYS), so guest mask changes cannot block
-        // the SIGSYS traps that drive path translation.
-        long rr = gate6(__NR_rt_sigprocmask, (long)r[0], (long)r[1], (long)r[2], (long)r[3], 0, 0);
-        r[0] = (unsigned long)rr;
+        // Keep guest-visible mask state separately from the real mask so
+        // SIGSYS always stays unblocked, while guest mask changes still persist
+        // across rt_sigreturn (the saved frame mask must be updated too).
+        if (r[3] != (unsigned long)sizeof(unsigned long)) {
+            r[0] = (unsigned long)-EINVAL;
+            return;
+        }
+        unsigned long cur = 0;
+        zmemcpy(&cur, g_guest_sigmask, sizeof(cur));
+        if (r[2]) {
+            zmemcpy((void *)(uintptr_t)r[2], &cur, sizeof(cur));
+        }
+        unsigned long setv = 0;
+        if (r[1]) zmemcpy(&setv, (const void *)(uintptr_t)r[1], sizeof(setv));
+        unsigned long nm = cur;
+        int how = (int)r[0];
+        if (r[1]) {
+            if (how == SIG_BLOCK) nm = cur | setv;
+            else if (how == SIG_UNBLOCK) nm = cur & ~setv;
+            else if (how == SIG_SETMASK) nm = setv;
+            else {
+                r[0] = (unsigned long)-EINVAL;
+                return;
+            }
+        }
+        zmemcpy(g_guest_sigmask, &nm, sizeof(nm));
+        unsigned long actual = nm & ~(1UL << (SIGSYS - 1));
+        long rr = gate6(__NR_rt_sigprocmask, SIG_SETMASK,
+                        (long)(uintptr_t)&actual, 0,
+                        (long)sizeof(actual), 0, 0);
+        if (rr == 0) {
+            zmemcpy((void *)&uc->uc_sigmask, &actual, sizeof(actual));
+            r[0] = 0;
+        } else {
+            r[0] = (unsigned long)rr;
+        }
         return;
     }
 
@@ -3395,9 +4141,19 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
                     er = -EBADF;
                     goto exec_finish;
                 }
+                if (!zfd_alive(dirfd)) {
+                    er = -EBADF;
+                    goto exec_finish;
+                }
                 direct_fd = dirfd;
                 have_gp = (fd_to_guest_path(dirfd, gpath, sizeof(gpath)) == 0);
-                if (!have_gp) zscpy(gpath, sizeof(gpath), "/dev/fd");
+                if (!have_gp) {
+                    if (is_internal_fd(dirfd) || !fd_is_memfd(dirfd)) {
+                        er = -EACCES;
+                        goto exec_finish;
+                    }
+                    zscpy(gpath, sizeof(gpath), "/memfd");
+                }
             } else {
                 follow = ((flags & AT_SYMLINK_NOFOLLOW) == 0);
                 int rr;
@@ -3438,16 +4194,7 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         }
     exec_finish:
         g_spawn_child = 0;
-        if (g_exec_notify_active) {
-            volatile int *sh = g_exec_notify_page;
-            g_exec_notify_active = 0;
-            g_exec_notify_page = NULL;
-            if (sh) {
-                *sh = (er == 0) ? 1 : (int)er;
-                gate6(__NR_futex, (long)(uintptr_t)sh, FUTEX_WAKE, 1, 0, 0, 0);
-                gate6(__NR_munmap, (long)(uintptr_t)sh, 4096, 0, 0, 0, 0);
-            }
-        }
+        zd_notify_exec_parent(er);
         if (er == 0) {
             uint64_t ua = g_pending_stack_addr, ul = g_pending_stack_len;
             g_pending_stack_addr = 0;
@@ -3463,13 +4210,24 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
 
     if (nr == __NR_rt_sigaction) {
         // Guest code must not replace the SIGSYS handler that drives path
-        // translation. Other signals are passed straight through.
-        if (r[0] == SIGSYS && r[1] != 0) {
+        // translation. Other signals are passed straight through; remember
+        // handler dispositions so exec can reset them like the kernel does.
+        int sig = (int)r[0];
+        if (sig == SIGSYS && r[1] != 0) {
             r[0] = 0;
             return;
         }
+        struct zd_ksigaction newact;
+        int has_new = (sig > 0 && sig <= 64 && r[1] != 0);
+        if (has_new) zmemcpy(&newact, (const void *)(uintptr_t)r[1], sizeof(newact));
         long rr = gate6(__NR_rt_sigaction, (long)r[0], (long)r[1], (long)r[2],
                         (long)r[3], 0, 0);
+        if (rr == 0 && has_new) {
+            uintptr_t h = 0;
+            zmemcpy(&h, &newact.handler, sizeof(h));
+            g_guest_sigacts[sig].handler = h;
+            g_guest_sigacts[sig].flags = newact.flags;
+        }
         r[0] = (unsigned long)rr;
         return;
     }
@@ -3480,7 +4238,32 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         const char *path = (const char *)(uintptr_t)r[1];
         if (path == NULL) {
             if (nr == __NR_utimensat) {
-                ret = gate6(nr, (long)r[0], (long)r[1], (long)r[2], (long)r[3], 0, 0);
+                int dfd = (int)r[0];
+                int fdok = 0;
+                char gp[ZD_MAX_PATH];
+                if (dfd == AT_FDCWD) {
+                    fdok = 1;
+                } else if (!is_internal_fd(dfd)) {
+                    int gr = fd_to_guest_path(dfd, gp, sizeof(gp));
+                    if (gr == 0) {
+                        if (policy_guest_path_protected(gp)) {
+                            ret = -EACCES;
+                            fdok = -1;
+                        } else {
+                            fdok = 1;
+                        }
+                    } else if (fd_is_memfd(dfd)) {
+                        fdok = 1;
+                    }
+                }
+                if (fdok < 0) {
+                    ret = -EACCES;
+                } else if (!fdok) {
+                    ret = -EBADF;
+                } else {
+                    ret = gate6(nr, (long)r[0], (long)r[1], (long)r[2],
+                                (long)r[3], 0, 0);
+                }
                 r[0] = (unsigned long)ret;
                 return;
             }
@@ -3493,8 +4276,25 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             else if (nr == __NR_fchownat) empty_fd = ((r[4] & AT_EMPTY_PATH) != 0);
             else if (nr == __NR_utimensat) empty_fd = ((r[3] & AT_EMPTY_PATH) != 0);
             if (empty_fd) {
-                ret = gate6(nr, (long)r[0], (long)r[1], (long)r[2], (long)r[3],
-                            (long)r[4], 0);
+                int dfd = (int)r[0];
+                int fdok = 0;
+                char gp[ZD_MAX_PATH];
+                if (!is_internal_fd(dfd)) {
+                    int gr = fd_to_guest_path(dfd, gp, sizeof(gp));
+                    if (gr == 0) {
+                        if (policy_guest_path_protected(gp)) {
+                            fdok = -1;
+                        } else {
+                            fdok = 1;
+                        }
+                    } else if (fd_is_memfd(dfd)) {
+                        fdok = 1;
+                    }
+                }
+                if (fdok < 0) ret = -EACCES;
+                else if (!fdok) ret = -EBADF;
+                else ret = gate6(nr, (long)r[0], (long)r[1], (long)r[2],
+                                 (long)r[3], (long)r[4], 0);
                 r[0] = (unsigned long)ret;
                 return;
             }
@@ -3509,31 +4309,69 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         } else if (nr == __NR_unlinkat || nr == __NR_mkdirat || nr == __NR_mknodat) {
             follow = 0;
         }
-        int dfd = -1, owned = 0, ro = 0;
-        char name[256];
-        int rr = resolve_at((int)r[0], path, follow, &dfd, &owned, name, sizeof(name), &ro);
-        if (rr != 0) {
-            ret = rr;
-        } else if (ro) {
-            ret = -EACCES;
-        } else {
-            if (nr == __NR_unlinkat) {
-                ret = gate6(__NR_unlinkat, dfd, (long)(uintptr_t)name, (long)r[2], 0, 0, 0);
-            } else if (nr == __NR_mkdirat) {
-                ret = gate6(__NR_mkdirat, dfd, (long)(uintptr_t)name, (long)r[2], 0, 0, 0);
-            } else if (nr == __NR_mknodat) {
-                ret = gate6(__NR_mknodat, dfd, (long)(uintptr_t)name, (long)r[2], (long)r[3], 0, 0);
-            } else if (nr == __NR_fchmodat) {
-                ret = gate6(__NR_fchmodat, dfd, (long)(uintptr_t)name, (long)r[2], 0, 0, 0);
-            } else if (nr == __NR_fchmodat2) {
-                ret = gate6(__NR_fchmodat2, dfd, (long)(uintptr_t)name, (long)r[2], (long)r[3], 0, 0);
-            } else if (nr == __NR_fchownat) {
-                ret = gate6(__NR_fchownat, dfd, (long)(uintptr_t)name, (long)r[2], (long)r[3], (long)r[4], 0);
-            } else {
-                ret = gate6(__NR_utimensat, dfd, (long)(uintptr_t)name, (long)r[2], (long)r[3], 0, 0);
+        int attempts = follow ? 8 : 1;
+        ret = -ENOENT;
+        for (int attempt = 0; attempt < attempts; attempt++) {
+            int dfd = -1, owned = 0, ro = 0;
+            char name[256];
+            int rr = resolve_at((int)r[0], path, follow, &dfd, &owned, name,
+                                sizeof(name), &ro);
+            if (rr != 0) { ret = rr; break; }
+            if (ro) {
+                ret = -EACCES;
+                if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+                break;
             }
+            int pfd = -1;
+            char host[ZD_MAX_PATH];
+            if (follow) {
+                int pin = open_pinned_final(dfd, name, &pfd);
+                if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+                if (pin == -EAGAIN) continue;
+                if (pin != 0) { ret = pin; break; }
+                if (fd_proc_path(pfd, host, sizeof(host)) != 0) {
+                    ret = -ENAMETOOLONG;
+                } else if (nr == __NR_fchmodat) {
+                    ret = gate6(__NR_fchmodat, AT_FDCWD,
+                                (long)(uintptr_t)host, (long)r[2], 0, 0, 0);
+                } else if (nr == __NR_fchmodat2) {
+                    ret = gate6(__NR_fchmodat2, AT_FDCWD,
+                                (long)(uintptr_t)host, (long)r[2],
+                                (long)(r[3] & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)),
+                                0, 0);
+                } else if (nr == __NR_fchownat) {
+                    ret = gate6(__NR_fchownat, AT_FDCWD,
+                                (long)(uintptr_t)host, (long)r[2],
+                                (long)r[3],
+                                (long)(r[4] & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)),
+                                0);
+                } else {
+                    ret = gate6(__NR_utimensat, AT_FDCWD,
+                                (long)(uintptr_t)host, (long)r[2],
+                                (long)(r[3] & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)),
+                                0, 0);
+                }
+                gate6(__NR_close, pfd, 0, 0, 0, 0, 0);
+            } else {
+                if (nr == __NR_unlinkat) {
+                    ret = gate6(__NR_unlinkat, dfd, (long)(uintptr_t)name, (long)r[2], 0, 0, 0);
+                } else if (nr == __NR_mkdirat) {
+                    ret = gate6(__NR_mkdirat, dfd, (long)(uintptr_t)name, (long)r[2], 0, 0, 0);
+                } else if (nr == __NR_mknodat) {
+                    ret = gate6(__NR_mknodat, dfd, (long)(uintptr_t)name, (long)r[2], (long)r[3], 0, 0);
+                } else if (nr == __NR_fchmodat) {
+                    ret = gate6(__NR_fchmodat, dfd, (long)(uintptr_t)name, (long)r[2], 0, 0, 0);
+                } else if (nr == __NR_fchmodat2) {
+                    ret = gate6(__NR_fchmodat2, dfd, (long)(uintptr_t)name, (long)r[2], (long)r[3], 0, 0);
+                } else if (nr == __NR_fchownat) {
+                    ret = gate6(__NR_fchownat, dfd, (long)(uintptr_t)name, (long)r[2], (long)r[3], (long)r[4], 0);
+                } else {
+                    ret = gate6(__NR_utimensat, dfd, (long)(uintptr_t)name, (long)r[2], (long)r[3], 0, 0);
+                }
+                if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+            }
+            break;
         }
-        if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
         r[0] = (unsigned long)ret;
         return;
     }
@@ -3603,6 +4441,26 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         }
         int flags = (int)r[4];
         if (oldp[0] == 0 && (flags & AT_EMPTY_PATH)) {
+            int ofd = (int)r[0];
+            char ogp[ZD_MAX_PATH];
+            int fdok = 0;
+            if (!is_internal_fd(ofd)) {
+                int gr = fd_to_guest_path(ofd, ogp, sizeof(ogp));
+                if (gr == 0) {
+                    if (policy_guest_path_protected(ogp)) fdok = -1;
+                    else fdok = 1;
+                } else if (fd_is_memfd(ofd)) {
+                    fdok = 1;
+                }
+            }
+            if (fdok < 0) {
+                r[0] = (unsigned long)-EACCES;
+                return;
+            }
+            if (!fdok) {
+                r[0] = (unsigned long)-EBADF;
+                return;
+            }
             int ndfd = -1, nowned = 0, ro = 0;
             char nname[256];
             int rr = resolve_at((int)r[2], newp, 0, &ndfd, &nowned, nname, sizeof(nname), &ro);
@@ -3622,27 +4480,70 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         char oname[256], nname[256];
         int follow_old = ((flags & AT_SYMLINK_FOLLOW) != 0);
         int ro1 = 0, ro2 = 0;
-        int rr1 = resolve_at((int)r[0], oldp, follow_old, &odfd, &oowned, oname, sizeof(oname), &ro1);
-        if (rr1 != 0) {
-            ret = rr1;
-        } else if (ro1) {
-            ret = -EACCES;
-        } else {
+        int old_pin = -1;
+        char old_host[ZD_MAX_PATH];
+        int old_arg_dfd = -1;
+        const char *old_arg_path = oname;
+        int old_done = 0;
+        ret = -ENOENT;
+        int old_attempts = follow_old ? 8 : 1;
+        for (int oa = 0; oa < old_attempts; oa++) {
+            odfd = -1; oowned = 0; ro1 = 0;
+            int rr1 = resolve_at((int)r[0], oldp, follow_old, &odfd,
+                                 &oowned, oname, sizeof(oname), &ro1);
+            if (rr1 != 0) { ret = rr1; old_done = 1; break; }
+            if (ro1) {
+                ret = -EACCES;
+                if (oowned) gate6(__NR_close, odfd, 0, 0, 0, 0, 0);
+                old_done = 1;
+                break;
+            }
+            if (follow_old) {
+                old_pin = -1;
+                int pin = open_pinned_final(odfd, oname, &old_pin);
+                if (oowned) gate6(__NR_close, odfd, 0, 0, 0, 0, 0);
+                oowned = 0;
+                odfd = -1;
+                if (pin == -EAGAIN) continue;
+                if (pin != 0) { ret = pin; old_done = 1; break; }
+                if (fd_proc_path(old_pin, old_host, sizeof(old_host)) != 0) {
+                    ret = -ENAMETOOLONG;
+                    old_done = 1;
+                    break;
+                }
+                old_arg_dfd = AT_FDCWD;
+                old_arg_path = old_host;
+            } else {
+                old_arg_dfd = odfd;
+                old_arg_path = oname;
+            }
+            old_done = 1;
+            break;
+        }
+        if (!old_done) ret = -ELOOP;
+        if (ret == -ENOENT && (oowned || old_pin >= 0 || follow_old)) {
+            // fall through to new-side resolution only when old side succeeded
+        }
+        if (old_done && ret == -ENOENT && old_arg_dfd == -1 && old_pin < 0) {
+            // old resolve failed and set ret; keep it
+        } else if (old_done && old_arg_dfd != -1) {
+            ret = 0;
             int rr2 = resolve_at((int)r[2], newp, 0, &ndfd, &nowned, nname, sizeof(nname), &ro2);
             if (rr2 != 0) {
                 ret = rr2;
             } else if (ro2) {
                 ret = -EACCES;
             } else {
-                ret = gate6(__NR_linkat, odfd, (long)(uintptr_t)oname,
+                ret = gate6(__NR_linkat, old_arg_dfd, (long)(uintptr_t)old_arg_path,
                             ndfd, (long)(uintptr_t)nname, (long)flags, 0);
                 if (ret == -EACCES || ret == -EPERM) {
-                    ret = copy_link_fallback(odfd, oname, ndfd, nname, flags);
+                    ret = copy_link_fallback(old_arg_dfd, old_arg_path, ndfd, nname, flags);
                 }
             }
         }
-        if (oowned) gate6(__NR_close, odfd, 0, 0, 0, 0, 0);
-        if (nowned) gate6(__NR_close, ndfd, 0, 0, 0, 0, 0);
+        if (oowned && odfd >= 0) gate6(__NR_close, odfd, 0, 0, 0, 0, 0);
+        if (old_pin >= 0) gate6(__NR_close, old_pin, 0, 0, 0, 0, 0);
+        if (nowned && ndfd >= 0) gate6(__NR_close, ndfd, 0, 0, 0, 0, 0);
         r[0] = (unsigned long)ret;
         return;
     }
@@ -3682,21 +4583,29 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
                 have_logical = 1;
             }
         }
-        int dfd = -1, owned = 0, ro = 0;
-        char name[256];
-        int rr = resolve_at(AT_FDCWD, path, 1, &dfd, &owned, name, sizeof(name), &ro);
-        if (rr != 0) {
-            r[0] = (unsigned long)rr;
-            return;
-        }
-        if (ro) {
+        long fd = -ELOOP;
+        for (int attempt = 0; attempt < 8; attempt++) {
+            int dfd = -1, owned = 0, ro = 0;
+            char name[256];
+            int rr = resolve_at(AT_FDCWD, path, 1, &dfd, &owned, name,
+                                sizeof(name), &ro);
+            if (rr != 0) { fd = rr; break; }
+            if (ro) {
+                if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+                fd = -EACCES;
+                break;
+            }
+            int ofd = -1, retry = 0;
+            long orr = open_final_atomic(dfd, name,
+                                         O_RDONLY | O_DIRECTORY | O_CLOEXEC,
+                                         0, 1, &retry);
             if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
-            r[0] = (unsigned long)-EACCES;
-            return;
+            if (retry || orr == -ELOOP) continue;
+            if (orr < 0) { fd = (int)orr; break; }
+            ofd = (int)orr;
+            fd = ofd;
+            break;
         }
-        long fd = gate6(__NR_openat, dfd, (long)(uintptr_t)name,
-                        O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
-        if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
         if (fd < 0) {
             r[0] = (unsigned long)fd;
             return;
@@ -3769,8 +4678,16 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             else if (nr == __NR_faccessat2 && (r[3] & AT_EMPTY_PATH)) empty_fd_op = 1;
         }
         if (empty_fd_op) {
-            ret = gate6(nr, (long)r[0], (long)r[1], (long)r[2], (long)r[3],
-                        (long)r[4], (long)r[5]);
+            int fd = (int)r[0];
+            int fdok = 0;
+            char gp[ZD_MAX_PATH];
+            if (!is_internal_fd(fd) && fd >= 0) {
+                if (fd_to_guest_path(fd, gp, sizeof(gp)) == 0) fdok = 1;
+                else if (fd_is_memfd(fd)) fdok = 1;
+            }
+            ret = fdok ? gate6(nr, (long)r[0], (long)r[1], (long)r[2],
+                               (long)r[3], (long)r[4], (long)r[5])
+                       : -EBADF;
             r[0] = (unsigned long)ret;
             return;
         }
@@ -3786,31 +4703,92 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         } else if (nr == __NR_faccessat2) {
             follow = ((r[3] & AT_SYMLINK_NOFOLLOW) == 0);
         }
-        int dfd = -1, owned = 0, ro = 0;
-        char name[256];
-        int rr = resolve_at((int)r[0], path, follow, &dfd, &owned, name, sizeof(name), &ro);
-        if (rr != 0) {
-            ret = rr;
-        } else if (nr == __NR_openat) {
-            if (ro && open_flags_need_write((int)r[2])) {
-                ret = -EACCES;
-            } else {
-                ret = gate5(__NR_openat, dfd, (long)(uintptr_t)name, (long)r[2], (long)r[3]);
+        int attempts = follow ? 8 : 1;
+        ret = -ENOENT;
+        for (int attempt = 0; attempt < attempts; attempt++) {
+            int dfd = -1, owned = 0, ro = 0;
+            char name[256];
+            int rr = resolve_at((int)r[0], path, follow, &dfd, &owned, name,
+                                sizeof(name), &ro);
+            if (rr != 0) { ret = rr; break; }
+            if (nr == __NR_readlinkat) {
+                ret = gate5(__NR_readlinkat, dfd, (long)(uintptr_t)name,
+                            (long)r[2], (long)r[3]);
+                if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+                break;
             }
-        } else if (nr == __NR_newfstatat) {
-            ret = gate5(__NR_newfstatat, dfd, (long)(uintptr_t)name, (long)r[2], (long)r[3]);
-        } else if (nr == __NR_readlinkat) {
-            ret = gate5(__NR_readlinkat, dfd, (long)(uintptr_t)name, (long)r[2], (long)r[3]);
-        } else if (nr == __NR_statx) {
-            ret = gate6(__NR_statx, dfd, (long)(uintptr_t)name, (long)r[2],
-                        (long)r[3], (long)r[4], 0);
-        } else if (nr == __NR_faccessat) {
-            ret = gate6(__NR_faccessat, dfd, (long)(uintptr_t)name, (long)r[2], 0, 0, 0);
-        } else {
-            ret = gate6(__NR_faccessat2, dfd, (long)(uintptr_t)name, (long)r[2],
-                        (long)r[3], 0, 0);
+            if (nr == __NR_openat && !follow) {
+                if (ro && open_flags_need_write((int)r[2])) {
+                    ret = -EACCES;
+                } else {
+                    ret = gate5(__NR_openat, dfd, (long)(uintptr_t)name,
+                                (long)r[2], (long)r[3]);
+                }
+                if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+                break;
+            }
+            if (nr == __NR_openat && follow) {
+                if (ro && open_flags_need_write((int)r[2])) {
+                    ret = -EACCES;
+                    if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+                    break;
+                }
+                int retry = 0;
+                long ofd = open_final_atomic(dfd, name, (int)r[2],
+                                             (unsigned long)r[3], 1, &retry);
+                if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+                if (retry || ofd == -ELOOP) continue;
+                ret = ofd;
+                break;
+            }
+            if (follow) {
+                int pfd = -1;
+                int pin = open_pinned_final(dfd, name, &pfd);
+                if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+                if (pin == -EAGAIN) continue;
+                if (pin != 0) { ret = pin; break; }
+                char host[ZD_MAX_PATH];
+                int pr = fd_proc_path(pfd, host, sizeof(host));
+                if (pr != 0) {
+                    ret = pr;
+                } else if (nr == __NR_newfstatat) {
+                    ret = gate5(__NR_newfstatat, AT_FDCWD,
+                                (long)(uintptr_t)host, (long)r[2],
+                                (long)(r[3] & ~AT_SYMLINK_NOFOLLOW & ~AT_EMPTY_PATH));
+                } else if (nr == __NR_statx) {
+                    ret = gate6(__NR_statx, AT_FDCWD, (long)(uintptr_t)host,
+                                (long)(r[2] & ~AT_SYMLINK_NOFOLLOW & ~AT_EMPTY_PATH),
+                                (long)r[3], (long)r[4], 0);
+                } else if (nr == __NR_faccessat) {
+                    ret = gate6(__NR_faccessat, AT_FDCWD,
+                                (long)(uintptr_t)host, (long)r[2], 0, 0, 0);
+                } else {
+                    ret = gate6(__NR_faccessat2, AT_FDCWD,
+                                (long)(uintptr_t)host, (long)r[2],
+                                (long)(r[3] & ~AT_SYMLINK_NOFOLLOW & ~AT_EMPTY_PATH),
+                                0, 0);
+                }
+                gate6(__NR_close, pfd, 0, 0, 0, 0, 0);
+                break;
+            }
+            // follow == 0 (non-openat): final component is intentionally not
+            // followed; dfd is pinned so only the final component can race.
+            if (nr == __NR_newfstatat) {
+                ret = gate5(__NR_newfstatat, dfd, (long)(uintptr_t)name,
+                            (long)r[2], (long)r[3]);
+            } else if (nr == __NR_statx) {
+                ret = gate6(__NR_statx, dfd, (long)(uintptr_t)name,
+                            (long)r[2], (long)r[3], (long)r[4], 0);
+            } else if (nr == __NR_faccessat) {
+                ret = gate6(__NR_faccessat, dfd, (long)(uintptr_t)name,
+                            (long)r[2], 0, 0, 0);
+            } else {
+                ret = gate6(__NR_faccessat2, dfd, (long)(uintptr_t)name,
+                            (long)r[2], (long)r[3], 0, 0);
+            }
+            if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+            break;
         }
-        if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
         r[0] = (unsigned long)ret;
         return;
     }
@@ -3941,19 +4919,17 @@ static int install_filter(void)
         __NR_lremovexattr, __NR_sendto, __NR_sendmsg, __NR_sendmmsg,
         __NR_recvfrom, __NR_recvmsg, __NR_accept, __NR_accept4,
         __NR_open_tree, __NR_io_uring_setup,
+        __NR_close, __NR_close_range, __NR_dup, __NR_dup3, __NR_fcntl,
+        __NR_exit, __NR_exit_group, __NR_timer_create, __NR_timer_delete,
 #ifdef __NR_vfork
         __NR_vfork,
 #endif
     };
     for (unsigned i = 0; i < sizeof(trapped) / sizeof(trapped[0]); i++) {
+        if (ntrap >= 64) return -1;
         trap_jeq[ntrap++] = n;
         filter[n++] = (struct sock_filter){ .code = BPF_JMP | BPF_JEQ | BPF_K,
                                              .jt = 0, .jf = 0, .k = (uint32_t)trapped[i] };
-    }
-    if (g_stats_enabled) {
-        trap_jeq[ntrap++] = n;
-        filter[n++] = (struct sock_filter){ .code = BPF_JMP | BPF_JEQ | BPF_K,
-                                             .jt = 0, .jf = 0, .k = (uint32_t)__NR_exit_group };
     }
     // Legacy clone: only vfork-style (CLONE_VFORK) creation is trapped and
     // emulated as a plain fork; threads/coroutines and plain fork pass through.
@@ -4006,6 +4982,12 @@ static void zdsv_init(void)
 {
     const char *root = getenv("ZD_SV_ROOT");
     if (!root || !*root) return;
+#if !defined(__aarch64__)
+    // The seccomp trap table and syscall translation are only validated on
+    // aarch64; refuse to initialize on other architectures instead of running
+    // with an incomplete filter (legacy x86_64 syscalls are not trapped).
+    _exit(127);
+#endif
 
     {
         const char *st = getenv("ZD_SV_STATS");
@@ -4030,18 +5012,23 @@ static void zdsv_init(void)
     if (rnd) zmemcpy(g_random, rnd, sizeof(g_random));
     else memset(g_random, 0x5a, sizeof(g_random));
 
-    if (zslen(root) < sizeof(g_root_host)) zscpy(g_root_host, sizeof(g_root_host), root);
+    if (zscpy(g_root_host, sizeof(g_root_host), root) != 0) _exit(127);
     {
         // Canonicalize the root path so host getcwd() output (which resolves
         // aliases such as /data/user/0 -> /data/data) can be stripped back to
         // a guest-relative cwd.
         char realroot[2048];
-        if (realpath(root, realroot) && zslen(realroot) < sizeof(g_root_host)) {
-            zscpy(g_root_host, sizeof(g_root_host), realroot);
+        if (!realpath(root, realroot) ||
+            zscpy(g_root_host, sizeof(g_root_host), realroot) != 0) {
+            _exit(127);
         }
     }
-    g_rootfd = open(root, O_PATH | O_DIRECTORY | O_CLOEXEC);
-    if (g_rootfd < 0) return;
+    {
+        int rfd = open(g_root_host, O_PATH | O_DIRECTORY | O_CLOEXEC);
+        if (rfd < 0) _exit(127);
+        g_rootfd = zclaim_internal_fd_raw(rfd);
+        if (g_rootfd < 0) _exit(127);
+    }
     {
         char hc[2048];
         long gr = gate6(__NR_getcwd, (long)(uintptr_t)hc, sizeof(hc), 0, 0, 0, 0);
@@ -4068,34 +5055,54 @@ static void zdsv_init(void)
     const char *binds = getenv("ZD_SV_BINDS");
     if (binds && *binds) {
         char buf[1024];
-        if (zscpy(buf, sizeof(buf), binds) == 0) {
-            char *p = buf;
-            while (*p && g_nbinds < ZD_MAX_BINDS) {
-                char *comma = p;
-                while (*comma && *comma != ',') comma++;
-                if (*comma) *comma++ = 0;
-                char *eq = p;
-                while (*eq && *eq != '=') eq++;
-                char *host = p;
-                if (*eq == '=') {
-                    *eq = 0;
-                    host = eq + 1;
-                }
-                if (*p && *host) {
-                    int fd = open(host, O_PATH | O_DIRECTORY | O_CLOEXEC);
-                    if (fd >= 0) {
-                        zscpy(g_binds[g_nbinds].guest, sizeof(g_binds[g_nbinds].guest), p);
-                        zscpy(g_binds[g_nbinds].host, sizeof(g_binds[g_nbinds].host), host);
-                        g_binds[g_nbinds].fd = fd;
-                        if (zscmp(p, "/proc") == 0) g_binds[g_nbinds].kind = ZD_BIND_PROC;
-                        else if (zscmp(p, "/sys") == 0) g_binds[g_nbinds].kind = ZD_BIND_SYS;
-                        else g_binds[g_nbinds].kind = ZD_BIND_NORMAL;
-                        g_nbinds++;
-                    }
-                }
-                if (!*comma) break;
-                p = comma;
+        if (zscpy(buf, sizeof(buf), binds) != 0) _exit(127);
+        char *p = buf;
+        while (*p) {
+            if (g_nbinds >= ZD_MAX_BINDS) _exit(127);
+            char *comma = p;
+            while (*comma && *comma != ',') comma++;
+            if (*comma) *comma++ = 0;
+            char *eq = p;
+            while (*eq && *eq != '=') eq++;
+            char *guest = p;
+            char *host = NULL;
+            if (*eq == '=') {
+                *eq = 0;
+                host = eq + 1;
             }
+            if (!*guest || !host || !*host || guest[0] != '/') _exit(127);
+            size_t gl = zslen(guest);
+            while (gl > 1 && guest[gl - 1] == '/') guest[--gl] = 0;
+            char realhost[2048];
+            if (!realpath(host, realhost)) _exit(127);
+            int fd = open(realhost, O_PATH | O_DIRECTORY | O_CLOEXEC);
+            if (fd < 0) _exit(127);
+            fd = zclaim_internal_fd_raw(fd);
+            if (fd < 0) _exit(127);
+            if (zscpy(g_binds[g_nbinds].guest, sizeof(g_binds[g_nbinds].guest), guest) != 0 ||
+                zscpy(g_binds[g_nbinds].host, sizeof(g_binds[g_nbinds].host), realhost) != 0) {
+                _exit(127);
+            }
+            g_binds[g_nbinds].fd = fd;
+            if (zscmp(guest, "/proc") == 0) g_binds[g_nbinds].kind = ZD_BIND_PROC;
+            else if (zscmp(guest, "/sys") == 0) g_binds[g_nbinds].kind = ZD_BIND_SYS;
+            else g_binds[g_nbinds].kind = ZD_BIND_NORMAL;
+            g_nbinds++;
+            if (!*comma) break;
+            p = comma;
+        }
+    }
+
+    {
+        unsigned long initmask = 0;
+        long mr = gate6(__NR_rt_sigprocmask, 0, 0, (long)(uintptr_t)&initmask,
+                        (long)sizeof(initmask), 0, 0);
+        if (mr == 0) {
+            zmemcpy(g_guest_sigmask, &initmask, sizeof(initmask));
+            unsigned long actual = initmask & ~(1UL << (SIGSYS - 1));
+            (void)gate6(__NR_rt_sigprocmask, SIG_SETMASK,
+                        (long)(uintptr_t)&actual,
+                        (long)sizeof(actual), 0, 0, 0);
         }
     }
 
@@ -4108,6 +5115,6 @@ static void zdsv_init(void)
     sa.sa_sigaction = sigsys_handler;
     sa.sa_flags = SA_SIGINFO | SA_RESTART | SA_NODEFER;
     sigemptyset(&sa.sa_mask);
-    if (sigaction(SIGSYS, &sa, NULL) != 0) return;
-    (void)install_filter();
+    if (sigaction(SIGSYS, &sa, NULL) != 0) _exit(127);
+    if (install_filter() != 0) _exit(127);
 }
