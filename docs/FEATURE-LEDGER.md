@@ -79,6 +79,7 @@
 | T29 | **OSC 133 语义提示 + 命令完成通知 + 命令时间线**：`zd_vt` 解析 OSC 133 A/B/C/D；来宾 bash 启动时注入 `zz-osc133.sh` 发标记；按 pane 追踪命令并在后台发完成/失败通知；命令时间线落管家面板「命令」页签，提示符提取优先使用 B 标记语义提示符 | ✅ **已完成（2026-12-24，未发版）** | 见 §6.35；`rust/vt` 96 passed；云主机 `rust/core` 324 passed / 3 ignored + 5 integration passed；本地 `:app:testDebugUnitTest :terminal-core:testDebugUnitTest` 与静态门禁全通过；NDK r27 重建 `libzd_jni.so` 13,979,456 B / `1bed9df7…fa107e`（4 个 PT_LOAD 均 0x4000 对齐）；未改版本号、未发版 |
 | T30 | **Debian 13 rootfs 适配层（overlay）P0+P1**：只放配置的 overlay，不改 Debian 包/二进制、不改版本号。**P0**＝overlay 清单化（文件+SHA-256+适用 Debian 版本，Rust 在 rootfs 安装/升级时重放、校验、自愈）＋ `/etc/apt/apt.conf.d/99zhengdao`（`APT::Sandbox::User "root"` 固化、非交互、不装 recommends、弱网重试）＋ `/usr/sbin/policy-rc.d` 写 `exit 101` ＋ `/etc/dpkg/dpkg.cfg.d/zz-zhengdao` 排除 doc/man（保留 `copyright`）。**P1**＝TERM/terminfo、`LANG=C.UTF-8`、inputrc（bracketed paste 按 VT 能力）、`/etc/profile.d/zz-*` 统一落点（PATH 防重置/npm registry/OSC 133 已有）＋ CI `dpkg -S` 冲突门禁 ＋ rootfs 升版重放冒烟（apt update/install、bash、locale、terminfo、curl、`tty`/`stty size`） | 🔜 **已登记待做（2026-12-27 用户定）** | 边界：overlay 全部走专用路径，必须覆盖 dpkg 文件时用 `dpkg-divert`；由 Rust 单一真源生成/校验，不散写 `build-rootfs.sh`；不动 Rust 核心/JNI/`.so`、零新增依赖。不含 P2（Rust 原生 `.deb` 解包、Codex 切 `direct` 均为可选，未立项）；详见 §6.5 D |
 | T31 | **终端核心防畸形输入加固第一批**：补丁元数据首成员超限 fail-closed；`parse_patch_info` 严格校验非注释删除行数并拒绝 NUL；VT CSI 参数/子参数溢出丢弃多余数字；补边界与动盘前拒绝回归测试 | ✅ **已完成并真机验证（2026-12-27，未发版）** | 见 §6.43；提交 `34a0739`、`1a86e39`；`rust/core` 325 passed / 3 ignored + 5 integration passed、`rust/vt` 97 passed；静态门禁全过；重建 `libzd_jni.so` 13,934,368 B / `66714b1e…`，APK 真机覆盖安装并执行终端 `echo zd_ok` 通过；CI run `52062289442` 的 `build` 与 `proot-integration-arm64` 均 success |
+| T32 | **proot 路径解析 TOCTOU 加固（B 类转待做，分阶段）**：不改内核/不加依赖，只在 `zd_proot` 第一方 Rust 里做。① 攻击/回归夹具：并发把路径组件换成指向宿主绝对路径的软链，openat supervisor 与 ptrace tracer 各一条（测试构建可在 resolve 与 open 之间加可控停顿做确定性复现），断言无法读写 rootfs/bind 外宿主文件；② `openat` 热路径（`seccomp.rs::handle_openat_notif`）从「`resolve_bytes` → 宿主路径字符串 → `libc::openat`」改为 openat2 锚定式（rootfs/bind 各锚点 fd + `RESOLVE_IN_ROOT`/`RESOLVE_BENEATH` + `RESOLVE_NO_MAGICLINKS`，保留 `/proc` `/sys` `/dev`、identity bind 与跨挂载绝对软链语义；落地前真机确认 App 域 seccomp 允许 `openat2`）；③ 按 `PROOT-SYSCALL-MATRIX` 清点其余 tracer 路径类 syscall（含 `O_PATH`，不能靠 ADDFD 注 fd），逐个评估 fd 锚定或 supervisor on-behalf 代执行 | 🔜 **已登记待做（2026-12-27 用户定）** | 调研结论见 §6.41；Landlock 在 5.15/6.1/6.6 GKI 无 `CONFIG_SECURITY_LANDLOCK`（16-6.12 才有），本机 5.15 不指望；**TOCTOU 加固≠沙箱**：策略档（只读/只写工作区）、可信的进程树标记、网络管控另立项未记；③ 未完成前不宣称硬安全边界；零新增依赖、不改版本号、不发版 |
 
 ## 四、决定了不做
 
@@ -271,6 +272,7 @@
 **D. 已立项未实现**
 - **T23 内嵌 GUI 显示宿主**：方案定案（见 §七、§7.11 待实现清单），尚未开工；含单应用 Wayland compositor、`GuiSessionService`/`GuiActivity`、Agent 页签改造与安装器、ACP 入口下线。
 - **T30 Debian 13 rootfs 适配层（overlay）P0+P1**：2026-12-27 登记待做，范围与边界见 §三 T30；只做 P0（overlay 清单化 ＋ apt 沙箱用户/非交互/弱网参数 ＋ policy-rc.d ＋ dpkg 排除 doc/man）与 P1（TERM/terminfo、C.UTF-8、inputrc、profile.d 统一落点 ＋ `dpkg -S` 冲突门禁 ＋ rootfs 升版冒烟），不改 Debian 包与版本号；P2（Rust 原生 `.deb` 解包、Codex 切 `direct`）为可选未立项。
+- **T32 proot 路径解析 TOCTOU 加固（B 类转待做，2026-12-27 登记）**：先写攻击/回归夹具，再把 `openat` 热路径改 openat2 锚定式，再按矩阵清点其余 tracer 路径类 syscall；范围与边界见 §三 T32，调研结论见 §6.41；不含沙箱策略层（只读/只写工作区档、进程树标记、网络管控另立项未记）。
 - ~~**T28 权限申请集中显化（2026-12-24 用户定，先记不急着开工）**~~：已改为正式开工并完成（2026-12-24，见 §6.31）。在工作台「任务」页把通知、所有文件访问、电池优化白名单三项按顺序显化并逐项提供申请/去设置入口；新装默认未授予。
 
 **E. 已修缺陷（原「已知未修」）**
@@ -942,12 +944,19 @@ Compose UI / Android 壳（Kotlin）
 - **测试与验证**：新增 `seccomp.rs::addfd_send_fallback_covers_old_kernel_errnos`（覆盖 `EINVAL/ENOTTY/EOPNOTSUPP/ENOSYS` 与非回退 errno）与 `remote_cstring_reads_long_path_and_enforces_limit`（1200B 长路径 + 超过 4096B 回 `ENAMETOOLONG`）；`cargo check --lib --tests --target aarch64-linux-android --locked` 通过；Windows 宿主 `cargo test --quiet --locked` 24 passed（21+3）；aarch64 测试二进制真机 `AD3J023824001723` 跑 **39 passed / 0 failed**；`check-security-gates.py`、`check-proot-matrix.py`（61 syscalls / 63 PASS / 12 unit refs）、`check-unsafe.py` 均通过。Windows NDK r27.2.12479018 重建 `libzd_proot.so` 为 785960 B / `c65711968e70a0076d84392e1b3d333d36e8dfb3057f474c3ce862f68fcda6a4`（4 个 PT_LOAD 均 0x4000 对齐），`ProotBinaries.PINNED`、`PROVENANCE.md` §4 与第 55 条已同步。
 - **真机实测**（release APK 11,806,737 B 覆盖安装）：guest `Seccomp_filters: 2`；tracer 线程 `libzd_proot.so`、`zd-notif-0`、`zd-notif-1` 存在，两个 worker 的 `/proc/<tid>/status` `SigBlk=ffffec00fffbfeff`（主线程仅 `0000000080000000`），信号屏蔽生效；2000 次普通 openat 循环 0.116s（上一轮同机读数 0.132s，非受控基准）；485 字节长路径递归目录读取通过；`O_PATH` 打开 `state.db` 得 `mode=100600`；8 线程各 300 次并发 openat 通过。未改 `libzd_jni.so`、`versionCode`/`versionName`，未发版。
 
-### 6.41 未决缺口：proot 路径解析 TOCTOU 加固（B 类，2026-12-26 登记，未实现）
+### 6.41 未决缺口：proot 路径解析 TOCTOU 加固（B 类，2026-12-26 登记，未实现；2026-12-27 调研补充，转 T32 分阶段待做）
 
 - **问题**：`Rootfs::resolve_bytes` 在用户态逐段 `symlink_metadata`/`read_link` 解析 guest 路径，之后 seccomp supervisor 或 ptrace tracer 再把拼出的宿主路径字符串交给内核 `openat`/`openat2`/stat/unlink 等 syscall。恶意 guest 可以在“解析完成 → 内核打开”之间并发把路径组件替换为指向 rootfs/bind 之外的宿主绝对软链，造成 proot 路径边界逃逸；`openat` USER_NOTIF worker 与 ptrace 路径类 syscall 都存在同一窗口。这是 proot 类方案的共性弱点，不是本轮 A/B 引入。
 - **影响范围**：所有经 `resolve_bytes` 翻译的路径类 syscall（`openat`、`openat2`、`newfstatat`、`statx`、`faccessat*`、`readlinkat`、`unlinkat`、`renameat*`、`linkat`、`symlinkat`、`mkdirat`、`mknodat`、`fchmodat*`、`utimensat` 等）；`/proc`、`/sys`、`/dev` 与 host==guest identity bind 有独立 passthrough 语义，需一并考虑。
 - **待办**：① 先写攻击/回归夹具（并发替换软链，断言无法打开 rootfs 外宿主文件）；② 评估 fd-based 逐组件 `O_PATH|O_NOFOLLOW` 或 `openat2(RESOLVE_BENEATH|RESOLVE_NO_MAGICLINKS)` 安全解析方案，必须保留 `/proc`、`/dev`、identity bind 与 guest 绝对软链语义；③ 只修 worker 无法覆盖 tracer 的字符串路径路径，需要整体设计。
-- **状态**：未实现，不计入本轮 A/B 交付；本轮未改相关代码。
+- **2026-12-27 调研补充**：
+  - **同类风险与资料**：seccomp USER_NOTIF 用 `CONTINUE` 放行时，supervisor 检查与内核解析不是同一时刻，仍留竞态（nalar.dev，2026-09）；给 agent 文件工具的「先检查路径再 open」也正被软链竞态打穿（dreaming.press，2026-07）。openat2（Linux 5.6+）的 `RESOLVE_IN_ROOT`/`RESOLVE_BENEATH`/`RESOLVE_NO_MAGICLINKS` 能在一次 syscall 内原子解析并约束，`O_PATH` fd 结果不受后续 rename 影响（luth.io，2026-09；LPC 2025 路径安全）；本仓 syscall 矩阵已处理 `openat2`（437），但 Android App 域 seccomp 是否允许直接调用需真机验证。
+  - **Landlock 可用性**：Sandlock（arXiv 2605.26298，2026-05）用 Landlock + seccomp-bpf + USER_NOTIF 分工，但硬性要求 Landlock ABI 6（Linux 6.12+）；AOSP GKI `gki_defconfig` 的 android13-5.15 / android14-6.1 / android15-6.6 未见 `CONFIG_SECURITY_LANDLOCK`，android16-6.12 已有 `CONFIG_SECURITY_LANDLOCK=y`。本机 PGT-AN10 为 5.15.194-android13，默认不指望（真要解得真机探测 `/proc/config.gz` 或直接调 `landlock_create_ruleset`）；且 worker 代开 fd 会绕过 tracee 的 Landlock 域，不能指望它替本项兜底。
+  - **同类项目**：proot-distro 2026 年三个 CVE（CVE-2026-54574 安装 tar 绝对软链逃逸、GHSA-mfr4 copy 路径穿越、CVE-2026-54727 restore 跨容器硬链）都在安装/复制/恢复层；搜索未见 PRoot 上游对运行期 TOCTOU 的公开修复，proot-next 架构文档也未提。agentsh 的做法可借鉴：元数据 syscall 走 USER_NOTIF、封 `io_uring` 防绕过、先把 `/proc/self/fd/N` 等魔术链接解成真实目标再判策略；其 `ID_VALID` 夹逼只保证通知有效，不锁路径。
+  - **仓库现状复核（2026-12-27）**：`6dbf177`/`fb07537`/`49a7b34` 是 seccomp 性能与 supervisor 健壮化，不含访问控制；`seccomp.rs::handle_openat_notif` 仍是 `resolve_bytes` → 宿主路径串 → `libc::openat`，`notif_id_valid` 在 open 之后只校通知；tracer `translate_path` 仍把宿主路径写进 tracee scratch 交其自己执行；`policy.rs` 无策略档。
+  - **分阶段建议（已登记 §三 T32）**：① 夹具先行；② openat 热路径改 openat2 锚定式（绑定挂载/跨挂载软链与 `/proc` 等直通语义逐条保真）；③ 按 61 syscall 矩阵清点其余 tracer 路径类 syscall，逐个定 fd 锚定或 on-behalf 代执行。
+  - **与沙箱的关系**：TOCTOU 加固只解决「边界守不守得住」，不提供任何读写/网络策略；策略沙箱（只读/只写工作区档、可信进程树标记、按子树禁网）需另立项，两者共用同一张 syscall 覆盖表，但不是一个东西。
+- **状态**：未实现（2026-12-27 转入 T32 分阶段待做，第①–③ 阶段均未开工）；不计入本轮 A/B 交付。
 
 ### 6.42 v0.2.7 修复重发记录（2026-12-26）
 
