@@ -8,6 +8,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ZDSV_DIR="$(cd "$HERE/.." && pwd)"
+REPO_ROOT="$(cd "$ZDSV_DIR/../.." && pwd)"
 OUT="${1:-$HERE/out}"
 KEYSTORE="${ZD_SV_KEYSTORE:-$HOME/.android/debug.keystore}"
 
@@ -138,9 +139,15 @@ for abi_target in \
   "$CLANG" "--target=$target" -O2 -fno-stack-protector -fno-builtin \
     -Wl,-z,max-page-size=16384 \
     -o "$OUT/$abi/libzd_sv_launch.so" "$ZDSV_DIR/zd_sv_launch.c"
+  # 第 1 方静态基准夹具（复用 proot 夹具源码，仅测试包使用，不入 jniLibs）
+  "$CLANG" "--target=$target" -O2 -static -pthread -s \
+    -Wl,-z,max-page-size=16384 \
+    -o "$OUT/$abi/libzd_bench.so" "$REPO_ROOT/tools/proot-fixtures/bench_proot.c"
 done
 cp "$OUT/arm64/libzd_sv_launch.so" "$OUT/build/apkroot/lib/arm64-v8a/libzd_sv_launch.so"
 cp "$OUT/x86_64/libzd_sv_launch.so" "$OUT/build/apkroot/lib/x86_64/libzd_sv_launch.so"
+cp "$OUT/arm64/libzd_bench.so" "$OUT/build/apkroot/lib/arm64-v8a/libzd_bench.so"
+cp "$OUT/x86_64/libzd_bench.so" "$OUT/build/apkroot/lib/x86_64/libzd_bench.so"
 
 echo "== build probe dex"
 "$JAVAC" -encoding UTF-8 --release 11 -classpath "$(host_path "$ANDROID_JAR")" \
@@ -164,7 +171,8 @@ if command -v zip >/dev/null 2>&1; then
   (cd "$OUT/build/apkroot" && zip -qr "$(host_path "$OUT/build/unsigned.apk")" .)
 else
   (cd "$OUT/build/apkroot" && "$JAR" uf "$(host_path "$OUT/build/unsigned.apk")" \
-    classes.dex lib/arm64-v8a/libzd_sv_launch.so lib/x86_64/libzd_sv_launch.so)
+    classes.dex lib/arm64-v8a/libzd_sv_launch.so lib/arm64-v8a/libzd_bench.so \
+    lib/x86_64/libzd_sv_launch.so lib/x86_64/libzd_bench.so)
 fi
 "$ZIPALIGN" -f 4 "$(host_path "$OUT/build/unsigned.apk")" "$(host_path "$OUT/build/aligned.apk")"
 "$APKSIGNER" sign --ks "$(host_path "$KEYSTORE")" \
@@ -175,8 +183,9 @@ fi
 
 echo "== done"
 ls -l "$OUT/zdsv-probe.apk" \
-      "$OUT/arm64/libzd_sv.so" "$OUT/arm64/libzd_sv_launch.so" \
-      "$OUT/x86_64/libzd_sv.so" "$OUT/x86_64/libzd_sv_launch.so"
+      "$OUT/arm64/libzd_sv.so" "$OUT/arm64/libzd_sv_launch.so" "$OUT/arm64/libzd_bench.so" \
+      "$OUT/x86_64/libzd_sv.so" "$OUT/x86_64/libzd_sv_launch.so" "$OUT/x86_64/libzd_bench.so"
 if command -v sha256sum >/dev/null 2>&1; then
-  sha256sum "$OUT/arm64/libzd_sv.so" "$OUT/x86_64/libzd_sv.so" "$OUT/zdsv-probe.apk"
+  sha256sum "$OUT/arm64/libzd_sv.so" "$OUT/x86_64/libzd_sv.so" \
+            "$OUT/arm64/libzd_bench.so" "$OUT/x86_64/libzd_bench.so" "$OUT/zdsv-probe.apk"
 fi

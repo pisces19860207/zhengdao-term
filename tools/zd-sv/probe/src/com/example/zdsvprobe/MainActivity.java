@@ -14,11 +14,15 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 public class MainActivity extends Activity {
     private File filesDir;
@@ -31,12 +35,170 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        final String mode = getIntent() != null ? getIntent().getStringExtra("zd_mode") : null;
         new Thread(new Runnable() {
             @Override
             public void run() {
-                runProbe();
+                if ("bench".equals(mode)) {
+                    runBench();
+                } else {
+                    runProbe();
+                }
             }
         }, "zdsv-probe").start();
+    }
+
+    private static final String[] BENCH_SCENARIOS = {
+            "open_close", "stat", "readlink", "open_read_close",
+            "walk_2000", "exec_100", "mt_open_4x"
+    };
+
+    private Map<String, String> benchGuestEnv() {
+        Map<String, String> env = new HashMap<String, String>();
+        env.put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+        env.put("HOME", "/root");
+        env.put("ZD_SV_ROOT", rootfs.getAbsolutePath());
+        env.put("ZD_SV_BINDS", "/dev=/dev,/proc=/proc,/sys=/sys");
+        env.put("LD_PRELOAD", new File(filesDir, "libzd_sv.so").getAbsolutePath());
+        return env;
+    }
+
+    private String runBenchCommand(String[] cmd, boolean zdMode, boolean stats)
+            throws IOException, InterruptedException {
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        pb.redirectErrorStream(true);
+        pb.environment().clear();
+        if (zdMode) {
+            pb.environment().putAll(benchGuestEnv());
+            if (stats) {
+                pb.environment().put("ZD_SV_STATS", "1");
+            }
+        }
+        Process p = pb.start();
+        if (!p.waitFor(180, TimeUnit.SECONDS)) {
+            p.destroyForcibly();
+            throw new IOException("bench timeout: " + String.join(" ", cmd));
+        }
+        String text;
+        try (InputStream in = p.getInputStream()) {
+            text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        int rc = p.exitValue();
+        if (rc != 0) {
+            throw new IOException("bench rc=" + rc + " cmd=" + String.join(" ", cmd)
+                    + " out=" + text.replace('\n', ' '));
+        }
+        return text;
+    }
+
+    private void writeSection(String header, String text) throws IOException {
+        write(header + "\n");
+        for (String line : text.split("\n")) {
+            if (!line.isEmpty()) {
+                write(line + "\n");
+            }
+        }
+    }
+
+    private void runBench() {
+        int fails = 0;
+        int rounds = 5;
+        try {
+            filesDir = getFilesDir();
+            rootfs = new File(filesDir, "rootfs");
+            resultOut = new FileOutputStream(new File(filesDir, "bench_result.txt"), false);
+            rounds = getIntent().getIntExtra("zd_rounds", 5);
+            if (rounds < 1) rounds = 1;
+            if (rounds > 20) rounds = 20;
+
+            String abi = Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "unknown";
+            write("BENCH_ABI=" + abi + "\n");
+            write("BENCH_PAGE_SIZE=" + android.system.Os.sysconf(
+                    android.system.OsConstants._SC_PAGESIZE) + "\n");
+            write("BENCH_ROUNDS=" + rounds + "\n");
+
+            launcher = new File(getApplicationInfo().nativeLibraryDir,
+                    "libzd_sv_launch.so").getAbsolutePath();
+            File nativeBenchFile = new File(getApplicationInfo().nativeLibraryDir, "libzd_bench.so");
+            String nativeBench = nativeBenchFile.getAbsolutePath();
+            File guestBench = new File(rootfs, "tmp/zd_sv_bench");
+            File guestTmp = guestBench.getParentFile();
+            if (guestTmp != null && !guestTmp.isDirectory()) {
+                guestTmp.mkdirs();
+            }
+            Files.copy(nativeBenchFile.toPath(), guestBench.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING);
+            guestBench.setExecutable(true, false);
+
+            File benchRoot = new File(rootfs, "bench");
+            if (!benchRoot.isDirectory()) {
+                benchRoot.mkdirs();
+            }
+            String prep = runBenchCommand(new String[]{
+                    nativeBench, "--prepare", "--root", benchRoot.getAbsolutePath()
+            }, false, false);
+            writeSection("BENCH_PREPARE", prep);
+
+            String hostBenchRoot = benchRoot.getAbsolutePath();
+            String guestBenchPath = "/tmp/zd_sv_bench";
+            String guestBenchRoot = "/bench";
+
+            for (int modeIdx = 0; modeIdx < 2; modeIdx++) {
+                boolean zdMode = (modeIdx == 1);
+                String mode = zdMode ? "zd_sv" : "native";
+                for (String scenario : BENCH_SCENARIOS) {
+                    String[] cmd;
+                    if (zdMode) {
+                        cmd = new String[]{
+                                launcher, guestBenchPath, "--root", guestBenchRoot,
+                                "--exec", guestBenchPath, "--only", scenario
+                        };
+                    } else {
+                        cmd = new String[]{
+                                nativeBench, "--root", hostBenchRoot,
+                                "--exec", nativeBench, "--only", scenario
+                        };
+                    }
+                    for (int r = 0; r <= rounds; r++) {
+                        boolean warmup = (r == 0);
+                        String text = runBenchCommand(cmd, zdMode, false);
+                        writeSection("BENCH_SECTION mode=" + mode + " scenario=" + scenario
+                                + " round=" + r + " warmup=" + (warmup ? 1 : 0), text);
+                    }
+                }
+            }
+
+            for (String scenario : BENCH_SCENARIOS) {
+                String[] cmd = new String[]{
+                        launcher, guestBenchPath, "--root", guestBenchRoot,
+                        "--exec", guestBenchPath, "--only", scenario
+                };
+                String text = runBenchCommand(cmd, true, true);
+                writeSection("BENCH_STATS_SECTION scenario=" + scenario, text);
+            }
+
+            write("BENCH_FAILS=" + fails + "\n");
+            write("BENCH_SUITE_DONE=1\n");
+        } catch (Throwable t) {
+            fails += 1;
+            try {
+                write("BENCH_ERROR=" + t.toString() + "\n");
+                StackTraceElement[] st = t.getStackTrace();
+                for (int i = 0; i < st.length && i < 16; i++) {
+                    write("  at " + st[i].toString() + "\n");
+                }
+                write("BENCH_FAILS=" + fails + "\n");
+                write("BENCH_SUITE_DONE=1\n");
+            } catch (Throwable ignored) {
+            }
+        } finally {
+            if (resultOut != null) {
+                try {
+                    resultOut.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
     }
 
     private void runProbe() {

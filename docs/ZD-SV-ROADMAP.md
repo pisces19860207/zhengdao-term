@@ -2,7 +2,7 @@
 
 > 范围：仅本地 `proto/zd-sv` 分支上的 `zd_sv` 原型（`tools/zd-sv/`）。不改 `main`、不改 `v0.2.7` 及后续提交、不 push、不改生产 `.so`/APK/版本号、不替换现网 `zd_proot`。第一方 clean-room 边界与 `docs/ZD-SV-PROTOTYPE.md` §4 一致。
 >
-> 执行状态：第 1 步已完成（2026-12-27）；第 1 步发现的 P1 `posix_spawn`/`vfork` 兼容问题已按 B 方案修复并通过真机 App 域探针（2026-12-27，见 §3 第 1 步补充）；第 2 步“1+3”范围（execve 收尾 + execveat + 多线程 exec + 畸形 ELF 确定性回归）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 2A/2B（openat2/statfs/inotify/AF_UNIX、启动 cwd 锚定、SELinux 硬链复制兜底与离线安装回归）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 2C-1（相对路径/ dirfd 越根钳制、`fchdir` trap、对应路径边界 smoke 与确定性 fuzz）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 2C-2（guest 匿名映射跨 exec 回收、映射/VmSize 稳定性回归）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 2C 收尾（覆盖率驱动路径逃逸 fuzz、漏 trap 加固）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 `/proc`/`/sys` 暴露面实测评估与只读收敛（2C-3，白名单隐藏、写拒绝、`smoke-policy.sh` 50 项断言）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步剩余（`/dev/zero`/memfd 文件型映射回收、AF_UNIX peer 回写等可选项）及后续步骤未启动，等用户指令。
+> 执行状态：第 1 步已完成（2026-12-27）；第 1 步发现的 P1 `posix_spawn`/`vfork` 兼容问题已按 B 方案修复并通过真机 App 域探针（2026-12-27，见 §3 第 1 步补充）；第 2 步“1+3”范围（execve 收尾 + execveat + 多线程 exec + 畸形 ELF 确定性回归）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 2A/2B（openat2/statfs/inotify/AF_UNIX、启动 cwd 锚定、SELinux 硬链复制兜底与离线安装回归）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 2C-1（相对路径/ dirfd 越根钳制、`fchdir` trap、对应路径边界 smoke 与确定性 fuzz）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 2C-2（guest 匿名映射跨 exec 回收、映射/VmSize 稳定性回归）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 2C 收尾（覆盖率驱动路径逃逸 fuzz、漏 trap 加固）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 `/proc`/`/sys` 暴露面实测评估与只读收敛（2C-3，白名单隐藏、写拒绝、`smoke-policy.sh` 50 项断言）已于 2026-12-27 完成并通过真机 App 域探针；第 3 步性能基线（`ZD_SV_STATS=1` 可开关统计、App 域原生对照 7 场景 5 轮中位数、`bench-zd-sv.sh`/`bench_summary.py` 固化脚本）已于 2026-12-28 完成并重新通过全量探针（非阻断趋势，不设阈值）；第 2 步剩余可选项、第 4 步 16KB 与第 5 步 Rust 化/生产接入未启动，等用户指令。
 
 ## 0. 原则与用户口径
 
@@ -95,9 +95,16 @@
 - **待做（第 2 步剩余，2C）**：
   - 可选评估 `/dev/zero`/memfd/文件型映射回收；可选补 `openat2` 其余 resolve 标志、AF_UNIX `recvfrom`/`recvmsg`/`accept` peer 地址回写；可选按需扩展 guest 工具需要的 `/sys` 白名单；`postinst` 脚本执行/联网安装尚未在 App 域验证（探针无 INTERNET 权限）。
 
-### 第 3 步：性能复测与回归门禁
-- 用当前 `zd_sv.c` 重跑 7 场景基准，加可开关计数/计时，定位路径解析、SIGSYS 往返、ELF 映射热点。
-- 固化可重复基准脚本；先做非阻断趋势报告，再评估是否设回归阈值。
+### 第 3 步（2026-12-28 已完成基线版，非阻断趋势）：性能复测与回归门禁
+- **已完成**：
+  - `zd_sv.c` 增加 `ZD_SV_STATS=1` 可开关统计（默认关闭；开启时 trap `exit_group` 退出前向 stderr 输出 trap/syscall/路径解析/exec 等计数；统计非原子、并发近似；fork 子进程不输出）。
+  - `tools/proot-fixtures/bench_proot.c` 增加向后兼容 `--only <scenario>`；探针 APK 临时打包静态第一方 bench（仅测试，不入 `jniLibs`）；`MainActivity` 支持 `zd_mode=bench`；新增 `bench-zd-sv.sh`/`bench_summary.py` 一键真机原生对照 7 场景（1 轮预热 + 5 轮取中位数并记录范围）。
+  - 真机 App 域结果：`open_close` 8.31 µs（原生 2.63，3.16x）、`stat` 8.43 µs（1.53，5.49x）、`readlink` 7.26 µs（2.67，2.72x）、`open_read_close` 10.24 µs（7.35，1.39x）、`walk_2000` 12.72 µs（5.18，2.46x）、`exec_100` 3.75 ms（1.42，2.64x）、`mt_open_4x` 3.38 µs（2.18，1.55x）；设备频点/热状态有波动，范围已记入 §6.58。
+  - 统计结论：路径解析仍是主耗时来源（`/bench/data/x.txt` 每次 3 个组件，`steps≈3×resolve`，文件 syscall 约 7–13 µs/op）；较旧 `zd_proot` 真机基线（open_close 160 µs、stat 101 µs、readlink 75 µs、walk 63 µs）快约 5–19 倍；多线程 `mt_open_4x` 3.38 µs 接近单线程单次 open 的并发分摊。详见 §6.58。
+  - 全量 App 域探针回归通过（`ALL_EXIT_OK=1`、`ZD_SV_APP_DOMAIN_PROBE_OK`）；最终 arm64 `libzd_sv.so` 59,552 B / `d5be8df1…a3d4b6`。
+- **后续**：
+  - 本轮只做非阻断趋势，不设回归阈值；逐 trap 计时/编译器插桩覆盖率未做。
+  - 下一步优先评估减少路径解析组件/转发 syscall 次数（路径缓存或更短解析路径），再按需补第 2 步残余；第 4 步 16KB 真机/rootfs 与第 5 步 Rust 化/生产接入仍后置。
 
 ### 第 4 步：16KB 真机与 16KB rootfs（独立评估）
 - 申请/借用 arm64 16KB 真机或 16KB AVD 环境；验证 16KB-clean bionic guest。

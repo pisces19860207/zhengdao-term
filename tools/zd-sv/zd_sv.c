@@ -302,6 +302,25 @@ static void sigsys_handler(int sig, siginfo_t *info, void *uctx);
 // trapped by an outer (e.g. Android app) seccomp filter and returns -ENOSYS.
 static char g_guest_cwd[ZD_MAX_PATH] = "/";
 
+// Opt-in prototype statistics (ZD_SV_STATS=1). Disabled by default so normal
+// paths carry only a predictable branch; counters are best-effort under
+// concurrent traps. Emitted on exit_group so no production file is touched.
+struct zd_stats {
+    uint64_t traps;
+    uint64_t resolve_calls;
+    uint64_t resolve_steps;
+    uint64_t symlinks;
+    uint64_t fd_lookups;
+    uint64_t policy_checks;
+    uint64_t exec_calls;
+    uint64_t vfork_emul;
+    uint64_t clone3_enosys;
+    uint64_t nr_counts[512];
+};
+static int g_stats_enabled;
+static int g_stats_pid;
+static struct zd_stats g_stats;
+
 // Values captured before seccomp is installed, used to build a kernel-like
 // auxv / stack for in-process execve.
 static uint64_t g_pagesz = 4096;
@@ -609,6 +628,87 @@ static int zgetpid(void)
     return (int)gate6(__NR_getpid, 0, 0, 0, 0, 0, 0);
 }
 
+static char *zd_stats_append_str(char *p, char *end, const char *s)
+{
+    while (s && *s && p < end) *p++ = *s++;
+    return p;
+}
+
+static char *zd_stats_append_u64(char *p, char *end, uint64_t v)
+{
+    char tmp[24];
+    int n = 0;
+    if (v == 0) tmp[n++] = '0';
+    while (v > 0 && n < (int)sizeof(tmp)) {
+        tmp[n++] = (char)('0' + (v % 10));
+        v /= 10;
+    }
+    while (n > 0 && p < end) *p++ = tmp[--n];
+    return p;
+}
+
+static char *zd_stats_field(char *p, char *end, const char *name, uint64_t v)
+{
+    if (p < end) *p++ = ' ';
+    p = zd_stats_append_str(p, end, name);
+    if (p < end) *p++ = '=';
+    return zd_stats_append_u64(p, end, v);
+}
+
+static void stats_emit(void)
+{
+    if (!g_stats_enabled) return;
+    // Forked children inherit the counters but should not spam stderr during
+    // exec-heavy workloads; only the original process emits its snapshot.
+    if (zgetpid() != g_stats_pid) return;
+    char buf[1536];
+    char *p = buf;
+    char *end = buf + sizeof(buf) - 2;
+    p = zd_stats_append_str(p, end, "ZD_SV_STATS");
+    p = zd_stats_field(p, end, "pid", (uint64_t)zgetpid());
+    p = zd_stats_field(p, end, "traps", g_stats.traps);
+    p = zd_stats_field(p, end, "resolve", g_stats.resolve_calls);
+    p = zd_stats_field(p, end, "steps", g_stats.resolve_steps);
+    p = zd_stats_field(p, end, "symlinks", g_stats.symlinks);
+    p = zd_stats_field(p, end, "fdlookup", g_stats.fd_lookups);
+    p = zd_stats_field(p, end, "polchk", g_stats.policy_checks);
+    p = zd_stats_field(p, end, "exec", g_stats.exec_calls);
+    p = zd_stats_field(p, end, "vfork", g_stats.vfork_emul);
+    p = zd_stats_field(p, end, "clone3", g_stats.clone3_enosys);
+    static const struct { const char *name; int nr; } named[] = {
+        { "openat", __NR_openat }, { "newfstatat", __NR_newfstatat },
+        { "readlinkat", __NR_readlinkat }, { "statx", __NR_statx },
+        { "faccessat", __NR_faccessat }, { "faccessat2", __NR_faccessat2 },
+        { "openat2", __NR_openat2 }, { "statfs", __NR_statfs },
+        { "chdir", __NR_chdir }, { "fchdir", __NR_fchdir },
+        { "getcwd", __NR_getcwd }, { "execve", __NR_execve },
+        { "execveat", __NR_execveat }, { "clone", __NR_clone },
+        { "clone3", __NR_clone3 }, { "rt_sigaction", __NR_rt_sigaction },
+        { "rt_sigprocmask", __NR_rt_sigprocmask },
+        { "unlinkat", __NR_unlinkat }, { "mkdirat", __NR_mkdirat },
+        { "renameat", __NR_renameat }, { "renameat2", __NR_renameat2 },
+        { "linkat", __NR_linkat }, { "sendto", __NR_sendto },
+        { "sendmsg", __NR_sendmsg }, { "sendmmsg", __NR_sendmmsg },
+        { "open_tree", __NR_open_tree }, { "io_uring_setup", __NR_io_uring_setup },
+    };
+    for (unsigned i = 0; i < sizeof(named) / sizeof(named[0]); i++) {
+        int nr = named[i].nr;
+        uint64_t v = (nr >= 0 && nr < (int)(sizeof(g_stats.nr_counts) /
+                                             sizeof(g_stats.nr_counts[0])))
+                         ? g_stats.nr_counts[nr] : 0;
+        p = zd_stats_field(p, end, named[i].name, v);
+    }
+    *p++ = '\n';
+    size_t left = (size_t)(p - buf);
+    const char *wp = buf;
+    while (left > 0) {
+        long n = gate6(__NR_write, 2, (long)(uintptr_t)wp, (long)left, 0, 0, 0);
+        if (n <= 0) break;
+        wp += n;
+        left -= (size_t)n;
+    }
+}
+
 static int policy_comp_eq(const char *s, size_t n, const char *lit)
 {
     size_t ll = zslen(lit);
@@ -695,6 +795,7 @@ static int policy_check_resolved(const struct bind_ent *b, int dirfd,
                                  const char *name, int *out_ro)
 {
     if (!b || b->kind == ZD_BIND_NORMAL) return 0;
+    if (g_stats_enabled) g_stats.policy_checks++;
     char dir[1024];
     if (fd_to_host_path(dirfd, dir, sizeof(dir)) != 0) return -ENOENT;
     size_t dl = zslen(dir);
@@ -766,6 +867,7 @@ static int resolve_abs_ex(const char *path, int follow_final, int reject_symlink
     if (out_ro) *out_ro = 0;
 
     if (!path || path[0] != '/') return -ENOENT;
+    if (g_stats_enabled) g_stats.resolve_calls++;
     if (g_spawn_child) ensure_rootfd();
 
     const struct bind_ent *b = NULL;
@@ -786,6 +888,7 @@ static int resolve_abs_ex(const char *path, int follow_final, int reject_symlink
     int depth = 0;
 
     for (;;) {
+        if (g_stats_enabled) g_stats.resolve_steps++;
         char *s = work;
         while (*s == '/') s++;
         if (*s == 0) {
@@ -842,6 +945,7 @@ static int resolve_abs_ex(const char *path, int follow_final, int reject_symlink
                             (long)(uintptr_t)linkbuf, sizeof(linkbuf) - 1, 0, 0);
             if (rl > 0) {
                 if (reject_symlinks) return -ELOOP;
+                if (g_stats_enabled) g_stats.symlinks++;
                 linkbuf[rl] = 0;
                 if (++links > ZD_MAX_LINKS) return -ELOOP;
                 if (linkbuf[0] == '/') {
@@ -882,6 +986,7 @@ static int resolve_abs_ex(const char *path, int follow_final, int reject_symlink
                         (long)(uintptr_t)linkbuf, sizeof(linkbuf) - 1, 0, 0);
         if (rl > 0) {
             if (reject_symlinks) return -ELOOP;
+            if (g_stats_enabled) g_stats.symlinks++;
             linkbuf[rl] = 0;
             if (++links > ZD_MAX_LINKS) return -ELOOP;
             if (linkbuf[0] == '/') {
@@ -936,6 +1041,7 @@ static int resolve_abs(const char *path, int follow_final,
 static int fd_to_host_path(int fd, char *out, size_t cap)
 {
     if (fd < 0 || cap < 2) return -EBADF;
+    if (g_stats_enabled) g_stats.fd_lookups++;
     char proc[48];
     zscpy(proc, sizeof(proc), "/proc/self/fd/");
     char num[16];
@@ -1018,6 +1124,7 @@ static int host_path_to_guest(const char *host, char *out, size_t cap)
 static int fd_to_guest_path(int fd, char *out, size_t cap)
 {
     if (fd < 0 || cap < 2) return -EBADF;
+    if (g_stats_enabled) g_stats.fd_lookups++;
     char proc[48];
     zscpy(proc, sizeof(proc), "/proc/self/fd/");
     char num[16];
@@ -2563,22 +2670,32 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
     *jumped = 0;
     long ret = -ENOSYS;
 
+    if (nr == __NR_exit_group && g_stats_enabled) {
+        stats_emit();
+        ret = gate6(__NR_exit_group, (long)r[0], 0, 0, 0, 0, 0);
+        r[0] = (unsigned long)ret;
+        return;
+    }
+
     // Force glibc to fall back from clone3; convert vfork-style process creation
     // into a private-mm fork, then let sigreturn resume the child exactly where
     // the guest expected (SP=child_stack, x0=0).
     if (nr == __NR_clone3) {
+        if (g_stats_enabled) g_stats.clone3_enosys++;
         r[0] = (unsigned long)-ENOSYS;
         return;
     }
     if (nr == __NR_clone) {
         unsigned long flags = r[0];
         if ((flags & CLONE_VFORK) != 0) {
+            if (g_stats_enabled) g_stats.vfork_emul++;
             emulate_vfork_clone(uc, r, 1);
             return;
         }
     }
 #ifdef __NR_vfork
     if (nr == __NR_vfork) {
+        if (g_stats_enabled) g_stats.vfork_emul++;
         emulate_vfork_clone(uc, r, 0);
         return;
     }
@@ -2855,6 +2972,7 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
     }
 
     if (nr == __NR_execve || nr == __NR_execveat) {
+        if (g_stats_enabled) g_stats.exec_calls++;
         const char *rawpath = NULL;
         char *const *eargv = NULL;
         char *const *eenvp = NULL;
@@ -3377,12 +3495,20 @@ static void sigsys_handler(int sig, siginfo_t *info, void *uctx)
     };
     long nr = (long)info->si_syscall;
     int jumped = 0;
+    if (g_stats_enabled) {
+        g_stats.traps++;
+        if (nr >= 0 && nr < 512) g_stats.nr_counts[nr]++;
+    }
     handle_syscall(uc, rb, nr, &jumped);
     if (!jumped) g[REG_RAX] = (greg_t)rb[0];
 #else
     (void)info;
     long nr = (long)r[8];
     int jumped = 0;
+    if (g_stats_enabled) {
+        g_stats.traps++;
+        if (nr >= 0 && nr < 512) g_stats.nr_counts[nr]++;
+    }
     handle_syscall(uc, r, nr, &jumped);
 #endif
 }
@@ -3448,6 +3574,11 @@ static int install_filter(void)
         filter[n++] = (struct sock_filter){ .code = BPF_JMP | BPF_JEQ | BPF_K,
                                              .jt = 0, .jf = 0, .k = (uint32_t)trapped[i] };
     }
+    if (g_stats_enabled) {
+        trap_jeq[ntrap++] = n;
+        filter[n++] = (struct sock_filter){ .code = BPF_JMP | BPF_JEQ | BPF_K,
+                                             .jt = 0, .jf = 0, .k = (uint32_t)__NR_exit_group };
+    }
     // Legacy clone: only vfork-style (CLONE_VFORK) creation is trapped and
     // emulated as a plain fork; threads/coroutines and plain fork pass through.
     int clone_jeq = -1, clone_vfork_js = -1;
@@ -3499,6 +3630,14 @@ static void zdsv_init(void)
 {
     const char *root = getenv("ZD_SV_ROOT");
     if (!root || !*root) return;
+
+    {
+        const char *st = getenv("ZD_SV_STATS");
+        if (st && st[0] == '1' && st[1] == 0) {
+            g_stats_enabled = 1;
+            g_stats_pid = (int)getpid();
+        }
+    }
 
     g_pagesz = getauxval(AT_PAGESZ);
     if (!g_pagesz) g_pagesz = 4096;

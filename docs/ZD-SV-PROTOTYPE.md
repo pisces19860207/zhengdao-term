@@ -5,7 +5,7 @@
 ## 1. 命名与归属
 
 - 项目内名称：**`zd_sv`**（Zhengdao Syscall Virtualizer，证道系统调用虚拟化原型）。
-- 产物：`libzd_sv.so`（拦截与路径/ELF 虚拟化库）、`zd_sv_launch`（Android/bionic 启动器）；`smoke16.c` 为 16KB 页验证用的第一方 guest 源文件（非 `zd_sv` 本体，不打包 APK）；`smoke-mt.sh` 为非交互/非 PTY 并发 smoke；`smoke-exec.sh` 为 execve/execveat 收尾、多线程 exec、畸形 ELF 确定性回归与 2C-2 跨 exec 匿名映射/VmSize 稳定性回归；`smoke-gaps.sh` 为 2A 能力/边界回归（cwd/statfs/openat2/inotify/AF_UNIX/硬链兜底）；`smoke-install.sh` 为离线安装场景回归（dpkg/npm/uv/python/node/apt）；`smoke-paths.sh` 为 2C-1 相对路径越根钳制回归（AT_FDCWD/dirfd/chdir/fchdir/symlink/statfs/inotify/AF_UNIX/openat2）；`smoke-pathfuzz.sh` 为 2C 收尾的覆盖率驱动路径逃逸 fuzz（宿主哨兵、相对/绝对/dirfd/symlink/bind、truncate/xattr/AF_UNIX 发送、open_tree/io_uring 绕过面）；`smoke-policy.sh` 为 2C-3 `/proc`/`/sys` 暴露面收敛与只读回归（50 项白名单/隐藏/写拒绝断言）；`probe/` 为真机 App 域验证探针源码与脚本（仅测试用，APK 二进制不入仓）。
+- 产物：`libzd_sv.so`（拦截与路径/ELF 虚拟化库）、`zd_sv_launch`（Android/bionic 启动器）；`smoke16.c` 为 16KB 页验证用的第一方 guest 源文件（非 `zd_sv` 本体，不打包 APK）；`smoke-mt.sh` 为非交互/非 PTY 并发 smoke；`smoke-exec.sh` 为 execve/execveat 收尾、多线程 exec、畸形 ELF 确定性回归与 2C-2 跨 exec 匿名映射/VmSize 稳定性回归；`smoke-gaps.sh` 为 2A 能力/边界回归（cwd/statfs/openat2/inotify/AF_UNIX/硬链兜底）；`smoke-install.sh` 为离线安装场景回归（dpkg/npm/uv/python/node/apt）；`smoke-paths.sh` 为 2C-1 相对路径越根钳制回归（AT_FDCWD/dirfd/chdir/fchdir/symlink/statfs/inotify/AF_UNIX/openat2）；`smoke-pathfuzz.sh` 为 2C 收尾的覆盖率驱动路径逃逸 fuzz（宿主哨兵、相对/绝对/dirfd/symlink/bind、truncate/xattr/AF_UNIX 发送、open_tree/io_uring 绕过面）；`smoke-policy.sh` 为 2C-3 `/proc`/`/sys` 暴露面收敛与只读回归（50 项白名单/隐藏/写拒绝断言）；`bench-zd-sv.sh`/`bench_summary.py` 为第 3 步 App 域基准驱动与汇总（复用 `tools/proot-fixtures/bench_proot.c` 7 场景夹具，探针 APK 临时打包静态 bench）；`probe/` 为真机 App 域验证探针源码与脚本（仅测试用，APK 二进制不入仓）。
 - 环境变量统一用 `ZD_SV_*` 前缀：`ZD_SV_ROOT`（guest rootfs）、`ZD_SV_BINDS`（逗号分隔的 `host=guest` 绑定）、`LD_PRELOAD` 仅作为原型注入通道。
 - 所有源码文件带独立开发声明；许可沿用仓库根 `LICENSE`（第一方专有，保留所有权利），`tools/**` 已在 `LICENSE` 覆盖范围内。
 
@@ -223,6 +223,29 @@ ANDROID_SERIAL=<serial> bash tools/zd-sv/probe/run-probe.sh [out-dir]
 - **x86_64**：最终 `libzd_sv.so` 55,080 B，SHA-256 `85e2037edb70ee99db67c0c6aa9b69d3f9ace715e98063c99a9feba3e0e12d96`，NDK r27.2 编译通过；未在 x86_64 模拟器复跑本轮新用例。
 - **残余**：`/proc/self/maps`、`/proc/self/cmdline`、`/proc/self/environ`、`/proc/self/fd/*` 仍为宿主 procfs 共享视图，可能暴露宿主路径/环境变量；`/proc/self/attr/current` 仍显示 App 域；`smoke-exec.sh` 跨 exec 映射稳定性依赖 `/proc/self/maps`、`smoke-pathfuzz.sh` 依赖 `/proc/self/fd`；彻底隐藏需合成 procfs/pid namespace，原型暂不具备。`/sys` 仅放 3 个 CPU 枚举文件，若后续 guest 工具依赖更多 sysfs 项需按需扩白名单。
 
+### 3.11 第 3 步：App 域性能基线、可开关统计与基准脚本（2026-12-27，非阻断趋势）
+
+- **范围**：`zd_sv.c` 增加 `ZD_SV_STATS=1` 可开关统计；`tools/proot-fixtures/bench_proot.c` 增加向后兼容的 `--only <scenario>`；`tools/zd-sv/probe/` 打包静态第一方 bench 夹具并新增 `zd_mode=bench` 模式；新增 `tools/zd-sv/bench-zd-sv.sh` 与 `bench_summary.py`。不改 `main`/`v0.2.7`/生产产物、不 push、不新增第三方依赖。
+- **统计实现**：仅在构造时读取 `ZD_SV_STATS=1`；关闭时只保留可预测分支，trap 列表与正常路径不变。开启时额外 trap `exit_group`，退出前经原始 `write(2)` 向 stderr 输出单行 `ZD_SV_STATS ...`；统计 trap 总数、各 syscall 次数、`resolve_abs_ex` 调用/组件步数/内部 symlink 读取、`/proc/self/fd` 反查次数、策略检查次数、exec/vfork/clone3 次数。fork 子进程不重复输出；多线程计数非原子、仅作近似；`exec_100` 的 100 个子进程 execve 不汇总，主进程行内 `exec=1` 为 launcher 自身交接。
+- **真机条件**：PGT-AN10 / Android 17 API37 / arm64-v8a / 4KB / App 域 `untrusted_app_34`、`Seccomp: 2; Seccomp_filters: 1`（`AD3J023824001723`）；原生与 zd_sv 使用同一静态第一方夹具、同一 App 域，每场景 1 轮预热 + 5 轮取中位数并记录范围。
+- **读数**（2026-12-28 复跑；设备频点/热状态有波动，仅作趋势）：
+
+| 场景 | 原生中位数（范围） | zd_sv 中位数（范围） | 倍数 |
+|---|---:|---:|---:|
+| `open_close` | 2.63 µs（2.31–3.17） | 8.31 µs（7.44–8.99） | 3.16x |
+| `stat` | 1.53 µs（1.51–1.78） | 8.43 µs（7.37–8.75） | 5.49x |
+| `readlink` | 2.67 µs（1.90–3.14） | 7.26 µs（6.45–7.93） | 2.72x |
+| `open_read_close` | 7.35 µs（3.34–8.91） | 10.24 µs（9.07–13.53） | 1.39x |
+| `walk_2000` | 5.18 µs（3.30–6.06） | 12.72 µs（11.36–12.78） | 2.46x |
+| `exec_100` | 1.42 ms（0.84–1.96） | 3.75 ms（3.19–4.36） | 2.64x |
+| `mt_open_4x` | 2.18 µs（2.09–2.32） | 3.38 µs（3.09–3.93） | 1.55x |
+
+- **zd_sv 统计**（单进程主进程快照）：`open_close` traps=10016 / openat=10006 / resolve=10010 / steps=30018；`stat` traps=10016 / newfstatat=10001 / steps=30018；`readlink` traps=10016 / readlinkat=10000（resolver 不跟随末尾 symlink，故 symlinks=0）；`open_read_close` traps=3016 / openat=3006；`walk_2000` traps=6139 / newfstatat=6061 / openat=69；`exec_100` traps=16（主进程，仅含 launcher 交接）；`mt_open_4x` traps≈12039 / openat≈12005 / steps≈35428（并发近似）。绝对路径 `/bench/data/x.txt` 每次解析 3 个组件（`steps≈3×resolve`），路径解析仍是主要耗时来源；`fdlookup=0` 仅在绝对路径场景成立，相对路径 dirfd 场景才会触发 `/proc/self/fd` 反查。
+- **结论**：文件类操作约 7–13 µs/op，较旧 `zd_proot` 真机基线（open_close 160 µs、stat 101 µs、readlink 75 µs、walk 63 µs）快约 5–19 倍；相对同域原生约 1.4–5.5 倍。`mt_open_4x` 3.38 µs 接近单线程 `open_close` 8.31 µs 的并发分摊，说明多线程可并行；`exec_100` 4.72→2.64 倍区间，受设备频率波动影响大。下一优化优先级应为减少路径解析组件/转发 syscall 次数（如路径缓存或更短的解析路径），而不是先扩大 trap 覆盖。
+- **复现**：`ANDROID_SERIAL=<serial> bash tools/zd-sv/bench-zd-sv.sh`（默认 5 轮，内部构建探针 APK、部署库、跑完后清理设备上的 benchmark 夹具；`ZD_SV_BENCH_KEEP_OUT=1` 保留输出）。
+- **回归**：既有全量探针（含 `SMOKE_POLICY`、`SMOKE_PATHFUZZ`、APT/DPKG/PYTHON/NODE/NPM/UV）在新增统计代码后重新通过：`ALL_EXIT_OK=1`、`ZD_SV_APP_DOMAIN_PROBE_OK`；统计关闭时行为不变。最终 arm64 `libzd_sv.so` 59,552 B，SHA-256 `d5be8df126c2f161dd451f5df7bc82da8778ee3cd925bc4b0ebac348aca3d4b6`；x86_64 `libzd_sv.so` 63,104 B，SHA-256 `2dc49fc743342e8c851d38be2314421600aef4befd1c28ccb42a41447eb8aabd`（仅编译）。探针 APK 内静态 arm64 bench 432,776 B，SHA-256 `8fb472860d5d903b04824b193ec2d5433d64137b1d001b15f3e1e637a6ffb213`（仅测试包，不入仓）。
+- **未做/边界**：未设回归阈值（先做非阻断趋势）；未做逐 trap 计时/编译器插桩覆盖率；未与 `zd_proot` 同轮重跑（旧读数来自 §6.47，仅作方向）；未验证 x86_64 模拟器上的 bench 模式与 stats。
+
 ### 残余风险
 
 - 16KB 上 4KB `p_align` 的 ELF 经整段映射后，相邻段合并出的宿主页可能同时出现 R/W/X 并集（原型已修复覆盖问题，但未消除权限并集）。
@@ -230,4 +253,4 @@ ANDROID_SERIAL=<serial> bash tools/zd-sv/probe/run-probe.sh [out-dir]
 - guest 匿名映射回收只覆盖无名/`[anon:*]`，`/dev/zero (deleted)`/memfd/bind 文件型映射不回收；当前线程栈/TLS 保护使上一代 TLS/非主线程栈延迟一轮回收；`ET_EXEC` unmap 后映射失败只能 `exit_group(127)`；guest 信号掩码/处置不持久化；`AT_EMPTY_PATH` 对 unlinked fd、`/proc/self/task` 异常路径未做额外加固。
 - App 域对外层 seccomp 拦截的 syscall 只能优雅返回 `-ENOSYS`（不保证与原生 Android 行为逐位一致）；SELinux 拒绝的硬链改走复制兜底，语义与原硬链不同。
 - `clone3` 新特性/pidfd 不支持，统一返回 `ENOSYS` 触发 glibc 回退；`vfork` 子进程在 exec 前再 fork 的共享通知页继承、未通知即退出等极端路径未做额外加固；不可执行文件 `execve` 返回 `ENOEXEC` 而非 `EACCES`。
-- 只 trap 47 项 syscall；`open_tree`/`io_uring_setup` 统一返回 `ENOSYS`；`recvfrom`/`recvmsg`/`accept` peer 地址回写、`openat2` 全部 resolve 标志（相对 `RESOLVE_BENEATH` 边界）未完整覆盖；dirfd 路径反查在 rename/unlink 后的极端场景可能失真或失败收敛；`/proc`/`/sys` 已做白名单隐藏与只读收敛（2C-3），但 `/proc/self/maps`/`cmdline`/`environ`/`fd/*` 仍暴露宿主 procfs 信息；覆盖率驱动路径 fuzz 已做特征空间覆盖，但未做编译器代码覆盖率与 syscall 计数。
+- 只 trap 47 项 syscall（`ZD_SV_STATS=1` 时额外 trap `exit_group` 仅用于退出统计）；`open_tree`/`io_uring_setup` 统一返回 `ENOSYS`；`recvfrom`/`recvmsg`/`accept` peer 地址回写、`openat2` 全部 resolve 标志（相对 `RESOLVE_BENEATH` 边界）未完整覆盖；dirfd 路径反查在 rename/unlink 后的极端场景可能失真或失败收敛；`/proc`/`/sys` 已做白名单隐藏与只读收敛（2C-3），但 `/proc/self/maps`/`cmdline`/`environ`/`fd/*` 仍暴露宿主 procfs 信息；覆盖率驱动路径 fuzz 已做特征空间覆盖，已加可开关 syscall/解析计数（统计非原子、并发近似），但未做编译器代码覆盖率、逐 trap 计时与回归阈值。

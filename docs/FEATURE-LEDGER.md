@@ -1238,3 +1238,50 @@ Compose UI / Android 壳（Kotlin）
 - **x86_64**：最终 `libzd_sv.so` 55,080 B，SHA-256 `85e2037edb70ee99db67c0c6aa9b69d3f9ace715e98063c99a9feba3e0e12d96`，NDK r27.2 编译通过；未在 x86_64 模拟器复跑本轮新用例。
 - **残余与未做**：`/proc/self/maps`、`cmdline`、`environ`、`/proc/self/fd/*`、`/proc/self/status` 等自身视图仍共享宿主 procfs（`smoke-exec`/`smoke-pathfuzz` 依赖 maps/fd，完整隐藏需合成 procfs/pid namespace）；`/proc/self/attr/current` 仍显示 App 域；`/sys` 白名单仅 3 个文件，工具若依赖更多项需按需扩；本轮未做 syscall 计数/性能基准。
 - **门禁**：`bash -n tools/zd-sv/smoke-policy.sh tools/zd-sv/probe/run-probe.sh`、`python tools/check-security-gates.py`、`python tools/check-purity-and-deps.py`、`git diff --check` 均通过。
+
+### 6.58 zd_sv 第 3 步：App 域性能基线、可开关 syscall 统计与基准脚本（2026-12-28，真机 App 域通过，非阻断趋势）
+
+- **范围**：`tools/zd-sv/zd_sv.c` 增加 `ZD_SV_STATS=1` 可开关统计；`tools/proot-fixtures/bench_proot.c` 增加向后兼容 `--only <scenario>`；`tools/zd-sv/probe/build-probe.sh` 编译并在测试 APK 内临时打包静态第一方 bench（不产出 `jniLibs`）；`MainActivity.java` 支持 `zd_mode=bench`；新增 `tools/zd-sv/bench-zd-sv.sh` 与 `tools/zd-sv/bench_summary.py`；`PROVENANCE.md` 登记新脚本及探针测试夹具；仍只在本地 `proto/zd-sv`，不改 `main`/`v0.2.7`/生产 `libzd_proot.so`/APK/版本号、不 push、不引入第三方依赖。
+- **统计实现**：
+  - 构造时仅识别 `ZD_SV_STATS=1`，默认关闭；关闭时不改变 trap 列表与正常翻译路径，仅在热点计数点保留可预测分支。开启时 seccomp 额外 trap `exit_group`，在 `handle_syscall` 中经原始 `write(2)` 输出单行 `ZD_SV_STATS ...` 后再调用真实 `exit_group`。
+  - 计数项：trap 总数、各 syscall 次数（输出 27 个命名 syscall）、`resolve_abs_ex` 调用次数/组件步数/内部 symlink 读取次数、`/proc/self/fd` 反查次数、策略检查次数、exec/vfork/clone3 次数。多线程下计数非原子（仅近似）；fork 子进程通过启动 pid 判断不重复输出；`exec_100` 主进程快照中 `exec=1` 为 launcher 交接，100 个子进程 execve 不汇总。
+- **基准夹具与探针**：
+  - 复用 `tools/proot-fixtures/bench_proot.c` 的 7 个场景（open_close/stat/readlink/open_read_close/walk_2000/exec_100/mt_open_4x），新增 `--only` 逐场景运行；默认不带 `--only` 行为不变。静态链接 NDK bionic（`-static -pthread -s`，16KB max-page-size），作为 `libzd_bench.so` 临时打入测试 APK（414,403 B 测试包，不入仓），同时由探针复制到 guest `/tmp/zd_sv_bench`。
+  - `MainActivity` 通过 intent extra `zd_mode=bench`、`zd_rounds=N` 进入基准模式：原生进程直接运行 nativeLibraryDir 的 `libzd_bench.so`，zd_sv 经 `libzd_sv_launch.so + LD_PRELOAD=files/libzd_sv.so` 运行；同一 App 域、同一静态夹具、同一 `rootfs/bench` 数据；每场景 1 轮预热 + N 轮计时，另单独跑一次 `ZD_SV_STATS=1` 统计；结果写 `files/bench_result.txt`。
+  - `bench-zd-sv.sh` 一键构建/部署/触发/取回/汇总并清理设备上的 `files/rootfs/bench`、`files/rootfs/tmp/zd_sv_bench` 与 `files/bench_result.txt`；`bench_summary.py` 计算中位数/范围并输出 Markdown 表与 zd_sv 统计表。
+- **真机条件**：PGT-AN10 / Android 17 API37 / arm64-v8a / 4KB / App 域 `untrusted_app_34`、`Seccomp: 2; Seccomp_filters: 1`（`AD3J023824001723`），`ANDROID_SERIAL=AD3J023824001723 bash tools/zd-sv/bench-zd-sv.sh`（默认 5 轮，1 轮预热丢弃）。
+- **读数**（2026-12-28 正式 5 轮，中位数与最小–最大范围；设备频点/热状态波动明显，仅作趋势，不设阈值）：
+
+| 场景 | 原生中位数（范围） | zd_sv 中位数（范围） | 倍数 |
+|---|---:|---:|---:|
+| open_close | 2.63 µs（2.31–3.17） | 8.31 µs（7.44–8.99） | 3.16x |
+| stat | 1.53 µs（1.51–1.78） | 8.43 µs（7.37–8.75） | 5.49x |
+| readlink | 2.67 µs（1.90–3.14） | 7.26 µs（6.45–7.93） | 2.72x |
+| open_read_close | 7.35 µs（3.34–8.91） | 10.24 µs（9.07–13.53） | 1.39x |
+| walk_2000 | 5.18 µs（3.30–6.06） | 12.72 µs（11.36–12.78） | 2.46x |
+| exec_100 | 1.42 ms（0.84–1.96） | 3.75 ms（3.19–4.36） | 2.64x |
+| mt_open_4x | 2.18 µs（2.09–2.32） | 3.38 µs（3.09–3.93） | 1.55x |
+
+- **zd_sv 统计快照**：
+
+| 场景 | traps | openat | newfstatat | readlinkat | resolve | steps | symlinks | exec | vfork | clone3 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| open_close | 10016 | 10006 | 1 | 0 | 10010 | 30018 | 0 | 1 | 0 | 0 |
+| stat | 10016 | 6 | 10001 | 0 | 10010 | 30018 | 0 | 1 | 0 | 0 |
+| readlink | 10016 | 6 | 1 | 10000 | 10010 | 30018 | 0 | 1 | 0 | 0 |
+| open_read_close | 3016 | 3006 | 1 | 0 | 3010 | 9018 | 0 | 1 | 0 | 0 |
+| walk_2000 | 6139 | 69 | 6061 | 0 | 6133 | 24384 | 0 | 1 | 0 | 0 |
+| exec_100 | 16 | 6 | 1 | 0 | 10 | 18 | 0 | 1 | 0 | 0 |
+| mt_open_4x | 12039 | 12005 | 1 | 0 | 12010 | 35428 | 0 | 1 | 0 | 0 |
+
+（`mt_open_4x` 为并发近似值；`readlink` 场景 resolver 不跟随末尾 symlink，故 symlinks=0，syscall 转发计数为 readlinkat=10000；绝对路径 `/bench/data/x.txt` 每次解析 3 个组件，故 steps≈3×resolve；fdlookup=0 仅因本夹具全部为绝对路径，相对 dirfd 场景才会触发 `/proc/self/fd` 反查。）
+- **观察**：
+  - 文件类 syscall 约 7–13 µs/op；对比 §6.47 旧 `zd_proot` 真机基线（open_close 160.1 µs、stat 101.0 µs、readlink 75.1 µs、walk 62.8 µs）约快 5–19 倍；相对同域原生约 1.4–5.5 倍。此前早期原型读数（§3.1，8.80/6.07/4.84/7.83 µs）与本轮同量级。
+  - 路径解析是主要开销：每次 trapped 路径 syscall 都重新逐组件解析并做 `readlinkat` 探测（3 组件 → 3 步），统计显示 `resolve≈trapped 路径 syscall 数`、`steps≈3×resolve`；后续优化优先考虑减少解析组件/转发 syscall 次数（路径缓存或更短解析路径）。
+  - `mt_open_4x` 3.38 µs 接近单线程 `open_close` 8.31 µs 的并发分摊，说明多线程可并行；`exec_100` 原生与 zd_sv 范围内波动大（1.42 ms vs 3.75 ms），仅作趋势；本轮不设回归阈值。
+  - 结果复跑两次 5 轮趋势一致（首次 5 轮：8.38/7.48/7.26/10.55/11.39 µs、3.49 ms、3.39 µs；比值 3.08/4.39/3.37/1.38/2.04/4.22/1.65x），差异来自设备频点/热状态，非代码变化。
+- **回归与产物**：
+  - 既有全量 App 域探针（`run-probe.sh`）在加入统计代码和 bench 探针改动后重新通过：`SMOKE_POLICY`/`SMOKE_PATHFUZZ`/APT/DPKG/PYTHON/NODE/NPM/UV 等全 exit 0，`ALL_EXIT_OK=1`、`ZD_SV_APP_DOMAIN_PROBE_OK`。
+  - 最终 arm64 `libzd_sv.so` 59,552 B，SHA-256 `d5be8df126c2f161dd451f5df7bc82da8778ee3cd925bc4b0ebac348aca3d4b6`；x86_64 `libzd_sv.so` 63,104 B，SHA-256 `2dc49fc743342e8c851d38be2314421600aef4befd1c28ccb42a41447eb8aabd`（仅编译，未跑 x86_64 模拟器）；arm64 静态 bench `libzd_bench.so` 432,776 B，SHA-256 `8fb472860d5d903b04824b193ec2d5433d64137b1d001b15f3e1e637a6ffb213`；x86_64 bench 433,680 B，SHA-256 `f6d8078ec104ca31594f4424574dca2abfa15d697761f1cfa1287df42b8b4926`（仅测试打包，不入仓/不进 `jniLibs`）。
+- **未做/边界**：未设回归阈值；未做逐 trap 计时与编译器插桩覆盖率；未与 `zd_proot` 同轮复测（旧读数仅方向参考）；未在 x86_64 模拟器验证 bench 模式；`exec_100` 子进程 execve 统计未汇总；多线程计数非原子仅近似；第 2 步残余可选项仍未做。
+- **门禁**：`bash -n tools/zd-sv/bench-zd-sv.sh tools/zd-sv/probe/build-probe.sh tools/zd-sv/probe/run-probe.sh`、`python -m py_compile tools/zd-sv/bench_summary.py`、`python tools/check-security-gates.py`、`python tools/check-purity-and-deps.py`、`git diff --check` 均通过。

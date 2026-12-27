@@ -9,6 +9,7 @@
 //   bench_proot --prepare --root <rootfs>             # 在 rootfs 里生成场景数据
 //   bench_proot --noop                                # fork+exec 的目标桩
 //   bench_proot --root <rootfs> --exec <fixture-path> # 运行全部场景
+//   bench_proot --only <name> ...                     # 只运行指定场景（供逐场景统计）
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
@@ -338,6 +339,7 @@ int main(int argc, char **argv)
 {
     const char *root = "/";
     const char *self = NULL;
+    const char *only = NULL;
     int prepare = 0;
 
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -350,14 +352,23 @@ int main(int argc, char **argv)
             root = argv[++i];
         } else if (strcmp(argv[i], "--exec") == 0 && i + 1 < argc) {
             self = argv[++i];
+        } else if (strcmp(argv[i], "--only") == 0 && i + 1 < argc) {
+            only = argv[++i];
         } else {
-            fprintf(stderr, "usage: %s [--prepare] [--root DIR] [--exec PATH] [--noop]\n", argv[0]);
+            fprintf(stderr, "usage: %s [--prepare] [--root DIR] [--exec PATH] [--only SCENARIO] [--noop]\n", argv[0]);
             return 2;
         }
     }
     if (prepare) {
         prepare_rootfs(root);
         return 0;
+    }
+    if (only && strcmp(only, "open_close") != 0 && strcmp(only, "stat") != 0 &&
+        strcmp(only, "readlink") != 0 && strcmp(only, "open_read_close") != 0 &&
+        strcmp(only, "walk_2000") != 0 && strcmp(only, "exec_100") != 0 &&
+        strcmp(only, "mt_open_4x") != 0) {
+        fprintf(stderr, "FAIL unknown scenario: %s\n", only);
+        return 2;
     }
     if (!self) {
         self = argv[0];
@@ -371,13 +382,13 @@ int main(int argc, char **argv)
     path_join(link_path, sizeof(link_path), root, "data/link");
 
     printf("BENCH_INFO root=%s exec=%s\n", root, self);
-    bench_open_close(open_path);
-    bench_stat(open_path);
-    bench_readlink(link_path);
-    bench_read(read_path);
-    bench_walk(root);
-    bench_exec(self);
-    bench_mt(open_path);
+    if (!only || strcmp(only, "open_close") == 0) bench_open_close(open_path);
+    if (!only || strcmp(only, "stat") == 0) bench_stat(open_path);
+    if (!only || strcmp(only, "readlink") == 0) bench_readlink(link_path);
+    if (!only || strcmp(only, "open_read_close") == 0) bench_read(read_path);
+    if (!only || strcmp(only, "walk_2000") == 0) bench_walk(root);
+    if (!only || strcmp(only, "exec_100") == 0) bench_exec(self);
+    if (!only || strcmp(only, "mt_open_4x") == 0) bench_mt(open_path);
     printf("BENCH_DONE\n");
     return 0;
 }
