@@ -265,6 +265,7 @@
 - ~~**B14 OAuth token 响应改用统一 JSON AST**~~ **✅ 已完成（2026-12-23，T28）**：`oauth.rs` 删除手写 `json_get_string` / `json_get_u64`，改用 `providerstore::{parse_json, J}` 严格解析顶层字段，拒绝畸形 JSON、错类型字段与空 `access_token`，嵌套诱饵字段不再命中。
 - **B15 终端裸 URL 点击接入（可选 P2，以后再说）**：将 `TerminalLinkScanner` / `link.scan` 的裸 URL 识别接入终端点击命中链路（当前 `TerminalView.linkAt` 只认 OSC 8 超链接，`ComposeTerminalActivity.openLink` 已有 `ACTION_VIEW` 跳转能力）；接入后普通 `https://…` 可轻点打开系统浏览器，需与选字/滚屏互斥并沿用未滚动且位移小于 `touchSlop` 的点击判定。2026-12-23 用户定「以后再说」，暂不实现。
 - **B16 终端核心自研加固后续（盘点剩余项，未开工）**：① rootfs 安装/更新/验签链负例与故障注入（索引或归档改一字节、删 `.sig`、公钥错配、截断包、磁盘满、原子替换失败回滚等）；② `rust/session`/`rust/pty`、`rust/zdjni`、`docbridge` 轻量审计。2026-12-27 盘点登记；本轮只完成 T31 第一批（补丁元数据与 VT CSI 防畸形输入），其余尚未实现、未打勾。
+- **B17 终端核心自研加固与优化候选补充（未开工，2026-12-27 盘点登记）**：① 信任根 `rust/core/src/ed25519.rs` 验签补 RFC 8032 官方向量与负例（非规范 S、小阶点、截断/错长度），以及 `rootfs-index`/`agents.json` 校验 fail-closed 的变异测试（与 B16① 的故障注入互补，不重复）；② `zd_proot` 策略绕过面与 `probe` 扩展：T33 前明确拦截或纳入 `io_uring_setup/enter/register`，定期核对“表外 syscall 默认透传”清单，扩展 `rust/probe` 探测 openat2/Landlock/seccomp-unotify/io_uring 并落真机能力表；③ 自研协议/解析器健壮性：`zdhttp` 补 chunked/头部/重定向/代理 CONNECT 的 fuzz 与负例并复跑 A1 真机 3 项 `#[ignore]`；`acpsession.rs` 补畸形 JSON-RPC、超大消息、流式增量、取消/超时与子进程回收；`docbridge`/`textdoc` 补超大文件/路径越界/外部修改竞态压测；`rust/vt` 补整字节流 fuzz 与大吞吐渲染基准；④ `session`/`pty` 长跑与边界：200 轮 `#[ignore]` soak 进定期 CI/真机，补 PTY 背压、pane 快速 split/close 竞态、EOF/EIO/winsize 边界（`pty` 轻量审计与 B16② 合并）；⑤ `zdjni` 边界压测与 `jni_compat.rs` 审查：大数组/大字符串、句柄表打满/并发释放、teardown 后回调、local ref 表溢出（审计与 B16② 合并）。详见 §6.46。
 
 **C. 冻结 / 有意保留（不算待办）**
 - **T5 3D 工作台后续**（正交相机、角色参数读档、Mali/PowerVR 兼容矩阵、长时发热曲线）处于冻结状态；用户 2026-12-18 定「3D 的事以后再说」，解冻前不做；工作台入口已随 T15 撤下，代码与资产保留。
@@ -999,3 +1000,14 @@ Compose UI / Android 壳（Kotlin）
 - **触发与安全**：触发点＝关闭当前 agent 后自动执行（agent 正常退出、在管家页关闭、或通知栏「停止会话」后）；不在 agent 运行中清理，不另做空闲/低存储定时触发；执行前干跑统计并返回可释放报告，默认只清可再生缓存；不 `autoremove`、不删已装包；清理由宿主发起，因此 `read-only`/`workspace-write` 策略档下也可工作（不经过 guest 的写策略，也不接受 guest 传任意路径）。
 - **验收设想**：单测覆盖白名单/禁区路径判定（前缀边界、软链不跟随、`..` 归一）、干跑报告字节数与实际删除一致；集成/真机验证清理后 `apt install` 仍可用、工作区与 agent 可正常运行、已装包未少；性能上清理只做目录遍历与删除，不阻塞终端会话退出。
 - **状态**：仅立项，未开工；未改任何代码或产物。
+
+### 6.46 待做盘点：终端核心自研加固与优化候选补充（B17，2026-12-27 登记，未实现）
+
+- **定位**：承接 T31 第一批与 B16 盘点，记录尚未进入 T 编号排期的自研健壮化/优化候选；不改变既有顺序（T32 → T33/T34 → B17），全部未开工，零代码/产物改动。
+- **① 信任根与验签回归**：`rust/core/src/ed25519.rs`（自研 Ed25519 验签，20,944 B）补 RFC 8032 官方向量 + 负例（非规范 S、小阶点、截断/错长度）+ 变异测试；`rootfs-index` 与 `agents.json` 签名校验的 fail-closed 负例一起固化。与 B16① 分工：B17① 管“验签算法/逻辑错”，B16① 管“安装/更新链的坏输入与故障注入”。
+- **② proot 策略绕过面与 `probe` 扩展**：T33 落地前明确拦截或纳入 `io_uring_setup/enter/register`（避免 io_uring 绕过路径策略）；「表外 syscall 默认透传」按新内核定期核对，新增带路径/身份语义的 syscall 必须入矩阵与夹具；扩展 `rust/probe`（当前 3 文件/573 行/6 `#[test]`，全仓最薄）探测 openat2/Landlock/seccomp-unotify/io_uring 并落真机能力表，作为 T32/T33 与故障排查依据。
+- **③ 自研协议/解析器健壮性**：`zdhttp` 补 chunked/头部/重定向/代理 CONNECT 的 fuzz 与负例，并复跑 B 项 A1 的真机 3 项 `#[ignore]` 外网实测；`acpsession.rs`（110,287 B，全仓最大单文件）补畸形 JSON-RPC、超大消息、流式增量、取消/超时与子进程回收健壮性（DSH 等仅 ACP 的 agent 依赖此路径）；`docbridge`/`textdoc` 补超大文件、路径越界、外部修改竞态压测；`rust/vt` 在现有 97 `#[test]` 与 grapheme fuzz 基础上补整字节流 fuzz（OSC/DCS/APC/CSI 超长与组合、鼠标编码、括号粘贴、resize 竞态）和大吞吐渲染基准。
+- **④ `rust/session`/`rust/pty` 长跑与边界**：`rust/session/tests/soak.rs` 的 200 轮 `#[ignore]` 长跑（`soak_sustained_spawn_exit_fd_thread_rss_stable`）进定期 CI 或真机；补 PTY 背压（不读时写满）、pane 快速 split/close 竞态、EOF/EIO 与 winsize 边界；`rust/pty` 仅 621 行/11 `#[test]`，轻量审计与 B16② 合并执行。真机遗留（`Ctrl+Z`/`fg`/`bg`、全屏 TUI、双开会话 RSS/LMK、phantom process killer 长跑）仍归 A10，不重复。
+- **⑤ `rust/zdjni` 边界压测**：补大数组/大字符串、句柄表打满与并发释放、teardown 后回调到达、local ref 表溢出（循环长时间 JNI 调用）压测；`jni_compat.rs`（29,296 B，替换上游 `jni` crate 后的第一方绑定）重点审查，审计部分与 B16② 合并。
+- **建议顺序**：T32 → T33/T34 → B17①（短平快、护信任根）→ B17②（T33 前置）→ B17③ → B17④/B17⑤（与 B16② 合并）。
+- **状态**：仅登记候选，未开工；未改任何代码或产物。
