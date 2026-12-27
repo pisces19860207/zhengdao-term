@@ -15,7 +15,7 @@
 
 当前原型状态（`tools/zd-sv/zd_sv.c`）：
 
-- 拦截 22 个 syscall：`openat`、`newfstatat`、`readlinkat`、`statx`、`faccessat`、`faccessat2`、`unlinkat`、`mkdirat`、`mknodat`、`fchmodat`、`fchmodat2`、`fchownat`、`utimensat`、`symlinkat`、`renameat`、`renameat2`、`linkat`、`chdir`、`getcwd`、`execve`、`rt_sigaction`、`rt_sigprocmask`；`rt_sigreturn` 始终放行，`mprotect` 不拦截。
+- 拦截 22 个路径/信号/exec syscall：`openat`、`newfstatat`、`readlinkat`、`statx`、`faccessat`、`faccessat2`、`unlinkat`、`mkdirat`、`mknodat`、`fchmodat`、`fchmodat2`、`fchownat`、`utimensat`、`symlinkat`、`renameat`、`renameat2`、`linkat`、`chdir`、`getcwd`、`execve`、`rt_sigaction`、`rt_sigprocmask`；`rt_sigreturn` 始终放行，`mprotect` 不拦截。2026-12-27 B 方案新增 `clone3`（返回 `-ENOSYS`）、`vfork`（架构存在时）与条件 legacy `clone`（仅 flags 含 `CLONE_VFORK` 时 trap；线程 clone 与普通 fork 放行）。
 - 路径解析支持绝对路径、bind 前缀、逐组件 symlink、`.`/`..`、相对 `chdir` 按 guest cwd 解析并在 rootfs 根处钳制；`getcwd` 按 ABI 返回含 NUL 的长度。rootfs 根路径在安装 seccomp 前用 `realpath` 规范化（例如 `/data/user/0/...` 与 `/data/data/...` 是同一目录），`getcwd` 结果按规范根剥离回 guest 路径；逻辑 guest cwd 取代 fallback，在外层 seccomp 拦截 `getcwd` 时仍能工作。
 - 进程内 `execve` 支持 ET_DYN/ET_EXEC（含 Debian glibc 的 `/lib/ld-linux-aarch64.so.1`、`/system/bin/linker64` 与静态 ELF、静态非 PIE ELF）；非 PIE `ET_EXEC` 用 `MAP_FIXED_NOREPLACE` 固定加载地址；`#!` shebang 在进程内递归解析；短文件/无法识别返回 `ENOEXEC`，由 bash 回退处理 shebang；新映像启动时拦截 `rt_sigaction(SIGSYS, ...)` 保留处理器；剥离 `LD_PRELOAD=` 避免新 linker 重新加载注入库。
 - ELF 映射：`map_elf_fd` 先将装载段整段映射/拷贝，再按宿主页大小合并各段保护权限，修复 4KB `p_align` ELF 在 16KB 宿主页下相邻段共享页互相覆盖的问题。
@@ -23,7 +23,7 @@
   - 外来 trap（Android 自带策略触发的 SIGSYS）最终兜底返回 `-ENOSYS`，不再重发未知 syscall；`set_robust_list` 直接返回 0；`rt_sigprocmask` 转发后由 `rt_sigreturn` 恢复 trap 前掩码（guest 不能长期屏蔽驱动翻译的 SIGSYS）。
   - 处理器安装 `SA_NODEFER`：`gate6` 在 SIGSYS 处理器内转发 syscall 时，若外层（Android App）seccomp 再次 trap 该 syscall，会重入处理器而不是因 SIGSYS 被阻塞而杀进程；重入时检测指令指针位于 `zdsv_gate_start..zdsv_gate_end_sym` 内，直接给该次转发返回 `-ENOSYS`。因此在 App 域被外层策略挡住的具体 syscall（实测 x86_64 模拟器上为 `faccessat2`、`fchmodat2`）会优雅失败，guest 可走 glibc fallback。
   - x86_64 分支为验证用测试路径（`ZD_AUDIT_ARCH`/`ZD_ELF_MACHINE`/`ZD_PLATFORM` 与对应汇编 gate/ucontext），与 aarch64 共用同一套翻译语义。
-- 已知未做/限制：不恢复 guest 自带 `LD_PRELOAD`；旧映像不主动 unmap、未清理其他线程；未支持 `execveat`；App 域 SELinux 会拒绝 `untrusted_app` 对 `app_data_file` 建硬链（`linkat` 返回 `EACCES`，实测 `ln` 原生同样被拒），不是 `zd_sv` 翻译错误；静态 PIE bionic guest 在该 16KB 模拟器上原生也会 SIGSEGV，不能作为 16KB 验证 guest；`posix_spawn`/`vfork`/`CLONE_VM` 子进程路径不兼容（App 域实测 `python3 -c 'import os; os.posix_spawn("/bin/echo", ["/bin/echo","x"], os.environ)'` 与 `subprocess.run` 均以 SIGSYS exit 159 失败，普通 `fork+execv` 正常）；仍为 C 原型，未 Rust 化、未产出 `jniLibs`、未改生产 `.so`/APK/版本号。
+- 已知未做/限制：不恢复 guest 自带 `LD_PRELOAD`；旧映像不主动 unmap、未清理其他线程；未支持 `execveat`；App 域 SELinux 会拒绝 `untrusted_app` 对 `app_data_file` 建硬链（`linkat` 返回 `EACCES`，实测 `ln` 原生同样被拒），不是 `zd_sv` 翻译错误；静态 PIE bionic guest 在该 16KB 模拟器上原生也会 SIGSEGV，不能作为 16KB 验证 guest；`clone3` 新特性/pidfd 不支持，统一返回 `ENOSYS` 让 glibc 回退 legacy clone；`vfork`/`CLONE_VFORK` 已按 B 方案模拟为私有 mm fork + 共享通知页 futex 同步，vfork 子进程在 exec 前再 fork 的极端情形共享通知页可能被孙进程继承，子进程未通知即退出时父进程返回 pid 由调用方 wait，不可执行文件 `execve` 返回 `ENOEXEC` 而非 `EACCES`（B 之前既有）；仍为 C 原型，未 Rust 化、未产出 `jniLibs`、未改生产 `.so`/APK/版本号。
 
 ## 3. 验证记录
 
@@ -95,8 +95,19 @@ ANDROID_SERIAL=<serial> bash tools/zd-sv/probe/run-probe.sh [out-dir]
 - 复验入口：`ANDROID_SERIAL=<serial> bash tools/zd-sv/probe/run-probe.sh`；脚本从当前 HEAD 构建 `libzd_sv.so` 与探针 APK，安装/更新探针，把库与 smoke 脚本部署到 App 私有目录，触发 `MainActivity` 在 `untrusted_app` 域执行并校验 `files/app_result.txt`。
 - 真机结果（PGT-AN10 / Android 17 API37 / arm64 / 4KB，域 `u:r:untrusted_app_34`，最终 arm64 `libzd_sv.so` 24,872 B，SHA-256 `86119993…0ac34`）：`DIAG`、`TRUE`、`ECHO`、`BASH_C`、`BUSYBOX`、`SMOKE`、`SMOKE_FULL`、`SMOKE_MT`、`APT`、`DPKG`、`PYTHON`、`NODE`、`NPM`、`PY_SCRIPT`、`UV` 全部 exit 0；`ZD_SV_DEBIAN_SMOKE_OK`、`ZD_SV_FULL_ROOTFS_SMOKE_OK`、`ZD_SV_MT_SMOKE_OK`、`ALL_EXIT_OK=1`、`ZD_SV_APP_DOMAIN_PROBE_OK`。
 - `smoke-mt.sh`：8 个 shell 并行作业 + 8 线程 Python 并发路径操作（每线程 60 轮 open/stat/read/symlink/readlink/rename/unlink）+ 每线程 12 次 `fork+execv`（共 96 次并发 exec）全部通过，输出 `MT_PY_OK threads=8`。
-- 并发 smoke 发现（未在本步修，登记 `docs/ZD-SV-ROADMAP.md` P1）：`os.posix_spawn`/`subprocess.run` 走的 vfork/`CLONE_VM` 路径在 App 域下直接 SIGSYS exit 159；对照实验 `os.fork+os.execv` 正常。`smoke-mt.sh` 因此使用 `fork+execv` 并注释说明。
+- 并发 smoke 发现（已在 §3.4 按 B 方案修复）：`os.posix_spawn`/`subprocess.run` 走的 vfork/`CLONE_VM` 路径在 App 域下直接 SIGSYS exit 159；对照实验 `os.fork+os.execv` 正常。
 - 范围：PTY 与交互未做（用户明确先不急）；x86_64 16KB 探针分支本次只验证构建通过，未重启模拟器重跑（16KB 结论仍沿用 §3.2，库哈希一致）。
+
+### 3.4 P1 修复：`posix_spawn`/`vfork` 兼容（B 方案，2026-12-27）
+
+- **根因**：Debian 13.8 glibc 2.41 的 `posix_spawn` 优先调用 `clone3`，flags 含 `CLONE_CLEAR_SIGHAND | CLONE_VM | CLONE_VFORK`；内核清掉子进程 SIGSYS 处理器导致首个 trapped syscall 致命，且共享 mm 下子进程致命信号会带走父进程（exit 159）。只让 `clone3` 返回 `ENOSYS` 后，glibc 回退 legacy `clone(CLONE_VM|CLONE_VFORK)` 仍共享 mm 并阻塞父进程；同时 `POSIX_SPAWN_CLOSEFROM 3` 会关闭子进程 fd 表里的 rootfd/bind fd 导致 EBADF。外部查证与 Docker 23.0/containerd 的 `clone3 -> ENOSYS` 兼容做法、VineOS Userland 同类规则、glibc spawni 注释、LWN clone3+seccomp 分析一致。
+- **实现**（`tools/zd-sv/zd_sv.c`）：`clone3` 返回 `-ENOSYS`；带 `CLONE_VFORK` 的 legacy `clone` 与 `vfork` 在 trap 内用 gate 调用 `clone(SIGCHLD, 0)` 做私有 mm fork，子进程通过信号帧 SP 改为 guest 传入的 `child_stack`（`child_stack==0` 有保护）并置 x0=0；父子用 `MAP_SHARED|MAP_ANONYMOUS` 通知页 + futex 同步，子进程在进程内 exec 成功后写 1 唤醒，失败写负 errno 唤醒，父进程回收子进程并把错误返回 guest（`FileNotFoundError` 恢复）；vfork 子进程在 exec 前统一重建 rootfd 与全部 bind fd（仅此生命周期启用，正常路径不加 fcntl 开销）；线程 clone 与普通 fork 放行；`set_saved_sp` 同时兼容 aarch64 与 x86_64。
+- **真机验证**（PGT-AN10 / Android 17 API37 / arm64 4KB / App 域 `u:r:untrusted_app_34:s0:c161,c256,c512,c768`，`Seccomp: 2; Seccomp_filters: 1`，最终 arm64 `libzd_sv.so` 25,928 B，SHA-256 `5a01034935dd829274646612657d07fc948e989356b898da05f019718f4834bd`）：
+  - `ANDROID_SERIAL=AD3J023824001723 bash tools/zd-sv/probe/run-probe.sh` 一键 App 域复验通过：`DIAG`/`TRUE`/`ECHO`/`BASH_C`/`BUSYBOX`/`SMOKE`/`SMOKE_FULL`/`SMOKE_MT`/`APT`/`DPKG`/`PYTHON`/`NODE`/`NPM`/`PY_SCRIPT`/`UV` 全 exit 0，输出 `ZD_SV_DEBIAN_SMOKE_OK`、`ZD_SV_FULL_ROOTFS_SMOKE_OK`、`ZD_SV_MT_SMOKE_OK`、`ALL_EXIT_OK=1`、`ZD_SV_APP_DOMAIN_PROBE_OK`。
+  - `smoke-mt.sh` 新增回归通过：默认 `subprocess.run`（含 `capture_output`）、`Popen(["/bin/sleep","1"])` 创建耗时 `create=0.004s` 且 `wait=1.004s`（父进程不阻塞）、缺失命令抛 `FileNotFoundError`、8 线程 16 次 `subprocess.run`；原有 8 shell 并行、8 线程 60 轮文件操作、96 次 `fork+execv` 仍通过，输出 `MT_SPAWN_OK threads=8`。
+  - 另在 `run-as` 域用同源 v3 构建与 `t_b.py`/`t_b2.py` 覆盖 `os.posix_spawn` 空 `file_actions` / `CLOSEFROM 3` / `CLOSE 3`、`subprocess` 默认/`capture_output`/`close_fds=False`、并发 `Popen sleep` + `subprocess.run echo`、stdin/stdout/stderr 管道、非零 exit 7、cwd/env 覆盖、timeout kill，全部通过；最终仓库构建产物随后又在 App 域通过 `run-probe.sh` 全套复验（见上）。
+- **x86_64**：最终 `libzd_sv.so` 29,040 B，SHA-256 `514e88b7e7e760f89ef5f563a93ef5640fc729fc469db5ff75653d67094b0fe1`，NDK r27.2 编译通过；未在 x86_64 模拟器/真机复跑本轮 B 用例。
+- **残余**：`clone3` 新特性（pidfd 等）不支持；vfork 子进程 exec 前再 fork 的共享通知页继承边界；子进程未通知直接退出时父进程返回 pid；不可执行文件返回 `ENOEXEC` 而非 `EACCES`（既有差异）；PTY/交互/性能/生产接入仍未做。
 
 ### 残余风险
 
@@ -104,4 +115,4 @@ ANDROID_SERIAL=<serial> bash tools/zd-sv/probe/run-probe.sh [out-dir]
 - x86_64 分支仅用于 16KB 模拟器验证；未在 arm64 16KB 真机与完整 Debian rootfs 上跑 16KB 场景。
 - 旧映像不主动 munmap、未清理其他线程、不支持 `execveat`、不持久化 guest 的信号掩码状态（原型边界）。
 - App 域对外层 seccomp 拦截的 syscall 只能优雅返回 `-ENOSYS`（不保证与原生 Android 行为逐位一致）；SELinux 拒绝的硬链等操作按内核返回错误透传。
-- `posix_spawn`/`vfork`/`CLONE_VM` 子进程路径尚未支持（SIGSYS exit 159）；依赖 `subprocess`/`posix_spawn` 的程序在修复前会失败，只能走 `fork+execv`。
+- `clone3` 新特性/pidfd 不支持，统一返回 `ENOSYS` 触发 glibc 回退；`vfork` 子进程在 exec 前再 fork 的共享通知页继承、未通知即退出等极端路径未做额外加固；不可执行文件 `execve` 返回 `ENOEXEC` 而非 `EACCES`。

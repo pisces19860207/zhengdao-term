@@ -37,6 +37,8 @@ python3 - <<'PY'
 import concurrent.futures
 import os
 import shutil
+import subprocess
+import time
 
 root = "/tmp/zd_sv_mt_py"
 shutil.rmtree(root, ignore_errors=True)
@@ -65,8 +67,7 @@ def worker(tid):
         os.rename(p, rp)
         os.unlink(lp)
         os.unlink(rp)
-    # 注意：这里用 fork+execv 而不是 subprocess/posix_spawn。zd_sv 目前不支持
-    # vfork/posix_spawn 的 CLONE_VM 子进程内进程内 exec，见 docs/ZD-SV-ROADMAP.md P1。
+    # 保留普通 fork+execv 路径，覆盖非 posix_spawn 的进程创建路径。
     for i in range(12):
         want = "MT_EXEC_OK_%d_%d" % (tid, i)
         pid = os.fork()
@@ -83,6 +84,23 @@ def worker(tid):
 with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
     done = list(ex.map(worker, range(8)))
 assert sorted(done) == list(range(8))
+
+# posix_spawn/vfork 路径：默认 subprocess（含 closefrom/管道）、Popen 不阻塞父进程、
+# exec 失败错误码回传。
+r = subprocess.run(["/bin/echo", "MT_SPAWN_OK"], capture_output=True, text=True, timeout=10)
+assert r.returncode == 0 and r.stdout.strip() == "MT_SPAWN_OK", r
+t0 = time.time()
+p = subprocess.Popen(["/bin/sleep", "1"])
+t1 = time.time()
+assert t1 - t0 < 0.5, ("Popen blocked on vfork child", t1 - t0)
+assert p.wait() == 0
+try:
+    subprocess.run(["/nonexistent/zd_no_such_cmd"], capture_output=True, timeout=10)
+    raise AssertionError("missing command did not raise")
+except FileNotFoundError:
+    pass
+print("MT_SPAWN_OK threads=8")
+
 shutil.rmtree(root, ignore_errors=True)
 print("MT_PY_OK threads=8")
 PY

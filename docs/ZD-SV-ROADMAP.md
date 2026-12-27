@@ -2,7 +2,7 @@
 
 > 范围：仅本地 `proto/zd-sv` 分支上的 `zd_sv` 原型（`tools/zd-sv/`）。不改 `main`、不改 `v0.2.7` 及后续提交、不 push、不改生产 `.so`/APK/版本号、不替换现网 `zd_proot`。第一方 clean-room 边界与 `docs/ZD-SV-PROTOTYPE.md` §4 一致。
 >
-> 执行状态：第 1 步已完成（2026-12-27）；第 2 步及以后未启动，等用户指令。
+> 执行状态：第 1 步已完成（2026-12-27）；第 1 步发现的 P1 `posix_spawn`/`vfork` 兼容问题已按 B 方案修复并通过真机 App 域探针（2026-12-27，见 §3 第 1 步补充）；第 2 步及以后未启动，等用户指令。
 
 ## 0. 原则与用户口径
 
@@ -25,7 +25,7 @@
 - 缺少非 PTY 的多线程/并发 `exec` 压力 smoke（线程内同时触发路径翻译 + 多线程并发 fork/exec 子进程）。
 
 ### P1 · 能力与安全边界
-- **（第 1 步新发现）`posix_spawn`/`vfork`/`CLONE_VM` 子进程路径不兼容**：在 App 域下 `python3 -c 'import os; os.posix_spawn("/bin/echo", ["/bin/echo","x"], os.environ)'` 或 `subprocess.run(...)` 直接以 SIGSYS（exit 159，Bad system call）死亡；普通 `fork+execv` 正常。怀疑与 vfork/CLONE_VM 共享地址空间下进程内 ELF `execve` 改写父进程地址空间/栈有关，需在第 2 步评估 trap `clone`/`vfork` 或规避策略；第 1 步只在 `smoke-mt.sh` 用 `fork+execv` 并注释说明。
+- **（2026-12-27 已按 B 方案修复，真机通过）`posix_spawn`/`vfork`/`CLONE_VM` 子进程路径兼容**：根因是 Debian 13.8 glibc 2.41 `posix_spawn` 优先 `clone3`（带 `CLONE_CLEAR_SIGHAND | CLONE_VM | CLONE_VFORK`），内核清掉子进程 SIGSYS 处理器且共享 mm 下子进程致命信号会带走父进程。修复：`clone3` 返回 `-ENOSYS` 让 glibc 回退 legacy clone；带 `CLONE_VFORK` 的 legacy `clone` 与 `vfork` 在 trap 内模拟为私有 mm 的 fork（不共享 mm、不挂起父进程地址空间）；子进程通过 `MAP_SHARED` 匿名页 + futex 在 exec 成功/失败时通知父进程，把 exec 失败 errno 回传（缺失命令抛 `FileNotFoundError`）；vfork 子进程在 exec/退出前重建被 `POSIX_SPAWN_CLOSEFROM` 关闭的 rootfd 与 bind fd；线程 clone 与普通 fork 直接放行。真机验证：App 域 `untrusted_app_34` 下 `run-probe.sh` 全套 smoke 通过（含默认 `subprocess.run`、`Popen(["/bin/sleep","1"])` 不阻塞父进程、缺失命令 `FileNotFoundError`、8 线程 16 次 `subprocess.run`、原有 96 次 `fork+execv`），输出 `MT_SPAWN_OK`、`ZD_SV_MT_SMOKE_OK`、`ZD_SV_APP_DOMAIN_PROBE_OK`。**残余限制**：`clone3` 新特性（pidfd 等）不支持，一律 `ENOSYS` 回退；vfork 子进程在 exec 前再 fork 的极端情形共享通知页可能被继承；子进程未通知即退出时父进程返回 pid 由调用方 wait；不可执行文件 `execve` 返回 `ENOEXEC` 而非 `EACCES`（B 之前既有，未在本轮改）；x86_64 仅编译通过未真机复跑。
 - 只 trap 22 个 syscall；`openat2`、`execveat`、Unix socket 路径（`connect`/`bind`）、`inotify`、`statfs`、挂载类未覆盖。
 - `/proc/self/exe`、`/proc/self/maps`、`/proc/self/fd/*` 仍暴露宿主进程；`/proc`、`/sys` bind 暴露宿主信息，需要边界说明或只读限制。
 - SELinux 拒绝 `untrusted_app` 对 App 私有目录建硬链（`linkat` 返回 `EACCES`），依赖硬链的包管理/工具可能失败；需评估复制兜底或换存放位置。
@@ -53,10 +53,16 @@
 - 新增 `tools/zd-sv/smoke-mt.sh`：多线程并发文件操作（open/stat/read/rename/unlink/symlink/readlink）+ 多线程并发 `fork/execv` 子进程（每个线程 12 次，共 96 次），校验退出码，输出 `ZD_SV_MT_SMOKE_OK`。
 - 探针在 App 域内执行：环境信息（ABI/UID/域/Seccomp/PAGE_SIZE）、基础命令、完整 Debian smoke、`smoke-full.sh`、`smoke-mt.sh`、apt/dpkg/Python/Node/npm/uv 逐项 exit 0；x86_64 rootfs 存在 `smoke16` 时跑 `SMOKE16`/`TARGET16`。
 - **验收记录**：`ANDROID_SERIAL=AD3J023824001723 bash tools/zd-sv/probe/run-probe.sh` 一键构建并执行通过；设备 PGT-AN10 / Android 17 API37 / arm64 4KB，App 域 `untrusted_app_34`，`libzd_sv.so` SHA-256 `86119993…0ac34`（与 `0469a7c` 基线一致）；`DIAG`/`TRUE`/`ECHO`/`BASH_C`/`BUSYBOX`/`SMOKE`/`SMOKE_FULL`/`SMOKE_MT`/`APT`/`DPKG`/`PYTHON`/`NODE`/`NPM`/`PY_SCRIPT`/`UV` 全部 exit 0，`ALL_EXIT_OK=1`，输出 `ZD_SV_DEBIAN_SMOKE_OK`、`ZD_SV_FULL_ROOTFS_SMOKE_OK`、`ZD_SV_MT_SMOKE_OK` 与 `ZD_SV_APP_DOMAIN_PROBE_OK`。
-- **本轮发现**：`posix_spawn`/`subprocess.run` 在 App 域下 SIGSYS 159 失败（已登记 P1，未在本步修）；`smoke-mt.sh` 暂用 `fork+execv`。
+- **本轮发现（已在第 1 步补充修复）**：`posix_spawn`/`subprocess.run` 在 App 域下 SIGSYS 159 失败；`smoke-mt.sh` 当时暂用 `fork+execv`，后续已按 B 方案修复并补回归用例。
 - 明确不做：PTY、交互、syscall 扩展、性能优化、Rust 化、生产接入。
 
-### 第 2 步（后续，待第 1 步验收后再启动）：能力与安全边界
+### 第 1 步补充（2026-12-27）：P1 `posix_spawn`/`vfork` 兼容按 B 方案修复
+- 路线选择依据：联网查证（Docker 23.0 / containerd 默认 seccomp 的 `clone3 -> ENOSYS` 回退、VineOS Userland 同类规则、glibc spawni 对 `CLONE_VFORK` 的说明、LWN clone3+seccomp 两条路分析）确认应 fork 化 `posix_spawn` 子进程并回传 exec 错误，不是简单跳过 `clone3`。
+- 实现：`tools/zd-sv/zd_sv.c` 新增 `clone3 -> ENOSYS`、legacy `clone(CLONE_VFORK)`/`vfork` 私有 mm fork 模拟、`MAP_SHARED|MAP_ANONYMOUS` 通知页 + futex 同步、rootfd/bind fd 重建、aarch64/x86_64 栈指针兼容；`tools/zd-sv/smoke-mt.sh` 新增默认 `subprocess`（含 `capture_output`）、`Popen` 非阻塞、缺失命令 `FileNotFoundError` 回归，保留 96 次 `fork+execv`。
+- 验收：最终 arm64 `libzd_sv.so` 25,928 B（SHA-256 `5a010349…834bd`）在 PGT-AN10 / Android 17 API37 / arm64 4KB / App 域 `untrusted_app_34` 通过 `run-probe.sh` 一键复验：`MT_SPAWN_OK`、`ZD_SV_MT_SMOKE_OK`、`ZD_SV_APP_DOMAIN_PROBE_OK`，`ALL_EXIT_OK=1`；x86_64 `libzd_sv.so` 29,040 B（SHA-256 `514e88b7…b0fe1`）仅编译通过，未在 x86_64 模拟器复跑。
+- 残余：`clone3` 新特性/pidfd 不支持（返回 `ENOSYS`）；vfork 子进程 exec 前再 fork 的共享通知页继承边界；不可执行文件返回 `ENOEXEC` 而非 `EACCES`（既有）；App 域探针已跑，但 PTY/交互/性能/生产接入仍未做。
+
+### 第 2 步（后续，待用户指令启动）：能力与安全边界
 - 评估并补 `openat2`、`execveat`、Unix socket 路径、`inotify`、`statfs` 等缺口；对 `/proc`/`/sys` 暴露面做边界收敛或文档化限制。
 - 硬链 SELinux 拒绝的兜底策略（复制/降级链）与 `dpkg`/`npm`/`uv` 安装场景验证。
 - 路径逃逸、长路径、符号链接环、畸形 ELF fuzz；`execve` 旧映像/线程清理设计。

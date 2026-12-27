@@ -3,7 +3,9 @@
 // 仅用于 aarch64 Android 原型验证（进程内 SECCOMP_RET_TRAP + SIGSYS 系统调用虚拟化），
 // 不进入 APK 生产路径；许可见仓库根 LICENSE（保留所有权利）。
 // 原型边界：路径按 guest cwd/rootfs 解析并做根目录钳制；22 个路径、exec 与信号
-// 相关 syscall 走 trap；进程内 execve 仅支持 ET_DYN/ET_EXEC + PT_INTERP，脚本
+// 相关 syscall 走 trap；clone3 回退 ENOSYS 让 glibc 用 legacy clone，vfork 风格
+// clone/vfork 在 trap 内转为私有 mm 的 fork 并用共享页同步 exec 结果（兼容
+// posix_spawn/subprocess）；进程内 execve 仅支持 ET_DYN/ET_EXEC + PT_INTERP，脚本
 // shebang 由调用方按 ENOEXEC 回退处理；Android App 域叠加 seccomp 的外来 trap
 // 在最终兜底返回 -ENOSYS（set_robust_list 返回 0），不再重发未知 syscall。
 #define _GNU_SOURCE
@@ -28,6 +30,16 @@
 #include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
+#include <sys/wait.h>
+#ifndef FUTEX_WAIT
+#define FUTEX_WAIT 0
+#endif
+#ifndef FUTEX_WAKE
+#define FUTEX_WAKE 1
+#endif
+#ifndef P_PID
+#define P_PID 1
+#endif
 
 #ifndef AT_HWCAP2
 #define AT_HWCAP2 26
@@ -62,6 +74,19 @@
 #endif
 #ifndef __NR_fchmodat2
 #define __NR_fchmodat2 452
+#endif
+#ifndef __NR_clone3
+#define __NR_clone3 435
+#endif
+#ifndef __NR_clone
+#if defined(__aarch64__)
+#define __NR_clone 220
+#elif defined(__x86_64__)
+#define __NR_clone 56
+#endif
+#endif
+#ifndef CLONE_VFORK
+#define CLONE_VFORK 0x00004000
 #endif
 
 #ifndef AUDIT_ARCH_AARCH64
@@ -135,6 +160,7 @@ __asm__(
 
 struct bind_ent {
     char guest[128];
+    char host[512];
     int fd;
 };
 
@@ -142,6 +168,10 @@ static int g_rootfd = -1;
 static struct bind_ent g_binds[ZD_MAX_BINDS];
 static int g_nbinds;
 static int g_filter_ready;
+// vfork-child -> parent exec completion channel (MAP_SHARED anon page)
+static volatile int *g_exec_notify_page;
+static int g_exec_notify_active;
+static int g_spawn_child;
 static char g_root_host[512];
 // Logical guest cwd, used as a fallback when the host getcwd syscall is
 // trapped by an outer (e.g. Android app) seccomp filter and returns -ENOSYS.
@@ -322,6 +352,33 @@ static const char *skip_slashes(const char *p)
     return p;
 }
 
+static int zfd_alive(int fd)
+{
+    if (fd < 0) return 0;
+    long r = gate6(__NR_fcntl, fd, F_GETFD, 0, 0, 0, 0);
+    return r >= 0;
+}
+
+// After a child closes inherited descriptors (e.g. posix_spawn CLOSEFROM),
+// reopen its private copy of the rootfs/bind directory fds. Under the
+// fork-emulated spawn model the child has a private mm, so updating these
+// globals cannot leak back into the parent.
+static void ensure_rootfd(void)
+{
+    if (zfd_alive(g_rootfd)) return;
+    long nf = gate6(__NR_openat, AT_FDCWD, (long)(uintptr_t)g_root_host,
+                    O_PATH | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
+    if (nf >= 0) g_rootfd = (int)nf;
+}
+
+static void ensure_bindfd(struct bind_ent *b)
+{
+    if (!b || zfd_alive(b->fd)) return;
+    long nf = gate6(__NR_openat, AT_FDCWD, (long)(uintptr_t)b->host,
+                    O_PATH | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
+    if (nf >= 0) b->fd = (int)nf;
+}
+
 static int match_bind(const char *path, const struct bind_ent **out, size_t *out_skip)
 {
     for (int i = 0; i < g_nbinds; i++) {
@@ -329,6 +386,7 @@ static int match_bind(const char *path, const struct bind_ent **out, size_t *out
         if (n == 0) continue;
         if (zsncmp(path, g_binds[i].guest, n) == 0 &&
             (path[n] == 0 || path[n] == '/')) {
+            if (g_spawn_child) ensure_bindfd(&g_binds[i]);
             *out = &g_binds[i];
             *out_skip = n;
             return 0;
@@ -349,6 +407,7 @@ static int resolve_abs(const char *path, int follow_final,
     int links = 0;
 
     if (!path || path[0] != '/') return -ENOENT;
+    if (g_spawn_child) ensure_rootfd();
 
     const struct bind_ent *b = NULL;
     size_t skip = 0;
@@ -883,10 +942,96 @@ static void zd_exec_success(ucontext_t *uc, unsigned long *r,
 #endif
 }
 
+static void set_saved_sp(ucontext_t *uc, uint64_t sp)
+{
+#if defined(__x86_64__)
+    uc->uc_mcontext.gregs[REG_RSP] = (greg_t)sp;
+#else
+    uc->uc_mcontext.sp = sp;
+#endif
+}
+
+// Emulate a vfork-style clone/vfork as a private-mm fork. The parent waits
+// until the child's in-process execve completes (or the child exits) using a
+// MAP_SHARED page + futex; this restores posix_spawn's synchronous exec-error
+// reporting without CLONE_VM/CLONE_VFORK shared address space semantics.
+static void emulate_vfork_clone(ucontext_t *uc, unsigned long *r, int set_sp)
+{
+    long shm = gate6(__NR_mmap, 0, 4096, PROT_READ | PROT_WRITE,
+                     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    int se = syscall_err(shm);
+    volatile int *sh = (se == 0) ? (volatile int *)(uintptr_t)shm : NULL;
+    if (sh) *sh = 0;
+
+    long pid = gate6(__NR_clone, SIGCHLD, 0, 0, 0, 0, 0);
+    if (pid < 0) {
+        if (sh) gate6(__NR_munmap, (long)(uintptr_t)sh, 4096, 0, 0, 0, 0);
+        r[0] = (unsigned long)pid;
+        return;
+    }
+    if (pid == 0) {
+        g_exec_notify_page = sh;
+        g_exec_notify_active = (sh != NULL);
+        g_spawn_child = 1;
+        if (set_sp && r[1] != 0) set_saved_sp(uc, r[1]);
+        r[0] = 0;
+        return;
+    }
+
+    if (!sh) {
+        r[0] = (unsigned long)pid;
+        return;
+    }
+
+    for (;;) {
+        if (*sh != 0) break;
+        struct timespec ts;
+        ts.tv_sec = 0;
+        ts.tv_nsec = 10 * 1000 * 1000;
+        gate6(__NR_futex, (long)(uintptr_t)sh, FUTEX_WAIT, 0, (long)(uintptr_t)&ts, 0, 0);
+        if (*sh != 0) break;
+        siginfo_t si;
+        memset(&si, 0, sizeof(si));
+        long wi = gate6(__NR_waitid, P_PID, pid, (long)(uintptr_t)&si,
+                        WEXITED | WNOHANG | WNOWAIT, 0, 0);
+        if (wi > 0 || wi == -ECHILD) break;
+    }
+    int v = *sh;
+    gate6(__NR_munmap, (long)(uintptr_t)sh, 4096, 0, 0, 0, 0);
+    if (v < 0) {
+        int st = 0;
+        gate6(__NR_wait4, pid, (long)(uintptr_t)&st, 0, 0, 0, 0);
+        r[0] = (unsigned long)v;
+    } else {
+        r[0] = (unsigned long)pid;
+    }
+}
+
 static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumped)
 {
     *jumped = 0;
     long ret = -ENOSYS;
+
+    // Force glibc to fall back from clone3; convert vfork-style process creation
+    // into a private-mm fork, then let sigreturn resume the child exactly where
+    // the guest expected (SP=child_stack, x0=0).
+    if (nr == __NR_clone3) {
+        r[0] = (unsigned long)-ENOSYS;
+        return;
+    }
+    if (nr == __NR_clone) {
+        unsigned long flags = r[0];
+        if ((flags & CLONE_VFORK) != 0) {
+            emulate_vfork_clone(uc, r, 1);
+            return;
+        }
+    }
+#ifdef __NR_vfork
+    if (nr == __NR_vfork) {
+        emulate_vfork_clone(uc, r, 0);
+        return;
+    }
+#endif
 
     if (nr == __NR_rt_sigprocmask) {
         // Forward inside the handler, then let the signal frame restore the
@@ -903,7 +1048,22 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         char *const *eenvp = (char *const *)(uintptr_t)r[2];
         if (epath != NULL && epath[0] == '/') {
             uint64_t entry = 0, newsp = 0;
+            if (g_spawn_child) {
+                ensure_rootfd();
+                for (int bi = 0; bi < g_nbinds; bi++) ensure_bindfd(&g_binds[bi]);
+            }
             long er = do_execve(epath, eargv, eenvp, &entry, &newsp);
+            g_spawn_child = 0;
+            if (g_exec_notify_active) {
+                volatile int *sh = g_exec_notify_page;
+                g_exec_notify_active = 0;
+                g_exec_notify_page = NULL;
+                if (sh) {
+                    *sh = (er == 0) ? 1 : (int)er;
+                    gate6(__NR_futex, (long)(uintptr_t)sh, FUTEX_WAKE, 1, 0, 0, 0);
+                    gate6(__NR_munmap, (long)(uintptr_t)sh, 4096, 0, 0, 0, 0);
+                }
+            }
             if (er == 0) {
                 zd_exec_success(uc, r, entry, newsp);
                 *jumped = 1;
@@ -1322,12 +1482,28 @@ static int install_filter(void)
         __NR_mknodat, __NR_fchmodat, __NR_fchmodat2, __NR_fchownat,
         __NR_utimensat, __NR_symlinkat, __NR_renameat, __NR_renameat2,
         __NR_linkat, __NR_chdir, __NR_getcwd, __NR_execve, __NR_rt_sigaction,
-        __NR_rt_sigprocmask,
+        __NR_rt_sigprocmask, __NR_clone3,
+#ifdef __NR_vfork
+        __NR_vfork,
+#endif
     };
     for (unsigned i = 0; i < sizeof(trapped) / sizeof(trapped[0]); i++) {
         trap_jeq[ntrap++] = n;
         filter[n++] = (struct sock_filter){ .code = BPF_JMP | BPF_JEQ | BPF_K,
                                              .jt = 0, .jf = 0, .k = (uint32_t)trapped[i] };
+    }
+    // Legacy clone: only vfork-style (CLONE_VFORK) creation is trapped and
+    // emulated as a plain fork; threads/coroutines and plain fork pass through.
+    int clone_jeq = -1, clone_vfork_js = -1;
+    {
+        clone_jeq = n;
+        filter[n++] = (struct sock_filter){ .code = BPF_JMP | BPF_JEQ | BPF_K,
+                                             .jt = 0, .jf = 0, .k = (uint32_t)__NR_clone };
+        filter[n++] = (struct sock_filter){ .code = BPF_LD | BPF_W | BPF_ABS,
+                                             .k = offsetof(struct seccomp_data, args[0]) };
+        clone_vfork_js = n;
+        filter[n++] = (struct sock_filter){ .code = BPF_JMP | BPF_JSET | BPF_K,
+                                             .jt = 0, .jf = 0, .k = (uint32_t)CLONE_VFORK };
     }
     sigret_jeq = n;
     filter[n++] = (struct sock_filter){ .code = BPF_JMP | BPF_JEQ | BPF_K,
@@ -1345,6 +1521,11 @@ static int install_filter(void)
         filter[trap_jeq[i]].jt = (uint8_t)(trap_idx - trap_jeq[i] - 1);
     }
     filter[sigret_jeq].jt = (uint8_t)(allow2_idx - sigret_jeq - 1);
+    if (clone_jeq >= 0) {
+        filter[clone_jeq].jf = (uint8_t)(clone_vfork_js + 1 - clone_jeq - 1);
+        filter[clone_vfork_js].jt = (uint8_t)(trap_idx - clone_vfork_js - 1);
+        filter[clone_vfork_js].jf = (uint8_t)(allow2_idx - clone_vfork_js - 1);
+    }
     (void)gate_allow;
 
     struct sock_fprog prog = {
@@ -1425,6 +1606,7 @@ static void zdsv_init(void)
                     int fd = open(host, O_PATH | O_DIRECTORY | O_CLOEXEC);
                     if (fd >= 0) {
                         zscpy(g_binds[g_nbinds].guest, sizeof(g_binds[g_nbinds].guest), p);
+                        zscpy(g_binds[g_nbinds].host, sizeof(g_binds[g_nbinds].host), host);
                         g_binds[g_nbinds].fd = fd;
                         g_nbinds++;
                     }
