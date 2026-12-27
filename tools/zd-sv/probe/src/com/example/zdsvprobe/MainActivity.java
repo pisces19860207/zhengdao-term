@@ -90,6 +90,10 @@ public class MainActivity extends Activity {
                         "/tmp/zd_sv_smoke_mt.sh") ? 0 : 1;
                 fails += runGuest("SMOKE_EXEC", "/bin/bash", "--noprofile", "--norc",
                         "/tmp/zd_sv_smoke_exec.sh") ? 0 : 1;
+                fails += runGuest("SMOKE_GAPS", "/bin/bash", "--noprofile", "--norc",
+                        "/tmp/zd_sv_smoke_gaps.sh") ? 0 : 1;
+                fails += runGuest("SMOKE_INSTALL", "/bin/bash", "--noprofile", "--norc",
+                        "/tmp/zd_sv_smoke_install.sh") ? 0 : 1;
                 fails += runGuest("APT", "/usr/bin/apt-get", "--version") ? 0 : 1;
                 fails += runGuest("DPKG", "/usr/bin/dpkg-query", "--show", "bash") ? 0 : 1;
                 fails += runGuest("PYTHON", "/usr/bin/python3", "-c",
