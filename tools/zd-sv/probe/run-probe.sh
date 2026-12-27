@@ -87,6 +87,7 @@ adb_ push "$(host_path "$OUT/$ABI/libzd_sv.so")" "$STAGE/libzd_sv.so" >/dev/null
 adb_ push "$(host_path "$ZDSV_DIR/smoke-debian.sh")" "$STAGE/smoke-debian.sh" >/dev/null
 adb_ push "$(host_path "$ZDSV_DIR/smoke-full.sh")" "$STAGE/smoke-full.sh" >/dev/null
 adb_ push "$(host_path "$ZDSV_DIR/smoke-mt.sh")" "$STAGE/smoke-mt.sh" >/dev/null
+adb_ push "$(host_path "$ZDSV_DIR/smoke-exec.sh")" "$STAGE/smoke-exec.sh" >/dev/null
 adb_ shell "chmod 644 $STAGE/*"
 
 echo "== deploy lib + smoke scripts into app files"
@@ -95,6 +96,7 @@ adb_ shell "run-as $PKG sh -c 'cat $STAGE/libzd_sv.so > files/libzd_sv.so && \
   cat $STAGE/smoke-debian.sh > files/rootfs/tmp/zd_sv_smoke.sh && \
   cat $STAGE/smoke-full.sh > files/rootfs/tmp/zd_sv_smoke_full.sh && \
   cat $STAGE/smoke-mt.sh > files/rootfs/tmp/zd_sv_smoke_mt.sh && \
+  cat $STAGE/smoke-exec.sh > files/rootfs/tmp/zd_sv_smoke_exec.sh && \
   rm -f files/app_result.txt'"
 adb_ shell "run-as $PKG sha256sum files/libzd_sv.so" | tr -d '\r'
 
@@ -125,7 +127,7 @@ echo "== result (saved to $OUT/app_result.txt)"
 printf '%s\n' "$RESULT"
 
 if [ "$ABI" = "arm64" ]; then
-  for marker in ZD_SV_DEBIAN_SMOKE_OK ZD_SV_FULL_ROOTFS_SMOKE_OK ZD_SV_MT_SMOKE_OK 'ALL_EXIT_OK=1'; do
+  for marker in ZD_SV_DEBIAN_SMOKE_OK ZD_SV_FULL_ROOTFS_SMOKE_OK ZD_SV_MT_SMOKE_OK ZD_SV_EXEC_SMOKE_OK 'ALL_EXIT_OK=1'; do
     if ! printf '%s\n' "$RESULT" | grep -qF "$marker"; then
       echo "缺少标记: $marker" >&2
       exit 1

@@ -2,7 +2,7 @@
 
 > 范围：仅本地 `proto/zd-sv` 分支上的 `zd_sv` 原型（`tools/zd-sv/`）。不改 `main`、不改 `v0.2.7` 及后续提交、不 push、不改生产 `.so`/APK/版本号、不替换现网 `zd_proot`。第一方 clean-room 边界与 `docs/ZD-SV-PROTOTYPE.md` §4 一致。
 >
-> 执行状态：第 1 步已完成（2026-12-27）；第 1 步发现的 P1 `posix_spawn`/`vfork` 兼容问题已按 B 方案修复并通过真机 App 域探针（2026-12-27，见 §3 第 1 步补充）；第 2 步及以后未启动，等用户指令。
+> 执行状态：第 1 步已完成（2026-12-27）；第 1 步发现的 P1 `posix_spawn`/`vfork` 兼容问题已按 B 方案修复并通过真机 App 域探针（2026-12-27，见 §3 第 1 步补充）；第 2 步“1+3”范围（execve 收尾 + execveat + 多线程 exec + 畸形 ELF 确定性回归）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步其余能力缺口（openat2、Unix socket、inotify、statfs 等）及后续步骤未启动，等用户指令。
 
 ## 0. 原则与用户口径
 
@@ -26,12 +26,12 @@
 
 ### P1 · 能力与安全边界
 - **（2026-12-27 已按 B 方案修复，真机通过）`posix_spawn`/`vfork`/`CLONE_VM` 子进程路径兼容**：根因是 Debian 13.8 glibc 2.41 `posix_spawn` 优先 `clone3`（带 `CLONE_CLEAR_SIGHAND | CLONE_VM | CLONE_VFORK`），内核清掉子进程 SIGSYS 处理器且共享 mm 下子进程致命信号会带走父进程。修复：`clone3` 返回 `-ENOSYS` 让 glibc 回退 legacy clone；带 `CLONE_VFORK` 的 legacy `clone` 与 `vfork` 在 trap 内模拟为私有 mm 的 fork（不共享 mm、不挂起父进程地址空间）；子进程通过 `MAP_SHARED` 匿名页 + futex 在 exec 成功/失败时通知父进程，把 exec 失败 errno 回传（缺失命令抛 `FileNotFoundError`）；vfork 子进程在 exec/退出前重建被 `POSIX_SPAWN_CLOSEFROM` 关闭的 rootfd 与 bind fd；线程 clone 与普通 fork 直接放行。真机验证：App 域 `untrusted_app_34` 下 `run-probe.sh` 全套 smoke 通过（含默认 `subprocess.run`、`Popen(["/bin/sleep","1"])` 不阻塞父进程、缺失命令 `FileNotFoundError`、8 线程 16 次 `subprocess.run`、原有 96 次 `fork+execv`），输出 `MT_SPAWN_OK`、`ZD_SV_MT_SMOKE_OK`、`ZD_SV_APP_DOMAIN_PROBE_OK`。**残余限制**：`clone3` 新特性（pidfd 等）不支持，一律 `ENOSYS` 回退；vfork 子进程在 exec 前再 fork 的极端情形共享通知页可能被继承；子进程未通知即退出时父进程返回 pid 由调用方 wait；不可执行文件 `execve` 返回 `ENOEXEC` 而非 `EACCES`（B 之前既有，未在本轮改）；x86_64 仅编译通过未真机复跑。
-- 只 trap 22 个 syscall；`openat2`、`execveat`、Unix socket 路径（`connect`/`bind`）、`inotify`、`statfs`、挂载类未覆盖。
+- trap 列表已含 25 项路径/信号/exec/clone 相关 syscall（其中 `execveat` 与 `clone3`/`vfork`/条件 `clone` 于 2026-12-27 加入）；`openat2`、Unix socket 路径（`connect`/`bind`）、`inotify`、`statfs`、挂载类未覆盖。
 - `/proc/self/exe`、`/proc/self/maps`、`/proc/self/fd/*` 仍暴露宿主进程；`/proc`、`/sys` bind 暴露宿主信息，需要边界说明或只读限制。
 - SELinux 拒绝 `untrusted_app` 对 App 私有目录建硬链（`linkat` 返回 `EACCES`），依赖硬链的包管理/工具可能失败；需评估复制兜底或换存放位置。
-- 旧映像 `execve` 不 `munmap`、不清理其他线程；不支持 `execveat`；guest 信号掩码/信号处置不持久化；不恢复 guest 自带 `LD_PRELOAD`。
+- （2026-12-27 已完成主体，残余见 §6.52）`execve` 旧映像 unmap、guest 旧文件映射清理、旧栈 trampoline 释放、多线程 exec 线程清理与 `execveat` 已实现；`ET_DYN` 映像与栈带双侧 guard page 防 VMA 合并导致 `mprotect(PROT_EXEC)` 间歇 `EACCES`。残余：guest 匿名 mmap 未回收（连续自 exec 时 `total_maps` 每轮约 +2~5）；`ET_EXEC` 旧映像 unmap 后建图失败走 `exit_group(127)` 而非回传旧 guest；信号掩码/处置不持久化；不恢复 guest 自带 `LD_PRELOAD`；`AT_EMPTY_PATH` 对 unlinked fd 不保证；`/proc/self/task` 异常时线程清理返回错误而不继续。
 - `mprotect` 不拦截；4KB `p_align` ELF 在 16KB 宿主页上可能产生 RWX 权限并集页。
-- 缺少路径逃逸/长路径/符号链接/畸形 ELF 的 fuzz 用例。
+- 畸形 ELF 已有 19 项确定性拒绝回归（`smoke-exec.sh`）；尚未做覆盖率驱动的路径逃逸/长路径/符号链接环 fuzz（已有常规相对路径与 symlink 用例）。
 
 ### P2 · 性能与回归门禁
 - 早期基准（非当前代码）文件类 syscall 约 1.5x–4.25x 原生、`exec_100` 约 0.88x；方差大，不是回归门禁。
@@ -62,10 +62,15 @@
 - 验收：最终 arm64 `libzd_sv.so` 25,928 B（SHA-256 `5a010349…834bd`）在 PGT-AN10 / Android 17 API37 / arm64 4KB / App 域 `untrusted_app_34` 通过 `run-probe.sh` 一键复验：`MT_SPAWN_OK`、`ZD_SV_MT_SMOKE_OK`、`ZD_SV_APP_DOMAIN_PROBE_OK`，`ALL_EXIT_OK=1`；x86_64 `libzd_sv.so` 29,040 B（SHA-256 `514e88b7…b0fe1`）仅编译通过，未在 x86_64 模拟器复跑。
 - 残余：`clone3` 新特性/pidfd 不支持（返回 `ENOSYS`）；vfork 子进程 exec 前再 fork 的共享通知页继承边界；不可执行文件返回 `ENOEXEC` 而非 `EACCES`（既有）；App 域探针已跑，但 PTY/交互/性能/生产接入仍未做。
 
-### 第 2 步（后续，待用户指令启动）：能力与安全边界
-- 评估并补 `openat2`、`execveat`、Unix socket 路径、`inotify`、`statfs` 等缺口；对 `/proc`/`/sys` 暴露面做边界收敛或文档化限制。
-- 硬链 SELinux 拒绝的兜底策略（复制/降级链）与 `dpkg`/`npm`/`uv` 安装场景验证。
-- 路径逃逸、长路径、符号链接环、畸形 ELF fuzz；`execve` 旧映像/线程清理设计。
+### 第 2 步（部分完成，2026-12-27）：能力与安全边界
+- **已完成（“1+3”范围）**：
+  - `execve` 收尾：旧 argv/envp/guest_path 在 unmap 前快照；旧 guest 主映像/解释器与旧文件映射清理；`ET_DYN` 与栈双侧 guard page；`ET_DYN` 先映射、旧映像后 unmap；`ET_EXEC` 固定地址映射；多线程 exec 终止其他线程；旧栈经 trampoline 延迟 munmap。另修复 `vfork` 模拟子进程早期错误路径未通知父进程、父进程 `waitid` 判断错误导致 `subprocess` 在缺失命令时挂起的问题。
+  - `execveat`：绝对路径、`AT_FDCWD` 相对、dirfd 相对、`AT_EMPTY_PATH`（普通 fd / `O_PATH` fd）、symlink follow 与 `AT_SYMLINK_NOFOLLOW`、缺失路径/坏 fd 错误码。
+  - 畸形 ELF 确定性回归：新增 `tools/zd-sv/smoke-exec.sh`（19 个畸形 ELF 用例 + execveat/execve 矩阵 + ET_EXEC/PIE 自 exec 压力 + 多线程 exec 清理），并接入 App 域探针 `SMOKE_EXEC`；真机 App 域通过。
+- **待做（第 2 步剩余）**：
+  - 评估并补 `openat2`、Unix socket 路径、`inotify`、`statfs` 等缺口；对 `/proc`/`/sys` 暴露面做边界收敛或文档化限制。
+  - 硬链 SELinux 拒绝的兜底策略（复制/降级链）与 `dpkg`/`npm`/`uv` 安装场景验证。
+  - 覆盖率驱动的路径逃逸/长路径/符号链接环 fuzz；guest 匿名映射跨 exec 回收；详情见 §6.52。
 
 ### 第 3 步：性能复测与回归门禁
 - 用当前 `zd_sv.c` 重跑 7 场景基准，加可开关计数/计时，定位路径解析、SIGSYS 往返、ELF 映射热点。
