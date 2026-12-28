@@ -1,6 +1,6 @@
 # zd_sv 原型：进程内系统调用虚拟化（第一方 · 仅验证）
 
-> 状态：2026-12-27 落仓的可执行原型；2026-12-28 已完成第四轮（`10368e8`）、第五轮与第七轮（`63e463b`）review 修复及第六轮限定复审收口并真机 App 域全量探针通过。**第七轮限定复审结论=有条件**：仅剩本轮 6 项 P2 收尾（已修复并本地提交，等待短复核）；**未冻结、不是安全沙箱、不替换 proot、现代工具链未通过**；当前本地 `proto/zd-sv` 提交、不 push。**不进入 APK、不产出 `jniLibs`、不修改 `libzd_proot.so`、不改生产启动链**；用于验证 `SECCOMP_RET_TRAP + SIGSYS + 进程内 ELF exec` 这条路线。当前只存在于本地 `proto/zd-sv` 分支原型，未 push；`main`/`v0.2.7` 未改。
+> 状态：2026-12-27 落仓的可执行原型；2026-12-28 已完成第四轮（`10368e8`）、第五轮与第七轮（`63e463b`）review 修复及第六轮限定复审收口并真机 App 域全量探针通过，随后完成第七轮 6 项 P2 收尾（代码 `0b849c0`）与 P2-10 文档归因校对（文档 `baf7041`）。**第七轮最终短复核=可过；`zd_sv` 原型契约冻结在代码 `0b849c0` + 文档 `baf7041`**（本地冻结标记 `accept/20261228/zd-sv-prototype`，不 push）。**不是安全沙箱、不替换 proot、现代工具链未通过**；当前本地 `proto/zd-sv` 提交、不 push。**不进入 APK、不产出 `jniLibs`、不修改 `libzd_proot.so`、不改生产启动链**；用于验证 `SECCOMP_RET_TRAP + SIGSYS + 进程内 ELF exec` 这条路线。当前只存在于本地 `proto/zd-sv` 分支原型，未 push；`main`/`v0.2.7` 未改。冻结记录与残余清单见 §3.17。
 
 ## 1. 命名与归属
 
@@ -348,6 +348,12 @@ ANDROID_SERIAL=<serial> bash tools/zd-sv/probe/run-probe.sh [out-dir]
   - **旧库 `b41a628` 对照同一套 `smoke-review5.c`/`smoke-review6.c`**：对照日志 `%TEMP%\zd_r7_probe_old\app_result_review.txt` 是 OLD-RUN review5/review6 专项对比夹具（SMOKE_EXEC 段头 `== OLD-RUN review5/review6`，非当前正式 `smoke-exec.sh` 完整流程）；review5 `REVIEW5_EXIT=0`（契约澄清；P1-C 阻塞项已改口径）；review6 `fails=3`（P1-1 `NESTED_BAD errno=2`+`B_ENTERED_WHILE_A_HELD_LOCK`、P1-C 优先级坏 timeout+坏 sigsetsize `errno=22`、P2-F 三个边角 `errno=14`）；日志读数 `PY_MP_EXIT=0`、`BINDS_DUP_GUEST/HOST/ROOTFS_ALIAS_EXIT=0`、`SMOKE_EXEC_EXIT=0`、`ALL_EXIT_OK=0`，其中 `ALL_EXIT_OK=0` 来自三项 BINDS_* 启动拒绝检查未返回 127 各计一次失败，review6 fails=3 是另一组独立结果（OLD-RUN 夹具不走当前 review6 失败拦截；当前 `0b849c0` 的正式 `smoke-exec.sh` review6 失败 exit 1、`run-probe.sh` 要求 `ZD_SV_REVIEW6_REGRESS_OK`）；`PY_MP_EXIT=1` 是 `10368e8` 第五轮旧库历史值，`b41a628` 旧库对重复/别名 bind 不拒绝（`BINDS_*_EXIT=0`，新库 127）；P2-C/D/E/G 旧库也通过，如实记为契约/测试加强或静态清白，不冒充旧红。
 - **第七轮未跑/单列残余**：本轮 6 项 P2 收尾仅重新编译/静态核对，未重跑全量真机探针（上一版 63e463b 日志不冒充新库全量）；P1-C 阻塞清位路径在 App 域不可达/未验证（静态核对；未在允许 `io_pgetevents` 的本地 Linux 补测）；现代工具链完整矩阵未跑（现代工具链未通过）；16KB 运行时未重跑（仅 ELF 16KB 对齐/构建检查）；CLOEXEC 裸 `EBADF` helper 未写；共享 `/proc/self/maps`、guest `/proc/self/fd/<n>`、fd 型元数据 syscall 未 trap 等既有残余未扩围；x86_64 仅编译检查；`postinst`/联网安装与 rootfs 包重建/签发未验；`io_uring_enter` 临时 sigset 因 `io_uring_setup` 固定 `ENOSYS` 不可达；不自行冻结、不跑正式基线、不碰 vPTY。
 - **旧 proot 台账对应（T6/T11/T12/T18/T19）**：T6（proot SIGSYS 模拟后 `in_syscall` 复位、覆盖安装首次开终端失败）仍是生产 `zd_proot` 的已修项，本次未改 proot/生产 `.so`；`zd_sv` 以独立 SIGSYS gate/嵌套 trap 与 in-process exec 路线验证对应风险，回归见 `smoke-signals.c`/`smoke-review4.c`/`smoke-review5.c`。T11（proot 替换失败 fail-closed、HandleTable/gltf/JNI 预算等）主要在生产 Rust/JNI，本次未改；zd_sv 侧仅保留自身 init/filter/架构 fail-closed、坏指针 `EFAULT` 与 exec 失败回滚，不宣称与 T11 全量等价。T12（proot `--link2symlink` 拒链后复制语义）在生产 proot 已修且本次未改；zd_sv 的 `linkat` 复制兜底语义仍按既有残余登记（不保留硬链身份/xattrs/时间戳）。T18（Node/npm/npx 初始栈 argv 布局 SIGSEGV）属生产 proot loader，本次未改；zd_sv 自带 ELF loader，本轮新探针 `NODE_OK`/`NPM`/`UV` 全通过，但 x86_64 仍仅编译检查。T19（Hermes `/dev/shm` 1777、Python multiprocessing/SharedMemory）在 zd_sv 探针本轮已验证（`PY_MP_OK`；`b41a628` 旧库实测 `PY_MP_EXIT=0`，`PY_MP_EXIT=1` 是 `10368e8` 第五轮旧库历史对照）；T19 的 rootfs 包重建/签发、`postinst`、联网安装仍按 A9 等旧台账明确未验，不冒充完成。
+
+### 3.17 原型契约冻结记录（2026-12-28；第七轮最终短复核=可过）
+
+- **冻结对象与结论**：2026-12-28 第七轮最终短复核只读核过文档 `baf7041`，结论=**可过**；`zd_sv` 原型契约冻结在**代码 `0b849c0` + 文档 `baf7041`**，本地冻结标记 `accept/20261228/zd-sv-prototype`（不 push）。冻结后不再改 `tools/zd-sv/zd_sv.c` 与探针逻辑；历史轮次记录保留不改，仅在此追加当前状态。
+- **冻结产物**：arm64 `libzd_sv.so` 90,952 B，SHA-256 `10c4db1efcb2abee6be4e7c7f3c4bf338d2aa3d3ddfe57b572663638be2b5540`（由冻结版代码 `0b849c0` 重编，16KB ELF 对齐）；x86_64 `libzd_sv.so` 5,840 B，SHA-256 `25c4e64ce145c9318dfeb668965a45abce81571fa14513cefa976b876590a9e2`，仅编译检查、设置 `ZD_SV_ROOT` 即 fail-closed。
+- **冻结边界与残余清单（不翻案）**：仅本地 `proto/zd-sv` 原型；未进入 APK/`jniLibs`、不改生产 `zd_proot`、不 push、不改 `main`/`v0.2.7`；不是安全沙箱，不能宣称替换 proot 或现代工具链已通过。既有未验/残余继续单列：现代工具链 Android 完整矩阵、16KB 运行时（仅 ELF 对齐与编译检查）、P1-C App 域阻塞清位路径不可达/未验证（静态核对）、CLOEXEC 裸 `EBADF` helper、共享 `/proc/self/maps`、guest `/proc/self/fd/<n>` 与 fd 型元数据 syscall 未 trap、`io_uring_enter` 临时 sigset 不可达、`postinst`/联网安装/rootfs 包重建签发未验、x86_64 仅编译检查。冻结版完整 App 域探针与正式性能基线结果另在后续记录追加，不追改本节冻结对象。
 
 ### 残余风险
 
