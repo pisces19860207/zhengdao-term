@@ -379,8 +379,11 @@ static int run_sigreturn_fail_closed_case(int cross_page)
     // synthetic rt_sigframe at/above F is the target frame being restored.
     // read-only: F = base + 4 pages, fake frame entirely in RO pages 4..5,
     //            handler stack pages 0..3 RW.
-    // cross-page: F = base + 3 pages - 160, siginfo/context straddle RW page2
-    //            and RO pages 3..4, handler stack below F stays RW.
+    // cross-page: F = base + 3 pages - 172, siginfo/context straddle RW page2
+    //            and RO pages 3..4; uc_sigmask (F+168, 8 bytes) starts 4 bytes
+    //            before the RW/RO boundary and ends 4 bytes into RO page3, so
+    //            the 8-byte writeback truly spans a writable + read-only page.
+    //            handler stack below F stays RW (page2).
     pid_t p = fork();
     if (p < 0) return 3;
     if (p == 0) {
@@ -392,7 +395,7 @@ static int run_sigreturn_fail_closed_case(int cross_page)
             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (base == MAP_FAILED || alt == MAP_FAILED) _exit(70);
         memset(base, 0, ps * 6);
-        uintptr_t F = (uintptr_t)base + (cross_page ? (ps * 3 - 160)
+        uintptr_t F = (uintptr_t)base + (cross_page ? (ps * 3 - 172)
                                                      : (ps * 4));
         unsigned char *fr = (unsigned char *)F;
         // Frame offset layout: siginfo 128 + ucontext; uc_sigmask at +168,
@@ -486,6 +489,9 @@ struct p1c_arg {
     zd_aio_context_t ctx;
     unsigned long mask;
     volatile int started;
+    volatile int done;
+    volatile long result;
+    volatile int err;
 };
 
 static void *io_block_thread(void *arg)
@@ -497,6 +503,9 @@ static void *io_block_thread(void *arg)
     us.sigsetsize = sizeof(unsigned long);
     a->started = 1;
     long r = syscall(__NR_io_pgetevents, a->ctx, 1, 1, &ev, NULL, &us);
+    a->err = (r < 0) ? errno : 0;
+    a->result = r;
+    a->done = 1;
     return (void *)(uintptr_t)r;
 }
 
@@ -515,6 +524,8 @@ static int fn_p1c_io_pgetevents_mask(void)
                           (void *)0x1UL);
         int pe = errno;
         printf("P1C_IO_PGETEVENTS_BAD_USIG r=%ld errno=%d\n", pr, pe);
+        printf("P1C_IO_PGETEVENTS_BLOCK_PATH_UNVERIFIED (App domain io_setup "
+               "unavailable; trap entry/bad-usig only)\n");
         return (pr == -1 && pe == EFAULT) ? 0 : 4;
     }
     (void)syscall(__NR_io_destroy, probe_ctx);
@@ -543,7 +554,19 @@ static int fn_p1c_io_pgetevents_mask(void)
         pthread_t th;
         if (pthread_create(&th, NULL, io_block_thread, &arg) != 0) _exit(81);
         for (int i = 0; i < 200 && !arg.started; i++) usleep(1000);
-        usleep(100000); // thread is blocked in io_pgetevents with temp mask
+        usleep(100000); // thread should be blocked in io_pgetevents if reachable
+        if (arg.done) {
+            if (arg.result == -1 && arg.err == ENOSYS) {
+                printf("P1C_IO_PGETEVENTS_THREAD_ENOSYS (outer App seccomp; "
+                       "blocking temp-mask path unreachable)\n");
+                fflush(stdout);
+                _exit(83);
+            }
+            printf("P1C_IO_PGETEVENTS_THREAD_UNEXPECTED r=%ld errno=%d\n",
+                   arg.result, arg.err);
+            fflush(stdout);
+            _exit(84);
+        }
         char *const argv[] = { (char *)"/bin/true", NULL };
         char *const envp[] = { (char *)"PATH=/bin:/usr/bin:/sbin:/bin", NULL };
         syscall(__NR_execve, "/bin/true", argv, envp);
@@ -558,9 +581,20 @@ static int fn_p1c_io_pgetevents_mask(void)
         waitpid(p, &st, 0);
         printf("IO_PGETEVENTS_EXEC_TIMEOUT\n");
         failed = 1;
-    } else if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+    } else if (!WIFEXITED(st)) {
+        printf("IO_PGETEVENTS_EXEC_BAD st=0x%x signal=%d\n", st,
+               WTERMSIG(st));
+        failed = 1;
+    } else if (WEXITSTATUS(st) == 83) {
+        // App domain outer seccomp makes io_pgetevents return ENOSYS before
+        // any blocking condition can arise; explicitly record this as
+        // unverified rather than a hollow "blocked exec passed".
+        printf("P1C_IO_PGETEVENTS_TRAP_BAD_USIG_OK\n");
+        printf("P1C_IO_PGETEVENTS_BLOCK_PATH_UNVERIFIED (App domain ENOSYS; "
+               "trap entry/bad-usig EFAULT verified, clear-bit path static-only)\n");
+    } else if (WEXITSTATUS(st) != 0) {
         printf("IO_PGETEVENTS_EXEC_BAD st=0x%x exit=%d\n", st,
-               WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+               WEXITSTATUS(st));
         failed = 1;
     } else {
         printf("P1C_IO_PGETEVENTS_BLOCK_EXEC_OK\n");
@@ -649,7 +683,63 @@ static int fn_p2_4_sun_path_contract(void)
         }
         return 5;
     }
-    printf("SUNPATH_CONTRACT_OK host_prefix=%d guest_max=%d\n", H, maxg);
+    printf("SUNPATH_ROOTFS_CONTRACT_OK host_prefix=%d guest_max=%d\n", H, maxg);
+
+    // Bind-backed paths: guest_max = 107 - H_bind + G_bind, where H_bind is
+    // strlen(host backing dir) and G_bind is strlen(guest bind prefix).
+    const char *shm_host_suffix = "/run/zd-shm";
+    const char *shm_guest = "/dev/shm";
+    int H_bind = H + (int)strlen(shm_host_suffix);
+    int G_bind = (int)strlen(shm_guest);
+    int max_shm = 107 - H_bind + G_bind;
+    int prefix_shm = (int)strlen("/dev/shm/");
+    if (max_shm <= prefix_shm + 1 || max_shm > 107) {
+        printf("SUNPATH_SHM_BAD_BOUNDS H_bind=%d G_bind=%d max=%d\n",
+               H_bind, G_bind, max_shm);
+        return 6;
+    }
+    if (access("/dev/shm", F_OK) != 0) {
+        printf("SUNPATH_SHM_BIND_MISSING (launcher must bind /dev/shm to "
+               "<rootfs>/run/zd-shm with mode 01777)\n");
+        return 7;
+    }
+    char q_ok[256], q_bad[256];
+    memset(q_ok, 'c', (size_t)max_shm + 1);
+    q_ok[max_shm] = 0;
+    memset(q_bad, 'c', (size_t)max_shm + 2);
+    q_bad[max_shm + 1] = 0;
+    memcpy(q_ok, "/dev/shm/", (size_t)prefix_shm);
+    memcpy(q_bad, "/dev/shm/", (size_t)prefix_shm);
+    unlink(q_ok);
+    unlink(q_bad);
+    int s3 = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (s3 < 0) return 8;
+    fill_unix_addr(&a, &al, q_ok);
+    int r3 = bind(s3, (struct sockaddr *)&a, al);
+    int e3 = errno;
+    close(s3);
+    unlink(q_ok);
+    if (r3 != 0) {
+        printf("SUNPATH_SHM_MAX_ALLOWED_FAIL H_bind=%d G_bind=%d max=%d errno=%d\n",
+               H_bind, G_bind, max_shm, e3);
+        return 9;
+    }
+    int s4 = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (s4 < 0) return 10;
+    fill_unix_addr(&a, &al, q_bad);
+    int r4 = bind(s4, (struct sockaddr *)&a, al);
+    int e4 = errno;
+    close(s4);
+    unlink(q_bad);
+    if (r4 != -1 || e4 != ENAMETOOLONG) {
+        printf("SUNPATH_SHM_TOO_LONG_BAD H_bind=%d G_bind=%d max=%d r=%d errno=%d\n",
+               H_bind, G_bind, max_shm, r4, e4);
+        return 11;
+    }
+    printf("SUNPATH_SHM_CONTRACT_OK H_bind=%d G_bind=%d guest_max=%d "
+           "(rootfs guest_max=%d)\n", H_bind, G_bind, max_shm, maxg);
+    printf("SUNPATH_CONTRACT_OK host_prefix=%d guest_max=%d shm_max=%d\n",
+           H, maxg, max_shm);
     return 0;
 }
 

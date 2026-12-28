@@ -67,15 +67,18 @@ public class MainActivity extends Activity {
         return "/dev=/dev,/proc=/proc,/sys=/sys,/dev/shm=" + shm.getAbsolutePath();
     }
 
-    private Map<String, String> benchGuestEnv() {
+    private Map<String, String> benchGuestEnv() throws IOException {
         Map<String, String> env = new HashMap<String, String>();
         env.put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
         env.put("HOME", "/root");
         env.put("ZD_SV_ROOT", rootfs.getAbsolutePath());
         try {
+            // Same 01777 + /dev/shm bind precondition as the probe launcher.
+            // Never silently benchmark a different filesystem view.
             env.put("ZD_SV_BINDS", guestBindsWithShm());
         } catch (Throwable t) {
-            env.put("ZD_SV_BINDS", "/dev=/dev,/proc=/proc,/sys=/sys");
+            throw new IOException("bench guest bind init failed (refusing to "
+                    + "silently drop /dev/shm 01777 bind): " + t, t);
         }
         env.put("LD_PRELOAD", new File(filesDir, "libzd_sv.so").getAbsolutePath());
         return env;
@@ -248,6 +251,15 @@ public class MainActivity extends Activity {
             guestEnv.put("LD_PRELOAD", new File(filesDir, "libzd_sv.so").getAbsolutePath());
             guestEnv.put("ZD_SV_HOST_ROOT", rootfs.getCanonicalPath());
 
+            // P2-E startup rejection of ambiguous bind configs: duplicate
+            // guest prefix, duplicate canonical host path, and rootfs alias.
+            fails += runGuestBindsReject("BINDS_DUP_GUEST",
+                    "/tmp=/dev,/tmp=/bin") ? 0 : 1;
+            fails += runGuestBindsReject("BINDS_DUP_HOST",
+                    "/a=/dev,/b=/dev") ? 0 : 1;
+            fails += runGuestBindsReject("BINDS_ROOTFS_ALIAS",
+                    "/x=" + rootfs.getCanonicalPath()) ? 0 : 1;
+
             File pathfuzzGuard = new File(filesDir, "zd_sv_escape_guard");
             final byte[] pathfuzzGuardBytes =
                     "ZD_SV_HOST_GUARD\n".getBytes(StandardCharsets.UTF_8);
@@ -417,6 +429,21 @@ public class MainActivity extends Activity {
         int rc = p.waitFor();
         write(name + "_EXIT=" + rc + "\n");
         return rc == 0;
+    }
+
+    private boolean runGuestBindsReject(String name, String binds)
+            throws java.io.IOException, InterruptedException {
+        write("--" + name + "--\n");
+        ProcessBuilder pb = new ProcessBuilder(launcher, "/bin/true");
+        pb.redirectErrorStream(true);
+        pb.environment().clear();
+        pb.environment().putAll(guestEnv);
+        pb.environment().put("ZD_SV_BINDS", binds);
+        Process p = pb.start();
+        copyStream(p, name + "_");
+        int rc = p.waitFor();
+        write(name + "_EXIT=" + rc + "\n");
+        return rc == 127;
     }
 
     private boolean runGuest(String name, String... guestArgs) throws java.io.IOException, InterruptedException {

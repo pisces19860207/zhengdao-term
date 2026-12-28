@@ -302,6 +302,11 @@
 #define ZD_INTERNAL_FD_MIN 900
 #define ZD_MAX_TIMERS 64
 #define ZD_MAX_EXEC_VEC 16384
+/* Logical per-vector limit: 16382 non-NULL items, matching the historical
+ * `i + 2 >= ZD_MAX_EXEC_VEC` check (one NULL terminator plus one spare slot
+ * are reserved in the static vector arrays). Shebang expansion consumes
+ * slots from the same budget: interp + optional opt + script path. */
+#define ZD_MAX_EXEC_ITEMS (ZD_MAX_EXEC_VEC - 2)
 #define ZD_EXEC_STR_CAP (512 * 1024)
 #define ZD_MAX_SHEBANG_DEPTH 5
 
@@ -729,6 +734,19 @@ static int zfd_alive(int fd)
     if (fd < 0) return 0;
     long r = gate6(__NR_fcntl, fd, F_GETFD, 0, 0, 0, 0);
     return r >= 0;
+}
+
+static int zfd_is_socket(int fd)
+{
+    if (fd < 0 || !zfd_alive(fd)) return 0;
+    long fl = gate6(__NR_fcntl, fd, F_GETFL, 0, 0, 0, 0);
+    if (fl < 0) return 0;
+#ifdef O_PATH
+    if ((fl & O_PATH) != 0) return 0; // O_PATH fd has no socket f_op
+#endif
+    struct stat st;
+    long fr = gate6(__NR_fstat, fd, (long)(uintptr_t)&st, 0, 0, 0, 0);
+    return fr == 0 && S_ISSOCK(st.st_mode);
 }
 
 static int is_internal_fd(int fd)
@@ -1458,8 +1476,10 @@ static int host_path_to_guest(const char *host, char *out, size_t cap)
         if (hl == 0 || zsncmp(host, g_binds[i].host, hl) != 0) continue;
         if (host[hl] != 0 && host[hl] != '/') continue;
         // A more specific bind (e.g. /dev/shm backed by a rootfs subdir)
-        // must win over the shorter rootfs or parent bind prefix.
-        if (best == -1 || hl >= best_len) {
+        // must win over the shorter rootfs or parent bind prefix. Equal-length
+        // ties keep the first declared bind, matching match_bind(); ambiguous
+        // duplicate guest/host or rootfs-alias binds are rejected at startup.
+        if (best == -1 || hl > best_len) {
             best = i;
             best_len = hl;
         }
@@ -2562,7 +2582,13 @@ static int exec_lock_acquire(void)
                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
             return 0;
         }
-        if (expected == self) return 0;
+        if (expected == self) {
+            // Same-thread reentry (SA_NODEFER lets a guest signal handler run
+            // while this thread holds the exec lock). Fail closed: never let
+            // the nested exec overwrite shared argv/envp buffers or release
+            // the outer exec's lock. Only the outermost exec may finish.
+            return -EAGAIN;
+        }
         // A fork/posix_spawn child inherits the parent's owner value even
         // though that tid does not exist in the child's task table. Treat a
         // missing/zombie owner as stale and take over with a CAS so the child
@@ -2572,6 +2598,9 @@ static int exec_lock_acquire(void)
             int stale = expected;
             if (__atomic_compare_exchange_n(&g_exec_lock_owner, &stale, self, 0,
                                             __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                // Any kill_owner inherited from a parent forked mid-sweep is
+                // stale in this child; clear it before this exec starts.
+                __atomic_store_n(&g_exec_kill_owner, 0, __ATOMIC_RELEASE);
                 return 0;
             }
             continue;
@@ -2593,6 +2622,7 @@ static void exec_lock_release(void)
 static void exec_lock_reset_after_exec(void)
 {
     __atomic_store_n(&g_exec_lock_owner, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_exec_kill_owner, 0, __ATOMIC_RELEASE);
 }
 
 static int parse_tid_name(const char *name)
@@ -2689,12 +2719,24 @@ static int terminate_other_threads(void)
 {
     int self = zgettid();
     if (self <= 0) return -EAGAIN;
+    // No exec owns a kill window here: clear any stale value inherited from
+    // a parent forked mid-sweep, including every early-return path below.
+    __atomic_store_n(&g_exec_kill_owner, 0, __ATOMIC_RELEASE);
     int rem = 0;
     int r = scan_task_tids(0, 0, &rem, NULL);
-    if (r < 0) return r;
-    if (rem == 0) return 0;
+    if (r < 0) {
+        __atomic_store_n(&g_exec_kill_owner, 0, __ATOMIC_RELEASE);
+        return r;
+    }
+    if (rem == 0) {
+        __atomic_store_n(&g_exec_kill_owner, 0, __ATOMIC_RELEASE);
+        return 0;
+    }
     long tgid = gate6(ZD_NR_getpid, 0, 0, 0, 0, 0, 0);
-    if (tgid <= 0) return -EAGAIN;
+    if (tgid <= 0) {
+        __atomic_store_n(&g_exec_kill_owner, 0, __ATOMIC_RELEASE);
+        return -EAGAIN;
+    }
     uint64_t kill_owner = ((uint64_t)(uint32_t)tgid << 32) | (uint32_t)self;
     __atomic_store_n(&g_exec_kill_owner, kill_owner, __ATOMIC_RELEASE);
     int sent = 0;
@@ -2918,7 +2960,7 @@ static int do_execve_fd(int fd, int close_fd, const char *guest_path,
             nargv[n++] = (char *)guest_path;
             if (argv) {
                 for (size_t i = 1; argv[i]; i++) {
-                    if (n + 2 >= ZD_MAX_EXEC_VEC) return -E2BIG;
+                    if (n >= ZD_MAX_EXEC_ITEMS) return -E2BIG;
                     nargv[n++] = argv[i];
                 }
             }
@@ -2953,7 +2995,7 @@ static int do_execve_fd(int fd, int close_fd, const char *guest_path,
     size_t argc = 0, envc = 0;
     if (argv) {
         for (size_t i = 0; argv[i]; i++) {
-            if (i + 2 >= ZD_MAX_EXEC_VEC) {
+            if (i >= ZD_MAX_EXEC_ITEMS) {
                 if (has_interp) gate6(__NR_close, ifd, 0, 0, 0, 0, 0);
                 if (close_fd) gate6(__NR_close, fd, 0, 0, 0, 0, 0);
                 return -E2BIG;
@@ -2963,7 +3005,7 @@ static int do_execve_fd(int fd, int close_fd, const char *guest_path,
     }
     if (envp) {
         for (size_t i = 0; envp[i]; i++) {
-            if (i + 2 >= ZD_MAX_EXEC_VEC) {
+            if (i >= ZD_MAX_EXEC_ITEMS) {
                 if (has_interp) gate6(__NR_close, ifd, 0, 0, 0, 0, 0);
                 if (close_fd) gate6(__NR_close, fd, 0, 0, 0, 0, 0);
                 return -E2BIG;
@@ -4053,10 +4095,14 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         // the mmsghdr vector, so a bad fd reports EBADF even with a bad mvec.
         if (fd < 0 || is_internal_fd(fd) || !zfd_alive(fd)) {
             ret = -EBADF;
+        } else if (!zfd_is_socket(fd)) {
+            ret = -ENOTSOCK;
+        } else if (vlen == 0) {
+            // __sys_sendmmsg zeroes/loops after socket lookup without ever
+            // dereferencing mmsg when vlen == 0, even if mvec is NULL.
+            ret = 0;
         } else if (!arr) {
             ret = -EFAULT;
-        } else if (vlen == 0) {
-            ret = 0;
         } else {
             // Kernel sendmmsg clamps vlen to UIO_MAXIOV (1024). Translate
             // every processed entry and never pass the whole vector raw:
@@ -4742,6 +4788,17 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         }
 #ifdef __NR_io_pgetevents
         else if (nr == __NR_io_pgetevents) {
+            // Linux copies/validates the timeout before reading the 6th
+            // __aio_sigset argument. Match that priority in the trap: a bad
+            // timeout pointer must win with EFAULT over bad sigsetsize EINVAL.
+            if (r[4]) {
+                unsigned char tbuf[16];
+                if (zdsv_user_read(tbuf, (const void *)(uintptr_t)r[4],
+                                   sizeof(tbuf)) != 0) {
+                    r[0] = (unsigned long)-EFAULT;
+                    return;
+                }
+            }
             // 6th arg is a struct __aio_sigset __user * (nested sigset
             // pointer + sigsetsize), not a bare sigset: copy the wrapper and
             // the pointed-to 8-byte kernel sigset, validate the size, clear
@@ -4880,7 +4937,14 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         int ev = 0;
         int held_exec_lock = 0;
         er = exec_lock_acquire();
-        if (er != 0) goto exec_finish;
+        if (er != 0) {
+            // Fail closed before touching g_spawn_child / vfork notify state
+            // or the shared exec argument buffers. For same-thread reentry via
+            // a signal handler this is -EAGAIN and leaves the outer exec
+            // (including its lock) intact.
+            r[0] = (unsigned long)er;
+            return;
+        }
         held_exec_lock = 1;
         er = -EINVAL;
         if (nr == __NR_execve) {
@@ -4898,14 +4962,14 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             }
             rawpath = upath;
             if (eargv) {
-                ev = zdsv_copy_user_vec(eargv, g_exec_user_argv, ZD_MAX_EXEC_VEC,
+                ev = zdsv_copy_user_vec(eargv, g_exec_user_argv, ZD_MAX_EXEC_ITEMS + 1,
                                         g_exec_user_buf, sizeof(g_exec_user_buf),
                                         &eused);
                 if (ev != 0) { er = ev; goto exec_finish; }
                 eargv = g_exec_user_argv;
             }
             if (eenvp) {
-                ev = zdsv_copy_user_vec(eenvp, g_exec_user_envp, ZD_MAX_EXEC_VEC,
+                ev = zdsv_copy_user_vec(eenvp, g_exec_user_envp, ZD_MAX_EXEC_ITEMS + 1,
                                         g_exec_user_buf, sizeof(g_exec_user_buf),
                                         &eused);
                 if (ev != 0) { er = ev; goto exec_finish; }
@@ -4940,14 +5004,14 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             }
             rawpath = upath;
             if (eargv) {
-                ev = zdsv_copy_user_vec(eargv, g_exec_user_argv, ZD_MAX_EXEC_VEC,
+                ev = zdsv_copy_user_vec(eargv, g_exec_user_argv, ZD_MAX_EXEC_ITEMS + 1,
                                         g_exec_user_buf, sizeof(g_exec_user_buf),
                                         &eused);
                 if (ev != 0) { er = ev; goto exec_finish; }
                 eargv = g_exec_user_argv;
             }
             if (eenvp) {
-                ev = zdsv_copy_user_vec(eenvp, g_exec_user_envp, ZD_MAX_EXEC_VEC,
+                ev = zdsv_copy_user_vec(eenvp, g_exec_user_envp, ZD_MAX_EXEC_ITEMS + 1,
                                         g_exec_user_buf, sizeof(g_exec_user_buf),
                                         &eused);
                 if (ev != 0) { er = ev; goto exec_finish; }
@@ -6127,6 +6191,17 @@ static void zdsv_init(void)
             while (gl > 1 && guest[gl - 1] == '/') guest[--gl] = 0;
             char realhost[2048];
             if (!realpath(host, realhost)) _exit(127);
+            // Reject ambiguous bind configurations: duplicate guest prefixes
+            // break match_bind/host_path_to_guest symmetry, duplicate host
+            // paths are equal-length reverse-mapping ties, and a bind of the
+            // rootfs itself is an equal-length tie with the rootfs mapping.
+            if (zscmp(realhost, g_root_host) == 0) _exit(127);
+            for (int bi = 0; bi < g_nbinds; bi++) {
+                if (zscmp(guest, g_binds[bi].guest) == 0 ||
+                    zscmp(realhost, g_binds[bi].host) == 0) {
+                    _exit(127);
+                }
+            }
             int fd = open(realhost, O_PATH | O_DIRECTORY | O_CLOEXEC);
             if (fd < 0) _exit(127);
             fd = zclaim_internal_fd_raw(fd);
