@@ -355,6 +355,11 @@ ANDROID_SERIAL=<serial> bash tools/zd-sv/probe/run-probe.sh [out-dir]
 - **冻结产物**：arm64 `libzd_sv.so` 90,952 B，SHA-256 `10c4db1efcb2abee6be4e7c7f3c4bf338d2aa3d3ddfe57b572663638be2b5540`（由冻结版代码 `0b849c0` 重编，16KB ELF 对齐）；x86_64 `libzd_sv.so` 5,840 B，SHA-256 `25c4e64ce145c9318dfeb668965a45abce81571fa14513cefa976b876590a9e2`，仅编译检查、设置 `ZD_SV_ROOT` 即 fail-closed。
 - **冻结边界与残余清单（不翻案）**：仅本地 `proto/zd-sv` 原型；未进入 APK/`jniLibs`、不改生产 `zd_proot`、不 push、不改 `main`/`v0.2.7`；不是安全沙箱，不能宣称替换 proot 或现代工具链已通过。既有未验/残余继续单列：现代工具链 Android 完整矩阵、16KB 运行时（仅 ELF 对齐与编译检查）、P1-C App 域阻塞清位路径不可达/未验证（静态核对）、CLOEXEC 裸 `EBADF` helper、共享 `/proc/self/maps`、guest `/proc/self/fd/<n>` 与 fd 型元数据 syscall 未 trap、`io_uring_enter` 临时 sigset 不可达、`postinst`/联网安装/rootfs 包重建签发未验、x86_64 仅编译检查。冻结版完整 App 域探针与正式性能基线结果另在后续记录追加，不追改本节冻结对象。
 
+### 3.18 冻结版完整探针与正式性能基线（2026-12-28 追加）
+
+- **冻结版完整 App 域探针**：部署冻结版重编 arm64 库（`files/libzd_sv.so` SHA-256 `10c4db1efcb2abee6be4e7c7f3c4bf338d2aa3d3ddfe57b572663638be2b5540`），运行 `run-probe.sh` 得新 canonical `%TEMP%\zd_r8_probe_frozen\app_result.txt`（13,491 B / SHA-256 `751f70ffa8ba700826c1c3163ba2d1830625acf167558c0ab963840a173ee11e`，`P2C_FORK_KILL_WINDOW_OK children=12`）。结果 `ALL_EXIT_OK=1`、`PROBE_DONE=1`；`ZD_SV_DEBIAN/FULL_ROOTFS/MT/SIG/USERPTR/REVIEW4/REVIEW5/REVIEW6/EXEC/GAPS/INSTALL/PATHS/PATHFUZZ/POLICY` 标记全部出现；`BINDS_DUP_GUEST/HOST/ROOTFS_ALIAS_EXIT=127`；`APT/DPKG/PYTHON/PY_MP/NODE/NPM/PY_SCRIPT/UV_EXIT=0`。`63e463b` 日志仅作前一版证据，不冒充冻结版。
+- **正式性能基线**：同机同 rootfs 同夹具，原生/zd_sv/旧后端七场景 5 次独立重复（每次 1 预热+5 计时轮），默认关闭 `ZD_SV_STATS`（独立统计段不混入）。App 域（UID 10161、`untrusted_app_34`、`Seccomp:2/filters:1`）中 zd_sv 中位数为原生 2.31x–9.63x（`exec_100` 4.87x；`open_close` 14.98 µs、`stat` 14.37 µs、`exec_100` 5.900 ms）；旧后端实际为 v0.2.7 `zd_proot`（`c6571196…da6a4`，785,960 B），因冻结探针无旧后端模式，经 `run-as` 同 App UID/rootfs/夹具运行（`runas_app`、`Seccomp:0`，非 untrusted_app 域）。完整方法、原始值账、范围/CV、R1/`exec_100` 波动与不能声称项见 [`ZD-SV-PERF-BASELINE-2026-12-28.md`](ZD-SV-PERF-BASELINE-2026-12-28.md)。基线通过只代表可复现对照读数，不代表可替换 proot、安全沙箱或现代工具链/16KB/P1-C 通过。
+
 ### 残余风险
 
 - 16KB 上 4KB `p_align` 的 ELF 经整段映射后，相邻段合并出的宿主页可能同时出现 R/W/X 并集（原型已修复覆盖问题，但未消除权限并集）。
