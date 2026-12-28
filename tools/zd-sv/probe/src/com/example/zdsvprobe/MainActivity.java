@@ -10,6 +10,7 @@ package com.example.zdsvprobe;
 import android.app.Activity;
 import android.os.Build;
 import android.os.Bundle;
+import android.system.Os;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -54,12 +55,28 @@ public class MainActivity extends Activity {
             "walk_2000", "exec_100", "mt_open_4x"
     };
 
+    // T19 /dev/shm contract for the probe launcher: create a private rootfs
+    // directory with 01777 permissions and bind it over /dev/shm (longest
+    // guest-prefix bind wins over /dev=/dev).
+    private String guestBindsWithShm() throws Exception {
+        File shm = new File(rootfs, "run/zd-shm");
+        if (!shm.isDirectory() && !shm.mkdirs() && !shm.isDirectory()) {
+            throw new IOException("mkdir zd-shm failed: " + shm);
+        }
+        Os.chmod(shm.getAbsolutePath(), 01777);
+        return "/dev=/dev,/proc=/proc,/sys=/sys,/dev/shm=" + shm.getAbsolutePath();
+    }
+
     private Map<String, String> benchGuestEnv() {
         Map<String, String> env = new HashMap<String, String>();
         env.put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
         env.put("HOME", "/root");
         env.put("ZD_SV_ROOT", rootfs.getAbsolutePath());
-        env.put("ZD_SV_BINDS", "/dev=/dev,/proc=/proc,/sys=/sys");
+        try {
+            env.put("ZD_SV_BINDS", guestBindsWithShm());
+        } catch (Throwable t) {
+            env.put("ZD_SV_BINDS", "/dev=/dev,/proc=/proc,/sys=/sys");
+        }
         env.put("LD_PRELOAD", new File(filesDir, "libzd_sv.so").getAbsolutePath());
         return env;
     }
@@ -227,9 +244,9 @@ public class MainActivity extends Activity {
             guestEnv.put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
             guestEnv.put("HOME", "/root");
             guestEnv.put("ZD_SV_ROOT", rootfs.getAbsolutePath());
-            guestEnv.put("ZD_SV_BINDS", "/dev=/dev,/proc=/proc,/sys=/sys");
+            guestEnv.put("ZD_SV_BINDS", guestBindsWithShm());
             guestEnv.put("LD_PRELOAD", new File(filesDir, "libzd_sv.so").getAbsolutePath());
-            guestEnv.put("ZD_SV_HOST_ROOT", rootfs.getAbsolutePath());
+            guestEnv.put("ZD_SV_HOST_ROOT", rootfs.getCanonicalPath());
 
             File pathfuzzGuard = new File(filesDir, "zd_sv_escape_guard");
             final byte[] pathfuzzGuardBytes =
@@ -293,6 +310,20 @@ public class MainActivity extends Activity {
                         + "print('PY_OK', sys.version.split()[0], "
                         + "os.path.exists('/etc/debian_version'), open(p).read()); "
                         + "os.unlink(p)") ? 0 : 1;
+                fails += runGuest("PY_MP", "/usr/bin/python3", "-c",
+                        "import multiprocessing as mp, os, stat; "
+                        + "assert stat.S_IMODE(os.stat('/dev/shm').st_mode)==0o1777, "
+                        + "oct(stat.S_IMODE(os.stat('/dev/shm').st_mode)); "
+                        + "ctx=mp.get_context('fork'); q=ctx.Queue(); "
+                        + "p=ctx.Process(target=lambda q:q.put('ok'),args=(q,)); "
+                        + "p.start(); p.join(5); "
+                        + "assert p.exitcode==0 and q.get(timeout=5)=='ok'; "
+                        + "from multiprocessing import shared_memory; "
+                        + "s=shared_memory.SharedMemory(create=True,size=4096); "
+                        + "s.buf[:4]=b'ZDOK'; s.close(); "
+                        + "s2=shared_memory.SharedMemory(name=s.name); "
+                        + "assert bytes(s2.buf[:4])==b'ZDOK'; s2.close(); s.unlink(); "
+                        + "print('PY_MP_OK')") ? 0 : 1;
                 fails += runGuest("NODE", "/usr/bin/node", "-e",
                         "console.log('NODE_OK', process.version, "
                         + "require('fs').existsSync('/etc/debian_version'))") ? 0 : 1;

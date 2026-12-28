@@ -412,11 +412,19 @@ static uint64_t g_base_brk;
 static int g_base_brk_valid;
 static struct exec_region g_reclaim_keep[ZD_MAX_RECLAIM_KEEP];
 static int g_reclaim_nkeep;
-static volatile int g_exec_kill_owner;
+// Packed (tgid << 32) | owner_tid while an exec is killing sibling threads.
+// The tgid is part of the identity so a fork child that inherited this word
+// can never mistake a thread-directed SIGSYS sent in the child (or in another
+// process) for the parent's exec termination request.
+static volatile uint64_t g_exec_kill_owner;
 // One in-process exec at a time. Held across argument snapshot, sibling
 // termination, mapping and image switch; a sibling waiting for the lock stays
 // interruptible by our internal termination signal and exits with SYS_exit.
+// After fork the child inherits a nonzero owner whose tid does not exist in
+// its own task table; exec_lock_acquire verifies owner liveness in
+// /proc/self/task and takes over via CAS instead of spinning forever.
 static volatile int g_exec_lock_owner;
+static int task_is_zombie(int tid);
 static int exec_lock_acquire(void);
 static void exec_lock_release(void);
 static void exec_lock_reset_after_exec(void);
@@ -765,19 +773,25 @@ static void ensure_bindfd(struct bind_ent *b)
 
 static int match_bind(const char *path, const struct bind_ent **out, size_t *out_skip)
 {
+    // Select the most specific (longest guest prefix) bind so a nested bind
+    // such as /dev/shm=... overrides /dev=... regardless of env order.
+    int best = -1;
+    size_t best_len = 0;
     for (int i = 0; i < g_nbinds; i++) {
         size_t n = zslen(g_binds[i].guest);
-        if (n == 0) continue;
+        if (n == 0 || n <= best_len) continue;
         if (zsncmp(path, g_binds[i].guest, n) == 0 &&
             (path[n] == 0 || path[n] == '/')) {
-            ensure_bindfd(&g_binds[i]);
-            if (g_binds[i].fd < 0) return -1;
-            *out = &g_binds[i];
-            *out_skip = n;
-            return 0;
+            best = i;
+            best_len = n;
         }
     }
-    return -1;
+    if (best < 0) return -1;
+    ensure_bindfd(&g_binds[best]);
+    if (g_binds[best].fd < 0) return -1;
+    *out = &g_binds[best];
+    *out_skip = best_len;
+    return 0;
 }
 
 static int fd_to_host_path(int fd, char *out, size_t cap);
@@ -1431,20 +1445,34 @@ static int fd_is_memfd(int fd)
 static int host_path_to_guest(const char *host, char *out, size_t cap)
 {
     if (!host || host[0] != '/' || cap < 2) return -ENOENT;
+    int best = -1; // -2 = rootfs, >=0 = bind index
+    size_t best_len = 0;
     size_t rl = zslen(g_root_host);
     if (rl > 0 && zsncmp(host, g_root_host, rl) == 0 &&
         (host[rl] == 0 || host[rl] == '/')) {
-        if (host[rl] == 0) return zscpy(out, cap, "/");
-        return zscpy(out, cap, host + rl);
+        best = -2;
+        best_len = rl;
     }
     for (int i = 0; i < g_nbinds; i++) {
         size_t hl = zslen(g_binds[i].host);
         if (hl == 0 || zsncmp(host, g_binds[i].host, hl) != 0) continue;
         if (host[hl] != 0 && host[hl] != '/') continue;
+        // A more specific bind (e.g. /dev/shm backed by a rootfs subdir)
+        // must win over the shorter rootfs or parent bind prefix.
+        if (best == -1 || hl >= best_len) {
+            best = i;
+            best_len = hl;
+        }
+    }
+    if (best == -2) {
+        if (host[rl] == 0) return zscpy(out, cap, "/");
+        return zscpy(out, cap, host + rl);
+    }
+    if (best >= 0) {
         char tmp[ZD_MAX_PATH];
-        if (zscpy(tmp, sizeof(tmp), g_binds[i].guest) != 0) return -ENAMETOOLONG;
-        if (host[hl] == '/') {
-            if (zscat(tmp, sizeof(tmp), host + hl) != 0) return -ENAMETOOLONG;
+        if (zscpy(tmp, sizeof(tmp), g_binds[best].guest) != 0) return -ENAMETOOLONG;
+        if (host[best_len] == '/') {
+            if (zscat(tmp, sizeof(tmp), host + best_len) != 0) return -ENAMETOOLONG;
         }
         return zscpy(out, cap, tmp);
     }
@@ -1929,6 +1957,11 @@ static int zdsv_copy_user_vec(char *const *uvec, char **out, size_t max_out,
         if (i + 1 >= max_out) return -E2BIG;
         if (*used >= cap) return -E2BIG;
         rr = zdsv_user_strcpy(buf + *used, cap - *used, up);
+        // Linux reports an overlong argv/envp string or total argument copy
+        // as E2BIG rather than ENAMETOOLONG. This prototype's fixed copy cap
+        // is 512 KiB shared by argv+envp and cannot represent full Linux
+        // ARG_MAX; keep the documented cap and align the error code.
+        if (rr == -ENAMETOOLONG) return -E2BIG;
         if (rr != 0) return rr;
         out[i] = buf + *used;
         *used += zslen(out[i]) + 1;
@@ -2530,6 +2563,19 @@ static int exec_lock_acquire(void)
             return 0;
         }
         if (expected == self) return 0;
+        // A fork/posix_spawn child inherits the parent's owner value even
+        // though that tid does not exist in the child's task table. Treat a
+        // missing/zombie owner as stale and take over with a CAS so the child
+        // can exec instead of spinning forever; a live sibling owner remains
+        // exclusive.
+        if (expected > 0 && task_is_zombie(expected)) {
+            int stale = expected;
+            if (__atomic_compare_exchange_n(&g_exec_lock_owner, &stale, self, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                return 0;
+            }
+            continue;
+        }
         struct timespec ts;
         ts.tv_sec = 0;
         ts.tv_nsec = 2 * 1000 * 1000;
@@ -2649,7 +2695,8 @@ static int terminate_other_threads(void)
     if (rem == 0) return 0;
     long tgid = gate6(ZD_NR_getpid, 0, 0, 0, 0, 0, 0);
     if (tgid <= 0) return -EAGAIN;
-    __atomic_store_n(&g_exec_kill_owner, self, __ATOMIC_RELEASE);
+    uint64_t kill_owner = ((uint64_t)(uint32_t)tgid << 32) | (uint32_t)self;
+    __atomic_store_n(&g_exec_kill_owner, kill_owner, __ATOMIC_RELEASE);
     int sent = 0;
     for (int i = 0; i < 500; i++) {
         r = scan_task_tids(1, tgid, &rem, &sent);
@@ -2815,8 +2862,12 @@ static void zd_reset_guest_signals(void)
         if (sig == SIGKILL || sig == SIGSTOP) continue;
         if (sig == SIGSYS) {
             // Kernel SIGSYS action is permanently ours; only the virtual
-            // guest disposition is reset to SIG_DFL on exec.
-            memset(&g_guest_sigacts[SIGSYS], 0, sizeof(g_guest_sigacts[SIGSYS]));
+            // guest disposition is reset to SIG_DFL on exec. POSIX/Linux
+            // preserves SIG_IGN across exec, so keep an ignored SIGSYS.
+            if (g_guest_sigacts[SIGSYS].handler != (uintptr_t)SIG_IGN) {
+                memset(&g_guest_sigacts[SIGSYS], 0,
+                       sizeof(g_guest_sigacts[SIGSYS]));
+            }
             continue;
         }
         uintptr_t h = g_guest_sigacts[sig].handler;
@@ -3322,6 +3373,11 @@ static void emulate_vfork_clone(ucontext_t *uc, unsigned long *r, int set_sp)
         return;
     }
     if (pid == 0) {
+        // A vfork emulation child must not inherit in-flight exec
+        // coordination state from sibling threads in the parent. The child
+        // owns a fresh process image for exec purposes.
+        __atomic_store_n(&g_exec_lock_owner, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_exec_kill_owner, 0, __ATOMIC_RELEASE);
         g_exec_notify_page = sh;
         g_exec_notify_active = (sh != NULL);
         g_spawn_child = 1;
@@ -3396,6 +3452,39 @@ struct zd_mmsghdr {
     unsigned int msg_len;
     unsigned int __zd_pad;
 };
+
+struct zd_iovec {
+    void *iov_base;
+    size_t iov_len;
+};
+
+// Compute the total byte length covered by an iovec array. sendmmsg must
+// stop after a partial first message, which requires comparing the byte
+// count returned by sendmsg against the request's total iov length.
+static int zdsv_msghdr_iov_total(const struct zd_msghdr *mh, size_t *total)
+{
+    *total = 0;
+    if (!mh->msg_iovlen) return 0;
+    if (mh->msg_iovlen > 1024) return -EMSGSIZE; // UIO_MAXIOV
+    if (!mh->msg_iov) return -EFAULT;
+    size_t off = 0, rem = mh->msg_iovlen;
+    while (rem) {
+        struct zd_iovec iov[16];
+        size_t cnt = rem > 16 ? 16 : rem;
+        if (zdsv_user_read(iov,
+                           (const char *)mh->msg_iov + off * sizeof(iov[0]),
+                           cnt * sizeof(iov[0])) != 0) {
+            return -EFAULT;
+        }
+        for (size_t i = 0; i < cnt; i++) {
+            if (SIZE_MAX - *total < iov[i].iov_len) return -EMSGSIZE;
+            *total += iov[i].iov_len;
+        }
+        off += cnt;
+        rem -= cnt;
+    }
+    return 0;
+}
 
 // Translate an AF_UNIX pathname sockaddr (absolute or relative) into a host
 // address. bind uses a stable real host path (parent fd resolved to its host
@@ -3511,9 +3600,9 @@ static int translate_unix_sockaddr(const struct sockaddr *uaddr, socklen_t ulen,
 static int unix_stored_to_guest(const char *stored, char *out, size_t cap)
 {
     if (!stored || stored[0] != '/') return -EACCES;
+    // Reject only procfs fd-magic strings; a literal rootfs filename ending
+    // in " (deleted)" is a valid guest socket name and must still map back.
     if (zsncmp(stored, "/proc/self/fd/", 14) == 0) return -EACCES;
-    size_t sl = zslen(stored);
-    if (sl >= 10 && zscmp(stored + sl - 10, " (deleted)") == 0) return -EACCES;
     int rr = host_path_to_guest(stored, out, cap);
     return rr == 0 ? 0 : (rr < 0 ? rr : -EACCES);
 }
@@ -3959,7 +4048,12 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
     if (nr == __NR_sendmmsg) {
         unsigned int vlen = (unsigned int)r[2];
         struct zd_mmsghdr *arr = (struct zd_mmsghdr *)(uintptr_t)r[1];
-        if (!arr) {
+        int fd = (int)r[0];
+        // Match __sys_sendmmsg error ordering: resolve the fd before reading
+        // the mmsghdr vector, so a bad fd reports EBADF even with a bad mvec.
+        if (fd < 0 || is_internal_fd(fd) || !zfd_alive(fd)) {
+            ret = -EBADF;
+        } else if (!arr) {
             ret = -EFAULT;
         } else if (vlen == 0) {
             ret = 0;
@@ -3974,6 +4068,12 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
                 struct zd_mmsghdr mm;
                 if (zdsv_user_read(&mm, &arr[i], sizeof(mm)) != 0) {
                     ret = sent ? sent : -EFAULT;
+                    break;
+                }
+                size_t total_iov = 0;
+                int tiov = zdsv_msghdr_iov_total(&mm.msg, &total_iov);
+                if (tiov != 0) {
+                    ret = sent ? sent : tiov;
                     break;
                 }
                 struct sockaddr_un su;
@@ -4007,6 +4107,10 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
                 }
                 sent++;
                 ret = sent;
+                // A partial first message on a stream socket terminates the
+                // batch; do not attempt subsequent entries (and do not let a
+                // later zero-length/unrelated entry increment the count).
+                if ((size_t)sr < total_iov) break;
             }
         }
         r[0] = (unsigned long)ret;
@@ -4047,7 +4151,9 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         }
         struct sockaddr_un sbuf;
         memset(&sbuf, 0, sizeof(sbuf));
-        socklen_t sl = cap < (socklen_t)sizeof(sbuf) ? cap : (socklen_t)sizeof(sbuf);
+        // Always give the kernel a full sockaddr_un buffer; the guest's
+        // smaller addrlen only truncates the final guest-path copy-back.
+        socklen_t sl = (socklen_t)sizeof(sbuf);
         long rr = gate6(nr, (long)r[0], (long)(uintptr_t)&sbuf, (long)(uintptr_t)&sl,
                         0, 0, 0);
         if (rr == 0) {
@@ -4073,7 +4179,9 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         }
         struct sockaddr_un sbuf;
         memset(&sbuf, 0, sizeof(sbuf));
-        socklen_t sl = cap < (socklen_t)sizeof(sbuf) ? cap : (socklen_t)sizeof(sbuf);
+        // Capture the complete stored host/guest address first; truncate it
+        // to the caller's addrlen only after rewriting to the guest pathname.
+        socklen_t sl = (socklen_t)sizeof(sbuf);
         long rr = gate6(nr, (long)r[0], (long)r[1], (long)r[2], (long)r[3],
                         (long)(uintptr_t)&sbuf, (long)(uintptr_t)&sl);
         if (rr >= 0) {
@@ -4105,8 +4213,9 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         if (has_name) {
             cap = mh.msg_namelen;
             lmh.msg_name = &sbuf;
-            lmh.msg_namelen = cap < (socklen_t)sizeof(sbuf)
-                                  ? cap : (socklen_t)sizeof(sbuf);
+            // Full kernel buffer so the stored path is never truncated before
+            // it can be mapped back to the guest path.
+            lmh.msg_namelen = (socklen_t)sizeof(sbuf);
         } else {
             lmh.msg_name = NULL;
             lmh.msg_namelen = 0;
@@ -4195,10 +4304,7 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
                 orig[i].name = gm.msg.msg_name;
                 orig[i].cap = gm.msg.msg_namelen;
                 lm[i].msg.msg_name = &names[i];
-                lm[i].msg.msg_namelen = gm.msg.msg_namelen <
-                                                (socklen_t)sizeof(struct sockaddr_un)
-                                            ? gm.msg.msg_namelen
-                                            : (socklen_t)sizeof(struct sockaddr_un);
+                lm[i].msg.msg_namelen = (socklen_t)sizeof(struct sockaddr_un);
                 memset(&names[i], 0, sizeof(names[i]));
             } else {
                 lm[i].msg.msg_name = NULL;
@@ -4267,9 +4373,7 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         long flags = (nr == __NR_accept4) ? (long)r[3] : 0;
         struct sockaddr_un sbuf;
         memset(&sbuf, 0, sizeof(sbuf));
-        socklen_t sl = has_addr
-                           ? (cap < (socklen_t)sizeof(sbuf) ? cap : (socklen_t)sizeof(sbuf))
-                           : 0;
+        socklen_t sl = has_addr ? (socklen_t)sizeof(sbuf) : 0;
         long rr;
         if (has_addr) {
             rr = gate6(__NR_accept4, (long)r[0], (long)(uintptr_t)&sbuf,
@@ -4282,10 +4386,10 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             int ur = unix_copy_addr_to_guest((void *)(uintptr_t)r[1],
                                              (void *)(uintptr_t)r[2], cap,
                                              (const struct sockaddr *)&sbuf, sl);
-            if (ur != 0) {
-                gate6(__NR_close, rr, 0, 0, 0, 0, 0);
-                rr = ur;
-            }
+            // accept already succeeded: if address write-back fails, keep the
+            // accepted fd open instead of closing it and discarding the
+            // established connection. The caller still receives the fd.
+            (void)ur;
         }
         r[0] = (unsigned long)rr;
         return;
@@ -4579,7 +4683,11 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
     // signals could mask the internal trap and disable translation.
     if (nr == __NR_rt_sigsuspend || nr == __NR_rt_sigtimedwait ||
         nr == __NR_ppoll || nr == __NR_pselect6 ||
-        nr == __NR_epoll_pwait || nr == __NR_epoll_pwait2) {
+        nr == __NR_epoll_pwait || nr == __NR_epoll_pwait2
+#ifdef __NR_io_pgetevents
+        || nr == __NR_io_pgetevents
+#endif
+        ) {
         const unsigned long sigsys_bit = 1UL << (SIGSYS - 1);
         unsigned long setv = 0;
         size_t ssz = (size_t)sizeof(setv);
@@ -4588,6 +4696,12 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             size_t ss_len;
         };
         struct zd_pselect6_sigsetp pss;
+        struct zd_aio_sigset_arg {
+            void *sigmask;
+            size_t sigsetsize;
+        };
+        struct zd_aio_sigset_arg ausig;
+        memset(&ausig, 0, sizeof(ausig));
         int use_copy = 0;
         if (nr == __NR_rt_sigsuspend) {
             if (!r[0]) { r[0] = (unsigned long)-EFAULT; return; }
@@ -4625,7 +4739,33 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
                     use_copy = 2;
                 }
             }
-        } else { // epoll_pwait / epoll_pwait2
+        }
+#ifdef __NR_io_pgetevents
+        else if (nr == __NR_io_pgetevents) {
+            // 6th arg is a struct __aio_sigset __user * (nested sigset
+            // pointer + sigsetsize), not a bare sigset: copy the wrapper and
+            // the pointed-to 8-byte kernel sigset, validate the size, clear
+            // SIGSYS, then forward a sanitized local pair.
+            if (r[5]) {
+                if (zdsv_user_read(&ausig, (const void *)(uintptr_t)r[5],
+                                   sizeof(ausig)) != 0) {
+                    r[0] = (unsigned long)-EFAULT; return;
+                }
+                if (ausig.sigmask) {
+                    if (ausig.sigsetsize != ssz) {
+                        r[0] = (unsigned long)-EINVAL; return;
+                    }
+                    if (zdsv_user_read(&setv, ausig.sigmask, ssz) != 0) {
+                        r[0] = (unsigned long)-EFAULT; return;
+                    }
+                    use_copy = 3;
+                } else {
+                    use_copy = 3; // preserve a NULL sigmask explicitly
+                }
+            }
+        }
+#endif
+        else { // epoll_pwait / epoll_pwait2
             if (r[4]) {
                 if (r[5] != ssz) { r[0] = (unsigned long)-EINVAL; return; }
                 if (zdsv_user_read(&setv, (const void *)(uintptr_t)r[4], ssz) != 0) {
@@ -4652,7 +4792,15 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             pss.ss_len = ssz;
             rr = gate6(nr, (long)r[0], (long)r[1], (long)r[2], (long)r[3],
                        (long)r[4], (long)(uintptr_t)&pss);
-        } else {
+        }
+#ifdef __NR_io_pgetevents
+        else if (nr == __NR_io_pgetevents) {
+            if (ausig.sigmask) ausig.sigmask = &setv;
+            rr = gate6(nr, (long)r[0], (long)r[1], (long)r[2], (long)r[3],
+                       (long)r[4], (long)(uintptr_t)&ausig);
+        }
+#endif
+        else {
             rr = gate6(nr, (long)r[0], (long)r[1], (long)r[2], (long)r[3],
                        (long)(uintptr_t)&setv, (long)r[5]);
         }
@@ -5638,6 +5786,16 @@ static void dispatch_guest_sigsys(siginfo_t *info, ucontext_t *uc)
 // a crafted or modified frame could put SIGSYS back into the mask and blind
 // the trap. Sanitize the frame's uc_sigmask in place, then execute the real
 // rt_sigreturn through the gate so seccomp allows it once.
+// Fail closed if the guest rt_sigreturn frame cannot be read or its
+// sanitized mask cannot be written back completely. Continuing would restore
+// an attacker-controlled mask that may contain SIGSYS and blind the trap
+// handler, so terminate the addressing process instead of returning.
+static void zdsv_sigreturn_fail_closed(void)
+{
+    (void)gate6(__NR_exit_group, 128 + SIGSEGV, 0, 0, 0, 0, 0);
+    for (;;) { }
+}
+
 static void zdsv_sanitize_rt_sigreturn(ucontext_t *uc)
 {
     const unsigned long sigsys_bit = 1UL << (SIGSYS - 1);
@@ -5646,10 +5804,15 @@ static void zdsv_sanitize_rt_sigreturn(ucontext_t *uc)
     const uintptr_t off = 128 + 40;
     uintptr_t sp = (uintptr_t)uc->uc_mcontext.sp;
     unsigned long sm = 0;
-    if (sp && zdsv_user_read(&sm, (const void *)(sp + off), sizeof(sm)) == 0) {
-        if (sm & sigsys_bit) {
-            sm &= ~sigsys_bit;
-            (void)zdsv_user_write((void *)(sp + off), &sm, sizeof(sm));
+    if (!sp || zdsv_user_read(&sm, (const void *)(sp + off), sizeof(sm)) != 0) {
+        zdsv_sigreturn_fail_closed();
+    }
+    if (sm & sigsys_bit) {
+        sm &= ~sigsys_bit;
+        if (zdsv_user_write((void *)(sp + off), &sm, sizeof(sm)) != 0) {
+            // Write-back must cover all 8 bytes; a read-only page or a
+            // cross-page partially writable frame is not acceptable.
+            zdsv_sigreturn_fail_closed();
         }
     }
     zdsv_gate_sigreturn(sp);
@@ -5669,13 +5832,20 @@ static void sigsys_handler(int sig, siginfo_t *info, void *uctx)
     }
     // A sibling thread being terminated for in-process exec gets a
     // thread-directed SIGSYS (SI_TKILL); exit only that thread via SYS_exit.
-    int kill_owner = __atomic_load_n(&g_exec_kill_owner, __ATOMIC_ACQUIRE);
+    // The owner is packed with the originating tgid so a fork child that
+    // copied the word mid-exec never treats its own signals as exec kills.
+    uint64_t kill_owner = __atomic_load_n(&g_exec_kill_owner, __ATOMIC_ACQUIRE);
     if (kill_owner && info && info->si_signo == SIGSYS &&
         info->si_code != SYS_SECCOMP &&
-        (info->si_code == SI_TKILL || info->si_code == SI_USER) &&
-        zgettid() != kill_owner) {
-        gate6(ZD_NR_exit, 0, 0, 0, 0, 0, 0);
-        for (;;) { }
+        (info->si_code == SI_TKILL || info->si_code == SI_USER)) {
+        int kill_tgid = (int)(uint32_t)(kill_owner >> 32);
+        int kill_tid = (int)(uint32_t)kill_owner;
+        int my_tid = zgettid();
+        long my_tgid = gate6(ZD_NR_getpid, 0, 0, 0, 0, 0, 0);
+        if (kill_tid != my_tid && my_tgid > 0 && (long)kill_tgid == my_tgid) {
+            gate6(ZD_NR_exit, 0, 0, 0, 0, 0, 0);
+            for (;;) { }
+        }
     }
     // Only SECCOMP_RET_TRAP carries a syscall to translate. Guest-generated
     // SIGSYS (kill/tgkill/raise) follows the virtual guest disposition.
@@ -5783,6 +5953,9 @@ static int install_filter(void)
         __NR_rt_sigaction, __NR_rt_sigprocmask, __NR_rt_sigreturn, __NR_clone3,
         __NR_rt_sigsuspend, __NR_rt_sigtimedwait, __NR_ppoll,
         __NR_pselect6, __NR_epoll_pwait, __NR_epoll_pwait2,
+#ifdef __NR_io_pgetevents
+        __NR_io_pgetevents,
+#endif
         __NR_openat2, __NR_statfs, __NR_inotify_add_watch,
         __NR_bind, __NR_connect, __NR_getsockname, __NR_getpeername,
         __NR_truncate, __NR_setxattr, __NR_lsetxattr, __NR_getxattr,
