@@ -5,7 +5,7 @@
 // 原型边界：绝对路径按 guest cwd/rootfs 解析并做根目录钳制；相对路径（含
 // dirfd 相对与 AF_UNIX 相对路径）同样先映射到 guest 路径再解析并钳制在
 // rootfs/bind 内，dirfd 越界返回 -EXDEV（fchdir 也走 trap 校验并同步 guest cwd）；
-// 51 个路径、exec、信号、事件与套接字相关 syscall 走 trap（legacy clone 另按
+// 61 个路径、exec、信号、事件、目录枚举与套接字相关 syscall 走 trap（legacy clone 另按
 // CLONE_VFORK 条件 trap；truncate/xattr 路径族/AF_UNIX sendto/sendmsg/sendmmsg
 // 走翻译，recvfrom/recvmsg/accept/accept4 的 peer 地址回写为 guest 路径，
 // open_tree/io_uring_setup 返回 -ENOSYS 防止绕过路径翻译）；
@@ -49,6 +49,9 @@
 #ifndef P_PID
 #define P_PID 1
 #endif
+#ifndef SECCOMP_RET_KILL_PROCESS
+#define SECCOMP_RET_KILL_PROCESS SECCOMP_RET_KILL
+#endif
 
 #ifndef AT_HWCAP2
 #define AT_HWCAP2 26
@@ -74,6 +77,27 @@
 #endif
 #ifndef __NR_faccessat2
 #define __NR_faccessat2 439
+#endif
+#ifndef __NR_process_vm_readv
+#if defined(__aarch64__)
+#define __NR_process_vm_readv 270
+#define __NR_process_vm_writev 271
+#elif defined(__x86_64__)
+#define __NR_process_vm_readv 310
+#define __NR_process_vm_writev 311
+#else
+#define __NR_process_vm_readv -1
+#define __NR_process_vm_writev -1
+#endif
+#endif
+#ifndef __NR_process_vm_writev
+#if defined(__aarch64__)
+#define __NR_process_vm_writev 271
+#elif defined(__x86_64__)
+#define __NR_process_vm_writev 311
+#else
+#define __NR_process_vm_writev -1
+#endif
 #endif
 #ifndef AT_SYMLINK_NOFOLLOW
 #define AT_SYMLINK_NOFOLLOW 0x100
@@ -241,7 +265,14 @@ struct retained_fd {
 };
 static struct retained_fd g_retained[ZD_MAX_RETAINED_FDS];
 static int g_nretained;
-static char g_guest_sigmask[128];
+#define ZD_MAX_BOUND_SOCKS 256
+struct bound_sock_ref {
+    int fd;
+    int retained_fd;
+};
+static struct bound_sock_ref g_bound_socks[ZD_MAX_BOUND_SOCKS];
+static int g_nbound_socks;
+static void bound_sock_drop_fd(int fd);
 static int g_timer_ids[ZD_MAX_TIMERS];
 static int g_ntimers;
 struct zd_guest_sigaction {
@@ -343,6 +374,9 @@ static volatile int g_exec_kill_owner;
 // memory that lives inside the old main image, so reading them after munmap
 // faults. Single-threaded at this point (other threads already terminated).
 static char g_exec_arg_buf[512 * 1024];
+static char g_exec_user_buf[512 * 1024];
+static char *g_exec_user_argv[129];
+static char *g_exec_user_envp[129];
 static char g_root_host[512];
 static void sigsys_handler(int sig, siginfo_t *info, void *uctx);
 // Logical guest cwd, used as a fallback when the host getcwd syscall is
@@ -829,7 +863,6 @@ static int proc_suffix_allowed(const char *suf)
             size_t cl = (size_t)(q - cs);
             if (policy_comp_eq(cs, cl, "fd")) {
                 while (*q == '/') q++;
-                const char *ds = q;
                 int fdn = 0, digits = 0;
                 while (*q >= '0' && *q <= '9') {
                     if (++digits > 9) return 0;
@@ -942,13 +975,6 @@ static int policy_guest_path_protected(const char *gp)
     return 0;
 }
 
-static int policy_finish_resolve(const struct bind_ent *b, int dirfd,
-                                 int owned, const char *name, int *out_ro)
-{
-    int pr = policy_check_resolved(b, dirfd, name, out_ro);
-    if (pr != 0 && owned) gate6(__NR_close, dirfd, 0, 0, 0, 0, 0);
-    return pr;
-}
 
 // Resolve an absolute guest path into (dirfd, final component).
 // On success returns 0 and sets *out_owned to 1 if caller must close *out_dirfd.
@@ -1226,12 +1252,17 @@ static int resolution_proc_path(int dfd, const char *name, int with_name,
 {
     int rr = fd_proc_path(dfd, out, cap);
     if (rr != 0) return rr;
-    if (!with_name || !name || !name[0] || zscmp(name, ".") == 0) return 0;
+    if (!with_name || !name || !name[0]) return 0;
+    // A resolved "." means the syscall targets the directory itself (for
+    // example "/tmp/." or "/tmp/").  Append "/." so l*xattr and DONT_FOLLOW
+    // inotify operate on the directory, not on the /proc/self/fd magic link.
+    const char *tail = (zscmp(name, ".") == 0) ? "/." : name;
+    int need_slash = (tail[0] != '/');
     size_t l = zslen(out);
-    size_t nl = zslen(name);
-    if (l + 1 + nl + 1 > cap) return -ENAMETOOLONG;
-    out[l++] = '/';
-    zmemcpy(out + l, name, nl + 1);
+    size_t nl = zslen(tail);
+    if (l + (need_slash ? 1 : 0) + nl + 1 > cap) return -ENAMETOOLONG;
+    if (need_slash) out[l++] = '/';
+    zmemcpy(out + l, tail, nl + 1);
     return 0;
 }
 
@@ -1278,37 +1309,6 @@ static long open_final_atomic(int dfd, const char *name, int flags,
         }
     }
     return fd;
-}
-
-// Resolve an absolute guest path to a host path. Used by path-only syscalls
-// that have no dirfd argument (statfs, inotify_add_watch, AF_UNIX addr).
-static int resolve_abs_host_path(const char *path, int follow_final,
-                                 int reject_symlinks, char *out, size_t cap,
-                                 int *out_ro)
-{
-    if (!path || path[0] != '/') return -ENOENT;
-    int dfd = -1, owned = 0;
-    char name[256];
-    char dir[1024];
-    int rr = resolve_abs_ex(path, follow_final, reject_symlinks, 0, 0,
-                            &dfd, &owned, name, sizeof(name), out_ro);
-    if (rr != 0) return rr;
-    rr = fd_to_host_path(dfd, dir, sizeof(dir));
-    if (rr != 0) {
-        if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
-        return rr;
-    }
-    size_t dl = zslen(dir);
-    if (dl + 1 + zslen(name) + 1 > cap) {
-        if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
-        return -ENAMETOOLONG;
-    }
-    zmemcpy(out, dir, dl);
-    size_t p = dl;
-    if (p == 0 || out[p - 1] != '/') out[p++] = '/';
-    zmemcpy(out + p, name, zslen(name) + 1);
-    if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
-    return 0;
 }
 
 static int fd_is_memfd(int fd)
@@ -1454,39 +1454,6 @@ static int resolve_at(int dirfd, const char *path, int follow_final,
 {
     return resolve_at_ex(dirfd, path, follow_final, 0,
                          out_dirfd, out_owned, out_name, out_cap, out_ro);
-}
-
-// Resolve an absolute or relative guest path to a host path (for path-only
-// syscalls and AF_UNIX addresses). Uses dirfd/AT_FDCWD as the relative base.
-static int resolve_at_host_path(int dirfd, const char *path, int follow_final,
-                                int reject_symlinks, char *out, size_t cap,
-                                int *out_ro)
-{
-    if (!path) return -EFAULT;
-    if (path[0] == 0) return -ENOENT;
-    int dfd = -1, owned = 0;
-    char name[256];
-    char dir[1024];
-    int rr = resolve_at_ex(dirfd, path, follow_final, reject_symlinks,
-                           &dfd, &owned, name, sizeof(name), out_ro);
-    if (rr != 0) return rr;
-    rr = fd_to_host_path(dfd, dir, sizeof(dir));
-    if (rr != 0) {
-        if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
-        return rr;
-    }
-    size_t dl = zslen(dir), nl = zslen(name);
-    size_t need = dl + ((dl > 0 && dir[dl - 1] == '/') ? 0 : 1) + nl + 1;
-    if (need > cap) {
-        if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
-        return -ENAMETOOLONG;
-    }
-    zmemcpy(out, dir, dl);
-    size_t p = dl;
-    if (p == 0 || out[p - 1] != '/') out[p++] = '/';
-    zmemcpy(out + p, name, nl + 1);
-    if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
-    return 0;
 }
 
 static int guest_base_for_dirfd(int dirfd, char *out, size_t cap)
@@ -1775,6 +1742,84 @@ static void zmemcpy(void *dst, const void *src, size_t n)
     for (size_t i = 0; i < n; i++) d[i] = s[i];
 }
 
+// Guest pointers are untrusted copy-from/to-user arguments: dereferencing a
+// dangling/unmapped guest pointer directly would raise SIGSEGV inside the
+// SIGSYS handler and kill the process instead of returning -EFAULT. Route all
+// guest-memory reads/writes through process_vm_readv/writev on self, whose
+// kernel copy checks fault safely.
+struct zdsv_iovec_u {
+    void *iov_base;
+    size_t iov_len;
+};
+
+static int zdsv_user_read(void *dst, const void *usrc, size_t len)
+{
+    if (len == 0) return 0;
+    if (!usrc || !dst) return -EFAULT;
+    struct zdsv_iovec_u li = { dst, len };
+    struct zdsv_iovec_u ri = { (void *)usrc, len };
+    long n = gate6(__NR_process_vm_readv, zgetpid(), (long)(uintptr_t)&li, 1,
+                   (long)(uintptr_t)&ri, 1, 0);
+    return n == (long)len ? 0 : -EFAULT;
+}
+
+static int zdsv_user_write(void *udst, const void *src, size_t len)
+{
+    if (len == 0) return 0;
+    if (!udst || !src) return -EFAULT;
+    struct zdsv_iovec_u li = { (void *)src, len };
+    struct zdsv_iovec_u ri = { udst, len };
+    long n = gate6(__NR_process_vm_writev, zgetpid(), (long)(uintptr_t)&li, 1,
+                   (long)(uintptr_t)&ri, 1, 0);
+    return n == (long)len ? 0 : -EFAULT;
+}
+
+// Page-granular copy of a NUL-terminated guest string. Reading up to the next
+// page boundary first avoids faulting on an unmapped page right after a valid
+// string that ends at the end of a mapped page.
+static int zdsv_user_strcpy(char *dst, size_t cap, const void *usrc)
+{
+    if (!usrc) return -EFAULT;
+    if (cap <= 1) return -ENAMETOOLONG;
+    const size_t pg = (size_t)(g_pagesz ? g_pagesz : 4096);
+    size_t off = 0;
+    while (off + 1 < cap) {
+        uintptr_t addr = (uintptr_t)usrc + off;
+        size_t page_left = pg - (size_t)(addr & (pg - 1));
+        size_t want = cap - 1 - off;
+        if (want > page_left) want = page_left;
+        int rr = zdsv_user_read(dst + off, (const void *)addr, want);
+        if (rr != 0) return rr;
+        for (size_t i = 0; i < want; i++) {
+            if (dst[off + i] == 0) return 0;
+        }
+        off += want;
+    }
+    return -ENAMETOOLONG;
+}
+
+// Copy a guest argv/envp pointer array and its strings into our static buffer.
+static int zdsv_copy_user_vec(char *const *uvec, char **out, size_t max_out,
+                              char *buf, size_t cap, size_t *used)
+{
+    memset(out, 0, max_out * sizeof(char *));
+    if (!uvec) return 0;
+    for (size_t i = 0; i < max_out; i++) {
+        char *up = NULL;
+        int rr = zdsv_user_read(&up, (const char *)uvec + i * sizeof(char *),
+                                sizeof(up));
+        if (rr != 0) return rr;
+        if (!up) return 0;
+        if (i + 1 >= max_out) return -E2BIG;
+        if (*used >= cap) return -E2BIG;
+        rr = zdsv_user_strcpy(buf + *used, cap - *used, up);
+        if (rr != 0) return rr;
+        out[i] = buf + *used;
+        *used += zslen(out[i]) + 1;
+    }
+    return -E2BIG;
+}
+
 static int pread_exact(int fd, void *buf, size_t len, uint64_t off)
 {
     unsigned char *p = (unsigned char *)buf;
@@ -1808,10 +1853,6 @@ static int open_guest_file_follow(const char *guest_path, int follow)
     return -ELOOP;
 }
 
-static int open_guest_file(const char *guest_path)
-{
-    return open_guest_file_follow(guest_path, 1);
-}
 
 static int parse_elf_fd(int fd, struct elf_plan *pl)
 {
@@ -2532,6 +2573,7 @@ static void zd_close_cloexec_fds(void)
     for (int i = 0; i < nclose; i++) {
         if (!is_internal_fd(closelist[i])) {
             gate6(__NR_close, closelist[i], 0, 0, 0, 0, 0);
+            bound_sock_drop_fd(closelist[i]);
         }
     }
 }
@@ -2959,11 +3001,6 @@ static int do_execve_path_depth(const char *guest_path, int follow,
     return do_execve_fd(fd, 1, guest_path, argv, envp, out_entry, out_sp, depth);
 }
 
-static int do_execve(const char *guest_path, char *const argv[],
-                     char *const envp[], uint64_t *out_entry, uint64_t *out_sp)
-{
-    return do_execve_path_depth(guest_path, 1, argv, envp, out_entry, out_sp, 0);
-}
 
 static void zd_exec_success(ucontext_t *uc, unsigned long *r,
                             uint64_t entry, uint64_t newsp)
@@ -3138,6 +3175,77 @@ static void unretain_internal_fd(int fd)
     }
 }
 
+// Bound AF_UNIX sockets keep the parent directory fd alive only while the
+// socket itself is open: the kernel stores the /proc/self/fd/N/name string
+// from bind and getsockname/getpeername need N resolvable for translation.
+// Track every guest fd that refers to the socket (including dup/fcntl copies)
+// and release the retained fd when the last reference is closed or exec'd.
+static void bound_sock_drop_fd(int fd)
+{
+    for (int i = 0; i < g_nbound_socks; i++) {
+        if (g_bound_socks[i].fd != fd) continue;
+        int keep = g_bound_socks[i].retained_fd;
+        g_bound_socks[i] = g_bound_socks[g_nbound_socks - 1];
+        g_nbound_socks--;
+        int still = 0;
+        for (int j = 0; j < g_nbound_socks; j++) {
+            if (g_bound_socks[j].retained_fd == keep) {
+                still = 1;
+                break;
+            }
+        }
+        if (!still) unretain_internal_fd(keep);
+        return;
+    }
+}
+
+static void bound_sock_add(int fd, int keep)
+{
+    if (fd < 0 || keep <= 0) return;
+    for (int i = 0; i < g_nbound_socks; i++) {
+        if (g_bound_socks[i].fd == fd) {
+            g_bound_socks[i].retained_fd = keep;
+            return;
+        }
+    }
+    if (g_nbound_socks >= ZD_MAX_BOUND_SOCKS) {
+        // Extremely many duplicated bound sockets: keep the retained fd alive
+        // rather than break getsockname translation; process exit reclaims it.
+        return;
+    }
+    g_bound_socks[g_nbound_socks].fd = fd;
+    g_bound_socks[g_nbound_socks].retained_fd = keep;
+    g_nbound_socks++;
+}
+
+static int bound_sock_keep_of(int fd)
+{
+    for (int i = 0; i < g_nbound_socks; i++) {
+        if (g_bound_socks[i].fd == fd) return g_bound_socks[i].retained_fd;
+    }
+    return 0;
+}
+
+static void bound_sock_dup_fd(int oldfd, int newfd)
+{
+    if (oldfd == newfd || newfd < 0) return;
+    int keep = bound_sock_keep_of(oldfd);
+    if (keep > 0) bound_sock_add(newfd, keep);
+}
+
+static void bound_sock_drop_range(unsigned int first, unsigned int last)
+{
+    if (first > last) return;
+    for (int i = 0; i < g_nbound_socks;) {
+        int fd = g_bound_socks[i].fd;
+        if ((unsigned int)fd >= first && (unsigned int)fd <= last) {
+            bound_sock_drop_fd(fd);
+        } else {
+            i++;
+        }
+    }
+}
+
 // Translate an AF_UNIX pathname sockaddr (absolute or relative) into a host
 // address that never re-resolves a guest path string. bind uses a retained
 // parent directory fd via /proc/self/fd/N/name; connect/send use an O_PATH
@@ -3154,16 +3262,18 @@ static int translate_unix_sockaddr(const struct sockaddr *uaddr, socklen_t ulen,
     if (!uaddr) return -EFAULT;
     if (ulen < (socklen_t)sizeof(sa_family_t)) return 1;
     sa_family_t fam = 0;
-    zmemcpy(&fam, uaddr, sizeof(fam));
+    if (zdsv_user_read(&fam, uaddr, sizeof(fam)) != 0) return -EFAULT;
     if (fam != AF_UNIX) return 1;
     const size_t off = offsetof(struct sockaddr_un, sun_path);
     if (ulen <= (socklen_t)off) return 1;
     if (ulen > (socklen_t)sizeof(struct sockaddr_un)) return -EINVAL;
+    struct sockaddr_un raw;
+    memset(&raw, 0, sizeof(raw));
+    if (zdsv_user_read(&raw, uaddr, (size_t)ulen) != 0) return -EFAULT;
     char path[sizeof(((struct sockaddr_un *)0)->sun_path) + 1];
     size_t plen = (size_t)ulen - off;
     if (plen > sizeof(path) - 1) return -EINVAL;
-    const char *sp = (const char *)uaddr + off;
-    zmemcpy(path, sp, plen);
+    zmemcpy(path, raw.sun_path, plen);
     path[plen] = 0;
     if (path[0] == 0) return 1;       // abstract namespace or unnamed
 
@@ -3291,35 +3401,39 @@ static void rewrite_unix_sockname(void *ubuf, void *ulenp, socklen_t cap)
 {
     if (!ubuf || !ulenp) return;
     socklen_t wrote = 0;
-    zmemcpy(&wrote, ulenp, sizeof(wrote));
+    if (zdsv_user_read(&wrote, ulenp, sizeof(wrote)) != 0) return;
     socklen_t avail = (wrote < cap) ? wrote : cap;
     const size_t off = offsetof(struct sockaddr_un, sun_path);
     if (avail < (socklen_t)(off + 2)) return;
-    struct sockaddr_un *sa = (struct sockaddr_un *)ubuf;
-    if (sa->sun_family != AF_UNIX) return;
+    size_t need = (size_t)avail;
+    if (need > sizeof(struct sockaddr_un)) need = sizeof(struct sockaddr_un);
+    struct sockaddr_un raw;
+    memset(&raw, 0, sizeof(raw));
+    if (zdsv_user_read(&raw, ubuf, need) != 0) return;
+    if (raw.sun_family != AF_UNIX) return;
     size_t maxp = (size_t)avail - off;
-    if (maxp > sizeof(sa->sun_path)) maxp = sizeof(sa->sun_path);
-    char *p = sa->sun_path;
+    if (maxp > sizeof(raw.sun_path)) maxp = sizeof(raw.sun_path);
+    char *p = raw.sun_path;
     if (p[0] == 0) return;
     size_t plen = 0;
     while (plen < maxp && p[plen]) plen++;
     if (plen == maxp) return;
-    char stored[sizeof(sa->sun_path) + 1];
+    char stored[sizeof(raw.sun_path) + 1];
     zmemcpy(stored, p, plen);
     stored[plen] = 0;
     char guest[ZD_MAX_PATH];
     if (unix_stored_to_guest(stored, guest, sizeof(guest)) != 0) return;
     size_t gl = zslen(guest);
     size_t newlen = off + gl + 1;
-    if (newlen > sizeof(sa->sun_path) + off) return;
+    if (newlen > sizeof(raw.sun_path) + off) return;
     if (newlen > (size_t)cap) return;
     struct sockaddr_un tmp;
     memset(&tmp, 0, sizeof(tmp));
     tmp.sun_family = AF_UNIX;
     zmemcpy(tmp.sun_path, guest, gl + 1);
-    zmemcpy(ubuf, &tmp, newlen);
+    if (zdsv_user_write(ubuf, &tmp, newlen) != 0) return;
     socklen_t nl = (socklen_t)newlen;
-    zmemcpy(ulenp, &nl, sizeof(nl));
+    (void)zdsv_user_write(ulenp, &nl, sizeof(nl));
 }
 
 // Fallback for hardlinks denied by the Android app-domain SELinux policy
@@ -3453,11 +3567,74 @@ static long close_range_skip_internal(unsigned int first, unsigned int last,
     return rr;
 }
 
+static long getdents64_filter(int fd, void *buf, size_t count)
+{
+    char hp[2048];
+    int filter = 0;
+    if (fd_to_host_path(fd, hp, sizeof(hp)) == 0) {
+        size_t hl = zslen(hp);
+        if (hl >= 9 && zsncmp(hp, "/proc/", 6) == 0 &&
+            zscmp(hp + hl - 3, "/fd") == 0) {
+            filter = 1;
+        }
+    }
+    for (;;) {
+        long n = gate6(ZD_NR_getdents64, fd, (long)(uintptr_t)buf,
+                       (long)count, 0, 0, 0);
+        if (n <= 0 || !filter) return n;
+        size_t pos = 0, out = 0;
+        while (pos + offsetof(struct zd_dirent64, d_name) <= (size_t)n) {
+            struct zd_dirent64 *d =
+                (struct zd_dirent64 *)((char *)buf + pos);
+            if (d->d_reclen < offsetof(struct zd_dirent64, d_name) + 1 ||
+                pos + d->d_reclen > (size_t)n) {
+                break;
+            }
+            int keep = 1;
+            int val = 0, digits = 0, alldig = 1;
+            size_t maxn = d->d_reclen - offsetof(struct zd_dirent64, d_name);
+            for (size_t i = 0; i < maxn && d->d_name[i]; i++) {
+                char c = d->d_name[i];
+                if (c >= '0' && c <= '9') {
+                    digits++;
+                    if (digits <= 9) val = val * 10 + (c - '0');
+                } else {
+                    alldig = 0;
+                    break;
+                }
+            }
+            if (alldig && digits > 0 && digits <= 9 && is_internal_fd(val)) {
+                keep = 0;
+            }
+            if (keep) {
+                if (out != pos) {
+                    for (size_t k = 0; k < d->d_reclen; k++) {
+                        ((char *)buf)[out + k] = ((char *)buf)[pos + k];
+                    }
+                }
+                out += d->d_reclen;
+            }
+            pos += d->d_reclen;
+        }
+        if (out > 0) return (long)out;
+    }
+}
+
 static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumped)
 {
     *jumped = 0;
     long ret = -ENOSYS;
 
+    if (nr == ZD_NR_getdents64) {
+        if (is_internal_fd((int)r[0])) {
+            r[0] = (unsigned long)-EBADF;
+            return;
+        }
+        ret = getdents64_filter((int)r[0], (void *)(uintptr_t)r[1],
+                                (size_t)r[2]);
+        r[0] = (unsigned long)ret;
+        return;
+    }
     if (nr == __NR_close) {
         int fd = (int)r[0];
         if (is_internal_fd(fd)) {
@@ -3465,6 +3642,7 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             return;
         }
         ret = gate6(__NR_close, (long)r[0], 0, 0, 0, 0, 0);
+        if (ret == 0) bound_sock_drop_fd(fd);
         r[0] = (unsigned long)ret;
         return;
     }
@@ -3474,6 +3652,7 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             return;
         }
         ret = gate6(__NR_dup, (long)r[0], 0, 0, 0, 0, 0);
+        if (ret >= 0) bound_sock_dup_fd((int)r[0], (int)ret);
         r[0] = (unsigned long)ret;
         return;
     }
@@ -3483,7 +3662,12 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             r[0] = (unsigned long)-EBADF;
             return;
         }
+        int oldf = (int)r[0], newf = (int)r[1];
         ret = gate6(__NR_dup2, (long)r[0], (long)r[1], 0, 0, 0, 0);
+        if (ret >= 0 && oldf != newf) {
+            bound_sock_drop_fd(newf);
+            bound_sock_dup_fd(oldf, newf);
+        }
         r[0] = (unsigned long)ret;
         return;
     }
@@ -3493,7 +3677,12 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             r[0] = (unsigned long)-EBADF;
             return;
         }
+        int oldf = (int)r[0], newf = (int)r[1];
         ret = gate6(__NR_dup3, (long)r[0], (long)r[1], (long)r[2], 0, 0, 0);
+        if (ret >= 0 && oldf != newf) {
+            bound_sock_drop_fd(newf);
+            bound_sock_dup_fd(oldf, newf);
+        }
         r[0] = (unsigned long)ret;
         return;
     }
@@ -3503,32 +3692,25 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             return;
         }
         ret = gate6(__NR_fcntl, (long)r[0], (long)r[1], (long)r[2], 0, 0, 0);
+        if (ret >= 0) {
+#ifdef F_DUPFD_CLOEXEC
+            if ((int)r[1] == F_DUPFD || (int)r[1] == F_DUPFD_CLOEXEC)
+#else
+            if ((int)r[1] == F_DUPFD)
+#endif
+            {
+                bound_sock_dup_fd((int)r[0], (int)ret);
+            }
+        }
         r[0] = (unsigned long)ret;
         return;
     }
     if (nr == __NR_close_range) {
         ret = close_range_skip_internal((unsigned int)r[0], (unsigned int)r[1],
                                         (unsigned int)r[2]);
-        r[0] = (unsigned long)ret;
-        return;
-    }
-#ifdef __NR_dup2
-    if (nr == __NR_dup2) {
-        if (is_internal_fd((int)r[0]) || is_internal_fd((int)r[1])) {
-            r[0] = (unsigned long)-EBADF;
-            return;
+        if (ret == 0 && !((unsigned int)r[2] & CLOSE_RANGE_CLOEXEC)) {
+            bound_sock_drop_range((unsigned int)r[0], (unsigned int)r[1]);
         }
-        ret = gate6(__NR_dup2, (long)r[0], (long)r[1], 0, 0, 0, 0);
-        r[0] = (unsigned long)ret;
-        return;
-    }
-#endif
-    if (nr == __NR_dup3) {
-        if (is_internal_fd((int)r[0]) || is_internal_fd((int)r[1])) {
-            r[0] = (unsigned long)-EBADF;
-            return;
-        }
-        ret = gate6(__NR_dup3, (long)r[0], (long)r[1], (long)r[2], 0, 0, 0);
         r[0] = (unsigned long)ret;
         return;
     }
@@ -3549,8 +3731,9 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         long rr = gate6(nr, (long)r[0], (long)r[1], (long)r[2], 0, 0, 0);
         if (rr == 0 && r[2] && g_ntimers < ZD_MAX_TIMERS) {
             int id = 0;
-            zmemcpy(&id, (const void *)(uintptr_t)r[2], sizeof(id));
-            g_timer_ids[g_ntimers++] = id;
+            if (zdsv_user_read(&id, (const void *)(uintptr_t)r[2], sizeof(id)) == 0) {
+                g_timer_ids[g_ntimers++] = id;
+            }
         }
         r[0] = (unsigned long)rr;
         return;
@@ -3626,7 +3809,10 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             ret = gate6(nr, (long)r[0], 0, (long)r[2], 0, 0, 0);
         } else {
             struct zd_msghdr mh;
-            zmemcpy(&mh, (const void *)(uintptr_t)r[1], sizeof(mh));
+            if (zdsv_user_read(&mh, (const void *)(uintptr_t)r[1], sizeof(mh)) != 0) {
+                r[0] = (unsigned long)-EFAULT;
+                return;
+            }
             int tr = 1;
             struct sockaddr_un su;
             socklen_t sul = 0;
@@ -3662,7 +3848,10 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             ret = 0;
             for (unsigned int i = 0; i < vlen; i++) {
                 struct zd_mmsghdr mm;
-                zmemcpy(&mm, &arr[i], sizeof(mm));
+                if (zdsv_user_read(&mm, &arr[i], sizeof(mm)) != 0) {
+                    ret = sent ? sent : -EFAULT;
+                    break;
+                }
                 struct sockaddr_un su;
                 socklen_t sul = 0;
                 int pin = -1, keep = 0;
@@ -3689,7 +3878,10 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
                     break;
                 }
                 unsigned int ulen = (unsigned int)sr;
-                zmemcpy(&arr[i].msg_len, &ulen, sizeof(ulen));
+                if (zdsv_user_write(&arr[i].msg_len, &ulen, sizeof(ulen)) != 0) {
+                    ret = sent ? sent : -EFAULT;
+                    break;
+                }
                 sent++;
                 ret = sent;
             }
@@ -3710,7 +3902,12 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         if (tr == 0) {
             ret = gate6(nr, (long)r[0], (long)(uintptr_t)&su, (long)sul, 0, 0, 0);
             if (pin >= 0) gate6(__NR_close, pin, 0, 0, 0, 0, 0);
-            if (ret < 0 && keep > 0) unretain_internal_fd(keep);
+            // Keep the retained parent fd for the bound socket's lifetime
+            // (released on last close/exec); on bind failure release now.
+            if (keep > 0) {
+                if (is_bind && ret == 0) bound_sock_add((int)r[0], keep);
+                else unretain_internal_fd(keep);
+            }
         } else if (tr < 0) {
             ret = tr;
         } else {
@@ -3722,7 +3919,11 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
 
     if (nr == __NR_getsockname || nr == __NR_getpeername) {
         socklen_t cap = 0;
-        if (r[1] && r[2]) zmemcpy(&cap, (const void *)(uintptr_t)r[2], sizeof(cap));
+        if (r[1] && r[2] &&
+            zdsv_user_read(&cap, (const void *)(uintptr_t)r[2], sizeof(cap)) != 0) {
+            r[0] = (unsigned long)-EFAULT;
+            return;
+        }
         ret = gate6(nr, (long)r[0], (long)r[1], (long)r[2], 0, 0, 0);
         if (ret == 0 && r[1] && r[2] && cap >= (socklen_t)sizeof(sa_family_t)) {
             rewrite_unix_sockname((void *)(uintptr_t)r[1],
@@ -3735,7 +3936,11 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
     if (nr == __NR_recvfrom) {
         socklen_t cap = 0;
         int has_addr = (r[4] && r[5]);
-        if (has_addr) zmemcpy(&cap, (const void *)(uintptr_t)r[5], sizeof(cap));
+        if (has_addr &&
+            zdsv_user_read(&cap, (const void *)(uintptr_t)r[5], sizeof(cap)) != 0) {
+            r[0] = (unsigned long)-EFAULT;
+            return;
+        }
         ret = gate6(nr, (long)r[0], (long)r[1], (long)r[2],
                     (long)r[3], (long)r[4], (long)r[5]);
         if (ret >= 0 && has_addr && cap >= (socklen_t)sizeof(sa_family_t)) {
@@ -3751,21 +3956,24 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         socklen_t cap = 0;
         int have_mh = (r[1] != 0);
         if (have_mh) {
-            zmemcpy(&mh, (const void *)(uintptr_t)r[1], sizeof(mh));
+            if (zdsv_user_read(&mh, (const void *)(uintptr_t)r[1], sizeof(mh)) != 0) {
+                r[0] = (unsigned long)-EFAULT;
+                return;
+            }
             if (mh.msg_name && mh.msg_namelen) cap = mh.msg_namelen;
         }
         ret = gate6(nr, (long)r[0], (long)r[1], (long)r[2], 0, 0, 0);
         if (ret >= 0 && have_mh && mh.msg_name &&
             cap >= (socklen_t)sizeof(sa_family_t)) {
             struct zd_msghdr after;
-            zmemcpy(&after, (const void *)(uintptr_t)r[1], sizeof(after));
-            if (after.msg_name && after.msg_namelen) {
+            if (zdsv_user_read(&after, (const void *)(uintptr_t)r[1], sizeof(after)) == 0 &&
+                after.msg_name && after.msg_namelen) {
                 socklen_t wrote = after.msg_namelen;
                 rewrite_unix_sockname(after.msg_name, &wrote, cap);
                 if (wrote != after.msg_namelen) {
                     unsigned char *base = (unsigned char *)(uintptr_t)r[1];
-                    zmemcpy(base + offsetof(struct zd_msghdr, msg_namelen),
-                            &wrote, sizeof(wrote));
+                    (void)zdsv_user_write(base + offsetof(struct zd_msghdr, msg_namelen),
+                                          &wrote, sizeof(wrote));
                 }
             }
         }
@@ -3776,7 +3984,11 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
     if (nr == __NR_accept || nr == __NR_accept4) {
         socklen_t cap = 0;
         int has_addr = (r[1] && r[2]);
-        if (has_addr) zmemcpy(&cap, (const void *)(uintptr_t)r[2], sizeof(cap));
+        if (has_addr &&
+            zdsv_user_read(&cap, (const void *)(uintptr_t)r[2], sizeof(cap)) != 0) {
+            r[0] = (unsigned long)-EFAULT;
+            return;
+        }
         // aarch64 kernels may return ENOSYS for legacy accept; accept4 with
         // flags=0 has identical semantics and is wired on all supported ABIs.
         long flags = (nr == __NR_accept4) ? (long)r[3] : 0;
@@ -3791,9 +4003,12 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
     }
 
     if (nr == __NR_statfs) {
-        const char *path = (const char *)(uintptr_t)r[0];
-        ret = -EFAULT;
-        if (path != NULL && path[0]) {
+        char pathbuf[ZD_MAX_PATH];
+        int uerr = zdsv_user_strcpy(pathbuf, sizeof(pathbuf),
+                                    (const void *)(uintptr_t)r[0]);
+        ret = uerr ? uerr : -EFAULT;
+        const char *path = pathbuf;
+        if (uerr == 0 && path[0]) {
             ret = -ENOENT;
             for (int attempt = 0; attempt < 8; attempt++) {
                 int dfd = -1, owned = 0, ro = 0;
@@ -3819,9 +4034,12 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
     }
 
     if (nr == __NR_inotify_add_watch) {
-        const char *path = (const char *)(uintptr_t)r[1];
-        ret = -EFAULT;
-        if (path != NULL && path[0]) {
+        char pathbuf[ZD_MAX_PATH];
+        int uerr = zdsv_user_strcpy(pathbuf, sizeof(pathbuf),
+                                    (const void *)(uintptr_t)r[1]);
+        ret = uerr ? uerr : -EFAULT;
+        const char *path = pathbuf;
+        if (uerr == 0 && path[0]) {
             int follow = ((r[2] & IN_DONT_FOLLOW) == 0);
             ret = -ENOENT;
             int attempts = follow ? 8 : 1;
@@ -3861,7 +4079,10 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
     }
 
     if (nr == __NR_openat2) {
-        const char *path = (const char *)(uintptr_t)r[1];
+        char pathbuf[ZD_MAX_PATH];
+        int uerr = zdsv_user_strcpy(pathbuf, sizeof(pathbuf),
+                                    (const void *)(uintptr_t)r[1]);
+        const char *path = pathbuf;
         struct zd_open_how how;
         const uint64_t known_resolve =
             RESOLVE_NO_XDEV | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_SYMLINKS |
@@ -3872,13 +4093,15 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             ret = -E2BIG;
         } else if (!r[2]) {
             ret = -EFAULT;
+        } else if (zdsv_user_read(&how, (const void *)(uintptr_t)r[2],
+                                  sizeof(how)) != 0) {
+            ret = -EFAULT;
+        } else if (uerr != 0) {
+            ret = uerr;
         } else {
-            zmemcpy(&how, (const void *)(uintptr_t)r[2], sizeof(how));
             int in_root = ((how.resolve & RESOLVE_IN_ROOT) != 0);
             int beneath = ((how.resolve & RESOLVE_BENEATH) != 0);
-            if (path == NULL) {
-                ret = -EFAULT;
-            } else if (path[0] == 0) {
+            if (path[0] == 0) {
                 ret = -ENOENT;
             } else if ((how.resolve & ~known_resolve) != 0 ||
                        (in_root && beneath)) {
@@ -3897,7 +4120,7 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
                 char base_guest[ZD_MAX_PATH];
                 int rr = 0;
                 if (check_xdev) {
-                    if (path[0] == '/') {
+                    if (path[0] == '/' && !in_root) {
                         rr = zscpy(base_guest, sizeof(base_guest), "/");
                     } else {
                         rr = guest_base_for_dirfd((int)r[0], base_guest,
@@ -3971,11 +4194,14 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
     if (nr == __NR_truncate || nr == __NR_setxattr || nr == __NR_lsetxattr ||
         nr == __NR_getxattr || nr == __NR_lgetxattr || nr == __NR_listxattr ||
         nr == __NR_llistxattr || nr == __NR_removexattr || nr == __NR_lremovexattr) {
-        const char *path = (const char *)(uintptr_t)r[0];
-        if (path == NULL) {
-            r[0] = (unsigned long)-EFAULT;
+        char pathbuf[ZD_MAX_PATH];
+        int uerr = zdsv_user_strcpy(pathbuf, sizeof(pathbuf),
+                                    (const void *)(uintptr_t)r[0]);
+        if (uerr != 0) {
+            r[0] = (unsigned long)uerr;
             return;
         }
+        const char *path = pathbuf;
         if (path[0] == 0) {
             r[0] = (unsigned long)-ENOENT;
             return;
@@ -4053,33 +4279,48 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
     }
 
     if (nr == __NR_rt_sigprocmask) {
-        // Keep guest-visible mask state separately from the real mask so
-        // SIGSYS always stays unblocked, while guest mask changes still persist
-        // across rt_sigreturn (the saved frame mask must be updated too).
+        // Signal masks are per-thread and the kernel mask is the source of
+        // truth: handlers add their sa_mask and the delivered signal, and
+        // threads must not share a shadow mask.  Keep SIGSYS unblocked in the
+        // real mask so seccomp traps can always be dispatched, and mirror the
+        // resulting mask into the saved frame so it survives rt_sigreturn.
         if (r[3] != (unsigned long)sizeof(unsigned long)) {
             r[0] = (unsigned long)-EINVAL;
             return;
         }
-        unsigned long cur = 0;
-        zmemcpy(&cur, g_guest_sigmask, sizeof(cur));
-        if (r[2]) {
-            zmemcpy((void *)(uintptr_t)r[2], &cur, sizeof(cur));
+        unsigned long kcur = 0;
+        long qr = gate6(__NR_rt_sigprocmask, 0, 0,
+                        (long)(uintptr_t)&kcur, (long)sizeof(kcur), 0, 0);
+        if (qr < 0) {
+            r[0] = (unsigned long)qr;
+            return;
+        }
+        const unsigned long sigsys_bit = 1UL << (SIGSYS - 1);
+        unsigned long cur = kcur & ~sigsys_bit;
+        if (r[2] && zdsv_user_write((void *)(uintptr_t)r[2], &cur, sizeof(cur)) != 0) {
+            r[0] = (unsigned long)-EFAULT;
+            return;
+        }
+        if (!r[1]) {
+            r[0] = 0;
+            return;
+        }
+        int how = (int)r[0];
+        if (how != SIG_BLOCK && how != SIG_UNBLOCK && how != SIG_SETMASK) {
+            r[0] = (unsigned long)-EINVAL;
+            return;
         }
         unsigned long setv = 0;
-        if (r[1]) zmemcpy(&setv, (const void *)(uintptr_t)r[1], sizeof(setv));
-        unsigned long nm = cur;
-        int how = (int)r[0];
-        if (r[1]) {
-            if (how == SIG_BLOCK) nm = cur | setv;
-            else if (how == SIG_UNBLOCK) nm = cur & ~setv;
-            else if (how == SIG_SETMASK) nm = setv;
-            else {
-                r[0] = (unsigned long)-EINVAL;
-                return;
-            }
+        if (zdsv_user_read(&setv, (const void *)(uintptr_t)r[1], sizeof(setv)) != 0) {
+            r[0] = (unsigned long)-EFAULT;
+            return;
         }
-        zmemcpy(g_guest_sigmask, &nm, sizeof(nm));
-        unsigned long actual = nm & ~(1UL << (SIGSYS - 1));
+        setv &= ~sigsys_bit;
+        unsigned long nm = cur;
+        if (how == SIG_BLOCK) nm = cur | setv;
+        else if (how == SIG_UNBLOCK) nm = cur & ~setv;
+        else nm = setv;
+        unsigned long actual = nm & ~sigsys_bit;
         long rr = gate6(__NR_rt_sigprocmask, SIG_SETMASK,
                         (long)(uintptr_t)&actual, 0,
                         (long)sizeof(actual), 0, 0);
@@ -4098,10 +4339,13 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         char *const *eargv = NULL;
         char *const *eenvp = NULL;
         char gpath[ZD_MAX_PATH];
+        char upath[ZD_MAX_PATH];
         gpath[0] = 0;
         int follow = 1, open_fd = -1, direct_fd = -1, have_gp = 0;
         long er = -EINVAL;
         uint64_t entry = 0, newsp = 0;
+        size_t eused = 0;
+        int ev = 0;
         if (nr == __NR_execve) {
             rawpath = (const char *)(uintptr_t)r[0];
             eargv = (char *const *)(uintptr_t)r[1];
@@ -4109,6 +4353,26 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             if (!rawpath) {
                 er = -EFAULT;
                 goto exec_finish;
+            }
+            ev = zdsv_user_strcpy(upath, sizeof(upath), rawpath);
+            if (ev != 0) {
+                er = ev;
+                goto exec_finish;
+            }
+            rawpath = upath;
+            if (eargv) {
+                ev = zdsv_copy_user_vec(eargv, g_exec_user_argv, 129,
+                                        g_exec_user_buf, sizeof(g_exec_user_buf),
+                                        &eused);
+                if (ev != 0) { er = ev; goto exec_finish; }
+                eargv = g_exec_user_argv;
+            }
+            if (eenvp) {
+                ev = zdsv_copy_user_vec(eenvp, g_exec_user_envp, 129,
+                                        g_exec_user_buf, sizeof(g_exec_user_buf),
+                                        &eused);
+                if (ev != 0) { er = ev; goto exec_finish; }
+                eenvp = g_exec_user_envp;
             }
             int rr;
             if (rawpath[0] == '/') rr = zscpy(gpath, sizeof(gpath), rawpath);
@@ -4131,6 +4395,26 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             if (!rawpath) {
                 er = -EFAULT;
                 goto exec_finish;
+            }
+            ev = zdsv_user_strcpy(upath, sizeof(upath), rawpath);
+            if (ev != 0) {
+                er = ev;
+                goto exec_finish;
+            }
+            rawpath = upath;
+            if (eargv) {
+                ev = zdsv_copy_user_vec(eargv, g_exec_user_argv, 129,
+                                        g_exec_user_buf, sizeof(g_exec_user_buf),
+                                        &eused);
+                if (ev != 0) { er = ev; goto exec_finish; }
+                eargv = g_exec_user_argv;
+            }
+            if (eenvp) {
+                ev = zdsv_copy_user_vec(eenvp, g_exec_user_envp, 129,
+                                        g_exec_user_buf, sizeof(g_exec_user_buf),
+                                        &eused);
+                if (ev != 0) { er = ev; goto exec_finish; }
+                eenvp = g_exec_user_envp;
             }
             if (rawpath[0] == 0) {
                 if (!(flags & AT_EMPTY_PATH)) {
@@ -4219,8 +4503,20 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         }
         struct zd_ksigaction newact;
         int has_new = (sig > 0 && sig <= 64 && r[1] != 0);
-        if (has_new) zmemcpy(&newact, (const void *)(uintptr_t)r[1], sizeof(newact));
-        long rr = gate6(__NR_rt_sigaction, (long)r[0], (long)r[1], (long)r[2],
+        const void *actp = (const void *)(uintptr_t)r[1];
+        if (has_new) {
+            if (zdsv_user_read(&newact, (const void *)(uintptr_t)r[1], sizeof(newact)) != 0) {
+                r[0] = (unsigned long)-EFAULT;
+                return;
+            }
+            // A handler's sa_mask is ORed into the thread mask while it runs;
+            // SIGSYS must never be blocked there or trapped syscalls cannot be
+            // dispatched.  Strip it before installing the action.
+            newact.mask &= ~(1UL << (SIGSYS - 1));
+            actp = &newact;
+        }
+        long rr = gate6(__NR_rt_sigaction, (long)r[0],
+                        (long)(uintptr_t)actp, (long)r[2],
                         (long)r[3], 0, 0);
         if (rr == 0 && has_new) {
             uintptr_t h = 0;
@@ -4235,7 +4531,17 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
     if (nr == __NR_unlinkat || nr == __NR_mkdirat || nr == __NR_mknodat ||
         nr == __NR_fchmodat || nr == __NR_fchmodat2 || nr == __NR_fchownat ||
         nr == __NR_utimensat) {
-        const char *path = (const char *)(uintptr_t)r[1];
+        char pathbuf[ZD_MAX_PATH];
+        const char *path = NULL;
+        if (r[1] != 0) {
+            int uerr = zdsv_user_strcpy(pathbuf, sizeof(pathbuf),
+                                        (const void *)(uintptr_t)r[1]);
+            if (uerr != 0) {
+                r[0] = (unsigned long)uerr;
+                return;
+            }
+            path = pathbuf;
+        }
         if (path == NULL) {
             if (nr == __NR_utimensat) {
                 int dfd = (int)r[0];
@@ -4377,11 +4683,14 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
     }
 
     if (nr == __NR_symlinkat) {
-        const char *linkpath = (const char *)(uintptr_t)r[2];
-        if (linkpath == NULL) {
-            r[0] = (unsigned long)-EFAULT;
+        char pathbuf[ZD_MAX_PATH];
+        int uerr = zdsv_user_strcpy(pathbuf, sizeof(pathbuf),
+                                    (const void *)(uintptr_t)r[2]);
+        if (uerr != 0) {
+            r[0] = (unsigned long)uerr;
             return;
         }
+        const char *linkpath = pathbuf;
         int dfd = -1, owned = 0, ro = 0;
         char name[256];
         int rr = resolve_at((int)r[1], linkpath, 0, &dfd, &owned, name, sizeof(name), &ro);
@@ -4398,12 +4707,19 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
     }
 
     if (nr == __NR_renameat || nr == __NR_renameat2) {
-        const char *oldp = (const char *)(uintptr_t)r[1];
-        const char *newp = (const char *)(uintptr_t)r[3];
-        if (oldp == NULL || newp == NULL) {
-            r[0] = (unsigned long)-EFAULT;
+        char oldbuf[ZD_MAX_PATH], newbuf[ZD_MAX_PATH];
+        int uerr = zdsv_user_strcpy(oldbuf, sizeof(oldbuf),
+                                    (const void *)(uintptr_t)r[1]);
+        if (uerr == 0) {
+            uerr = zdsv_user_strcpy(newbuf, sizeof(newbuf),
+                                    (const void *)(uintptr_t)r[3]);
+        }
+        if (uerr != 0) {
+            r[0] = (unsigned long)uerr;
             return;
         }
+        const char *oldp = oldbuf;
+        const char *newp = newbuf;
         int odfd = -1, oowned = 0, ndfd = -1, nowned = 0;
         char oname[256], nname[256];
         int ro1 = 0, ro2 = 0;
@@ -4433,12 +4749,19 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
     }
 
     if (nr == __NR_linkat) {
-        const char *oldp = (const char *)(uintptr_t)r[1];
-        const char *newp = (const char *)(uintptr_t)r[3];
-        if (oldp == NULL || newp == NULL) {
-            r[0] = (unsigned long)-EFAULT;
+        char oldbuf[ZD_MAX_PATH], newbuf[ZD_MAX_PATH];
+        int uerr = zdsv_user_strcpy(oldbuf, sizeof(oldbuf),
+                                    (const void *)(uintptr_t)r[1]);
+        if (uerr == 0) {
+            uerr = zdsv_user_strcpy(newbuf, sizeof(newbuf),
+                                    (const void *)(uintptr_t)r[3]);
+        }
+        if (uerr != 0) {
+            r[0] = (unsigned long)uerr;
             return;
         }
+        const char *oldp = oldbuf;
+        const char *newp = newbuf;
         int flags = (int)r[4];
         if (oldp[0] == 0 && (flags & AT_EMPTY_PATH)) {
             int ofd = (int)r[0];
@@ -4469,7 +4792,7 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             } else if (ro) {
                 ret = -EACCES;
             } else {
-                ret = gate6(__NR_linkat, (long)r[0], (long)r[1],
+                ret = gate6(__NR_linkat, (long)r[0], (long)(uintptr_t)oldp,
                             ndfd, (long)(uintptr_t)nname, (long)flags, 0);
             }
             if (nowned) gate6(__NR_close, ndfd, 0, 0, 0, 0, 0);
@@ -4565,11 +4888,14 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
     }
 
     if (nr == __NR_chdir) {
-        const char *path = (const char *)(uintptr_t)r[0];
-        if (path == NULL) {
-            r[0] = (unsigned long)-EFAULT;
+        char pathbuf[ZD_MAX_PATH];
+        int uerr = zdsv_user_strcpy(pathbuf, sizeof(pathbuf),
+                                    (const void *)(uintptr_t)r[0]);
+        if (uerr != 0) {
+            r[0] = (unsigned long)uerr;
             return;
         }
+        const char *path = pathbuf;
         if (path[0] == 0) {
             r[0] = (unsigned long)-ENOENT;
             return;
@@ -4656,8 +4982,9 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             r[0] = (unsigned long)-EFAULT;
         } else if (ol > usize) {
             r[0] = (unsigned long)-ERANGE;
+        } else if (zdsv_user_write(ubuf, out, ol) != 0) {
+            r[0] = (unsigned long)-EFAULT;
         } else {
-            zmemcpy(ubuf, out, ol);
             // The getcwd syscall ABI returns the length including the NUL.
             r[0] = (unsigned long)ol;
         }
@@ -4666,11 +4993,14 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
 
     if (nr == __NR_openat || nr == __NR_newfstatat || nr == __NR_readlinkat ||
         nr == __NR_statx || nr == __NR_faccessat || nr == __NR_faccessat2) {
-        const char *path = (const char *)(uintptr_t)r[1];
-        if (path == NULL) {
-            r[0] = (unsigned long)-EFAULT;
+        char pathbuf[ZD_MAX_PATH];
+        int uerr = zdsv_user_strcpy(pathbuf, sizeof(pathbuf),
+                                    (const void *)(uintptr_t)r[1]);
+        if (uerr != 0) {
+            r[0] = (unsigned long)uerr;
             return;
         }
+        const char *path = pathbuf;
         int empty_fd_op = 0;
         if (path[0] == 0) {
             if (nr == __NR_newfstatat && (r[3] & AT_EMPTY_PATH)) empty_fd_op = 1;
@@ -4685,7 +5015,7 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
                 if (fd_to_guest_path(fd, gp, sizeof(gp)) == 0) fdok = 1;
                 else if (fd_is_memfd(fd)) fdok = 1;
             }
-            ret = fdok ? gate6(nr, (long)r[0], (long)r[1], (long)r[2],
+            ret = fdok ? gate6(nr, (long)r[0], (long)(uintptr_t)path, (long)r[2],
                                (long)r[3], (long)r[4], (long)r[5])
                        : -EBADF;
             r[0] = (unsigned long)ret;
@@ -4920,6 +5250,7 @@ static int install_filter(void)
         __NR_recvfrom, __NR_recvmsg, __NR_accept, __NR_accept4,
         __NR_open_tree, __NR_io_uring_setup,
         __NR_close, __NR_close_range, __NR_dup, __NR_dup3, __NR_fcntl,
+        ZD_NR_getdents64,
         __NR_exit, __NR_exit_group, __NR_timer_create, __NR_timer_delete,
 #ifdef __NR_vfork
         __NR_vfork,
@@ -4952,8 +5283,13 @@ static int install_filter(void)
     filter[n++] = (struct sock_filter){ .code = BPF_RET | BPF_K, .k = SECCOMP_RET_TRAP };
     int allow2_idx = n;
     filter[n++] = (struct sock_filter){ .code = BPF_RET | BPF_K, .k = SECCOMP_RET_ALLOW };
+    int kill_idx = n;
+    filter[n++] = (struct sock_filter){ .code = BPF_RET | BPF_K,
+                                        .k = SECCOMP_RET_KILL_PROCESS };
 
-    filter[arch_jeq].jf = (uint8_t)(allow2_idx - arch_jeq - 1);
+    // Any arch mismatch must fail closed: no translation table exists for a
+    // foreign ABI, so never fall through to ALLOW.
+    filter[arch_jeq].jf = (uint8_t)(kill_idx - arch_jeq - 1);
     filter[gate_hi_jeq].jf = (uint8_t)(normal_ld_nr - gate_hi_jeq - 1);
     filter[gate_lo_jge].jf = (uint8_t)(normal_ld_nr - gate_lo_jge - 1);
     for (int i = 0; i < ntrap; i++) {
@@ -5098,7 +5434,6 @@ static void zdsv_init(void)
         long mr = gate6(__NR_rt_sigprocmask, 0, 0, (long)(uintptr_t)&initmask,
                         (long)sizeof(initmask), 0, 0);
         if (mr == 0) {
-            zmemcpy(g_guest_sigmask, &initmask, sizeof(initmask));
             unsigned long actual = initmask & ~(1UL << (SIGSYS - 1));
             (void)gate6(__NR_rt_sigprocmask, SIG_SETMASK,
                         (long)(uintptr_t)&actual,

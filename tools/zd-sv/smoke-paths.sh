@@ -635,6 +635,13 @@ def main():
                 os.close(fd)
             check("openat2_in_root_bind_base_denied", fd < 0,
                   "fd=%d errno=%d" % (fd, err))
+
+            fd, err = openat2_raw(fd_proc, b"/status", O_RDONLY | O_CLOEXEC,
+                                  RESOLVE_IN_ROOT | RESOLVE_NO_XDEV)
+            if fd >= 0:
+                os.close(fd)
+            check("openat2_in_root_no_xdev_bind_denied",
+                  fd < 0 and err == errno.EACCES, "fd=%d errno=%d" % (fd, err))
         finally:
             os.close(fd_proc)
             os.close(fd_tmp)
@@ -852,6 +859,98 @@ def main():
                     print("PATH_PROC_ERR", p, e.errno)
                     break
         check("proc_self_new_denied", denied)
+
+        # 9f) 连续 AF_UNIX bind/unlink 超过内部保留 fd 上限也不得耗尽表项。
+        bind_loop_ok = True
+        bind_loop_detail = ""
+        for i in range(48):
+            sp = "/tmp/zd_sv_bind_loop_%d_%d.sock" % (pid, i)
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                try:
+                    s.bind(sp)
+                except OSError as e:
+                    bind_loop_ok = False
+                    bind_loop_detail = "i=%d errno=%d" % (i, e.errno)
+                    break
+            finally:
+                s.close()
+                rm(sp)
+        check("unix_bind_retained_fd_released", bind_loop_ok, bind_loop_detail)
+
+        # 9f2) AF_UNIX bind 最终组件为 symlink 时不得跟随覆盖目标文件。
+        bind_link = "/tmp/zd_sv_bind_symlink_%d.sock" % pid
+        bind_victim = "/tmp/zd_sv_bind_symlink_%d.victim" % pid
+        created.extend([bind_link, bind_victim])
+        try:
+            with open(bind_victim, "w") as f:
+                f.write("BIND_VICTIM_OK")
+            rm(bind_link)
+            os.symlink(bind_victim, bind_link)
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            bind_denied = False
+            try:
+                try:
+                    s.bind(bind_link)
+                except OSError:
+                    bind_denied = True
+            finally:
+                s.close()
+            with open(bind_victim) as f:
+                victim_data = f.read()
+            still_link = os.path.islink(bind_link)
+            check("unix_bind_final_symlink_no_follow",
+                  bind_denied and still_link and
+                  victim_data == "BIND_VICTIM_OK",
+                  "denied=%s link=%s victim=%r" %
+                  (bind_denied, still_link, victim_data[:32]))
+        except Exception as e:
+            check("unix_bind_final_symlink_no_follow", False, repr(e))
+        rm(bind_link)
+        rm(bind_victim)
+
+        # 9g) /proc/self/fd 枚举不得暴露 >=900 的内部 fd 目录项。
+        try:
+            leaked = [x for x in os.listdir("/proc/self/fd")
+                      if x.isdigit() and int(x) >= 900]
+        except OSError as e:
+            leaked = ["errno=%d" % e.errno]
+        check("internal_fd_dirent_hidden", not leaked, "leaked=%r" % (leaked[:4],))
+
+        # 9h) l*xattr 对 "/tmp/." 必须作用于目录本身，而非 proc magiclink。
+        xattr_ok = False
+        xattr_detail = ""
+        if hasattr(libc, "lsetxattr") and hasattr(libc, "lgetxattr"):
+            libc.lsetxattr.restype = ctypes.c_int
+            libc.lgetxattr.restype = ctypes.c_int
+            libc.lremovexattr.restype = ctypes.c_int
+            val = b"zd_dot"
+            rb = ctypes.create_string_buffer(32)
+            ctypes.set_errno(0)
+            rr = libc.lsetxattr(b"/tmp/.", b"user.zd_sv_dot", val,
+                                ctypes.c_size_t(len(val)), ctypes.c_int(0))
+            ee = ctypes.get_errno()
+            if rr == 0:
+                ctypes.set_errno(0)
+                gr = libc.lgetxattr(b"/tmp/.", b"user.zd_sv_dot", rb,
+                                    ctypes.c_size_t(len(rb)), ctypes.c_int(0))
+                ge = ctypes.get_errno()
+                xattr_ok = (gr == len(val) and rb.raw[:gr] == val)
+                xattr_detail = "gr=%d errno=%d" % (gr, ge)
+                libc.lremovexattr(b"/tmp/.", b"user.zd_sv_dot",
+                                  ctypes.c_int(0))
+            elif ee in (errno.ENOTSUP, getattr(errno, "EOPNOTSUPP", errno.ENOTSUP),
+                        errno.EPERM):
+                # 根文件系统不支持 user.* xattr 时无法构造目录 xattr 用例；
+                # 记录跳过但不把它当成代码失败。
+                xattr_ok = True
+                xattr_detail = "skip errno=%d" % ee
+            else:
+                xattr_detail = "lset errno=%d" % ee
+        else:
+            xattr_ok = True
+            xattr_detail = "no libc l*xattr"
+        check("lxattr_dot_directory", xattr_ok, xattr_detail)
     except Exception as e:
         check("review_regressions", False, repr(e))
 

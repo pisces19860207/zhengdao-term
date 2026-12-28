@@ -84,6 +84,8 @@ adb_ install -r "$(host_path "$OUT/zdsv-probe.apk")" >/dev/null
 STAGE="/data/local/tmp/zdsv-probe-stage"
 adb_ shell "rm -rf $STAGE && mkdir -p $STAGE"
 adb_ push "$(host_path "$OUT/$ABI/libzd_sv.so")" "$STAGE/libzd_sv.so" >/dev/null
+adb_ push "$(host_path "$OUT/$ABI/zd_sv_sigtest")" "$STAGE/zd_sv_sigtest" >/dev/null
+adb_ push "$(host_path "$OUT/$ABI/zd_sv_userptr_test")" "$STAGE/zd_sv_userptr_test" >/dev/null
 adb_ push "$(host_path "$ZDSV_DIR/smoke-debian.sh")" "$STAGE/smoke-debian.sh" >/dev/null
 adb_ push "$(host_path "$ZDSV_DIR/smoke-full.sh")" "$STAGE/smoke-full.sh" >/dev/null
 adb_ push "$(host_path "$ZDSV_DIR/smoke-mt.sh")" "$STAGE/smoke-mt.sh" >/dev/null
@@ -98,6 +100,10 @@ adb_ shell "chmod 644 $STAGE/*"
 echo "== deploy lib + smoke scripts into app files"
 adb_ shell "run-as $PKG sh -c 'cat $STAGE/libzd_sv.so > files/libzd_sv.so && \
   mkdir -p files/rootfs/tmp && \
+  cat $STAGE/zd_sv_sigtest > files/rootfs/tmp/zd_sv_sigtest && \
+  chmod 755 files/rootfs/tmp/zd_sv_sigtest && \
+  cat $STAGE/zd_sv_userptr_test > files/rootfs/tmp/zd_sv_userptr_test && \
+  chmod 755 files/rootfs/tmp/zd_sv_userptr_test && \
   cat $STAGE/smoke-debian.sh > files/rootfs/tmp/zd_sv_smoke.sh && \
   cat $STAGE/smoke-full.sh > files/rootfs/tmp/zd_sv_smoke_full.sh && \
   cat $STAGE/smoke-mt.sh > files/rootfs/tmp/zd_sv_smoke_mt.sh && \

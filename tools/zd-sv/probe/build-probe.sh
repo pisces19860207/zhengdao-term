@@ -143,6 +143,12 @@ for abi_target in \
   "$CLANG" "--target=$target" -O2 -static -pthread -s \
     -Wl,-z,max-page-size=16384 \
     -o "$OUT/$abi/libzd_bench.so" "$REPO_ROOT/tools/proot-fixtures/bench_proot.c"
+  "$CLANG" "--target=$target" -O2 -static -s \
+    -Wl,-z,max-page-size=16384 \
+    -o "$OUT/$abi/zd_sv_sigtest" "$ZDSV_DIR/smoke-signals.c"
+  "$CLANG" "--target=$target" -O2 -static -s \
+    -Wl,-z,max-page-size=16384 \
+    -o "$OUT/$abi/zd_sv_userptr_test" "$ZDSV_DIR/smoke-userptr.c"
 done
 cp "$OUT/arm64/libzd_sv_launch.so" "$OUT/build/apkroot/lib/arm64-v8a/libzd_sv_launch.so"
 cp "$OUT/x86_64/libzd_sv_launch.so" "$OUT/build/apkroot/lib/x86_64/libzd_sv_launch.so"
@@ -184,7 +190,8 @@ fi
 echo "== done"
 ls -l "$OUT/zdsv-probe.apk" \
       "$OUT/arm64/libzd_sv.so" "$OUT/arm64/libzd_sv_launch.so" "$OUT/arm64/libzd_bench.so" \
-      "$OUT/x86_64/libzd_sv.so" "$OUT/x86_64/libzd_sv_launch.so" "$OUT/x86_64/libzd_bench.so"
+      "$OUT/x86_64/libzd_sv.so" "$OUT/x86_64/libzd_sv_launch.so" "$OUT/x86_64/libzd_bench.so" \
+      "$OUT/arm64/zd_sv_sigtest" "$OUT/x86_64/zd_sv_sigtest"
 if command -v sha256sum >/dev/null 2>&1; then
   sha256sum "$OUT/arm64/libzd_sv.so" "$OUT/x86_64/libzd_sv.so" \
             "$OUT/arm64/libzd_bench.so" "$OUT/x86_64/libzd_bench.so" "$OUT/zdsv-probe.apk"

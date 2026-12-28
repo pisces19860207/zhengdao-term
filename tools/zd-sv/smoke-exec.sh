@@ -322,6 +322,42 @@ def test_exec_semantics():
             os._exit(0 if e.errno == errno.ENOENT else 42)
         os._exit(43)
     ok &= run_child("vfork_spawn_error_reported", t_spawn_error)
+
+    def t_thread_masks():
+        barrier = threading.Barrier(2)
+        errs = []
+        details = []
+        # The Android app runtime may start with SIGUSR1/SIGUSR2 masked;
+        # clear them in the test process first so each worker starts clean.
+        signal.pthread_sigmask(signal.SIG_UNBLOCK,
+                               {signal.SIGUSR1, signal.SIGUSR2})
+        base = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+
+        def worker(block, other):
+            old = signal.pthread_sigmask(signal.SIG_BLOCK, {block})
+            barrier.wait(timeout=10)
+            cur = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+            details.append((threading.get_ident(), int(block), int(other),
+                            sorted(int(x) for x in old),
+                            sorted(int(x) for x in cur)))
+            if block not in cur or other in cur:
+                errs.append((block, other, sorted(cur)))
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {block})
+
+        t1 = threading.Thread(target=worker, args=(signal.SIGUSR1, signal.SIGUSR2))
+        t2 = threading.Thread(target=worker, args=(signal.SIGUSR2, signal.SIGUSR1))
+        t1.start()
+        t2.start()
+        t1.join(timeout=10)
+        t2.join(timeout=10)
+        after = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+        if signal.SIGUSR1 in after or signal.SIGUSR2 in after or after != base:
+            errs.append(("main", sorted(after)))
+        if errs:
+            print("SIGMASK_DETAILS %r" % (details,), flush=True)
+            print("SIGMASK_ERRS %r" % (errs,), flush=True)
+        os._exit(0 if not errs else 1)
+    ok &= run_child("sigmask_per_thread_independent", t_thread_masks)
     return ok
 
 
@@ -422,6 +458,26 @@ chmod 644 "$PY"
 echo "== execveat / execve"
 if ! python3 "$PY" main; then
   echo "EXEC_MATRIX_FAILED" >&2
+  exit 1
+fi
+
+echo "== signal handler / mask regressions"
+if [ ! -x /tmp/zd_sv_sigtest ]; then
+  echo "ZD_SV_SIG_REGRESS_MISSING" >&2
+  exit 1
+fi
+if ! /tmp/zd_sv_sigtest; then
+  echo "ZD_SV_SIG_REGRESS_FAILED" >&2
+  exit 1
+fi
+
+echo "== bad guest pointer EFAULT regressions"
+if [ ! -x /tmp/zd_sv_userptr_test ]; then
+  echo "ZD_SV_USERPTR_REGRESS_MISSING" >&2
+  exit 1
+fi
+if ! /tmp/zd_sv_userptr_test; then
+  echo "ZD_SV_USERPTR_REGRESS_FAILED" >&2
   exit 1
 fi
 

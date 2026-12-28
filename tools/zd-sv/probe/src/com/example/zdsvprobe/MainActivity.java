@@ -2,8 +2,9 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 // 用途：在真实 App 进程域（untrusted_app）内通过 nativeLibraryDir 下可执行的
 // libzd_sv_launch.so + LD_PRELOAD=files/libzd_sv.so 启动 guest rootfs 验证套件，
-// 结果写入 files/app_result.txt。x86_64 16KB rootfs 存在 /bin/smoke16 时跑 16KB 用例；
-// aarch64 完整 Debian rootfs 存在 /bin/bash 时跑 Debian 套件与非 PTY 并发 smoke。
+// 结果写入 files/app_result.txt。x86_64 构建的 zd_sv 已 fail-closed，不再运行
+// 16KB smoke16/exec16；aarch64 完整 Debian rootfs 存在 /bin/bash 时跑 Debian
+// 套件与非 PTY 并发 smoke。
 package com.example.zdsvprobe;
 
 import android.app.Activity;
@@ -243,7 +244,8 @@ public class MainActivity extends Activity {
             fails += runGuest("ECHO", "/bin/echo", "ECHO_OK") ? 0 : 1;
 
             boolean hasBash = new File(rootfs, "bin/bash").exists();
-            boolean hasSmoke16 = new File(rootfs, "bin/smoke16").exists();
+            boolean hasSmoke16 = new File(rootfs, "bin/smoke16").exists()
+                    && !abi.startsWith("x86");
 
             if (hasBash) {
                 fails += runGuest("BASH_C", "/bin/bash", "--noprofile", "--norc", "-c",
