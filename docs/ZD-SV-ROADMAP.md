@@ -2,7 +2,7 @@
 
 > 范围：仅本地 `proto/zd-sv` 分支上的 `zd_sv` 原型（`tools/zd-sv/`）。不改 `main`、不改 `v0.2.7` 及后续提交、不 push、不改生产 `.so`/APK/版本号、不替换现网 `zd_proot`。第一方 clean-room 边界与 `docs/ZD-SV-PROTOTYPE.md` §4 一致。
 >
-> 执行状态：第 1 步已完成（2026-12-27）；第 1 步发现的 P1 `posix_spawn`/`vfork` 兼容问题已按 B 方案修复并通过真机 App 域探针（2026-12-27，见 §3 第 1 步补充）；第 2 步“1+3”范围（execve 收尾 + execveat + 多线程 exec + 畸形 ELF 确定性回归）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 2A/2B（openat2/statfs/inotify/AF_UNIX、启动 cwd 锚定、SELinux 硬链复制兜底与离线安装回归）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 2C-1（相对路径/ dirfd 越根钳制、`fchdir` trap、对应路径边界 smoke 与确定性 fuzz）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 2C-2（guest 匿名映射跨 exec 回收、映射/VmSize 稳定性回归）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 2C 收尾（覆盖率驱动路径逃逸 fuzz、漏 trap 加固）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 `/proc`/`/sys` 暴露面实测评估与只读收敛（2C-3，白名单隐藏、写拒绝、`smoke-policy.sh` 50 项断言）已于 2026-12-27 完成并通过真机 App 域探针；第 3 步性能基线（`ZD_SV_STATS=1` 可开关统计、App 域原生对照 7 场景 5 轮中位数、`bench-zd-sv.sh`/`bench_summary.py` 固化脚本）已于 2026-12-28 完成并重新通过全量探针（非阻断趋势，不设阈值）；冻结候选 `c0cf8e6` 经用户只读 review 打回后，实际修复与新增回归已于 2026-12-28 完成并通过真机 App 域全量探针（见“第 2 步 review 修复”，尚待重新冻结提交）；随后对 `85c6e4b` 的第三轮 review 修复（每线程 sigmask 内核真源、`sa_mask` 去 SIGSYS、AF_UNIX bound socket 保留 fd 生命周期、坏指针 `EFAULT` 安全拷贝与 P2 收口）也已于 2026-12-28 完成并通过真机 App 域全量探针（`PATH_OK=68`、`EXEC_OK=35`、`ZD_SV_SIG_REGRESS_OK`、`ZD_SV_USERPTR_REGRESS_OK`，见“第 2 步第三轮 review 修复”）；第 2 步剩余可选项、第 4 步 16KB 与第 5 步 Rust 化/生产接入未启动；PTY/交互按用户口径排在契约固化后统一替换为 vPTY。
+> 执行状态：第 1 步已完成（2026-12-27）；第 1 步发现的 P1 `posix_spawn`/`vfork` 兼容问题已按 B 方案修复并通过真机 App 域探针（2026-12-27，见 §3 第 1 步补充）；第 2 步“1+3”范围（execve 收尾 + execveat + 多线程 exec + 畸形 ELF 确定性回归）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 2A/2B（openat2/statfs/inotify/AF_UNIX、启动 cwd 锚定、SELinux 硬链复制兜底与离线安装回归）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 2C-1（相对路径/ dirfd 越根钳制、`fchdir` trap、对应路径边界 smoke 与确定性 fuzz）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 2C-2（guest 匿名映射跨 exec 回收、映射/VmSize 稳定性回归）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 2C 收尾（覆盖率驱动路径逃逸 fuzz、漏 trap 加固）已于 2026-12-27 完成并通过真机 App 域探针；第 2 步 `/proc`/`/sys` 暴露面实测评估与只读收敛（2C-3，白名单隐藏、写拒绝、`smoke-policy.sh` 50 项断言）已于 2026-12-27 完成并通过真机 App 域探针；第 3 步性能基线（`ZD_SV_STATS=1` 可开关统计、App 域原生对照 7 场景 5 轮中位数、`bench-zd-sv.sh`/`bench_summary.py` 固化脚本）已于 2026-12-28 完成并重新通过全量探针（非阻断趋势，不设阈值，旧代码基线）；冻结候选 `c0cf8e6` 经用户只读 review 打回后的实际修复与新增回归已于 2026-12-28 完成并提交为 `85c6e4b`（见“第 2 步 review 修复”）；随后对 `85c6e4b` 的第三轮 review 修复（每线程 sigmask 内核真源、`sa_mask` 去 SIGSYS、AF_UNIX bound socket 保留 fd 生命周期、坏指针 `EFAULT` 安全拷贝与 P2 收口）也已于 2026-12-28 完成、真机 App 域全量探针通过并本地提交为 `ec12e73`（`PATH_OK=68`、`EXEC_OK=35`、`ZD_SV_SIG_REGRESS_OK`、`ZD_SV_USERPTR_REGRESS_OK`，见“第 2 步第三轮 review 修复”），当前不 push、等待用户再次 review。后续顺序：review 收口冻结 → 正式性能新基线（在收口版重跑，旧 §6.58 仅作旧代码参考）→ 热路径优化（含 `RESOLVE_CACHED` 加速、降低安全拷贝开销）→ 契约固化前收口语义/安全边界待做 → 契约固化 → vPTY/交互替换 → Rust 化/生产接入；第 2 步其余按需项、第 4 步 16KB 与第 5 步未启动。
 
 ## 0. 原则与用户口径
 
@@ -98,10 +98,14 @@
   - `openat2` 补 `RESOLVE_NO_XDEV`/`NO_MAGICLINKS`/`BENEATH`/`IN_ROOT`/`CACHED` 与未知 flag/`IN_ROOT|BENEATH` 校验；`BENEATH`/`IN_ROOT` 从 dirfd/cwd 本身解析，当前仅支持 rootfs 树，bind 基址与从 `/` 进入 bind 根 fail-closed；`CACHED` 恒 `-EAGAIN`。
   - exec 映射回收扩展到无名/`[anon:*]`、`/memfd:*`、`/dev/zero`、rootfs 与 bind 宿主路径文件映射；`smoke-exec.sh` 每轮加 1 MiB memfd 映射并断言 `file_maps_MAX <= 1`。
   - `smoke-paths.sh` 增至 54 项 `PATH_OK`（openat2 16 项 + AF_UNIX peer 4 项）；真机 App 域全量探针 `ALL_EXIT_OK=1`、`ZD_SV_APP_DOMAIN_PROBE_OK`，pathfuzz 948 cases / 498 cells / 139 novel / 209 escape checks，bench 复跑 7 场景 `FAILS=0`；详见 §6.59。
-- **待做（第 2 步剩余/后置项）**：
-  - 按需扩展 guest 工具需要的 `/sys` 白名单；`postinst` 脚本执行/联网安装尚未在 App 域验证（探针无 INTERNET 权限）；合成 procfs/pid namespace 以隐藏 `/proc/self/maps`/`cmdline`/`environ`/`fd/*` 仍未评估。
+- **待做（按阶段排期，2026-12-28 更新）**：
+  - **review 收口冻结后**：在冻结版（当前 `ec12e73` + 本轮 review 意见）上重跑正式性能新基线；旧 §6.58 是 review 修复前代码，仅作旧代码参考。
+  - **新基线后**：热路径优化（`RESOLVE_CACHED` 真加速、降低安全拷贝次数/开销、减少重复路径解析等），以新基线量化收益与回退。
+  - **热路径优化后、契约固化前**：fd 型元数据 syscall（`fstatfs`/`fchmod`/`fchown`/`ftruncate`/`fsetxattr`/`fremovexattr`）、`BENEATH`/`IN_ROOT` bind 基址、`/proc/self/maps` 与 guest `/proc/self/fd/<n>` 视图（合成 procfs/pid namespace 评估）、`pidfd_getfd` 边界、exec 语义尾巴（`AT_RANDOM`、execute 位、`set_robust_list`）、bind 挂载点下 socket peer 单独验证、`postinst`/联网安装 App 域验证（需带 INTERNET 权限真机）。
+  - **按需/不挡基线**：按 guest 工具需要扩展 `/sys` 白名单。
+  - **契约固化后**：vPTY/交互替换 → Rust 化/生产接入。
 
-### 第 2 步 review 修复（2026-12-28 已完成，待重新冻结提交）：冻结候选 `c0cf8e6` 被 review 打回后的 P0/P1/P2 修复
+### 第 2 步 review 修复（2026-12-28 已完成并本地提交 `85c6e4b`；其中 AF_UNIX 坏指针等遗留已由第三轮 `ec12e73` 修复）：冻结候选 `c0cf8e6` 被 review 打回后的 P0/P1/P2 修复
 
 - **review 结论**：`c0cf8e6` 方向正确，但存在路径最终组件 TOCTOU、内部 fd 暴露/可被 guest 关闭复用、进程内威胁模型未明示（P0）；exec 缺 `FD_CLOEXEC`/信号处置重置、`rt_sigprocmask` 不持久、vfork 未通知即退出误判成功、`resolve_abs_ex` 错误路径 fd 泄漏、`openat2 NO_XDEV` 漏中途跨挂载、init/filter fail-open、x86_64 未受保护却可运行、`execveat(AT_EMPTY_PATH)` 可执行宿主 fd（P1）；及 AF_UNIX 坏指针、bind peer、fd 型元数据 syscall 等（P2）。
 - **已修**（详 §6.60、`docs/ZD-SV-PROTOTYPE.md` §3.13）：
@@ -109,7 +113,7 @@
   - P1：exec 关闭 `FD_CLOEXEC`、重置已捕获信号/altstack/POSIX 定时器；`rt_sigprocmask` 维护 guest 掩码并从真实掩码剔除 `SIGSYS`；统一父进程通知（含 unmap 后失败/exit/exit_group）与 vfork 父进程 `wait4` 回收；`resolve_abs_ex` 统一 fail-cleanup；`openat2 NO_XDEV` 中途挂载变化 `EXDEV`、`no_magiclinks`、`how` 长度校验；init/sigaction/filter 失败与非 aarch64 一律 `_exit(127)` fail-closed；`execveat(AT_EMPTY_PATH)` 仅 guest 路径或 `/memfd:`。
   - P2 部分：AF_UNIX bind 与 send/connect 用 pinned fd 路径、peer 回写支持 bind；`sendmmsg` 逐条保留部分成功语义；`AT_EMPTY_PATH`/`utimensat(fd,NULL)` 补 guest fd/策略校验。
 - **验收**：真机 PGT-AN10 / Android 17 API37 arm64 4KB App 域 `run-probe.sh /tmp/zdsv-out-review` 全量通过，`ALL_EXIT_OK=1`、`PROBE_DONE=1`、`ZD_SV_APP_DOMAIN_PROBE_OK`；`PATH_OK` 63、`EXEC_OK` 34、`POLICY_CHECKS=50`，pathfuzz `948 cases / 240 corpus / 498 cells / 139 novel / 209 escape checks`；arm64 `libzd_sv.so` 79,832 B SHA-256 `5075fda541d338e3e78135b7816594338998aa57ea1f17997acc1332f3291a39`。NDK r27.2 arm64/x86_64 均编译通过；x86_64 因非 aarch64 初始化 fail-closed，只保留编译检查，不再运行 smoke16。
-- **未修/残余**：AF_UNIX 坏指针未统一 `EFAULT`；`fstatfs`/`fchmod`/`fchown`/`ftruncate`/`fsetxattr`/`fremovexattr` 未 trap；`AT_RANDOM` 复用、不可执行文件不检查 execute 位、`set_robust_list` 返回 0；bind socket peer 未单独真机测试；TOCTOU 为并发压力回归而非形式化证明。详见 §6.60。
+- **未修/残余（本轮当时快照；AF_UNIX 坏指针已在第三轮 §3.14 修复为 `EFAULT`，当前残余以第三轮末条为准）**：当时 AF_UNIX 坏指针未统一 `EFAULT`；`fstatfs`/`fchmod`/`fchown`/`ftruncate`/`fsetxattr`/`fremovexattr` 未 trap；`AT_RANDOM` 复用、不可执行文件不检查 execute 位、`set_robust_list` 返回 0；bind socket peer 未单独真机测试；TOCTOU 为并发压力回归而非形式化证明。详见 §6.60、§3.14。
 
 ### 第 2 步第三轮 review 修复（2026-12-28 已完成并通过真机 App 域全量探针）：信号掩码/`sa_mask`、AF_UNIX 保留 fd 生命周期、坏指针 `EFAULT` 与 P2 收口
 
@@ -118,7 +122,7 @@
 - **真机验证（已完成）**：PGT-AN10 / Android 17 API37 / arm64-v8a / 4KB / App 域 `u:r:untrusted_app_34:s0:c161,c256,c512,c768` 下 `run-probe.sh /tmp/zdsv-out-review10` 全量通过，所有 `SMOKE`/工具段 exit 0，`PATH_OK=68`、`EXEC_OK=35`、`EXEC_TESTS_FAIL=0`、`ZD_SV_SIG_REGRESS_OK`、`ZD_SV_USERPTR_REGRESS_OK`、`POLICY_CHECKS=50`、pathfuzz `948 cases / 240 corpus / 498 cells / 139 novel / 209 escape checks`、`ALL_EXIT_OK=1`、`PROBE_DONE=1`、`ZD_SV_APP_DOMAIN_PROBE_OK`；最终 arm64 `libzd_sv.so` 84,424 B，SHA-256 `ea19373828fb8736e067d80c91c93bbab7046b630e2168be6469d909bd3473a7`；x86_64 仅编译通过（5,840 B，不用于运行）。门禁 `bash -n`/`git diff --check`/`check-security-gates.py`/`check-purity-and-deps.py` 通过；本地 `proto/zd-sv` 提交，不 push。
 - **后续未纳入本轮的原有边界**：`/proc/self/maps` 与 guest fd 视图（合成 procfs/pid namespace，契约固化/Rust 化前评估）；`/sys` 白名单按需扩展、`postinst`/联网安装在 App 域验证（需手机/带 INTERNET 探针）；`RESOLVE_CACHED` 真加速（正式基线后的热路径优化）；`BENEATH`/`IN_ROOT` bind 基址（契约前收口或明确 fail-closed）；fd 型元数据 syscall（`fstatfs`/`fchmod`/`fchown`/`ftruncate`/`fsetxattr`/`fremovexattr`）与 `pidfd_getfd` 边界（第三轮 review 新登记，待决定是否纳入契约前）；bind 挂载点下 socket peer 回写单独验证。
 
-### 第 3 步（2026-12-28 已完成基线版，非阻断趋势）：性能复测与回归门禁
+### 第 3 步（2026-12-28 已完成旧代码基线版，非阻断趋势；当前 `ec12e73` 正式新基线待 review 收口后重跑）：性能复测与回归门禁
 - **已完成**：
   - `zd_sv.c` 增加 `ZD_SV_STATS=1` 可开关统计（默认关闭；开启时 trap `exit_group` 退出前向 stderr 输出 trap/syscall/路径解析/exec 等计数；统计非原子、并发近似；fork 子进程不输出）。
   - `tools/proot-fixtures/bench_proot.c` 增加向后兼容 `--only <scenario>`；探针 APK 临时打包静态第一方 bench（仅测试，不入 `jniLibs`）；`MainActivity` 支持 `zd_mode=bench`；新增 `bench-zd-sv.sh`/`bench_summary.py` 一键真机原生对照 7 场景（1 轮预热 + 5 轮取中位数并记录范围）。
@@ -127,7 +131,7 @@
   - 全量 App 域探针回归通过（`ALL_EXIT_OK=1`、`ZD_SV_APP_DOMAIN_PROBE_OK`）；最终 arm64 `libzd_sv.so` 59,552 B / `d5be8df1…a3d4b6`。
 - **后续**：
   - 本轮只做非阻断趋势，不设回归阈值；逐 trap 计时/编译器插桩覆盖率未做。
-  - 下一步：第 2 步 review 修复已完成（见上），重新冻结提交并复跑真机全量 smoke 后，进入正式性能基线 → 热路径优化 → 契约固化 → vPTY/交互替换 → Rust 化/生产接入；第 4 步 16KB 真机/rootfs 与第 5 步 Rust 化/生产接入仍后置。
+  - 下一步：第三轮 review 修复 `ec12e73` 已完成并真机全过，当前保持代码不动、等待用户再次 review；review 收口冻结后，先在冻结版上重跑正式性能新基线（旧 §6.58 仅旧代码参考），再进入热路径优化（含 `RESOLVE_CACHED`）→ 契约固化前收口语义/安全边界待做 → 契约固化 → vPTY/交互替换 → Rust 化/生产接入；第 4 步 16KB 真机/rootfs 与第 5 步 Rust 化/生产接入仍后置。
 
 ### 第 4 步：16KB 真机与 16KB rootfs（独立评估）
 - 申请/借用 arm64 16KB 真机或 16KB AVD 环境；验证 16KB-clean bionic guest。
