@@ -190,18 +190,11 @@ def record(api, base_label, path, outcome, is_new=None):
     return False
 
 
-# Calibrate the canonical host root prefix from an actual open through zd_sv.
-root_host_actual = root_env.rstrip("/")
-try:
-    _fd = os.open("/etc/debian_version", os.O_RDONLY | O_CLOEXEC)
-    try:
-        _link = os.readlink("/proc/self/fd/%d" % _fd)
-    finally:
-        os.close(_fd)
-    if _link.endswith("/etc/debian_version"):
-        root_host_actual = _link[:-len("/etc/debian_version")]
-except OSError:
-    pass
+# WP-4 maps /proc/self/fd/<n> back to the guest path (for example
+# /etc/debian_version), so no host root prefix calibration is used here.
+# Any host rootfs/bind prefix leak or escape-guard path remains a failure;
+# guest absolute paths are now the expected, non-escaping view.
+host_root_prefix = root_env.rstrip("/")
 
 
 def fd_target_ok(fd):
@@ -211,13 +204,15 @@ def fd_target_ok(fd):
         return True
     if "zd_sv_escape_guard" in link:
         return False
-    if root_host_actual and (link == root_host_actual or
-                             link.startswith(root_host_actual + "/")):
-        return True
+    if host_root_prefix and (link == host_root_prefix or
+                             link.startswith(host_root_prefix + "/")):
+        return False
+    if "/files/rootfs/" in link or link.endswith("/files/rootfs"):
+        return False
     for p in ("/proc", "/sys", "/dev"):
         if link == p or link.startswith(p + "/"):
             return True
-    return not link.startswith("/")
+    return True
 
 
 def fd_outcome(fd):

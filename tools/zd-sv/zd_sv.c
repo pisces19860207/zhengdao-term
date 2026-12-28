@@ -304,6 +304,23 @@
 #ifndef AT_EMPTY_PATH
 #define AT_EMPTY_PATH 0x1000
 #endif
+#ifndef AT_EACCESS
+#define AT_EACCESS 0x200
+#endif
+#ifndef __NR_getrandom
+#if defined(__aarch64__)
+#define __NR_getrandom 278
+#elif defined(__x86_64__)
+#define __NR_getrandom 318
+#endif
+#endif
+#ifndef __NR_clock_gettime
+#if defined(__aarch64__)
+#define __NR_clock_gettime 113
+#elif defined(__x86_64__)
+#define __NR_clock_gettime 228
+#endif
+#endif
 #ifndef SI_TKILL
 #define SI_TKILL (-6)
 #endif
@@ -870,6 +887,11 @@ static int match_bind(const char *path, const struct bind_ent **out, size_t *out
 }
 
 static int fd_to_host_path(int fd, char *out, size_t cap);
+static int proc_fd_target_to_guest(const char *raw, char *out, size_t cap,
+                                   int *out_is_path, int *out_deleted);
+static int proc_fd_dir_comp_is_magic(const struct bind_ent *b, int dirfd,
+                                     const char *comp, int *out_fd);
+static int proc_fd_guest_path_parse(const char *abs, int *out_fd);
 
 static int zgetpid(void)
 {
@@ -1262,6 +1284,12 @@ static int resolve_abs_ex(const char *path, int follow_final, int reject_symlink
                 *out_dirfd = cur_fd;
                 return 0;
             }
+            int final_magic_fd = -1;
+            int final_is_magic = proc_fd_dir_comp_is_magic(cur_bind, cur_fd, comp,
+                                                            &final_magic_fd);
+            if (final_is_magic && is_internal_fd(final_magic_fd)) {
+                err = -ENOENT; goto fail;
+            }
             long rl = gate6(__NR_readlinkat, cur_fd, (long)(uintptr_t)comp,
                             (long)(uintptr_t)linkbuf, sizeof(linkbuf) - 1, 0, 0);
             if (rl > 0) {
@@ -1272,6 +1300,18 @@ static int resolve_abs_ex(const char *path, int follow_final, int reject_symlink
                 if (g_stats_enabled) g_stats.symlinks++;
                 linkbuf[rl] = 0;
                 if (++links > ZD_MAX_LINKS) { err = -ELOOP; goto fail; }
+                if (final_is_magic) {
+                    char gview[ZD_MAX_PATH];
+                    int vpath = 0, vdel = 0;
+                    int vr = proc_fd_target_to_guest(linkbuf, gview, sizeof(gview),
+                                                     &vpath, &vdel);
+                    if (vr != 0) { err = vr; goto fail; }
+                    if (!vpath) { err = -ENXIO; goto fail; }
+                    if (vdel) { err = -ENOENT; goto fail; }
+                    if (zscpy(linkbuf, sizeof(linkbuf), gview) != 0) {
+                        err = -ENAMETOOLONG; goto fail;
+                    }
+                }
                 if (linkbuf[0] == '/') {
                     const struct bind_ent *nb = NULL;
                     size_t nskip = 0;
@@ -1315,6 +1355,12 @@ static int resolve_abs_ex(const char *path, int follow_final, int reject_symlink
         }
 
         // intermediate component
+        int mid_magic_fd = -1;
+        int mid_is_magic = proc_fd_dir_comp_is_magic(cur_bind, cur_fd, comp,
+                                                      &mid_magic_fd);
+        if (mid_is_magic && is_internal_fd(mid_magic_fd)) {
+            err = -ENOENT; goto fail;
+        }
         long rl = gate6(__NR_readlinkat, cur_fd, (long)(uintptr_t)comp,
                         (long)(uintptr_t)linkbuf, sizeof(linkbuf) - 1, 0, 0);
         if (rl > 0) {
@@ -1325,6 +1371,18 @@ static int resolve_abs_ex(const char *path, int follow_final, int reject_symlink
             if (g_stats_enabled) g_stats.symlinks++;
             linkbuf[rl] = 0;
             if (++links > ZD_MAX_LINKS) { err = -ELOOP; goto fail; }
+            if (mid_is_magic) {
+                char gview[ZD_MAX_PATH];
+                int vpath = 0, vdel = 0;
+                int vr = proc_fd_target_to_guest(linkbuf, gview, sizeof(gview),
+                                                 &vpath, &vdel);
+                if (vr != 0) { err = vr; goto fail; }
+                if (!vpath) { err = -ENXIO; goto fail; }
+                if (vdel) { err = -ENOENT; goto fail; }
+                if (zscpy(linkbuf, sizeof(linkbuf), gview) != 0) {
+                    err = -ENAMETOOLONG; goto fail;
+                }
+            }
             if (linkbuf[0] == '/') {
                 const struct bind_ent *nb = NULL;
                 size_t nskip = 0;
@@ -1583,6 +1641,120 @@ static int fd_to_guest_path(int fd, char *out, size_t cap)
     if (n < 0) return (int)n;
     host[n] = 0;
     return host_path_to_guest(host, out, cap);
+}
+
+static int proc_comp_is(const char *p, size_t n, const char *lit)
+{
+    size_t l = zslen(lit);
+    return n == l && zsncmp(p, lit, l) == 0;
+}
+
+static int proc_parse_fd_digits(const char *s, size_t n, int *out_fd)
+{
+    if (!s || n == 0 || n > 10) return 0;
+    long v = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] < '0' || s[i] > '9') return 0;
+        v = v * 10 + (s[i] - '0');
+        if (v > 0x7fffffffL) return 0;
+    }
+    *out_fd = (int)v;
+    return 1;
+}
+
+// Translate the raw host readlink() content of a /proc/self/fd/<n> magic
+// link into the guest-visible view. Rootfs/bind file paths are mapped back
+// to their guest path and keep the kernel's " (deleted)" suffix; non-path
+// objects (socket/pipe/anon/memfd) keep their kernel string. Absolute host
+// paths outside rootfs/binds are failed closed instead of being leaked.
+static int proc_fd_target_to_guest(const char *raw, char *out, size_t cap,
+                                   int *out_is_path, int *out_deleted)
+{
+    if (out_is_path) *out_is_path = 0;
+    if (out_deleted) *out_deleted = 0;
+    if (!raw || !*raw) return -ENOENT;
+    const char *suffix = " (deleted)";
+    size_t sl = sizeof(" (deleted)") - 1;
+    size_t len = zslen(raw);
+    int deleted = 0;
+    if (len > sl && zsncmp(raw + len - sl, suffix, sl) == 0) {
+        deleted = 1;
+        len -= sl;
+    }
+    if (raw[0] != '/') {
+        if (zscpy(out, cap, raw) != 0) return -ENAMETOOLONG;
+        return 0;
+    }
+    if (zsncmp(raw, "/memfd:", 7) == 0) {
+        if (zscpy(out, cap, raw) != 0) return -ENAMETOOLONG;
+        if (out_deleted) *out_deleted = deleted;
+        return 0;
+    }
+    char base[ZD_MAX_PATH];
+    if (len == 0 || len >= sizeof(base)) return -ENAMETOOLONG;
+    zmemcpy(base, raw, len);
+    base[len] = 0;
+    char mapped[ZD_MAX_PATH];
+    int mr = host_path_to_guest(base, mapped, sizeof(mapped));
+    if (mr != 0) return -EACCES;
+    if (deleted) {
+        size_t need = zslen(mapped) + sl + 1;
+        if (need > cap) return -ENAMETOOLONG;
+        if (zscpy(out, cap, mapped) != 0 ||
+            zscat(out, cap, suffix) != 0) {
+            return -ENAMETOOLONG;
+        }
+    } else if (zscpy(out, cap, mapped) != 0) {
+        return -ENAMETOOLONG;
+    }
+    if (out_is_path) *out_is_path = 1;
+    if (out_deleted) *out_deleted = deleted;
+    return 0;
+}
+
+// Parse an exact guest /proc/self/fd/<n>, /proc/thread-self/fd/<n> or
+// /proc/<own-pid>/fd/<n> path for the minimal fd magic-link view.
+static int proc_fd_guest_path_parse(const char *abs, int *out_fd)
+{
+    if (!abs || abs[0] != '/') return 0;
+    if (zsncmp(abs, "/proc/", 6) != 0) return 0;
+    const char *p = abs + 6;
+    const char *e = p;
+    while (*e && *e != '/') e++;
+    size_t n = (size_t)(e - p);
+    int self = proc_comp_is(p, n, "self") ||
+               proc_comp_is(p, n, "thread-self");
+    if (!self) {
+        int pid = 0;
+        if (!proc_parse_fd_digits(p, n, &pid) || pid != zgetpid()) return 0;
+    }
+    if (*e != '/') return 0;
+    p = e + 1;
+    if (zsncmp(p, "fd/", 3) != 0) return 0;
+    p += 3;
+    if (!*p) return 0;
+    e = p;
+    while (*e >= '0' && *e <= '9') e++;
+    if (*e != 0) return 0;
+    return proc_parse_fd_digits(p, (size_t)(e - p), out_fd);
+}
+
+// Identify an intermediate/final component that is the digit under a procfs
+// .../fd directory, so resolve_abs_ex can treat its magic link as a guest
+// fd target rather than a host absolute symlink.
+static int proc_fd_dir_comp_is_magic(const struct bind_ent *b, int dirfd,
+                                     const char *comp, int *out_fd)
+{
+    if (!b || b->kind != ZD_BIND_PROC || !comp || !*comp) return 0;
+    int fd = -1;
+    if (!proc_parse_fd_digits(comp, zslen(comp), &fd)) return 0;
+    char hp[256];
+    if (fd_to_host_path(dirfd, hp, sizeof(hp)) != 0) return 0;
+    size_t l = zslen(hp);
+    if (l < 4 || zscmp(hp + l - 3, "/fd") != 0) return 0;
+    if (zsncmp(hp, "/proc/", 6) != 0) return 0;
+    *out_fd = fd;
+    return 1;
 }
 
 // Return the logical guest cwd for AT_FDCWD-relative path resolution.
@@ -2993,6 +3165,114 @@ static int do_execve_path_depth(const char *guest_path, int follow,
                                 char *const argv[], char *const envp[],
                                 uint64_t *out_entry, uint64_t *out_sp, int depth);
 
+static unsigned long long g_exec_random_counter;
+
+static uint64_t zd_mix64(uint64_t x)
+{
+    x += 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+}
+
+// Refresh AT_RANDOM for every new exec image. Prefer getrandom(2), then
+// /dev/urandom (opened nonblocking), and finally a time/pid/tid/counter mix
+// fallback. This must never fail or block exec: the 16-byte stack layout is
+// always produced, with degraded entropy only when both kernel sources fail.
+static void refresh_exec_random(void)
+{
+    unsigned char buf[16];
+    int got = 0;
+    long gr = gate6(__NR_getrandom, (long)(uintptr_t)buf,
+                    (long)sizeof(buf), 0, 0, 0, 0);
+    if (gr == (long)sizeof(buf)) {
+        got = 1;
+    } else if (gr > 0) {
+        size_t off = (size_t)gr;
+        while (off < sizeof(buf)) {
+            long n = gate6(__NR_getrandom, (long)(uintptr_t)(buf + off),
+                           (long)(sizeof(buf) - off), 0, 0, 0, 0);
+            if (n == -EINTR) continue;
+            if (n <= 0) break;
+            off += (size_t)n;
+        }
+        if (off == sizeof(buf)) got = 1;
+    }
+    if (!got) {
+        long fd = gate6(__NR_openat, AT_FDCWD,
+                        (long)(uintptr_t)"/dev/urandom",
+                        O_RDONLY | O_CLOEXEC | O_NONBLOCK, 0, 0, 0);
+        if (fd >= 0) {
+            size_t off = 0;
+            while (off < sizeof(buf)) {
+                long n = gate6(__NR_read, fd, (long)(uintptr_t)(buf + off),
+                               (long)(sizeof(buf) - off), 0, 0, 0);
+                if (n == -EINTR) continue;
+                if (n <= 0) break;
+                off += (size_t)n;
+            }
+            (void)gate6(__NR_close, fd, 0, 0, 0, 0, 0);
+            if (off == sizeof(buf)) got = 1;
+        }
+    }
+    if (!got) {
+        struct timespec ts;
+        memset(&ts, 0, sizeof(ts));
+        long tr = gate6(__NR_clock_gettime, CLOCK_MONOTONIC,
+                        (long)(uintptr_t)&ts, 0, 0, 0, 0);
+        uint64_t tv = (tr == 0)
+                          ? ((uint64_t)ts.tv_sec * 1000000000ULL +
+                             (uint64_t)ts.tv_nsec)
+                          : 0;
+        uint64_t ctr = (uint64_t)++g_exec_random_counter;
+        uint64_t pid = (uint64_t)(uint32_t)zgetpid();
+        uint64_t tid = (uint64_t)(uint32_t)zgettid();
+        uint64_t addr = (uint64_t)(uintptr_t)&ts;
+        uint64_t a = zd_mix64(tv ^ (ctr * 0x9e3779b97f4a7c15ULL));
+        a ^= zd_mix64((pid << 32) ^ tid ^ ctr ^ addr ^
+                      (uint64_t)(uintptr_t)&g_exec_random_counter);
+        uint64_t b = zd_mix64(a ^ 0xd1b54a32d192ed03ULL ^ ctr ^
+                              ((uint64_t)tr & 0xffffULL));
+        for (int i = 0; i < 8; i++) buf[i] = (unsigned char)(a >> (8 * i));
+        for (int i = 0; i < 8; i++) buf[8 + i] = (unsigned char)(b >> (8 * i));
+    }
+    zmemcpy(g_random, buf, sizeof(g_random));
+}
+
+// Enforce guest execute permission before ELF/script parsing. The App domain
+// may trap faccessat2 as ENOSYS; in that case use fstat owner/group/other
+// execute bits as the documented equivalent fallback (supplementary groups
+// and ACLs are not represented by this fallback).
+static int exec_mode_bits_ok(const struct stat *st)
+{
+    mode_t m = st->st_mode;
+    if (g_euid == 0) return (m & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0;
+    if ((uint64_t)st->st_uid == g_euid) return (m & S_IXUSR) != 0;
+    if ((uint64_t)st->st_gid == g_egid) return (m & S_IXGRP) != 0;
+    return (m & S_IXOTH) != 0;
+}
+
+static int check_exec_permission_fd(int fd)
+{
+    long ar = gate6(__NR_faccessat2, fd, (long)(uintptr_t)"", X_OK,
+                    AT_EMPTY_PATH | AT_EACCESS, 0, 0);
+    if (ar == 0) return 0;
+    struct stat st;
+    memset(&st, 0, sizeof(st));
+    long fr = gate6(__NR_fstat, fd, (long)(uintptr_t)&st, 0, 0, 0, 0);
+    if (ar == -ENOSYS) {
+        if (fr < 0) return (int)fr;
+        return exec_mode_bits_ok(&st) ? 0 : -EACCES;
+    }
+    if (ar < 0 && fr == 0 && !S_ISREG(st.st_mode)) {
+        // For FIFOs and other non-regular types the kernel may reject X_OK
+        // from access(2) even when the execute mode bits are set; preserve
+        // the existing exec-path behavior for those targets based on mode bits.
+        return exec_mode_bits_ok(&st) ? 0 : -EACCES;
+    }
+    return (int)ar;
+}
+
 static int do_execve_fd(int fd, int close_fd, const char *guest_path,
                         char *const argv[], char *const envp[],
                         uint64_t *out_entry, uint64_t *out_sp, int depth)
@@ -3002,6 +3282,11 @@ static int do_execve_fd(int fd, int close_fd, const char *guest_path,
         return -ELOOP;
     }
     if (!guest_path) guest_path = "/dev/fd";
+    int xr = check_exec_permission_fd(fd);
+    if (xr != 0) {
+        if (close_fd) gate6(__NR_close, fd, 0, 0, 0, 0, 0);
+        return xr;
+    }
     struct elf_plan mplan;
     int r = parse_elf_fd(fd, &mplan);
     if (r == -ENOEXEC) {
@@ -3300,6 +3585,7 @@ static int do_execve_fd(int fd, int close_fd, const char *guest_path,
         reclaim_guest_anon_mappings();
     }
 
+    refresh_exec_random();
     uint64_t sp = align_down_u(stk_usable + 1024 * 1024, 16);
 
     uint64_t *new_argv = g_exec_new_argv;
@@ -5898,6 +6184,72 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
                        : -EBADF;
             r[0] = (unsigned long)ret;
             return;
+        }
+        if ((nr == __NR_readlinkat || nr == __NR_openat) && path[0]) {
+            char pview[ZD_MAX_PATH];
+            int pvfd = -1;
+            int pvok = 0;
+            if (guest_abs_for_at((int)r[0], path, pview, sizeof(pview)) == 0) {
+                pvok = proc_fd_guest_path_parse(pview, &pvfd);
+            }
+            if (pvok) {
+                if (is_internal_fd(pvfd) || !zfd_alive(pvfd)) {
+                    r[0] = (unsigned long)-ENOENT;
+                    return;
+                }
+                if (nr == __NR_readlinkat) {
+                    char raw[ZD_MAX_PATH], view[ZD_MAX_PATH];
+                    int fr = fd_to_host_path(pvfd, raw, sizeof(raw));
+                    if (fr != 0) { r[0] = (unsigned long)fr; return; }
+                    int vpath = 0, vdel = 0;
+                    int tr = proc_fd_target_to_guest(raw, view, sizeof(view),
+                                                     &vpath, &vdel);
+                    if (tr != 0) { r[0] = (unsigned long)tr; return; }
+                    size_t vlen = zslen(view);
+                    size_t ubufsz = (size_t)r[3];
+                    void *ubuf = (void *)(uintptr_t)r[2];
+                    if (ubufsz == 0) {
+                        r[0] = (unsigned long)-EINVAL;
+                        return;
+                    }
+                    if (ubuf == NULL) {
+                        r[0] = (unsigned long)-EFAULT;
+                        return;
+                    }
+                    size_t copy = vlen < ubufsz ? vlen : ubufsz;
+                    if (zdsv_user_write(ubuf, view, copy) != 0) {
+                        r[0] = (unsigned long)-EFAULT;
+                        return;
+                    }
+                    r[0] = (unsigned long)copy;
+                    return;
+                }
+                // openat on /proc/self/fd/<n>: for followed opens translate the
+                // magic-link host path back to its guest path and run the
+                // existing guest resolution chain. O_NOFOLLOW/O_EXCL keep the
+                // existing no-follow behavior below.
+                int oflags = (int)r[2];
+                int ofollow = ((oflags & O_NOFOLLOW) == 0);
+                if ((oflags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) {
+                    ofollow = 0;
+                }
+                if (ofollow) {
+                    char raw[ZD_MAX_PATH], view[ZD_MAX_PATH];
+                    int fr = fd_to_host_path(pvfd, raw, sizeof(raw));
+                    if (fr != 0) { r[0] = (unsigned long)fr; return; }
+                    int vpath = 0, vdel = 0;
+                    int tr = proc_fd_target_to_guest(raw, view, sizeof(view),
+                                                     &vpath, &vdel);
+                    if (tr != 0) { r[0] = (unsigned long)tr; return; }
+                    if (!vpath) { r[0] = (unsigned long)-ENXIO; return; }
+                    if (vdel) { r[0] = (unsigned long)-ENOENT; return; }
+                    if (zscpy(pathbuf, sizeof(pathbuf), view) != 0) {
+                        r[0] = (unsigned long)-ENAMETOOLONG;
+                        return;
+                    }
+                    path = pathbuf;
+                }
+            }
         }
         // v2 热路径：简单绝对路径直接尝试一次内核 openat2；失败/符号链接等
         // 回退原有 resolve_at()，不改变语义与错误码。

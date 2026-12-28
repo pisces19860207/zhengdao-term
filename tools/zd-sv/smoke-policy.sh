@@ -10,6 +10,7 @@ python3 - <<'PY'
 import ctypes
 import errno
 import os
+import socket
 import sys
 
 fails = 0
@@ -188,6 +189,140 @@ check("sys_cpu_online_write_denied",
       errno_of(lambda: os.open("/sys/devices/system/cpu/online", os.O_WRONLY)) in DENY)
 check("sys_kernel_write_denied",
       errno_of(lambda: os.open("/sys/kernel/uevent_seqnum", os.O_WRONLY)) in DENY)
+
+# 6) WP-4 minimal guest /proc/self/fd/<n> view: readlink maps rootfs/bind
+#    file targets back to guest paths; non-path kernel strings stay non-path;
+#    followed openat/openat2 re-resolve the guest path; internal fd stays hidden.
+view_start_fails = fails
+root_guard = os.environ.get("ZD_SV_ROOT", "")
+
+
+def no_host_prefix(s):
+    return (not root_guard or root_guard not in s) and "/data/data/" not in s \
+        and "/data/user/" not in s
+
+
+fd_root = os.open("/etc/debian_version", os.O_RDONLY | os.O_CLOEXEC)
+try:
+    link = os.readlink("/proc/self/fd/%d" % fd_root)
+    check("proc_fd_view_rootfs_readlink",
+          link == "/etc/debian_version" and no_host_prefix(link), repr(link))
+    fd_re = os.open("/proc/self/fd/%d" % fd_root, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        same = os.pread(fd_root, 4096, 0) == os.read(fd_re, 4096)
+        check("proc_fd_view_rootfs_reopen", same and len(os.pread(fd_root, 1, 0)) > 0,
+              "same=%r" % (same,))
+    finally:
+        os.close(fd_re)
+    check("proc_fd_view_openat2_rootfs_allowed",
+          openat2_err(b"/proc/self/fd/%d" % fd_root,
+                      O_RDONLY | O_CLOEXEC) == 0)
+except OSError as e:
+    check("proc_fd_view_rootfs_readlink", False, repr(e))
+
+view_path = "/dev/shm/zd_sv_proc_fd_view_%d" % os.getpid()
+try:
+    with open(view_path, "wb") as f:
+        f.write(b"ZD_SV_BIND_VIEW_OK\n")
+    fdb = os.open(view_path, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        link = os.readlink("/proc/self/fd/%d" % fdb)
+        check("proc_fd_view_bind_readlink",
+              link == view_path and no_host_prefix(link), repr(link))
+        fdb2 = os.open("/proc/self/fd/%d" % fdb, os.O_RDONLY | os.O_CLOEXEC)
+        try:
+            same = os.pread(fdb, 4096, 0) == os.read(fdb2, 4096)
+            check("proc_fd_view_bind_reopen", same and same is not None,
+                  "same=%r" % (same,))
+        finally:
+            os.close(fdb2)
+    finally:
+        os.close(fdb)
+finally:
+    try:
+        os.unlink(view_path)
+    except FileNotFoundError:
+        pass
+
+del_path = "/tmp/zd_sv_proc_fd_deleted_%d" % os.getpid()
+try:
+    with open(del_path, "wb") as f:
+        f.write(b"deleted")
+    fd_del = os.open(del_path, os.O_RDONLY | os.O_CLOEXEC)
+    os.unlink(del_path)
+    try:
+        link = os.readlink("/proc/self/fd/%d" % fd_del)
+        check("proc_fd_view_deleted_suffix",
+              link == del_path + " (deleted)" and no_host_prefix(link), repr(link))
+    finally:
+        os.close(fd_del)
+except OSError as e:
+    check("proc_fd_view_deleted_suffix", False, repr(e))
+
+s1, s2 = socket.socketpair()
+try:
+    link = os.readlink("/proc/self/fd/%d" % s1.fileno())
+    check("proc_fd_view_socket_readlink",
+          link.startswith("socket:[") and no_host_prefix(link), repr(link))
+    eopen = errno_of(lambda: os.open("/proc/self/fd/%d" % s1.fileno(),
+                                     os.O_RDONLY | os.O_CLOEXEC))
+    check("proc_fd_view_socket_reopen_enxio", eopen == errno.ENXIO,
+          "errno=%d want=ENXIO" % eopen)
+finally:
+    s1.close()
+    s2.close()
+
+pr, pw = os.pipe()
+try:
+    link = os.readlink("/proc/self/fd/%d" % pr)
+    check("proc_fd_view_pipe_readlink",
+          link.startswith("pipe:[") and no_host_prefix(link), repr(link))
+    eopen = errno_of(lambda: os.open("/proc/self/fd/%d" % pr,
+                                     os.O_RDONLY | os.O_CLOEXEC))
+    check("proc_fd_view_pipe_reopen_enxio", eopen == errno.ENXIO,
+          "errno=%d want=ENXIO" % eopen)
+finally:
+    os.close(pr)
+    os.close(pw)
+
+if hasattr(os, "memfd_create"):
+    try:
+        mfd = os.memfd_create("zd_sv_view", 0)
+        try:
+            os.ftruncate(mfd, 1)
+            link = os.readlink("/proc/self/fd/%d" % mfd)
+            check("proc_fd_view_memfd_readlink",
+                  link.startswith("/memfd:") and no_host_prefix(link), repr(link))
+            eopen = errno_of(lambda: os.open("/proc/self/fd/%d" % mfd,
+                                             os.O_RDONLY | os.O_CLOEXEC))
+            check("proc_fd_view_memfd_reopen_enxio", eopen == errno.ENXIO,
+                  "errno=%d want=ENXIO" % eopen)
+        finally:
+            os.close(mfd)
+    except OSError as e:
+        check("proc_fd_view_memfd_readlink", e.errno in (errno.ENOSYS, errno.EPERM),
+              "memfd_create errno=%d" % e.errno)
+
+e_int_r = errno_of(lambda: os.readlink("/proc/self/fd/900"))
+check("proc_fd_view_internal_900_readlink_denied", e_int_r == errno.ENOENT,
+      "errno=%d want=ENOENT" % e_int_r)
+e_int_o = errno_of(lambda: os.open("/proc/self/fd/900",
+                                   os.O_RDONLY | os.O_CLOEXEC))
+check("proc_fd_view_internal_900_open_denied", e_int_o == errno.ENOENT,
+      "errno=%d want=ENOENT" % e_int_o)
+
+try:
+    with open("/proc/self/maps", "rb") as f:
+        maps_data = f.read(128)
+    check("proc_fd_view_maps_still_readable", len(maps_data) > 0,
+          "len=%d" % len(maps_data))
+except OSError as e:
+    check("proc_fd_view_maps_still_readable", False, repr(e))
+check("proc_fd_view_maps_still_readonly",
+      errno_of(lambda: os.open("/proc/self/maps", os.O_WRONLY)) in DENY)
+
+if fails == view_start_fails:
+    print("ZD_SV_PROC_FD_VIEW_OK")
 
 print("POLICY_CHECKS=%d" % checks)
 if fails == 0:

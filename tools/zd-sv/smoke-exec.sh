@@ -10,6 +10,7 @@ cat > "$PY" <<'PY'
 import ctypes
 import errno
 import os
+import shutil
 import signal
 import struct
 import subprocess
@@ -45,13 +46,17 @@ def call_execveat(dirfd, path, argv, flags=0):
 
 
 def run_child(name, fn, expect_errno=None):
+    # For expect_errno cases a matching error exits with a dedicated code so
+    # that a successful exec (e.g. /bin/echo exiting 0) cannot masquerade as
+    # "the expected error happened".
+    expected_code = 77
     pid = os.fork()
     if pid == 0:
         try:
             fn()
         except OSError as e:
             if expect_errno is not None and e.errno == expect_errno:
-                os._exit(0)
+                os._exit(expected_code)
             print("EXEC_CHILD_OSERROR %s errno=%d %s" % (name, e.errno, e.strerror),
                   flush=True)
             os._exit(22)
@@ -61,7 +66,8 @@ def run_child(name, fn, expect_errno=None):
         print("EXEC_CHILD_NO_EXEC %s" % name, flush=True)
         os._exit(21)
     _, st = os.waitpid(pid, 0)
-    if os.WIFEXITED(st) and os.WEXITSTATUS(st) == 0:
+    want_exit = expected_code if expect_errno is not None else 0
+    if os.WIFEXITED(st) and os.WEXITSTATUS(st) == want_exit:
         print("EXEC_OK %s" % name, flush=True)
         return True
     if os.WIFSIGNALED(st):
@@ -389,6 +395,102 @@ def test_robust_list_abi():
     return ok
 
 
+def test_exec_at_random_fresh():
+    code = ("import ctypes\n"
+            "l=ctypes.CDLL(None)\n"
+            "l.getauxval.restype=ctypes.c_ulong\n"
+            "p=l.getauxval(25)\n"
+            "print(ctypes.string_at(p,16).hex())\n")
+    got = []
+    for i in range(2):
+        try:
+            r = subprocess.run(["/usr/bin/python3", "-c", code],
+                               capture_output=True, text=True, timeout=25)
+        except Exception as e:
+            print("EXEC_AT_RANDOM_ERROR run=%d %r" % (i, e), flush=True)
+            return False
+        val = r.stdout.strip()
+        if r.returncode != 0 or len(val) != 32:
+            print("EXEC_AT_RANDOM_BAD run=%d rc=%d out=%r err=%r" %
+                  (i, r.returncode, val, r.stderr[-120:]), flush=True)
+            return False
+        got.append(val)
+    if got[0] == got[1]:
+        print("EXEC_AT_RANDOM_NOT_FRESH both=%s" % got[0], flush=True)
+        return False
+    print("EXEC_AT_RANDOM_FRESH_OK", flush=True)
+    return True
+
+
+def test_exec_mode_check():
+    os.makedirs("/tmp", exist_ok=True)
+    tag = "/tmp/zd_sv_exec_mode_%d" % os.getpid()
+    elf0644 = tag + "_elf_0644"
+    elf0755 = tag + "_elf_0755"
+    sh0644 = tag + "_sh_0644"
+    sh0755 = tag + "_sh_0755"
+    ok = True
+    try:
+        shutil.copyfile("/bin/echo", elf0644)
+        shutil.copyfile("/bin/echo", elf0755)
+        os.chmod(elf0644, 0o644)
+        os.chmod(elf0755, 0o755)
+        with open(sh0644, "w") as f:
+            f.write("#!/bin/sh\nexec /bin/echo MODE_SCRIPT_OK\n")
+        with open(sh0755, "w") as f:
+            f.write("#!/bin/sh\nexec /bin/echo MODE_SCRIPT_OK\n")
+        os.chmod(sh0644, 0o644)
+        os.chmod(sh0755, 0o755)
+
+        ok &= run_child("exec_mode_elf_0644_denied",
+                        lambda: os.execv(elf0644, [elf0644, "NO"]),
+                        expect_errno=errno.EACCES)
+        ok &= run_child("exec_mode_elf_0755_allowed",
+                        lambda: os.execv(elf0755, [elf0755, "MODE_ELF_OK"]))
+        ok &= run_child("exec_mode_shebang_0644_denied",
+                        lambda: os.execv(sh0644, [sh0644]),
+                        expect_errno=errno.EACCES)
+        ok &= run_child("exec_mode_shebang_0755_allowed",
+                        lambda: os.execv(sh0755, [sh0755]))
+        ok &= run_child("exec_mode_execveat_path_0644_denied",
+                        lambda: call_execveat(
+                            AT_FDCWD, elf0644, [elf0644, "NO"], 0),
+                        expect_errno=errno.EACCES)
+        ok &= run_child("exec_mode_execveat_path_0755_allowed",
+                        lambda: call_execveat(
+                            AT_FDCWD, elf0755, [elf0755, "MODE_EVAT_OK"], 0))
+
+        def t_empty_denied():
+            mfd = os.open(elf0644, os.O_RDONLY | os.O_CLOEXEC)
+            call_execveat(mfd, b"", [elf0644, "NO"], AT_EMPTY_PATH)
+        ok &= run_child("exec_mode_execveat_empty_fd_0644_denied",
+                        t_empty_denied, expect_errno=errno.EACCES)
+
+        def t_empty_opath_denied():
+            mfd = os.open(elf0644,
+                          getattr(os, "O_PATH", 0x200000) | os.O_CLOEXEC)
+            call_execveat(mfd, b"", [elf0644, "NO"], AT_EMPTY_PATH)
+        ok &= run_child("exec_mode_execveat_empty_opath_0644_denied",
+                        t_empty_opath_denied, expect_errno=errno.EACCES)
+
+        def t_empty_allowed():
+            mfd = os.open(elf0755, os.O_RDONLY | os.O_CLOEXEC)
+            call_execveat(mfd, b"", [elf0755, "MODE_EMPTY_OK"], AT_EMPTY_PATH)
+        ok &= run_child("exec_mode_execveat_empty_fd_0755_allowed",
+                        t_empty_allowed)
+    finally:
+        for p in (elf0644, elf0755, sh0644, sh0755):
+            try:
+                os.unlink(p)
+            except FileNotFoundError:
+                pass
+    if ok:
+        print("EXEC_MODE_CHECK_OK", flush=True)
+    else:
+        print("EXEC_MODE_CHECK_FAIL", flush=True)
+    return ok
+
+
 def mode_main():
     print("EXEC_REGRESS_START", flush=True)
     ok = True
@@ -396,6 +498,8 @@ def mode_main():
     ok &= test_malformed_elf()
     ok &= test_exec_semantics()
     ok &= test_robust_list_abi()
+    ok &= test_exec_at_random_fresh()
+    ok &= test_exec_mode_check()
     print("EXEC_TESTS_FAIL=%d" % (0 if ok else 1), flush=True)
     return 0 if ok else 1
 

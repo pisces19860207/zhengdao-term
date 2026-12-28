@@ -173,10 +173,16 @@ static int fn_p1_1_nested_signal_exec_lock(void)
 {
     unlink(R6_FIFO_A);
     unlink(R6_FIFO_B);
-    if (mkfifo(R6_FIFO_A, 0600) != 0 || mkfifo(R6_FIFO_B, 0600) != 0) {
+    // Owner-executable FIFOs so the WP-3 execute-permission check passes and
+    // the exec path still blocks in open() until a writer appears (ESPIPE).
+    if (mkfifo(R6_FIFO_A, 0700) != 0 || mkfifo(R6_FIFO_B, 0700) != 0) {
         printf("P1_1_MKFIFO_FAIL errno=%d\n", errno);
         return 1;
     }
+    // Umask may strip execute bits; restore mode 0700 explicitly so the
+    // WP-3 execute check passes before the blocking FIFO open.
+    (void)chmod(R6_FIFO_A, 0700);
+    (void)chmod(R6_FIFO_B, 0700);
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = nested_exec_handler;

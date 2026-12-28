@@ -141,10 +141,15 @@ static void *fifo_exec_thread(void *arg)
 static int start_fifo_racer(pthread_t *th)
 {
     unlink(R5_FIFO);
-    if (mkfifo(R5_FIFO, 0600) != 0 && errno != EEXIST) {
+    // Owner-executable FIFO so WP-3 execute-permission check passes and the
+    // exec path still blocks in open_guest_file_follow() while holding the lock.
+    if (mkfifo(R5_FIFO, 0700) != 0 && errno != EEXIST) {
         printf("FIFO_MKFIFO_FAIL errno=%d\n", errno);
         return 1;
     }
+    // Umask may strip the x bits; explicitly restore owner execute so the
+    // WP-3 permission check lets this blocking FIFO fixture reach open().
+    (void)chmod(R5_FIFO, 0700);
     g_fifo_started = 0;
     if (pthread_create(th, NULL, fifo_exec_thread, NULL) != 0) return 2;
     for (int i = 0; i < 200 && !g_fifo_started; i++) usleep(5000);
