@@ -1,0 +1,21 @@
+[package]
+name = "zd_vpty_host"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "First-party T35 A vPTY host prototype for zd_sv (test-only, no third-party crates)"
+license = "LicenseRef-Zhengdao-Proprietary"
+
+[[bin]]
+name = "zd_vpty_host"
+path = "src/main.rs"
+
+[lib]
+name = "zd_vpty_host"
+path = "src/lib.rs"
+
+[profile.release]
+codegen-units = 1
+lto = true
+panic = "abort"
+strip = true

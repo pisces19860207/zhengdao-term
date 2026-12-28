@@ -170,7 +170,37 @@ for abi_target in \
     -fno-stack-protector -fno-builtin \
     -Wl,-e,_start -Wl,-z,max-page-size=16384 -Wl,--build-id=none \
     -o "$OUT/$abi/zd_sv_cloexec_raw" "$ZDSV_DIR/smoke-cloexec-raw.c"
+  # T35 A vPTY 静态 guest helper（仅测试二进制；所有 tty 检查走 raw syscall）
+  "$CLANG" "--target=$target" -O2 -static -s \
+    -Wl,-z,max-page-size=16384 \
+    -o "$OUT/$abi/zd_sv_vpty_test" "$ZDSV_DIR/smoke-vpty.c"
 done
+
+echo "== build zd_vpty Rust host (first-party, zero third-party crates, arm64)"
+HOST_CRATE="$ZDSV_DIR/vpty-host"
+if ! command -v cargo >/dev/null 2>&1; then
+  echo "找不到 cargo（T35 A vPTY host 需要 Rust 工具链）" >&2
+  exit 2
+fi
+# 注意：NDK 的通用 clang 包装器不是 cargo 的交叉链接器；必须显式选
+# aarch64-linux-android35-clang（Windows 下要 .cmd，否则 cygpath 会解析成宿主 clang.exe）。
+CLANG_BIN_DIR="$(host_path "$NDK")/toolchains/llvm/prebuilt/$HOST/bin"
+HOST_LINKER="$CLANG_BIN_DIR/aarch64-linux-android35-clang.cmd"
+if [ ! -f "$HOST_LINKER" ]; then
+  HOST_LINKER="$CLANG_BIN_DIR/clang.cmd"
+fi
+if [ ! -f "$HOST_LINKER" ]; then
+  HOST_LINKER="$(host_path "$CLANG")"
+fi
+echo "== vpty host linker: $HOST_LINKER"
+(
+  cd "$HOST_CRATE"
+  CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$HOST_LINKER" \
+  RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384" \
+  cargo build --locked --release --offline --target aarch64-linux-android
+)
+cp "$HOST_CRATE/target/aarch64-linux-android/release/zd_vpty_host" "$OUT/arm64/zd_vpty_host"
+cp "$OUT/arm64/zd_vpty_host" "$OUT/build/apkroot/lib/arm64-v8a/libzd_vpty_host.so"
 cp "$OUT/arm64/libzd_sv_launch.so" "$OUT/build/apkroot/lib/arm64-v8a/libzd_sv_launch.so"
 cp "$OUT/x86_64/libzd_sv_launch.so" "$OUT/build/apkroot/lib/x86_64/libzd_sv_launch.so"
 cp "$OUT/arm64/libzd_bench.so" "$OUT/build/apkroot/lib/arm64-v8a/libzd_bench.so"
@@ -199,6 +229,7 @@ if command -v zip >/dev/null 2>&1; then
 else
   (cd "$OUT/build/apkroot" && "$JAR" uf "$(host_path "$OUT/build/unsigned.apk")" \
     classes.dex lib/arm64-v8a/libzd_sv_launch.so lib/arm64-v8a/libzd_bench.so \
+    lib/arm64-v8a/libzd_vpty_host.so \
     lib/x86_64/libzd_sv_launch.so lib/x86_64/libzd_bench.so)
 fi
 "$ZIPALIGN" -f 4 "$(host_path "$OUT/build/unsigned.apk")" "$(host_path "$OUT/build/aligned.apk")"
@@ -211,11 +242,13 @@ fi
 echo "== done"
 ls -l "$OUT/zdsv-probe.apk" \
       "$OUT/arm64/libzd_sv.so" "$OUT/arm64/libzd_sv_launch.so" "$OUT/arm64/libzd_bench.so" \
+      "$OUT/arm64/zd_vpty_host" "$OUT/arm64/zd_sv_vpty_test" \
       "$OUT/x86_64/libzd_sv.so" "$OUT/x86_64/libzd_sv_launch.so" "$OUT/x86_64/libzd_bench.so" \
       "$OUT/arm64/zd_sv_sigtest" "$OUT/x86_64/zd_sv_sigtest" \
       "$OUT/arm64/zd_sv_hotpath_test" "$OUT/x86_64/zd_sv_hotpath_test"
 if command -v sha256sum >/dev/null 2>&1; then
   sha256sum "$OUT/arm64/libzd_sv.so" "$OUT/x86_64/libzd_sv.so" \
+            "$OUT/arm64/zd_vpty_host" "$OUT/arm64/zd_sv_vpty_test" \
             "$OUT/arm64/libzd_bench.so" "$OUT/x86_64/libzd_bench.so" \
             "$OUT/arm64/zd_sv_hotpath_test" "$OUT/x86_64/zd_sv_hotpath_test" \
             "$OUT/zdsv-probe.apk"
