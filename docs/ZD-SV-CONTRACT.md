@@ -1,10 +1,10 @@
-# zd_sv 契约（2026-12-28 冻结候选）
+# zd_sv 契约（2026-12-28 冻结版）
 
-> **状态：冻结候选，验收前不是已冻结版本。** 本文以本地 `proto/zd-sv` 的基线提交 `0d101b518f11b192dc44b9633917f520501a7dce`（`0d101b5`）为基线编写；候选分支为 `docs/zd-sv-contract-freeze-20261228`，只含文档变更，尚未并入 `proto/zd-sv`、未创建新 tag。待验收后再安排并入与新的冻结 tag。
+> **状态：已冻结（2026-12-28）。** 冻结对象为代码基线 `0d101b518f11b192dc44b9633917f520501a7dce`（`0d101b5`）＋本契约文档（文档经候选提交 `53291b2`、`0138ad6` 并入 `proto/zd-sv`）；候选与冻结记录提交只改文档，不包含代码/测试/构建脚本/二进制/PROVENANCE 变更。本地 annotated tag `accept/20261228/zd-sv-contract` 指向本次冻结记录提交（见 `git log` 最新；不 push）。
 >
-> **旧 v1 冻结对象未动**：代码 `0b849c0`＋文档 `baf7041`、冻结记录 `eb28de8`、本地 tag `accept/20261228/zd-sv-prototype` 仍指向 `eb28de8`，永不移动。本文不是新冻结版本，不改变旧 tag 或旧冻结对象。
+> **旧 v1 冻结对象未动**：代码 `0b849c0`＋文档 `baf7041`、冻结记录 `eb28de8`、本地 tag `accept/20261228/zd-sv-prototype` 仍指向 `eb28de8`，永不移动。本次契约冻结不改变旧 tag 或旧冻结对象。
 >
-> 本文是冻结候选的权威短契约；各轮实现经过、历史证据与旧快照见 [`ZD-SV-PROTOTYPE.md`](ZD-SV-PROTOTYPE.md)、[`ZD-SV-ROADMAP.md`](ZD-SV-ROADMAP.md) 与 [`ZD-SV-CONTRACT-CLOSURE-PLAN-20261228.md`](ZD-SV-CONTRACT-CLOSURE-PLAN-20261228.md)。历史段落中的旧残余（例如 WP-3/WP-4 之前“`AT_RANDOM` 复用、fd 型元数据 syscall 未 trap、guest fd 视图未回译”等）是当时快照；当前语义以本文为准。
+> 本文是已冻结契约的权威短契约；各轮实现经过、历史证据与旧快照见 [`ZD-SV-PROTOTYPE.md`](ZD-SV-PROTOTYPE.md)、[`ZD-SV-ROADMAP.md`](ZD-SV-ROADMAP.md) 与 [`ZD-SV-CONTRACT-CLOSURE-PLAN-20261228.md`](ZD-SV-CONTRACT-CLOSURE-PLAN-20261228.md)。历史段落中的旧残余（例如 WP-3/WP-4 之前“`AT_RANDOM` 复用、fd 型元数据 syscall 未 trap、guest fd 视图未回译”等）是当时快照；当前语义以本文为准。
 
 ## 1. 定位与适用范围
 
@@ -87,7 +87,7 @@
 
 ## 4. 明确边界与条件项（写死口径，不翻案）
 
-1. **不做 WP-5 / 合成 procfs / pid namespace**：`/proc/self/maps`、`status`、`comm`、`task`、`root` 等仍为共享宿主 procfs 的只读视图；不合成 procfs/pid namespace，不扩大 `/proc` 白名单，`/sys` 白名单仍仅 3 个 CPU 文件。合成 procfs / pid namespace（WP-5）作为后续独立架构评估，不在本轮契约前收口。
+1. **不做 WP-5 / 合成 procfs / pid namespace**：`/proc/self/maps`、`status`、`comm`、`task`、`root` 等仍为共享宿主 procfs 的只读视图；不合成 procfs/pid namespace，不扩大 `/proc` 白名单，`/sys` 白名单仍仅 3 个 CPU 文件。合成 procfs / pid namespace（WP-5）作为后续独立架构评估，不纳入本次契约冻结范围。
 2. **`BENEATH`/`IN_ROOT` bind 基址保持 fail-closed**：仅支持 rootfs 树内；bind 基址以及从 `/` 进入 bind 根按 `-EACCES`/`-EXDEV` 拒绝，不实现 bind 基址支持；`RESOLVE_CACHED` 恒 `-EAGAIN`，不宣称已加速。
 3. **`postinst` 条件项**：离线安装 smoke 中维护者脚本执行仍为 `SMOKE_INSTALL_POSTINST_UNVERIFIED`（App 域无 root/chroot 返回 `ENOSYS`）；这是条件项，**不算通过**，不得用离线解包/其他工具结果冒充。
 4. **未验证范围（明确不承诺）**：
@@ -101,12 +101,12 @@
    - `io_uring_enter` 的临时 sigset（因 `io_uring_setup` 固定 `ENOSYS` 不可达）；
    - 16KB guest 运行时权限并集风险仍在（ELF 段映射仍可能有 R/W/X 权限并集，原型未消除该残余）。
 5. **明确实现边界/残余**：`accept` 地址写回失败保留 accepted fd 与原生 Linux 不同；`set_robust_list` 仅长度校验后 no-op，无 robust-futex 持有者死亡清理；`clone3`/pidfd 不支持统一 `ENOSYS`；不可执行文件（缺 x 位）为 `EACCES`，可执行但非 ELF 且无 shebang 仍 `ENOEXEC`；AF_UNIX 稳定宿主路径导致长 `sun_path` 上限受 canonical host 前缀限制（公式 `107 − H_bind + G_bind`，不宣称更长）；`linkat` SELinux 拒绝时复制兜底不保留 inode/xattrs/时间戳；dirfd 反查在 rename/unlink 后可能失真或失败收敛；`O_PATH`/unlinked fd 不保证路径语义；TOCTOU 用例是并发压力回归而非形式化证明。
-6. **性能与实时性边界**：性能证据仍属 `5ff69ab` 那一轮四臂，本轮不重跑四臂；`docs/ZD-SV-PERF-BASELINE-2026-12-28.md`、`docs/ZD-SV-HOTPATH-OPT-20261228.md`、`docs/ZD-SV-HOTPATH-MEASUREMENT-20261228.md`、`docs/ZD-SV-HOTPATH-PROBE-WIRED-20261228.md` 与 `docs/ZD-SV-APP-DOMAIN-OLD-BACKEND-2026-12-28.md` 的既有口径保持有效。v2/v1 整体降耗 31.02%、6/6 场景同向、5/5 次独立重复一致只作为 `5ff69ab` 那轮证据，不是实时性 SLA，也不宣称可替换 proot。**在线硬时间/最大延迟与长尾延迟未测，不能把跑批墙钟或四臂平均值当实时性证明；实时性里程碑留作后续针对目标手机 App 域单独立项。**
+6. **性能与实时性边界**：性能证据仍属 `5ff69ab` 那一轮四臂，本次冻结不重跑四臂；`docs/ZD-SV-PERF-BASELINE-2026-12-28.md`、`docs/ZD-SV-HOTPATH-OPT-20261228.md`、`docs/ZD-SV-HOTPATH-MEASUREMENT-20261228.md`、`docs/ZD-SV-HOTPATH-PROBE-WIRED-20261228.md` 与 `docs/ZD-SV-APP-DOMAIN-OLD-BACKEND-2026-12-28.md` 的既有口径保持有效。v2/v1 整体降耗 31.02%、6/6 场景同向、5/5 次独立重复一致只作为 `5ff69ab` 那轮证据，不是实时性 SLA，也不宣称可替换 proot。**在线硬时间/最大延迟与长尾延迟未测，不能把跑批墙钟或四臂平均值当实时性证明；实时性里程碑留作后续针对目标手机 App 域单独立项。**
 7. **不是安全沙箱、不是生产版**：同地址空间 SECCOMP trap 只防误操作/非恶意 guest，不防恶意 guest；不进入 APK/`jniLibs`，不替换生产 `zd_proot`，不能宣称已可替换 proot；vPTY/交互会话/作业控制/终端 ioctl 尚未实现/未验，归入契约固化后下一阶段。
 
-## 5. 证据索引（冻结候选基线 `0d101b5`）
+## 5. 证据索引（冻结基线 `0d101b5`）
 
-- **候选基线**：`proto/zd-sv` 提交 `0d101b518f11b192dc44b9633917f520501a7dce`（`0d101b5`）；候选分支 `docs/zd-sv-contract-freeze-20261228` 只改文档，不包含代码/测试/构建脚本/二进制/PROVENANCE 变更。旧 v1 冻结对象（代码 `0b849c0`＋文档 `baf7041`、冻结记录 `eb28de8`、tag `accept/20261228/zd-sv-prototype`）未动；本次没有新 tag、没有并入 `proto/zd-sv`、没有 push。
+- **冻结基线**：`proto/zd-sv` 提交 `0d101b518f11b192dc44b9633917f520501a7dce`（`0d101b5`）；契约文档由候选提交 `53291b2`、`0138ad6` 并入，冻结记录提交只改文档，不包含代码/测试/构建脚本/二进制/PROVENANCE 变更。旧 v1 冻结对象（代码 `0b849c0`＋文档 `baf7041`、冻结记录 `eb28de8`、tag `accept/20261228/zd-sv-prototype`）未动；本地 annotated tag `accept/20261228/zd-sv-contract` 指向本次冻结记录提交（不 push），不移动旧 tag。
 - **源码**：`tools/zd-sv/zd_sv.c` git blob `97cab300d4e131caf66d72c435dc58928a748a18`，工作树文件 SHA-256 `bb0ed55514887a42d06695dcacc5d0b5f6ddcab7d2dcbf2b0480582a87c9d102`（与 `ba6f7b2:tools/zd-sv/zd_sv.c` 逐字节一致）。
 - **arm64 构建产物（未重建/未覆盖）**：`%TEMP%\zd_batch2_wp4_build_final\libzd_sv.so`，101,384 B，SHA-256 `45ba0b8a4f6d55107b4666a08a21a88e47da9c7a86363417f46ea119e0decbf2`，4 个 LOAD 段 `p_align=0x4000`。
 - **x86_64 产物（仅编译检查，不运行）**：`%TEMP%\zd_wp4_fix_warn\libzd_sv_x86_64.so`，5,840 B，SHA-256 `25c4e64ce145c9318dfeb668965a45abce81571fa14513cefa976b876590a9e2`。
@@ -119,13 +119,13 @@
   - `%TEMP%\zd_batch2_wp4_variant_pre\app_result.txt`：21,846 B，SHA-256 `2528e8856dedde66e55881784a621425f80da3400a0d28700df06cc61c40b3da`；15 项变体失败、`SMOKE_POLICY_EXIT=1`、`ALL_EXIT_OK=0`。
   - `%TEMP%\zd_batch2_wp4_variant_neg\app_result.txt`：21,846 B，SHA-256 `a2859237cd4d4ec845bdcc3fc8ba929e6c3b4cce4718966ddf6a083f2a282df1`；15 项变体失败、`SMOKE_POLICY_EXIT=1`、`ALL_EXIT_OK=0`，并缺少 `ZD_SV_PROC_FD_VARIANT_OK`／`ZD_SV_PROC_FD_VIEW_OK`／`ZD_SV_POLICY_SMOKE_OK`。
   - 恢复后 `tools/zd-sv/zd_sv.c` 回到 `bb0ed55514887a42d06695dcacc5d0b5f6ddcab7d2dcbf2b0480582a87c9d102`，重跑正例通过。
-- **构建/声明门禁（基线核对值）**：`bash tools/zd-sv/check-declarations.sh` 输出 `ZD_SV_DECLARATIONS_OK files=27`；`build-proto.sh` 与 `probe/build-probe.sh` 开头 fail-fast 调用该脚本；编译使用 `-Wl,-z,max-page-size=16384`；修改过的 shell 脚本 `bash -n` 与 `git diff --check` 通过。本轮候选本身未重编库、未重跑真机探针或四臂。
-- **性能引用**：沿用 [`ZD-SV-PERF-BASELINE-2026-12-28.md`](ZD-SV-PERF-BASELINE-2026-12-28.md)、[`ZD-SV-HOTPATH-OPT-20261228.md`](ZD-SV-HOTPATH-OPT-20261228.md)、[`ZD-SV-HOTPATH-MEASUREMENT-20261228.md`](ZD-SV-HOTPATH-MEASUREMENT-20261228.md)、[`ZD-SV-HOTPATH-PROBE-WIRED-20261228.md`](ZD-SV-HOTPATH-PROBE-WIRED-20261228.md)、[`ZD-SV-APP-DOMAIN-OLD-BACKEND-2026-12-28.md`](ZD-SV-APP-DOMAIN-OLD-BACKEND-2026-12-28.md) 的既有口径；v2/v1 降耗 31.02%、6/6 场景同向、5/5 重复一致只作为 `5ff69ab` 那轮证据，不是实时性 SLA，不宣称可替换 proot；本候选未重跑四臂。
+- **构建/声明门禁（基线核对值）**：`bash tools/zd-sv/check-declarations.sh` 输出 `ZD_SV_DECLARATIONS_OK files=27`；`build-proto.sh` 与 `probe/build-probe.sh` 开头 fail-fast 调用该脚本；编译使用 `-Wl,-z,max-page-size=16384`；修改过的 shell 脚本 `bash -n` 与 `git diff --check` 通过。本次冻结流程本身未重编库、未重跑真机探针或四臂。
+- **性能引用**：沿用 [`ZD-SV-PERF-BASELINE-2026-12-28.md`](ZD-SV-PERF-BASELINE-2026-12-28.md)、[`ZD-SV-HOTPATH-OPT-20261228.md`](ZD-SV-HOTPATH-OPT-20261228.md)、[`ZD-SV-HOTPATH-MEASUREMENT-20261228.md`](ZD-SV-HOTPATH-MEASUREMENT-20261228.md)、[`ZD-SV-HOTPATH-PROBE-WIRED-20261228.md`](ZD-SV-HOTPATH-PROBE-WIRED-20261228.md)、[`ZD-SV-APP-DOMAIN-OLD-BACKEND-2026-12-28.md`](ZD-SV-APP-DOMAIN-OLD-BACKEND-2026-12-28.md) 的既有口径；v2/v1 降耗 31.02%、6/6 场景同向、5/5 重复一致只作为 `5ff69ab` 那轮证据，不是实时性 SLA，不宣称可替换 proot；本次冻结未重跑四臂。
 
 ## 6. 契约变更规则
 
-1. **候选期**：在验收并正式形成新冻结 tag 之前，本文是“冻结候选”，任何候选改动仍需评审；候选期只做文档状态补记，不改语义。
+1. **冻结版**：本文自 2026-12-28 冻结；冻结记录提交见 `git log` 最新，本地 annotated tag `accept/20261228/zd-sv-contract` 指向该提交（不 push）。冻结后只允许不变更语义的纯文档状态补记；任何 `tools/zd-sv/**` 语义或探针变化必须另立候选、重新验证并重新冻结。
 2. **冻结后任何 `tools/zd-sv/**` 语义或探针变化**（包括 `zd_sv.c`、smoke/探针脚本、构建/声明门禁、PROVENANCE 中影响语义的条目）都必须**另立候选、重新验证、重新冻结**；不得直接在冻结版本上改语义或降低门禁。
 3. **纯文档状态更新**可走 docs-only（如状态回填、`docs/FEATURE-LEDGER.md` 归并记录），但不得修改本文冻结语义、不得把未验改成已验；文档补记需保留历史记录。
-4. **旧 v1 tag 永不移动**：`accept/20261228/zd-sv-prototype` 始终指向 `eb28de8`；新冻结 tag 只能由验收后按既定流程创建，不覆盖旧 tag，不 push 除非另有明确指令。
-5. **证据目录不复写**：既有 canonical/负例证据目录与哈希保持只读；后续验证使用新目录与新记录，不覆盖本轮证据文件。
+4. **旧 v1 tag 永不移动**：`accept/20261228/zd-sv-prototype` 始终指向 `eb28de8`；本次新本地 annotated tag `accept/20261228/zd-sv-contract` 只指向本次冻结记录提交，不覆盖旧 tag，不 push；后续新冻结 tag 仍须按验收流程另建。
+5. **证据目录不复写**：既有 canonical/负例证据目录与哈希保持只读；后续验证使用新目录与新记录，不覆盖本次冻结证据文件。

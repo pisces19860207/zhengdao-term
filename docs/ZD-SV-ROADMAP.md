@@ -10,7 +10,7 @@
 
 > **第二批验收并入状态（2026-12-28 追加，不改上方历史路线）**：本地 `proto/zd-sv` 已从 `ce2d51f` 以 `--ff-only` 并入 `feat/zd-sv-contract-batch2-20261228`（`ce2d51f → 07e1d91（WP-3/WP-4 实现）→ 631641b（文档）→ 6314e05（WP-4 等价路径补修）→ ba6f7b2（补修文档）`，无 merge commit），随后提交本次 docs-only 状态更新（最终 HEAD 以 `git log` 最新为准；**不是新冻结 tag**）。WP-3／WP-4 及等价路径补修全部并入；**所有等价路径都回译且合法结果不得泄露宿主 rootfs／bind 前缀**的保证、32 项变体测试覆盖、canonical 证据与边界见 §10。v1 冻结对象（代码 `0b849c0`＋文档 `baf7041`、冻结记录 `eb28de8`、tag `accept/20261228/zd-sv-prototype`）未动；本轮未重编库、未重跑真机探针或四臂（性能证据仍属 `5ff69ab`）、未 push。
 
-> **契约冻结候选状态（2026-12-28 追加，不改上方历史路线）**：从 `proto/zd-sv` 基线 `0d101b518f11b192dc44b9633917f520501a7dce`（`0d101b5`）新建本地候选分支 `docs/zd-sv-contract-freeze-20261228` 与独立工作树 `wt-zd-sv-contract-freeze`，仅做 docs-only 契约冻结候选：新建权威短契约 [`docs/ZD-SV-CONTRACT.md`](ZD-SV-CONTRACT.md)，并在末尾追加 §11。这是冻结候选、**验收前不是已冻结版本**；尚未并入 `proto/zd-sv`、未创建新 tag、未 push；v1 冻结对象未动。下一步等待蓝总管验收后安排并入并打新冻结 tag；之后才进入契约固化后的 vPTY／交互阶段与后续 Rust 化/生产接入。
+> **契约冻结当前状态（2026-12-28）**：契约已于 2026-12-28 冻结：冻结对象为代码基线 `0d101b518f11b192dc44b9633917f520501a7dce`（`0d101b5`）＋权威短契约 [`docs/ZD-SV-CONTRACT.md`](ZD-SV-CONTRACT.md)（文档经候选提交 `53291b2 → 0138ad6` 以 `--ff-only` 并入 `proto/zd-sv`）；本次 docs-only 冻结记录提交为 `git log` 最新提交，本地 annotated tag `accept/20261228/zd-sv-contract` 指向该冻结记录提交（不 push），旧 v1 冻结对象（代码 `0b849c0`＋文档 `baf7041`、记录 `eb28de8`、tag `accept/20261228/zd-sv-prototype`）未动。候选期章节 §11 仅作历史快照，当前冻结记录见 §12；后续才进入契约冻结后的 vPTY（原型路线下一阶段，非内核 PTY）／交互阶段，再后 Rust 化/生产接入；冻结后任何 `tools/zd-sv/**` 语义或探针变化须另立候选、重新验证并重新冻结；实时性／硬时间仍未测，边界与条件项按契约保持。
 
 ## 0. 原则与用户口径
 
@@ -236,7 +236,15 @@
 
 ## 11. 契约冻结候选（2026-12-28 追加，不改写上方历史路线）
 
+> 历史快照：本节记录候选阶段（基线 `0d101b5`，候选提交 `53291b2 → 0138ad6`）；契约已冻结，当前状态见 §12。
+
 - **候选与基线**：从 `proto/zd-sv` 基线 `0d101b518f11b192dc44b9633917f520501a7dce`（`0d101b5`）新建本地分支 `docs/zd-sv-contract-freeze-20261228` 与独立工作树 `wt-zd-sv-contract-freeze`；本轮只做 docs-only 契约冻结候选，新建 [`docs/ZD-SV-CONTRACT.md`](ZD-SV-CONTRACT.md) 并更新本文件、README、`docs/ZD-SV-PROTOTYPE.md`、`docs/ZD-SV-CONTRACT-CLOSURE-PLAN-20261228.md` 的当前状态。**这是冻结候选，验收前不是已冻结版本**；未改 `tools/zd-sv/**`、`docs/FEATURE-LEDGER.md`、代码/测试/脚本/二进制/PROVENANCE；未重编库、未重跑探针或四臂、未 push、未并入 `proto/zd-sv`、未创建新 tag。v1 冻结对象（代码 `0b849c0`＋文档 `baf7041`、冻结记录 `eb28de8`、tag `accept/20261228/zd-sv-prototype`）未动。
 - **阶段现状**：WP-1／WP-2／WP-3／WP-4 及 WP-4 等价路径补修均已并入 `proto/zd-sv`，当前进入**契约冻结候选**阶段；契约整理路径/openat2/AF_UNIX/硬链、fd 隔离与元数据、exec/信号/clone-vfork、`/proc`／`/sys` 暴露面、guest `/proc/self/fd/<n>` 虚拟视图（含 9 形态等价路径统一回译）与明确边界/条件项；证据基线为源码 `97cab300…a18` / `bb0ed555…d102`、arm64 库 101,384 B / `45ba0b8a…cbf2`、canonical `%TEMP%\zd_batch2_wp4_variant_final\app_result.txt` 21,011 B / `2b323986…b15b`（`ALL_EXIT_OK=1`、`PROBE_DONE=1`、`POLICY_CHECKS=98`）。未做项与条件项仍保持：WP-5／合成 procfs／pid namespace 不做（后续独立评估）；`BENEATH`／`IN_ROOT` bind 基址维持 fail-closed；`postinst` 仍 `SMOKE_INSTALL_POSTINST_UNVERIFIED`（条件项，不算通过）；联网安装、rootfs 重建/签发、P1-C、16KB／x86_64 运行时、现代工具链完整矩阵、`AT_RANDOM` 降级分支真机强制触发未验；性能证据仍属 `5ff69ab`，本轮未重跑四臂。
 - **实时性／硬时间说明**：**实时性／硬时间里程碑当前未测，须在后续针对目标手机 App 域单独立项，不能用四臂或 O1-c 等跑批时间替代；在线硬时间/最大延迟与长尾延迟未测，跑批墙钟或四臂平均值不能当实时性证明。** 仍不是安全沙箱、不是生产版，不能宣称可替换 proot；vPTY/交互会话/作业控制/终端 ioctl 尚未实现/未验，归入契约固化后的下一阶段。
 - **下一步**：等待蓝总管验收契约冻结候选后，再安排并入 `proto/zd-sv` 与创建新的冻结 tag（旧 v1 tag `accept/20261228/zd-sv-prototype` 永不移动）；契约冻结后才进入 vPTY／交互阶段，再后 Rust 化/生产接入；本轮不 push、不合并、不建 tag。
+
+## 12. 契约冻结记录（2026-12-28，已冻结；不改写上方历史路线）
+
+- **冻结对象与提交链**：代码基线 `0d101b518f11b192dc44b9633917f520501a7dce`（`0d101b5`）＋权威短契约 [`docs/ZD-SV-CONTRACT.md`](ZD-SV-CONTRACT.md)；候选分支 `docs/zd-sv-contract-freeze-20261228` 经 `53291b2 → 0138ad6` 在 2026-12-28 以 `--ff-only` 并入本地 `proto/zd-sv`（无 merge commit），随后本次 docs-only 冻结记录提交为 `git log` 最新提交；本地 annotated tag `accept/20261228/zd-sv-contract` 指向该冻结记录提交（不 push）；旧 v1 冻结对象（代码 `0b849c0`＋文档 `baf7041`、记录 `eb28de8`、tag `accept/20261228/zd-sv-prototype`）未动。
+- **冻结核对**：`tools/zd-sv/zd_sv.c` 与 `0d101b5` 逐字节一致（blob `97cab300d4e131caf66d72c435dc58928a748a18`，SHA-256 `bb0ed55514887a42d06695dcacc5d0b5f6ddcab7d2dcbf2b0480582a87c9d102`）；arm64 `libzd_sv.so` 101,384 B / `45ba0b8a4f6d55107b4666a08a21a88e47da9c7a86363417f46ea119e0decbf2`；x86_64 仅编译检查 5,840 B / `25c4e64ce145c9318dfeb668965a45abce81571fa14513cefa976b876590a9e2`；canonical `%TEMP%\zd_batch2_wp4_variant_final\app_result.txt` 21,011 B / `2b32398691113e648d4674c2c7390e529bafbfa7cc9431c2ff1b004bbc78b15b`（`ALL_EXIT_OK=1`、`PROBE_DONE=1`、`POLICY_CHECKS=98`）；`ZD_SV_DECLARATIONS_OK files=27`、`git diff --check` 通过；本轮未改代码/测试/脚本/二进制/PROVENANCE、未重编库、未重跑探针或四臂（性能证据仍属 `5ff69ab`）。
+- **阶段与下一步**：WP-1／WP-2／WP-3／WP-4 及 WP-4 等价路径补修均已并入，契约冻结已完成；冻结后任何 `tools/zd-sv/**` 语义或探针变化须另立候选、重新验证、重新冻结；后续才进入 vPTY／交互会话／作业控制／终端 ioctl 阶段，再后 Rust 化/生产接入。边界与条件项按契约保持：WP-5／合成 procfs／pid namespace 不做；`BENEATH`／`IN_ROOT` bind 基址 fail-closed；`postinst` 仍 `SMOKE_INSTALL_POSTINST_UNVERIFIED`；联网安装、rootfs 重建/签发、P1-C、16KB／x86_64 运行时、现代工具链完整矩阵、`AT_RANDOM` 降级分支未验；在线硬时间／最大延迟与长尾延迟未测，实时性留待后续针对目标手机 App 域单独立项；不是安全沙箱、不是生产版、不宣称可替换 proot；未 push。
