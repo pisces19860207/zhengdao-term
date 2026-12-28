@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 证道终端第一方原型 · zd_sv App 域验证探针（仅测试用，不进入生产 APK） -->
+<!-- 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.example.zdsvprobe">
     <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36" />

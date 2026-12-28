@@ -1,5 +1,6 @@
 #!/bin/bash
 # 证道终端第一方原型 · zd_sv 2A 离线安装场景回归（在 guest rootfs 内运行）
+# 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 # 覆盖：dpkg 本地包安装、硬链条目解包、npm 本地离线安装、uv 离线虚拟环境、
 # Python 磁盘/临时文件、Node statfs、apt 模拟安装。全部离线，不访问网络。
 set -euo pipefail

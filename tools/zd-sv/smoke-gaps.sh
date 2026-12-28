@@ -1,5 +1,6 @@
 #!/bin/bash
 # 证道终端第一方原型 · zd_sv 2A 能力/边界回归（在 guest rootfs 内运行）
+# 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 # 覆盖：启动 cwd 锚定、statfs、openat2、inotify_add_watch、AF_UNIX 路径、
 # SELinux 拒绝硬链后的复制兜底。仅依赖 bash + python3。
 set -eu

@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # 证道终端第一方原型 · zd_sv 构建脚本（Android 原型，不产出 jniLibs）
+# 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 # ANDROID_TARGET 默认 aarch64-linux-android35；16KB 页模拟器/验证可传 x86_64-linux-android35。
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${1:-$HERE/out}"
+# 第一方声明头门禁：缺失即停止构建。
+bash "$HERE/check-declarations.sh"
 CC_BIN="${CC:-}"
 TARGET="${ANDROID_TARGET:-aarch64-linux-android35}"
 

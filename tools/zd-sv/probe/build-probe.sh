@@ -12,6 +12,9 @@ REPO_ROOT="$(cd "$ZDSV_DIR/../.." && pwd)"
 OUT="${1:-$HERE/out}"
 KEYSTORE="${ZD_SV_KEYSTORE:-$HOME/.android/debug.keystore}"
 
+# 第一方声明头门禁：缺失即停止构建。
+bash "$ZDSV_DIR/check-declarations.sh"
+
 HOST=""
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) HOST=windows-x86_64 ;;

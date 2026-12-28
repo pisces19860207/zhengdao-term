@@ -1,5 +1,6 @@
 #!/bin/bash
 # 证道终端第一方原型 · zd_sv 2C 覆盖率驱动路径逃逸 fuzz（在 guest rootfs 内运行）
+# 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 # 覆盖：宿主侧 rootfs 外哨兵、相对/绝对/dirfd/symlink/多级 ".."、bind、openat2 resolve 标志、
 # truncate / xattr / AF_UNIX sendto/sendmsg/sendmmsg、open_tree / io_uring 绕过面；
 # 固定种子与固定轮次，按路径形状×API×基址×结果维护覆盖率并做 novelty 引导变异。

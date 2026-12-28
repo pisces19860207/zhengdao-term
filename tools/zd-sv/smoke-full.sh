@@ -1,5 +1,6 @@
 #!/bin/bash
 # 证道终端第一方原型 · zd_sv 完整 Debian rootfs 工具链烟雾测试（在 guest rootfs 内运行）
+# 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 set -e
 
 echo "== apt/dpkg"

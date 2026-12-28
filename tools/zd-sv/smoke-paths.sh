@@ -1,5 +1,6 @@
 #!/bin/bash
 # 证道终端第一方原型 · zd_sv 2C 路径边界回归（在 guest rootfs 内运行）
+# 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 # 覆盖：相对路径/ dirfd / chdir / fchdir / 符号链接 / statfs / inotify / AF_UNIX /
 # openat2 的 ".." 越根钳制，以及长路径、符号链接环与无效 dirfd 的失败收敛。
 # 仅依赖 bash + python3。
