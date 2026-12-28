@@ -1361,6 +1361,45 @@ static int fn_cloexec_low_high_fds(void)
     return 0;
 }
 
+static int fn_cloexec_raw_helper(void)
+{
+    const char *helper = "/tmp/zd_sv_cloexec_raw";
+    if (access(helper, X_OK) != 0) {
+        printf("CLOEXEC_RAW_HELPER_MISSING path=%s errno=%d\n", helper, errno);
+        return 1;
+    }
+    pid_t p = fork();
+    if (p < 0) return 2;
+    if (p == 0) {
+        alarm(20);
+        struct rlimit rl;
+        if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < 4096) {
+            rl.rlim_cur = rl.rlim_max < 4096 ? rl.rlim_max : 4096;
+            setrlimit(RLIMIT_NOFILE, &rl);
+        }
+        static const int targets[4] = { 0, 1, 2, 2300 };
+        for (int i = 0; i < 4; i++) {
+            int fd = open("/dev/null", O_RDONLY);
+            if (fd < 0) _exit(10 + i);
+            if (dup2(fd, targets[i]) != targets[i]) _exit(20 + i);
+            if (fd != targets[i]) close(fd);
+            if (fcntl(targets[i], F_SETFD, FD_CLOEXEC) != 0) _exit(30 + i);
+        }
+        char *const argv[] = { (char *)helper, NULL };
+        char *const envp[] = { NULL };
+        syscall(__NR_execve, helper, argv, envp);
+        _exit(77);
+    }
+    int st = 0;
+    if (waitpid(p, &st, 0) < 0) return 3;
+    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+        printf("CLOEXEC_RAW_FAIL status=0x%x\n", st);
+        return 4;
+    }
+    printf("ZD_SV_CLOEXEC_RAW_OK\n");
+    return 0;
+}
+
 /* ---------------- P2-5 guest SIGSYS virtual disposition ----------------- */
 
 static volatile sig_atomic_t g_sigsys_seen;
@@ -1776,6 +1815,7 @@ int main(int argc, char **argv)
     run_case("exec_many_args_env_shebang", fn_exec_many_args_and_env);
     run_case("exec_relative_symlink_dotdot", fn_exec_relative_symlink_dotdot);
     run_case("cloexec_low_high_fds", fn_cloexec_low_high_fds);
+    run_case("cloexec_raw_helper", fn_cloexec_raw_helper);
     run_case("guest_sigsys_virtual", fn_guest_sigsys_virtual);
     run_case("sigprocmask_validate_order", fn_sigprocmask_validate_order);
     run_case("unix_writeback_error", fn_unix_writeback_error);

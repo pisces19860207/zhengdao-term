@@ -32,6 +32,12 @@ RESOLVE_BENEATH = 0x08
 RESOLVE_IN_ROOT = 0x10
 RESOLVE_CACHED = 0x20
 SYS_accept = 202 if platform.machine() in ("aarch64", "arm64") else 43
+if platform.machine() in ("aarch64", "arm64"):
+    SYS_fsetxattr = 7
+    SYS_fremovexattr = 16
+else:
+    SYS_fsetxattr = 190
+    SYS_fremovexattr = 199
 
 created = []
 dirs = []
@@ -187,6 +193,180 @@ def unix_peer_rewrite(base):
             cli.close()
     except Exception as e:
         check("unix_peer_rewrite_exception", False, repr(e))
+
+
+def fd_meta_checks():
+    """WP-1 fd metadata syscalls: guest, bind, memfd/pipe/socket, protected, internal."""
+    def raw(nr, *args):
+        ctypes.set_errno(0)
+        r = libc.syscall(ctypes.c_long(nr), *args)
+        return r, ctypes.get_errno()
+
+    def fcntl_xattr(nr, fd, name, value=None):
+        if value is not None:
+            return raw(nr, ctypes.c_int(fd), ctypes.c_char_p(name),
+                       ctypes.c_char_p(value), ctypes.c_size_t(len(value)),
+                       ctypes.c_int(0))
+        return raw(nr, ctypes.c_int(fd), ctypes.c_char_p(name))
+
+    def py_err(fn):
+        try:
+            res = fn()
+            return (0 if res is None else res), 0
+        except OSError as e:
+            return -1, e.errno
+
+    statvfs_fields = ("f_bsize", "f_frsize", "f_blocks", "f_bfree",
+                      "f_bavail", "f_files", "f_ffree", "f_favail",
+                      "f_flag", "f_namemax")
+
+    def same_statfs(fd, path):
+        a = os.fstatvfs(fd)
+        b = os.statvfs(path)
+        return all(getattr(a, f) == getattr(b, f) for f in statvfs_fields)
+
+    def regular_fd(name, path, bind=False):
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o644)
+        try:
+            os.write(fd, b"0123456789")
+            r, e = py_err(lambda: os.ftruncate(fd, 4))
+            size = os.fstat(fd).st_size if r == 0 else -1
+            check("fdmeta_%s_ftruncate" % name, r == 0 and size == 4,
+                  "r=%d errno=%d size=%d" % (r, e, size))
+            r, e = py_err(lambda: os.ftruncate(fd, 10))
+            check("fdmeta_%s_ftruncate_grow" % name, r == 0 and
+                  os.fstat(fd).st_size == 10, "r=%d errno=%d" % (r, e))
+            r, e = py_err(lambda: os.fchmod(fd, 0o600))
+            mode = stat.S_IMODE(os.fstat(fd).st_mode)
+            check("fdmeta_%s_fchmod" % name, r == 0 and mode == 0o600,
+                  "r=%d errno=%d mode=%o" % (r, e, mode))
+            uid, gid = os.getuid(), os.getgid()
+            r, e = py_err(lambda: os.fchown(fd, uid, gid))
+            check("fdmeta_%s_fchown" % name, r == 0,
+                  "r=%d errno=%d uid=%d gid=%d" % (r, e, uid, gid))
+            r, e = py_err(lambda: same_statfs(fd, path))
+            check("fdmeta_%s_fstatfs" % name, r == 1,
+                  "r=%d errno=%d" % (r, e))
+            xr, xe = fcntl_xattr(SYS_fsetxattr, fd, b"user.zd_sv_fdmeta",
+                                 b"meta")
+            if xr == 0:
+                rr, re = fcntl_xattr(SYS_fremovexattr, fd,
+                                     b"user.zd_sv_fdmeta")
+                check("fdmeta_%s_xattr" % name, rr == 0,
+                      "set=0 remove=%d errno=%d" % (rr, re))
+            elif xe in (errno.ENOTSUP, getattr(errno, "EOPNOTSUPP", errno.ENOTSUP),
+                        errno.EPERM):
+                print("FD_META_XATTR_SKIP", name, "errno=%d" % xe)
+            else:
+                check("fdmeta_%s_xattr" % name, False,
+                      "fsetxattr r=%d errno=%d" % (xr, xe))
+        finally:
+            os.close(fd)
+            rm(path)
+
+    root_path = "/tmp/zd_sv_fdmeta_%d" % pid
+    bind_path = "/dev/shm/zd_sv_fdmeta_%d" % pid
+    regular_fd("guest", root_path)
+    if os.path.isdir("/dev/shm"):
+        regular_fd("bind", bind_path, bind=True)
+    else:
+        check("fdmeta_bind_ftruncate", False, "/dev/shm missing")
+
+    # memfd ftruncate must keep working; pipe/socket fstatfs pass through.
+    if hasattr(os, "memfd_create"):
+        try:
+            mfd = os.memfd_create("zd_sv_fdmeta", 0)
+            try:
+                r, e = py_err(lambda: os.ftruncate(mfd, 8192))
+                size = os.fstat(mfd).st_size if r == 0 else -1
+                check("fdmeta_memfd_ftruncate", r == 0 and size == 8192,
+                      "r=%d errno=%d size=%d" % (r, e, size))
+                r, e = py_err(lambda: os.fstatvfs(mfd))
+                check("fdmeta_memfd_fstatfs", r != -1,
+                      "ok=%s errno=%d" % (r != -1, e))
+            finally:
+                os.close(mfd)
+        except OSError as e:
+            check("fdmeta_memfd_ftruncate", False, "errno=%d" % e.errno)
+    else:
+        print("FD_META_MEMFD_SKIP no os.memfd_create")
+    try:
+        pr, pw = os.pipe()
+        try:
+            r, e = py_err(lambda: os.fstatvfs(pr))
+            check("fdmeta_pipe_fstatfs", r != -1,
+                  "ok=%s errno=%d" % (r != -1, e))
+        finally:
+            os.close(pr)
+            os.close(pw)
+    except OSError as e:
+        check("fdmeta_pipe_fstatfs", False, "errno=%d" % e.errno)
+    try:
+        s1, s2 = socket.socketpair()
+        try:
+            r, e = py_err(lambda: os.fstatvfs(s1.fileno()))
+            check("fdmeta_socket_fstatfs", r != -1,
+                  "ok=%s errno=%d" % (r != -1, e))
+        finally:
+            s1.close()
+            s2.close()
+    except OSError as e:
+        check("fdmeta_socket_fstatfs", False, "errno=%d" % e.errno)
+
+    # Protected /proc and /sys fd: mutations EACCES, fstatfs read-only allowed.
+    uid, gid = os.getuid(), os.getgid()
+    for label, path in (("proc", "/proc/self/status"),
+                        ("sys", "/sys/devices/system/cpu/online")):
+        try:
+            pfd = os.open(path, O_RDONLY)
+        except OSError as e:
+            check("fdmeta_%s_open" % label, False, "errno=%d" % e.errno)
+            continue
+        try:
+            for opname, fn in (
+                ("fchmod", lambda f=pfd: os.fchmod(f, 0o600)),
+                ("fchown", lambda f=pfd: os.fchown(f, uid, gid)),
+                ("ftruncate", lambda f=pfd: os.ftruncate(f, 0)),
+            ):
+                r, e = py_err(fn)
+                check("fdmeta_%s_%s_eacces" % (label, opname),
+                      r == -1 and e == errno.EACCES,
+                      "r=%d errno=%d want=EACCES" % (r, e))
+            xr, xe = fcntl_xattr(SYS_fsetxattr, pfd,
+                                 b"user.zd_sv_fdmeta_prot", b"x")
+            check("fdmeta_%s_fsetxattr_eacces" % label,
+                  xr == -1 and xe == errno.EACCES,
+                  "r=%d errno=%d" % (xr, xe))
+            xr, xe = fcntl_xattr(SYS_fremovexattr, pfd,
+                                 b"user.zd_sv_fdmeta_prot")
+            check("fdmeta_%s_fremovexattr_eacces" % label,
+                  xr == -1 and xe == errno.EACCES,
+                  "r=%d errno=%d" % (xr, xe))
+            r, e = py_err(lambda f=pfd: same_statfs(f, path))
+            check("fdmeta_%s_fstatfs_allowed" % label, r == 1,
+                  "r=%d errno=%d" % (r, e))
+        finally:
+            os.close(pfd)
+
+    # Internal fd 900 (rootfd) and an invalid fd must be EBADF for all six.
+    for label, fd in (("internal900", 900), ("invalid", 77777)):
+        for opname, fn in (
+            ("fstatfs", lambda f=fd: os.fstatvfs(f)),
+            ("fchmod", lambda f=fd: os.fchmod(f, 0o600)),
+            ("fchown", lambda f=fd: os.fchown(f, uid, gid)),
+            ("ftruncate", lambda f=fd: os.ftruncate(f, 0)),
+        ):
+            r, e = py_err(fn)
+            check("fdmeta_%s_%s_ebadf" % (label, opname),
+                  r == -1 and e == errno.EBADF,
+                  "r=%d errno=%d want=EBADF" % (r, e))
+        xr, xe = fcntl_xattr(SYS_fsetxattr, fd, b"user.zd_sv_fdmeta_bad",
+                             b"x")
+        check("fdmeta_%s_fsetxattr_ebadf" % label,
+              xr == -1 and xe == errno.EBADF, "r=%d errno=%d" % (xr, xe))
+        xr, xe = fcntl_xattr(SYS_fremovexattr, fd, b"user.zd_sv_fdmeta_bad")
+        check("fdmeta_%s_fremovexattr_ebadf" % label,
+              xr == -1 and xe == errno.EBADF, "r=%d errno=%d" % (xr, xe))
 
 
 def main():
@@ -642,6 +822,43 @@ def main():
                 os.close(fd)
             check("openat2_in_root_no_xdev_bind_denied",
                   fd < 0 and err == errno.EACCES, "fd=%d errno=%d" % (fd, err))
+
+            # WP-2: BENEATH/IN_ROOT on bind roots and bind-base dirfds remain
+            # fail-closed (EXDEV at bind root from "/", EACCES at bind dirfd).
+            fd, err = openat2_raw(AT_FDCWD, b"/dev/null", O_RDONLY | O_CLOEXEC,
+                                  RESOLVE_BENEATH)
+            if fd >= 0:
+                os.close(fd)
+            check("openat2_beneath_bind_root_exdev",
+                  fd < 0 and err == errno.EXDEV, "fd=%d errno=%d" % (fd, err))
+
+            fd, err = openat2_raw(AT_FDCWD, b"/dev/null", O_RDONLY | O_CLOEXEC,
+                                  RESOLVE_IN_ROOT)
+            if fd >= 0:
+                os.close(fd)
+            check("openat2_in_root_bind_root_exdev",
+                  fd < 0 and err == errno.EXDEV, "fd=%d errno=%d" % (fd, err))
+
+            fd_shm = os.open("/dev/shm", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            try:
+                for label, res in (("beneath", RESOLVE_BENEATH),
+                                   ("in_root", RESOLVE_IN_ROOT)):
+                    fd, err = openat2_raw(fd_shm, b"zd_sv_bind_base_probe",
+                                          O_RDONLY | O_CLOEXEC, res)
+                    if fd >= 0:
+                        os.close(fd)
+                    check("openat2_%s_dev_shm_dirfd_eacces" % label,
+                          fd < 0 and err == errno.EACCES,
+                          "fd=%d errno=%d" % (fd, err))
+            finally:
+                os.close(fd_shm)
+
+            fd, err = openat2_raw(AT_FDCWD, b"/dev/null", O_RDONLY | O_CLOEXEC,
+                                  RESOLVE_NO_XDEV)
+            if fd >= 0:
+                os.close(fd)
+            check("openat2_no_xdev_root_to_bind_exdev",
+                  fd < 0 and err == errno.EXDEV, "fd=%d errno=%d" % (fd, err))
         finally:
             os.close(fd_proc)
             os.close(fd_tmp)
@@ -954,10 +1171,19 @@ def main():
     except Exception as e:
         check("review_regressions", False, repr(e))
 
+    # 10) WP-1 fd metadata syscall boundaries: /proc /sys protected, internal
+    #     and invalid fds, memfd/pipe/socket passthrough and ordinary files.
+    try:
+        fd_meta_checks()
+    except Exception as e:
+        check("fd_meta_exception", False, repr(e))
+
     cleanup_all()
     if fails:
         print("PATH_FAILS=%d" % fails)
         sys.exit(1)
+    print("BINDS_OPENAT2_ROOT_EXDEV_OK")
+    print("ZD_SV_FD_META_OK")
     print("ZD_SV_PATHS_SMOKE_OK")
 
 

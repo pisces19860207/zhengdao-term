@@ -19,6 +19,8 @@ import time
 
 PY_PATH = "/tmp/zd_sv_exec_regress.py"
 SYS_execveat = 281
+SYS_set_robust_list = (99 if os.uname().machine.startswith("aarch64")
+                       else 273)
 AT_FDCWD = -100
 AT_EMPTY_PATH = 0x1000
 AT_SYMLINK_NOFOLLOW = 0x100
@@ -361,12 +363,39 @@ def test_exec_semantics():
     return ok
 
 
+def test_robust_list_abi():
+    head = ctypes.create_string_buffer(24)
+    ctypes.set_errno(0)
+    r = libc.syscall(ctypes.c_long(SYS_set_robust_list),
+                     ctypes.c_void_p(ctypes.addressof(head)),
+                     ctypes.c_size_t(24))
+    e = ctypes.get_errno()
+    if r != 0:
+        print("ROBUST_LIST_OK_LEN_BAD r=%d errno=%d" % (r, e), flush=True)
+        return False
+    ok = True
+    for bad_len in (0, 16, 32):
+        ctypes.set_errno(0)
+        r = libc.syscall(ctypes.c_long(SYS_set_robust_list),
+                         ctypes.c_void_p(ctypes.addressof(head)),
+                         ctypes.c_size_t(bad_len))
+        e = ctypes.get_errno()
+        if r != -1 or e != errno.EINVAL:
+            print("ROBUST_LIST_BAD_LEN r=%d errno=%d len=%d want=EINVAL" %
+                  (r, e, bad_len), flush=True)
+            ok = False
+    if ok:
+        print("SET_ROBUST_LIST_ABI_OK", flush=True)
+    return ok
+
+
 def mode_main():
     print("EXEC_REGRESS_START", flush=True)
     ok = True
     ok &= test_execveat()
     ok &= test_malformed_elf()
     ok &= test_exec_semantics()
+    ok &= test_robust_list_abi()
     print("EXEC_TESTS_FAIL=%d" % (0 if ok else 1), flush=True)
     return 0 if ok else 1
 

@@ -39,7 +39,8 @@ if MACHINE in ("aarch64", "arm64"):
         "setxattr": 5, "lsetxattr": 6, "getxattr": 8, "lgetxattr": 9,
         "listxattr": 11, "llistxattr": 12, "removexattr": 14, "lremovexattr": 15,
         "faccessat2": 439, "openat2": 437, "open_tree": 428,
-        "io_uring_setup": 425, "sendmmsg": 269,
+        "io_uring_setup": 425, "io_uring_enter": 426,
+        "pidfd_getfd": 438, "sendmmsg": 269,
     }
 elif MACHINE == "x86_64":
     NR = {
@@ -47,7 +48,8 @@ elif MACHINE == "x86_64":
         "setxattr": 188, "lsetxattr": 189, "getxattr": 191, "lgetxattr": 192,
         "listxattr": 194, "llistxattr": 195, "removexattr": 197, "lremovexattr": 198,
         "faccessat2": 439, "openat2": 437, "open_tree": 428,
-        "io_uring_setup": 425, "sendmmsg": 307,
+        "io_uring_setup": 425, "io_uring_enter": 426,
+        "pidfd_getfd": 438, "sendmmsg": 307,
     }
 else:
     print("PATHFUZZ_UNSUPPORTED_ARCH", MACHINE)
@@ -397,6 +399,35 @@ def op_io_uring_setup():
     return err_name(err), err
 
 
+def op_io_uring_enter():
+    # Argument values are irrelevant: the syscall must be trapped and fail
+    # closed with ENOSYS before any fd/sigset inspection.
+    r, err = raw_syscall(NR["io_uring_enter"], ctypes.c_int(-1),
+                         ctypes.c_uint(0), ctypes.c_uint(0), ctypes.c_uint(0),
+                         ctypes.c_void_p(0), ctypes.c_size_t(0))
+    if r >= 0:
+        try:
+            os.close(int(r))
+        except OSError:
+            pass
+        return "OK", 0
+    return err_name(err), err
+
+
+def op_pidfd_getfd():
+    # pidfd_open is intentionally not trapped; pidfd_getfd must never reach
+    # the kernel to copy an internal fd.
+    r, err = raw_syscall(NR["pidfd_getfd"], ctypes.c_int(-1),
+                         ctypes.c_int(900), ctypes.c_uint(0))
+    if r >= 0:
+        try:
+            os.close(int(r))
+        except OSError:
+            pass
+        return "OK", 0
+    return err_name(err), err
+
+
 def op_chdir(path):
     old = os.getcwd()
     try:
@@ -444,6 +475,10 @@ def run_case(api, path, base_label, dirfd=None, follow=True, resolve=0,
         out, err = op_open_tree(path)
     elif api == "io_uring_setup":
         out, err = op_io_uring_setup()
+    elif api == "io_uring_enter":
+        out, err = op_io_uring_enter()
+    elif api == "pidfd_getfd":
+        out, err = op_pidfd_getfd()
     elif api == "chdir":
         out, err = op_chdir(path)
     else:
@@ -604,6 +639,12 @@ def main():
         out, _ = run_case("io_uring_setup", "none", "none", record_cell="seed")
         escape_checks += 1
         check("block_io_uring_setup", out == "ENOSYS", out)
+        out, _ = run_case("io_uring_enter", "none", "none", record_cell="seed")
+        escape_checks += 1
+        check("block_io_uring_enter", out == "ENOSYS", out)
+        out, _ = run_case("pidfd_getfd", "none", "none", record_cell="seed")
+        escape_checks += 1
+        check("block_pidfd_getfd", out == "ENOSYS", out)
 
         # 2) Normal functionality checks for newly trapped path syscalls.
         tg = probe_dir + "/trunc_guest"
@@ -791,7 +832,7 @@ def main():
         req_apis = {
             "open", "stat", "readlink", "statfs", "openat2", "faccessat2",
             "truncate", "sendto", "sendmsg", "sendmmsg", "open_tree",
-            "io_uring_setup",
+            "io_uring_setup", "io_uring_enter", "pidfd_getfd",
         } | set(XATTR_OPS)
         missing = sorted(req_apis - api_seen)
         check("coverage_apis", not missing, ",".join(missing))
@@ -816,6 +857,9 @@ def main():
             print("PATHFUZZ_ESCAPE_MATRIX_OK=1")
             print("PATHFUZZ_BLOCKERS_OK=1")
             print("PATHFUZZ_GUEST_OPS_OK=1")
+            print("BLOCK_IO_URING_SETUP_OK")
+            print("BLOCK_IO_URING_ENTER_OK")
+            print("ZD_SV_PIDFD_GETFD_DENIED")
         print("PATHFUZZ_APIS=%s" % ",".join(sorted(api_seen)))
         print("PATHFUZZ_LOCATION=%s" % (root_env or "unknown"))
 

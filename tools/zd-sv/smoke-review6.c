@@ -584,6 +584,164 @@ static int fn_p2e_bind_roundtrip(void)
     return 0;
 }
 
+/* ---------------- P2-E bind peer address rewriting ---------------------- */
+
+static int bind_sock(struct sockaddr_un *sa, const char *path)
+{
+    memset(sa, 0, sizeof(*sa));
+    sa->sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof(sa->sun_path)) return -1;
+    strncpy(sa->sun_path, path, sizeof(sa->sun_path) - 1);
+    return 0;
+}
+
+static socklen_t bind_sock_len(const char *path)
+{
+    return (socklen_t)(offsetof(struct sockaddr_un, sun_path) +
+                       strlen(path) + 1);
+}
+
+static int peer_is_guest_path(const struct sockaddr_un *sa, socklen_t len,
+                              const char *want)
+{
+    if (!sa || len <= offsetof(struct sockaddr_un, sun_path)) return 0;
+    if (sa->sun_family != AF_UNIX) return 0;
+    if (strncmp(sa->sun_path, want, strlen(want)) != 0) return 0;
+    if (sa->sun_path[strlen(want)] != '\0') return 0;
+    if (strstr(sa->sun_path, "rootfs") != NULL) return 0;
+    if (strstr(sa->sun_path, "/data/") != NULL) return 0;
+    return 1;
+}
+
+static int fn_p2e_bind_peer_rewrite(void)
+{
+    char srv_dg[64], cli_dg[64], srv_st[64], cli_st[64];
+    snprintf(srv_dg, sizeof(srv_dg), "/dev/shm/ds%d", (int)getpid());
+    snprintf(cli_dg, sizeof(cli_dg), "/dev/shm/dc%d", (int)getpid());
+    snprintf(srv_st, sizeof(srv_st), "/dev/shm/ss%d", (int)getpid());
+    snprintf(cli_st, sizeof(cli_st), "/dev/shm/sc%d", (int)getpid());
+    unlink(srv_dg);
+    unlink(cli_dg);
+    unlink(srv_st);
+    unlink(cli_st);
+    int failed = 0;
+
+    // DGRAM: recvfrom / recvmsg must return the guest /dev/shm path, never the
+    // host rootfs/run/zd-shm prefix.
+    int srv = socket(AF_UNIX, SOCK_DGRAM, 0);
+    int cli = socket(AF_UNIX, SOCK_DGRAM, 0);
+    if (srv < 0 || cli < 0) {
+        if (srv >= 0) close(srv);
+        if (cli >= 0) close(cli);
+        return 1;
+    }
+    struct sockaddr_un sa_srv, sa_cli, peer;
+    if (bind_sock(&sa_srv, srv_dg) != 0 || bind_sock(&sa_cli, cli_dg) != 0 ||
+        bind(srv, (struct sockaddr *)&sa_srv, bind_sock_len(srv_dg)) != 0 ||
+        bind(cli, (struct sockaddr *)&sa_cli, bind_sock_len(cli_dg)) != 0) {
+        printf("P2E_PEER_DG_BIND_FAIL errno=%d\n", errno);
+        close(srv); close(cli);
+        unlink(srv_dg); unlink(cli_dg);
+        return 2;
+    }
+    if (sendto(cli, "F", 1, 0, (struct sockaddr *)&sa_srv,
+               bind_sock_len(srv_dg)) != 1) {
+        printf("P2E_PEER_DG_SEND_FAIL errno=%d\n", errno);
+        failed = 1;
+    } else {
+        char buf[16];
+        memset(&peer, 0, sizeof(peer));
+        socklen_t pl = (socklen_t)sizeof(peer);
+        ssize_t n = recvfrom(srv, buf, sizeof(buf), 0,
+                             (struct sockaddr *)&peer, &pl);
+        if (n != 1 || buf[0] != 'F' ||
+            !peer_is_guest_path(&peer, pl, cli_dg)) {
+            printf("P2E_PEER_RECVFROM_BAD n=%zd peer=%.*s want=%s\n",
+                   n, (int)strnlen(peer.sun_path, sizeof(peer.sun_path)),
+                   peer.sun_path, cli_dg);
+            failed = 1;
+        }
+    }
+    if (!failed) {
+        if (sendto(cli, "M", 1, 0, (struct sockaddr *)&sa_srv,
+                   bind_sock_len(srv_dg)) != 1) {
+            printf("P2E_PEER_DG_SEND2_FAIL errno=%d\n", errno);
+            failed = 1;
+        } else {
+            char buf[16];
+            struct iovec iov = { .iov_base = buf, .iov_len = sizeof(buf) };
+            memset(&peer, 0, sizeof(peer));
+            struct msghdr mh;
+            memset(&mh, 0, sizeof(mh));
+            mh.msg_name = &peer;
+            mh.msg_namelen = (socklen_t)sizeof(peer);
+            mh.msg_iov = &iov;
+            mh.msg_iovlen = 1;
+            ssize_t n = recvmsg(srv, &mh, 0);
+            if (n != 1 || buf[0] != 'M' ||
+                !peer_is_guest_path(&peer, mh.msg_namelen, cli_dg)) {
+                printf("P2E_PEER_RECVMSG_BAD n=%zd peer=%.*s want=%s\n",
+                       n, (int)strnlen(peer.sun_path, sizeof(peer.sun_path)),
+                       peer.sun_path, cli_dg);
+                failed = 1;
+            }
+        }
+    }
+    close(srv);
+    close(cli);
+    unlink(srv_dg);
+    unlink(cli_dg);
+
+    // STREAM: accept() must return the client's guest /dev/shm path and the
+    // accepted fd must stay usable.
+    srv = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (srv < 0) return 3;
+    if (bind_sock(&sa_srv, srv_st) != 0 ||
+        bind(srv, (struct sockaddr *)&sa_srv, bind_sock_len(srv_st)) != 0 ||
+        listen(srv, 4) != 0) {
+        printf("P2E_PEER_ST_LISTEN_FAIL errno=%d\n", errno);
+        close(srv); unlink(srv_st);
+        return 4;
+    }
+    cli = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (cli < 0) {
+        close(srv); unlink(srv_st);
+        return 5;
+    }
+    if (bind_sock(&sa_cli, cli_st) != 0 ||
+        bind(cli, (struct sockaddr *)&sa_cli, bind_sock_len(cli_st)) != 0 ||
+        connect(cli, (struct sockaddr *)&sa_srv, bind_sock_len(srv_st)) != 0) {
+        printf("P2E_PEER_ST_CONNECT_FAIL errno=%d\n", errno);
+        close(cli); close(srv); unlink(srv_st); unlink(cli_st);
+        return 6;
+    }
+    memset(&peer, 0, sizeof(peer));
+    socklen_t pl = (socklen_t)sizeof(peer);
+    int acc = accept(srv, (struct sockaddr *)&peer, &pl);
+    if (acc < 0) {
+        printf("P2E_PEER_ACCEPT_FAIL errno=%d\n", errno);
+        failed = 1;
+    } else {
+        if (!peer_is_guest_path(&peer, pl, cli_st)) {
+            printf("P2E_PEER_ACCEPT_BAD peer=%.*s want=%s\n",
+                   (int)strnlen(peer.sun_path, sizeof(peer.sun_path)),
+                   peer.sun_path, cli_st);
+            failed = 1;
+        }
+        if (!stream_works(acc, cli)) {
+            printf("P2E_PEER_ACCEPT_STREAM_UNUSABLE\n");
+            failed = 1;
+        }
+        close(acc);
+    }
+    close(cli);
+    close(srv);
+    unlink(srv_st);
+    unlink(cli_st);
+    if (!failed) printf("P2E_BIND_PEER_OK\n");
+    return failed ? 7 : 0;
+}
+
 /* ---------------- P2-F sendmmsg edge ordering --------------------------- */
 
 static int fn_p2f_sendmmsg_edges(void)
@@ -727,6 +885,7 @@ int main(void)
     run_case("p2c_fork_kill_window", fn_p2c_fork_kill_window);
     run_case("p2d_accept_writeback_edges", fn_p2d_accept_writeback_edges);
     run_case("p2e_bind_roundtrip", fn_p2e_bind_roundtrip);
+    run_case("p2e_bind_peer_rewrite", fn_p2e_bind_peer_rewrite);
     run_case("p2f_sendmmsg_edges", fn_p2f_sendmmsg_edges);
     run_case("p2g_argv_envp_limits", fn_p2g_argv_envp_limits);
 

@@ -162,6 +162,11 @@ for abi_target in \
   "$CLANG" "--target=$target" -O2 -static -pthread -s \
     -Wl,-z,max-page-size=16384 \
     -o "$OUT/$abi/zd_sv_hotpath_test" "$ZDSV_DIR/hotpath-adv-test.c"
+  # 裸 ELF CLOEXEC 回归 helper（不链接 libc；arm64/x86_64 均编译）
+  "$CLANG" "--target=$target" -O2 -nostdlib -static \
+    -fno-stack-protector -fno-builtin \
+    -Wl,-e,_start -Wl,-z,max-page-size=16384 -Wl,--build-id=none \
+    -o "$OUT/$abi/zd_sv_cloexec_raw" "$ZDSV_DIR/smoke-cloexec-raw.c"
 done
 cp "$OUT/arm64/libzd_sv_launch.so" "$OUT/build/apkroot/lib/arm64-v8a/libzd_sv_launch.so"
 cp "$OUT/x86_64/libzd_sv_launch.so" "$OUT/build/apkroot/lib/x86_64/libzd_sv_launch.so"

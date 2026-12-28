@@ -5,16 +5,18 @@
 // 原型边界：绝对路径按 guest cwd/rootfs 解析并做根目录钳制；相对路径（含
 // dirfd 相对与 AF_UNIX 相对路径）同样先映射到 guest 路径再解析并钳制在
 // rootfs/bind 内，dirfd 越界返回 -EXDEV（fchdir 也走 trap 校验并同步 guest cwd）；
-// 61 个路径、exec、信号、事件、目录枚举与套接字相关 syscall 走 trap（legacy clone 另按
-// CLONE_VFORK 条件 trap；truncate/xattr 路径族/AF_UNIX sendto/sendmsg/sendmmsg
-// 走翻译，recvfrom/recvmsg/accept/accept4 的 peer 地址回写为 guest 路径，
-// open_tree/io_uring_setup 返回 -ENOSYS 防止绕过路径翻译）；
+// 路径、exec、信号、事件、目录枚举、套接字与 fd 元数据相关 syscall 走 trap
+// （trap 清单见 seccomp 安装处；legacy clone 另按 CLONE_VFORK 条件 trap；
+// truncate/xattr 路径族/AF_UNIX sendto/sendmsg/sendmmsg 走翻译，
+// recvfrom/recvmsg/accept/accept4 的 peer 地址回写为 guest 路径，
+// open_tree/io_uring_setup/io_uring_enter/pidfd_getfd 返回 -ENOSYS 防止绕过路径
+// 翻译或复制内部 fd）；
 // clone3 回退 ENOSYS 让 glibc 用 legacy clone，vfork 风格
 // clone/vfork 在 trap 内转为私有 mm 的 fork 并用共享页同步 exec 结果（兼容
 // posix_spawn/subprocess）；进程内 execve/execveat 支持 ET_DYN/ET_EXEC + PT_INTERP，
 // 脚本 shebang 由调用方按 ENOEXEC 回退处理；exec 前终止其他线程、清理旧 guest
 // 映像/动态库映射并在跳转 trampoline 中回收旧栈；Android App 域叠加 seccomp 的外来
-// trap 在最终兜底返回 -ENOSYS（set_robust_list 返回 0），不再重发未知 syscall。
+// trap 在最终兜底返回 -ENOSYS（set_robust_list 校验 len 后返回 0/no-op），不再重发未知 syscall。
 #define _GNU_SOURCE
 #include <elf.h>
 #include <errno.h>
@@ -139,6 +141,61 @@
 #endif
 #ifndef __NR_close_range
 #define __NR_close_range 436
+#endif
+#ifndef __NR_pidfd_getfd
+#define __NR_pidfd_getfd 438
+#endif
+#ifndef __NR_io_uring_enter
+#define __NR_io_uring_enter 426
+#endif
+#ifndef __NR_set_robust_list
+#if defined(__aarch64__)
+#define __NR_set_robust_list 99
+#elif defined(__x86_64__)
+#define __NR_set_robust_list 273
+#endif
+#endif
+#ifndef __NR_fstatfs
+#if defined(__aarch64__)
+#define __NR_fstatfs 44
+#elif defined(__x86_64__)
+#define __NR_fstatfs 138
+#endif
+#endif
+#ifndef __NR_ftruncate
+#if defined(__aarch64__)
+#define __NR_ftruncate 46
+#elif defined(__x86_64__)
+#define __NR_ftruncate 77
+#endif
+#endif
+#ifndef __NR_fchmod
+#if defined(__aarch64__)
+#define __NR_fchmod 52
+#elif defined(__x86_64__)
+#define __NR_fchmod 91
+#endif
+#endif
+#ifndef __NR_fchown
+#if defined(__aarch64__)
+#define __NR_fchown 55
+#elif defined(__x86_64__)
+#define __NR_fchown 93
+#endif
+#endif
+#ifndef __NR_fsetxattr
+#if defined(__aarch64__)
+#define __NR_fsetxattr 7
+#elif defined(__x86_64__)
+#define __NR_fsetxattr 190
+#endif
+#endif
+#ifndef __NR_fremovexattr
+#if defined(__aarch64__)
+#define __NR_fremovexattr 16
+#elif defined(__x86_64__)
+#define __NR_fremovexattr 199
+#endif
 #endif
 #ifndef __NR_rt_sigsuspend
 #if defined(__aarch64__)
@@ -4866,11 +4923,39 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         return;
     }
 
-    if (nr == __NR_open_tree || nr == __NR_io_uring_setup) {
-        // Both syscalls can bypass seccomp path translation: open_tree()
-        // returns an O_PATH fd to an arbitrary host path resolved by the
-        // kernel, and io_uring submits path operations after seccomp. Fail
-        // with ENOSYS so callers use the checked syscall paths.
+    if (nr == __NR_fstatfs || nr == __NR_fchmod || nr == __NR_fchown ||
+        nr == __NR_ftruncate || nr == __NR_fsetxattr ||
+        nr == __NR_fremovexattr) {
+        // fd 型元数据 syscall：先拒绝非法/内部 fd，再对变更类入口校验 guest
+        // 路径是否命中受保护 /proc、/sys；fstatfs 为只读查询，与路径 statfs
+        // 一致允许透传只读结果。其余合法 fd（rootfs/bind、memfd、pipe、
+        // socket 等）原样交给内核，保留其正常语义与错误码。
+        int meta_fd = (int)r[0];
+        if (meta_fd < 0 || is_internal_fd(meta_fd) || !zfd_alive(meta_fd)) {
+            r[0] = (unsigned long)-EBADF;
+            return;
+        }
+        if (nr != __NR_fstatfs) {
+            char meta_guest[ZD_MAX_PATH];
+            if (fd_to_guest_path(meta_fd, meta_guest, sizeof(meta_guest)) == 0 &&
+                policy_guest_path_protected(meta_guest)) {
+                r[0] = (unsigned long)-EACCES;
+                return;
+            }
+        }
+        r[0] = (unsigned long)gate6(nr, (long)r[0], (long)r[1], (long)r[2],
+                                    (long)r[3], (long)r[4], (long)r[5]);
+        return;
+    }
+
+    if (nr == __NR_open_tree || nr == __NR_io_uring_setup ||
+        nr == __NR_io_uring_enter || nr == __NR_pidfd_getfd) {
+        // These syscalls can bypass seccomp path translation or duplicate an
+        // internal fd into a low-numbered guest fd: open_tree() returns an
+        // O_PATH fd to an arbitrary host path resolved by the kernel,
+        // io_uring submits path operations after seccomp (and io_uring_enter
+        // can carry a temporary sigset), and pidfd_getfd() can copy an internal
+        // rootfd/bindfd. Fail closed with ENOSYS so callers use checked paths.
         r[0] = (unsigned long)-ENOSYS;
         return;
     }
@@ -5949,9 +6034,22 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
     }
 
     if (nr == __NR_set_robust_list) {
-        // Android app domains trap set_robust_list; guest static/dynamic
-        // runtimes may call it during startup, so accept as a no-op.
-        r[0] = 0;
+        // Guest static/dynamic runtimes call set_robust_list during startup.
+        // The prototype cannot install a real robust list under the App-domain
+        // outer seccomp policy, so validate the 64-bit ABI length (24 bytes =
+        // three pointers) and accept a valid call as an explicit no-op.
+        // Robust-futex owner-death cleanup is NOT provided; invalid lengths
+        // fail with -EINVAL instead of being silently accepted.
+        struct zd_robust_list_head {
+            void *next;
+            long futex_offset;
+            void *list_op_pending;
+        };
+        _Static_assert(sizeof(struct zd_robust_list_head) == 24,
+                       "64-bit robust_list_head ABI size");
+        r[0] = (r[1] == sizeof(struct zd_robust_list_head))
+                   ? 0UL
+                   : (unsigned long)-EINVAL;
         return;
     }
 
@@ -6202,7 +6300,10 @@ static int install_filter(void)
         __NR_lremovexattr, __NR_sendto, __NR_sendmsg, __NR_sendmmsg,
         __NR_recvfrom, __NR_recvmsg, __NR_recvmmsg,
         __NR_accept, __NR_accept4,
-        __NR_open_tree, __NR_io_uring_setup,
+        __NR_open_tree, __NR_io_uring_setup, __NR_io_uring_enter,
+        __NR_pidfd_getfd, __NR_set_robust_list,
+        __NR_fstatfs, __NR_fchmod, __NR_fchown, __NR_ftruncate,
+        __NR_fsetxattr, __NR_fremovexattr,
         __NR_close, __NR_close_range, __NR_dup, __NR_dup3, __NR_fcntl,
         ZD_NR_getdents64,
         __NR_exit, __NR_exit_group, __NR_timer_create, __NR_timer_delete,
