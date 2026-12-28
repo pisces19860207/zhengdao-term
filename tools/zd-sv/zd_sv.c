@@ -2717,11 +2717,11 @@ static int scan_task_tids(int send_sig, long tgid, int *out_rem, int *out_sent)
 // invoke the per-thread exit syscall.
 static int terminate_other_threads(void)
 {
+    // No exec owns a kill window here: clear any stale value inherited from
+    // a parent forked mid-sweep before any early return (including gettid).
+    __atomic_store_n(&g_exec_kill_owner, 0, __ATOMIC_RELEASE);
     int self = zgettid();
     if (self <= 0) return -EAGAIN;
-    // No exec owns a kill window here: clear any stale value inherited from
-    // a parent forked mid-sweep, including every early-return path below.
-    __atomic_store_n(&g_exec_kill_owner, 0, __ATOMIC_RELEASE);
     int rem = 0;
     int r = scan_task_tids(0, 0, &rem, NULL);
     if (r < 0) {
