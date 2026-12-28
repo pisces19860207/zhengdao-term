@@ -1739,13 +1739,65 @@ static int proc_fd_guest_path_parse(const char *abs, int *out_fd)
     return proc_parse_fd_digits(p, (size_t)(e - p), out_fd);
 }
 
-// Identify an intermediate/final component that is the digit under a procfs
-// .../fd directory, so resolve_abs_ex can treat its magic link as a guest
-// fd target rather than a host absolute symlink.
-static int proc_fd_dir_comp_is_magic(const struct bind_ent *b, int dirfd,
-                                     const char *comp, int *out_fd)
+// Normalize only "." components, repeated slashes and trailing slashes for
+// matching equivalent /proc fd path spellings. It deliberately does not
+// collapse ".." or resolve symlinks; callers fall back to the full component
+// resolver when this rejects a path.
+static int proc_lex_trim_dots(const char *in, char *out, size_t outsz)
 {
-    if (!b || b->kind != ZD_BIND_PROC || !comp || !*comp) return 0;
+    if (!in || in[0] != '/' || outsz < 2) return -1;
+    size_t o = 1;
+    out[0] = '/';
+    const char *p = in;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *s = p;
+        while (*p && *p != '/') p++;
+        size_t len = (size_t)(p - s);
+        if (len == 1 && s[0] == '.') continue;
+        if (len == 2 && s[0] == '.' && s[1] == '.') return -1;
+        if (o > 1) {
+            if (o + 1 >= outsz) return -1;
+            out[o++] = '/';
+        }
+        if (o + len >= outsz) return -1;
+        zmemcpy(out + o, s, len);
+        o += len;
+    }
+    out[o] = 0;
+    return 0;
+}
+
+static int zdsv_user_write(void *udst, const void *src, size_t len);
+
+// Translate fd magic link readlink content and write it to the guest buffer.
+// Used by both the normalized direct-path fast branch and the final-component
+// resolver fallback so every equivalent path spelling shares one contract.
+static long proc_fd_readlink_view(int pvfd, void *ubuf, size_t ubufsz)
+{
+    if (is_internal_fd(pvfd) || !zfd_alive(pvfd)) return -ENOENT;
+    char raw[ZD_MAX_PATH], view[ZD_MAX_PATH];
+    int fr = fd_to_host_path(pvfd, raw, sizeof(raw));
+    if (fr != 0) return fr;
+    int vpath = 0, vdel = 0;
+    int tr = proc_fd_target_to_guest(raw, view, sizeof(view), &vpath, &vdel);
+    if (tr != 0) return tr;
+    size_t vlen = zslen(view);
+    if (ubufsz == 0) return -EINVAL;
+    if (ubuf == NULL) return -EFAULT;
+    size_t copy = vlen < ubufsz ? vlen : ubufsz;
+    if (zdsv_user_write(ubuf, view, copy) != 0) return -EFAULT;
+    return (long)copy;
+}
+
+// Identify an intermediate/final component that is the digit under a procfs
+// .../fd directory, so resolve_abs_ex and the generic readlinkat fallback can
+// treat its magic link as a guest fd target rather than a host absolute symlink.
+static int proc_fd_dir_path_comp_is_magic(int dirfd, const char *comp,
+                                          int *out_fd)
+{
+    if (!comp || !*comp) return 0;
     int fd = -1;
     if (!proc_parse_fd_digits(comp, zslen(comp), &fd)) return 0;
     char hp[256];
@@ -1753,8 +1805,15 @@ static int proc_fd_dir_comp_is_magic(const struct bind_ent *b, int dirfd,
     size_t l = zslen(hp);
     if (l < 4 || zscmp(hp + l - 3, "/fd") != 0) return 0;
     if (zsncmp(hp, "/proc/", 6) != 0) return 0;
-    *out_fd = fd;
+    if (out_fd) *out_fd = fd;
     return 1;
+}
+
+static int proc_fd_dir_comp_is_magic(const struct bind_ent *b, int dirfd,
+                                     const char *comp, int *out_fd)
+{
+    if (!b || b->kind != ZD_BIND_PROC) return 0;
+    return proc_fd_dir_path_comp_is_magic(dirfd, comp, out_fd);
 }
 
 // Return the logical guest cwd for AT_FDCWD-relative path resolution.
@@ -6186,42 +6245,21 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             return;
         }
         if ((nr == __NR_readlinkat || nr == __NR_openat) && path[0]) {
-            char pview[ZD_MAX_PATH];
+            char pview[ZD_MAX_PATH], pnorm[ZD_MAX_PATH];
             int pvfd = -1;
             int pvok = 0;
-            if (guest_abs_for_at((int)r[0], path, pview, sizeof(pview)) == 0) {
-                pvok = proc_fd_guest_path_parse(pview, &pvfd);
+            if (guest_abs_for_at((int)r[0], path, pview, sizeof(pview)) == 0 &&
+                proc_lex_trim_dots(pview, pnorm, sizeof(pnorm)) == 0) {
+                pvok = proc_fd_guest_path_parse(pnorm, &pvfd);
             }
             if (pvok) {
-                if (is_internal_fd(pvfd) || !zfd_alive(pvfd)) {
-                    r[0] = (unsigned long)-ENOENT;
+                if (nr == __NR_readlinkat) {
+                    r[0] = (unsigned long)proc_fd_readlink_view(
+                        pvfd, (void *)(uintptr_t)r[2], (size_t)r[3]);
                     return;
                 }
-                if (nr == __NR_readlinkat) {
-                    char raw[ZD_MAX_PATH], view[ZD_MAX_PATH];
-                    int fr = fd_to_host_path(pvfd, raw, sizeof(raw));
-                    if (fr != 0) { r[0] = (unsigned long)fr; return; }
-                    int vpath = 0, vdel = 0;
-                    int tr = proc_fd_target_to_guest(raw, view, sizeof(view),
-                                                     &vpath, &vdel);
-                    if (tr != 0) { r[0] = (unsigned long)tr; return; }
-                    size_t vlen = zslen(view);
-                    size_t ubufsz = (size_t)r[3];
-                    void *ubuf = (void *)(uintptr_t)r[2];
-                    if (ubufsz == 0) {
-                        r[0] = (unsigned long)-EINVAL;
-                        return;
-                    }
-                    if (ubuf == NULL) {
-                        r[0] = (unsigned long)-EFAULT;
-                        return;
-                    }
-                    size_t copy = vlen < ubufsz ? vlen : ubufsz;
-                    if (zdsv_user_write(ubuf, view, copy) != 0) {
-                        r[0] = (unsigned long)-EFAULT;
-                        return;
-                    }
-                    r[0] = (unsigned long)copy;
+                if (is_internal_fd(pvfd) || !zfd_alive(pvfd)) {
+                    r[0] = (unsigned long)-ENOENT;
                     return;
                 }
                 // openat on /proc/self/fd/<n>: for followed opens translate the
@@ -6301,8 +6339,15 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
                                 sizeof(name), &ro);
             if (rr != 0) { ret = rr; break; }
             if (nr == __NR_readlinkat) {
-                ret = gate5(__NR_readlinkat, dfd, (long)(uintptr_t)name,
-                            (long)r[2], (long)r[3]);
+                int magic_fd = -1;
+                if (proc_fd_dir_path_comp_is_magic(dfd, name, &magic_fd)) {
+                    ret = proc_fd_readlink_view(magic_fd,
+                                                (void *)(uintptr_t)r[2],
+                                                (size_t)r[3]);
+                } else {
+                    ret = gate5(__NR_readlinkat, dfd, (long)(uintptr_t)name,
+                                (long)r[2], (long)r[3]);
+                }
                 if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
                 break;
             }

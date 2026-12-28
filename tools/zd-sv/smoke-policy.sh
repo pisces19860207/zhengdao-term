@@ -139,16 +139,26 @@ class OpenHow(ctypes.Structure):
                 ("resolve", ctypes.c_uint64)]
 
 
-def openat2_err(path, flags, resolve=0):
+def openat2_fd(path, flags=O_RDONLY | O_CLOEXEC, resolve=0, dir_fd=AT_FDCWD):
     how = OpenHow(flags, 0, resolve)
+    p = path.encode() if isinstance(path, str) else path
     ctypes.set_errno(0)
-    fd = libc.syscall(ctypes.c_long(SYS_openat2), ctypes.c_int(AT_FDCWD),
-                      ctypes.c_char_p(path), ctypes.byref(how),
+    fd = libc.syscall(ctypes.c_long(SYS_openat2), ctypes.c_int(dir_fd),
+                      ctypes.c_char_p(p), ctypes.byref(how),
                       ctypes.c_size_t(ctypes.sizeof(how)))
-    if fd >= 0:
-        os.close(fd)
-        return 0
-    return ctypes.get_errno()
+    if fd < 0:
+        e = ctypes.get_errno()
+        raise OSError(e, os.strerror(e))
+    return fd
+
+
+def openat2_err(path, flags, resolve=0, dir_fd=AT_FDCWD):
+    try:
+        fd = openat2_fd(path, flags, resolve, dir_fd)
+    except OSError as e:
+        return e.errno
+    os.close(fd)
+    return 0
 
 
 check("proc_openat2_read_allowed",
@@ -320,6 +330,204 @@ except OSError as e:
     check("proc_fd_view_maps_still_readable", False, repr(e))
 check("proc_fd_view_maps_still_readonly",
       errno_of(lambda: os.open("/proc/self/maps", os.O_WRONLY)) in DENY)
+
+# 6b) WP-4 equivalent path forms: every path shape that resolves to a proc fd
+#     magic link must use the same virtual readlink/reopen translation. The
+#     test matrix covers dot segments, duplicate/trailing slashes, thread-self,
+#     own-pid and dirfd-relative readlinkat/openat/openat2.
+variant_start_fails = fails
+pid = os.getpid()
+
+
+def variant_list(n):
+    return [
+        ("self_dot", "/proc/self/fd/./%d" % n, None),
+        ("self_dblslash", "/proc/self/fd//%d" % n, None),
+        ("self_trailing", "/proc/self/fd/%d/" % n, None),
+        ("thread_self_dot", "/proc/thread-self/fd/./%d" % n, None),
+        ("thread_self_plain", "/proc/thread-self/fd/%d" % n, None),
+        ("own_pid_dot", "/proc/%d/fd/./%d" % (pid, n), None),
+        ("own_pid_plain", "/proc/%d/fd/%d" % (pid, n), None),
+        ("dirfd_dot", "./%d" % n, fd_dir),
+        ("dirfd_plain", "%d" % n, fd_dir),
+    ]
+
+
+def variant_readlink(path, dir_fd):
+    if dir_fd is None:
+        return os.readlink(path)
+    return os.readlink(path, dir_fd=dir_fd)
+
+
+def variant_open_read(path, dir_fd):
+    flags = O_RDONLY | O_CLOEXEC
+    fd = os.open(path, flags) if dir_fd is None else os.open(path, flags, dir_fd=dir_fd)
+    try:
+        return os.read(fd, 4096)
+    finally:
+        os.close(fd)
+
+
+def variant_openat2_read(path, dir_fd):
+    fd = openat2_fd(path, O_RDONLY | O_CLOEXEC, 0,
+                    AT_FDCWD if dir_fd is None else dir_fd)
+    try:
+        return os.read(fd, 4096)
+    finally:
+        os.close(fd)
+
+
+fd_dir = os.open("/proc/self/fd", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+fd_vroot = os.open("/etc/debian_version", O_RDONLY | O_CLOEXEC)
+root_data = os.pread(fd_vroot, 4096, 0)
+variant_bind = "/dev/shm/zd_sv_proc_fd_variant_%d" % pid
+try:
+    with open(variant_bind, "wb") as f:
+        f.write(b"ZD_SV_BIND_VARIANT_OK\n")
+    fdbind = os.open(variant_bind, O_RDONLY | O_CLOEXEC)
+    bind_data = os.pread(fdbind, 4096, 0)
+    try:
+        for label, pat, dfd in variant_list(fd_vroot):
+            try:
+                link = variant_readlink(pat, dfd)
+                ok = link == "/etc/debian_version" and no_host_prefix(link)
+                detail = repr(link)
+            except OSError as e:
+                ok = False
+                detail = "errno=%d" % e.errno
+            check("proc_fd_var_rootfs_readlink_" + label, ok, detail)
+        for label, pat, dfd in variant_list(fdbind):
+            try:
+                link = variant_readlink(pat, dfd)
+                ok = link == variant_bind and no_host_prefix(link)
+                detail = repr(link)
+            except OSError as e:
+                ok = False
+                detail = "errno=%d" % e.errno
+            check("proc_fd_var_bind_readlink_" + label, ok, detail)
+        for target, fd, want, path in (
+                ("rootfs", fd_vroot, root_data, "/etc/debian_version"),
+                ("bind", fdbind, bind_data, variant_bind)):
+            for api, reader in (("open", variant_open_read),
+                                ("openat2", variant_openat2_read)):
+                bad = []
+                for label, pat, dfd in variant_list(fd):
+                    try:
+                        got = reader(pat, dfd)
+                        if got != want:
+                            bad.append("%s:content" % label)
+                    except OSError as e:
+                        bad.append("%s:errno=%d" % (label, e.errno))
+                check("proc_fd_var_%s_%s_variants" % (target, api),
+                      not bad, ";".join(bad)[:300])
+        # Non-path fds keep kernel strings and explicit reopen ENXIO on all
+        # equivalent path forms.
+        s1, s2 = socket.socketpair()
+        pr, pw = os.pipe()
+        try:
+            nonpath_cases = [("socket", s1.fileno(), "socket:["),
+                             ("pipe", pr, "pipe:[")]
+            mfd = None
+            if hasattr(os, "memfd_create"):
+                try:
+                    mfd = os.memfd_create("zd_sv_var", 0)
+                    os.ftruncate(mfd, 1)
+                    nonpath_cases.append(("memfd", mfd, "/memfd:"))
+                except OSError as e:
+                    if e.errno not in (errno.ENOSYS, errno.EPERM):
+                        raise
+            for obj, ofd, prefix in nonpath_cases:
+                bad = []
+                for label, pat, dfd in variant_list(ofd):
+                    try:
+                        link = variant_readlink(pat, dfd)
+                        if not (link.startswith(prefix) and no_host_prefix(link)):
+                            bad.append("%s:link=%r" % (label, link))
+                    except OSError as e:
+                        bad.append("%s:errno=%d" % (label, e.errno))
+                check("proc_fd_var_%s_readlink_variants" % obj, not bad,
+                      ";".join(bad)[:300])
+                bad = []
+                for label, pat, dfd in variant_list(ofd):
+                    for api, reader in (("open", variant_open_read),
+                                        ("openat2", variant_openat2_read)):
+                        try:
+                            reader(pat, dfd)
+                            bad.append("%s:%s:opened" % (label, api))
+                        except OSError as e:
+                            if e.errno != errno.ENXIO:
+                                bad.append("%s:%s:errno=%d" %
+                                           (label, api, e.errno))
+                check("proc_fd_var_%s_reopen_enxio_variants" % obj, not bad,
+                      ";".join(bad)[:300])
+            if mfd is not None:
+                os.close(mfd)
+        finally:
+            s1.close()
+            s2.close()
+            os.close(pr)
+            os.close(pw)
+        # Internal fd 900 and a closed fd stay ENOENT for every path form.
+        bad = []
+        for label, pat, dfd in variant_list(900):
+            try:
+                variant_readlink(pat, dfd)
+                bad.append("%s:readlink_ok" % label)
+            except OSError as e:
+                if e.errno != errno.ENOENT:
+                    bad.append("%s:readlink_errno=%d" % (label, e.errno))
+            try:
+                fd_tmp = os.open(pat, O_RDONLY | O_CLOEXEC,
+                                 dir_fd=dfd) if dfd is not None else os.open(
+                                     pat, O_RDONLY | O_CLOEXEC)
+                os.close(fd_tmp)
+                bad.append("%s:open_ok" % label)
+            except OSError as e:
+                if e.errno != errno.ENOENT:
+                    bad.append("%s:open_errno=%d" % (label, e.errno))
+        check("proc_fd_var_internal_900_denied", not bad,
+              ";".join(bad)[:300])
+        fd_closed = os.open("/dev/null", O_RDONLY | O_CLOEXEC)
+        os.close(fd_closed)
+        bad = []
+        for label, pat, dfd in variant_list(fd_closed):
+            try:
+                variant_readlink(pat, dfd)
+                bad.append("%s:readlink_ok" % label)
+            except OSError as e:
+                if e.errno != errno.ENOENT:
+                    bad.append("%s:readlink_errno=%d" % (label, e.errno))
+        check("proc_fd_var_closed_denied", not bad, ";".join(bad)[:300])
+        # O_NOFOLLOW / O_CREAT|O_EXCL keep the original canonical semantics
+        # on a variant path (magic-link no-follow ELOOP; protected /proc write
+        # EACCES takes precedence over EEXIST).
+        vpath = "/proc/self/fd/./%d" % fd_vroot
+        nofollow_flags = O_RDONLY | O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0x20000)
+        excl_flags = O_WRONLY | O_CLOEXEC | os.O_CREAT | os.O_EXCL
+        e_nf_canon = errno_of(lambda: os.open("/proc/self/fd/%d" % fd_vroot,
+                                              nofollow_flags))
+        e_nf_var = errno_of(lambda: os.open(vpath, nofollow_flags))
+        check("proc_fd_var_nofollow_eloop",
+              e_nf_canon == errno.ELOOP and e_nf_var == errno.ELOOP,
+              "canon=%d var=%d" % (e_nf_canon, e_nf_var))
+        e_ex_canon = errno_of(lambda: os.open("/proc/self/fd/%d" % fd_vroot,
+                                              excl_flags, 0o600))
+        e_ex_var = errno_of(lambda: os.open(vpath, excl_flags, 0o600))
+        check("proc_fd_var_excl_eacces",
+              e_ex_canon == errno.EACCES and e_ex_var == errno.EACCES,
+              "canon=%d var=%d" % (e_ex_canon, e_ex_var))
+    finally:
+        os.close(fdbind)
+finally:
+    try:
+        os.unlink(variant_bind)
+    except FileNotFoundError:
+        pass
+    os.close(fd_vroot)
+    os.close(fd_dir)
+
+if fails == variant_start_fails:
+    print("ZD_SV_PROC_FD_VARIANT_OK")
 
 if fails == view_start_fails:
     print("ZD_SV_PROC_FD_VIEW_OK")
