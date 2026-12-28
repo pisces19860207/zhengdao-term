@@ -137,3 +137,8 @@ DONE
 - 未做（按边界）：契约固化、vPTY、Rust 化/生产接入、扩大 trap 覆盖、改路径/信号/exec 语义、放松白名单/隔离、热路径进一步加码（最小候选一次即达标，未做第二次修正）、缓存/开关两臂（未引入缓存或开关）、改冻结库/tag、改 `main`/`v0.2.7`/`vPTY`、合并 benchmark-only 分支、push。
 - 残余/限制：仅在设备 `AD3J023824001723`（PGT-AN10、Android 17、arm64-v8a、4KB 页）与本轮 rootfs/夹具上测得；未验证完整 Android 设备矩阵、16KB 运行时、P1-C 阻塞清位路径（探针仍如实保留 `P1C_IO_PGETEVENTS_THREAD_ENOSYS`／`BLOCK_PATH_UNVERIFIED` 记录，不能据此宣称 P1-C 通过）；未设置回归阈值；`exec_100` 波动较大且仅 3/5 重复同向，不作为改善声明；旧后端 `zd_proot` 使用既有基准 tracer 参数，不是完整生产 launcher 参数（未含 `--kill-on-exit`、`--link2symlink`、`-0`、`-w /root`、`-b home:/root`），且仍为 v0.2.7 自研生产 `zd_proot`，不是第三方 proot。
 - 声明边界：本轮通过只代表冻结 v1 与优化 v2 在本次设备/rootfs/夹具/协议下有了可复现对照读数；**不代表**可以替换 proot 或生产 `zd_proot`，**不是安全沙箱**，不代表现代工具链完整 Android 矩阵、16KB 运行时或 P1-C 已通过。冻结代码 `0b849c0` 与文档 `baf7041`、冻结记录 `eb28de8`、tag `accept/20261228/zd-sv-prototype` 未动；未 push；benchmark-only 夹具与分支仍只在本地 `bench/zd-sv-hotpath-20261228`（`809baae`）。
+
+## 验收并入补记（2026-12-28）
+
+- 本报告记录的热路径 v2 已通过验收，并在本地 `proto/zd-sv` 以 `git merge --ff-only perf/zd-sv-hotpath-20261228` 并入：`f6cf121 → ed8c0df → 71a0930 → 0cb7560 → 2b52b16 → 5ff69ab → 808bbaf → 77ec870`；并入后代码树 HEAD 为 `77ec870`，随后追加 docs-only 状态更新提交（最终 `proto/zd-sv` HEAD 见 `git log` 最新一条；本补记随该 docs 提交落地）。**v2 是已验收并入 `proto/zd-sv` 的热路径优化版，不是新的冻结 tag**；v1 冻结对象仍为代码 `0b849c0`＋文档 `baf7041`、冻结记录 `eb28de8`，tag `accept/20261228/zd-sv-prototype` 仍指向 `eb28de8`，未动。
+- 并入内容为既有 commit，未改写本报告测量数据与历史表述；`zd_sv.c` 自 `5ff69ab` 未变，性能结论仍属 `5ff69ab` 那一轮，本轮仅并入与同步文档，未重跑四臂或真机探针。下一步按既有 roadmap 进入契约固化前收口（fd 元数据、`/proc/self/maps`／guest fd 视图、`BENEATH`／`IN_ROOT` 等），再等契约固化后才进 vPTY；旧限制（x86_64 仅编译检查、现代工具链矩阵、16KB 运行时、P1-C、旧后端基准 tracer 参数、非安全沙箱、不能宣称替换 proot）均保留。

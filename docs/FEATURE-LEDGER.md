@@ -1,8 +1,8 @@
 # 证道终端 · 功能台账
 
 > 本仓自 2026-10-28 起**自己记账**（此前记在主仓私有台账里）。
-> 原则：**公开、朴素、可查**——这里记的是"终端这个 App 有什么、没有什么、哪些决定了不做"。
-> 主仓只记"主仓的事"；终端的事以本表为准。
+> 原则：**公开、朴素、可查**——这里记的是"终端这个 App 有什么、没有什么、哪些决定了不做"。 **顶部阅读提示（2026-12-28 当前状态 · 热路径 v2 已验收并入）**：本地 `proto/zd-sv` 已 fast-forward 并入热路径优化版 v2（`f6cf121 → ed8c0df → 71a0930 → 0cb7560 → 2b52b16 → 5ff69ab → 808bbaf → 77ec870`；并入后代码树 HEAD `77ec870`，随后 docs-only 状态更新提交见 `git log` 最新）。**v2 是已验收并入 `proto/zd-sv` 的热路径优化版，不是新的冻结 tag**；v1 冻结对象未动：代码 `0b849c0`＋文档 `baf7041`、冻结记录 `eb28de8`、本地 tag `accept/20261228/zd-sv-prototype` 仍指向 `eb28de8`。
+> 主仓只记"主仓的事"；终端的事以本表为准。 **v2 读数与下一步（2026-12-28）**：arm64 `libzd_sv.so` 93,184 B / SHA-256 `2f29373170cde6a7602e20313b86c4c434e50797c66941b4f2c1e6fad812a92a`；性能证据仍属 `5ff69ab`（此后 `zd_sv.c` 未变，本轮未重跑四臂）：六场景 v2/v1 几何平均 0.6898（降耗 31.02%，门槛 ≤0.80）、6/6 场景 ≤0.85、最差 0.763、六场景均 5/5 次独立重复同向；`exec_100` 单列 0.961x（快约 3.9%，3/5 同向，不触发停查）；同轮四臂 v2/native 1.665–2.717x、zd_proot/v2 5.133–11.909x（不跨轮拼接）；固定探针已含 hotpath 强制回归（`HOTPATH_ADV_CHECKS=1019`＋8 线程 960 项、`ZD_SV_HOTPATH_REGRESS_OK`，负例证明 fail-closed；canonical `%TEMP%\zd_r8_hotpath_probe_wired\probe_v2_wired\app_result.txt` 15,722 B / `b3b4729484e0ca7e9dc5d9ff34582c805af5eaeabe8f586ba19b88ad5da46357`，`ALL_EXIT_OK=1`、`PROBE_DONE=1`）。按既有 roadmap，下一步是契约固化前收口（fd 元数据、`/proc/self/maps`／guest fd 视图、`BENEATH`／`IN_ROOT` 等），再等契约固化后才进 vPTY；旧限制仍在：x86_64 仅编译检查、现代工具链矩阵、16KB 运行时、P1-C、旧后端用基准 tracer 参数而非完整生产 launcher、不是安全沙箱、不能宣称可替换 proot。
 
 ## 一、现状（这个 App 是什么）
 

@@ -178,3 +178,11 @@
 - 第 1 步不做 PTY、不做交互式终端（用户明确“先不急”）。
 - 不在 `main` 上改、不 push、不改版本号/生产产物、不动 `zd_proot`。
 - 不引入 PRoot/termux-proot/proot-rs 等第三方源码或二进制；不使用其名称/商标。
+
+## 5. 热路径 v2 验收并入与当前状态（2026-12-28 追加，不改写上方历史路线）
+
+- **并入**：本地 `proto/zd-sv` 已 `git merge --ff-only perf/zd-sv-hotpath-20261228`，由 `f6cf121` 快进至 `77ec870`（提交链 `f6cf121 → ed8c0df → 71a0930 → 0cb7560 → 2b52b16 → 5ff69ab → 808bbaf → 77ec870`，无 merge commit）；随后追加本轮 docs-only 状态更新提交，最终 `proto/zd-sv` HEAD 以 `git log` 最新一条为准。**v2 是已验收并入 `proto/zd-sv` 的热路径优化版，不是新的冻结 tag**；v1 冻结对象（代码 `0b849c0`＋文档 `baf7041`、冻结记录 `eb28de8`、tag `accept/20261228/zd-sv-prototype`）仍指向 `eb28de8`，未动；benchmark-only 分支 `bench/zd-sv-hotpath-20261228`（`809baae`）保持独立、未合并。
+- **v2 产物与性能读数**：arm64 `libzd_sv.so` 93,184 B / SHA-256 `2f29373170cde6a7602e20313b86c4c434e50797c66941b4f2c1e6fad812a92a`。性能证据仍属 `5ff69ab`（`zd_sv.c` 自此后未变，本轮未重跑四臂）：六场景 v2/v1 几何平均 0.6898（降耗 31.02%，门槛 ≤0.80）、6/6 场景 ≤0.85、最差 0.763、六个场景均 5/5 次独立重复同向；`exec_100` 单列 0.961x（快约 3.9%，3/5 同向，不触发停查）；同轮四臂 v2/native 1.665–2.717x、`zd_proot/v2` 5.133–11.909x（不跨轮拼接）。
+- **固定探针**：`808bbaf` 已接入 hotpath 对抗回归强制门禁（`HOTPATH_ADV_CHECKS=1019`＋8 线程 960 项、`HOTPATH_ADV_FAILS=0`、`ZD_SV_HOTPATH_REGRESS_OK`，负例证明 fail-closed）；canonical 结果 `%TEMP%\zd_r8_hotpath_probe_wired\probe_v2_wired\app_result.txt` 15,722 B / `b3b47294…6357` 含 `ALL_EXIT_OK=1`、`PROBE_DONE=1` 及原有全部回归标记。本轮只并入文档，未重跑真机探针/四臂（代码与测试树与 `77ec870` 相同）。
+- **下一步（按既有主线顺序，不改路线）**：热路径优化已完成 → **契约固化前收口**（fd 型元数据 syscall、`/proc/self/maps` 与 guest `/proc/self/fd/<n>` 视图、`BENEATH`/`IN_ROOT` bind 基址、`pidfd_getfd` 边界、`AT_RANDOM`/execute 位/`set_robust_list` 等 exec 语义尾巴、bind 挂载点 socket peer、`postinst`/联网安装、rootfs 包重建/签发等既有清单）→ 契约固化 → **vPTY**（原型路线的下一段，不是内核 PTY 路线）→ Rust 化/生产接入。vPTY 必须等契约固化后再进入，不提前插队。
+- **仍保留的限制**：x86_64 仅编译检查、现代工具链完整矩阵未跑、16KB 运行时未验、P1-C App 域阻塞清位路径不可达/未验证、旧后端使用基准 tracer 参数而非完整生产 launcher；仍不是安全沙箱，不能宣称可替换 proot。历史路线记录保留不改，当前状态以本节补充为准。

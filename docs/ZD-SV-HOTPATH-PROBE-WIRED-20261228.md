@@ -184,3 +184,8 @@ ANDROID_NDK_HOME=C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018 \
 - 旧残余仍在：x86_64 仅编译检查、现代工具链矩阵未跑、16KB 运行时验证未跑、P1-C（`ZD_SV_REVIEW5` 中 `P1C_IO_PGETEVENTS_THREAD_ENOSYS` / `P1C_IO_PGETEVENTS_BLOCK_PATH_UNVERIFIED` 等旧口径）未改变。
 - 冻结对象未动：`proto/zd-sv` 仍为 `f6cf121`；冻结代码 `0b849c0` + 文档 `baf7041`、冻结记录 `eb28de8`、tag `accept/20261228/zd-sv-prototype` 未动；`main`、`v0.2.7`、vPTY、主工作树 WIP 均未触碰。
 - benchmark-only 分支 `bench/zd-sv-hotpath-20261228`（`809baae`）保持独立，未合并；`proto/zd-sv` 未合并；本轮未 push。
+
+## 验收并入补记（2026-12-28）
+
+- 本补记所示固定探针接线与 v2 热路径优化已通过验收并本地并入 `proto/zd-sv`：`git merge --ff-only perf/zd-sv-hotpath-20261228` 从 `f6cf121` 快进到 `77ec870`（`f6cf121 → ed8c0df → 71a0930 → 0cb7560 → 2b52b16 → 5ff69ab → 808bbaf → 77ec870`，无 merge commit）；并入后代码树 HEAD 为 `77ec870`，随后追加本轮 docs-only 状态更新提交（最终 `proto/zd-sv` HEAD 见 `git log` 最新一条）。上方第 7 节“`proto/zd-sv` 仍为 `f6cf121`／未合并”是接线当时的原始边界记录，保留不改；当前状态以本补记为准。
+- **v2 是已验收并入 `proto/zd-sv` 的热路径优化版，不是新的冻结 tag**；v1 冻结对象（代码 `0b849c0`＋文档 `baf7041`、冻结记录 `eb28de8`、tag `accept/20261228/zd-sv-prototype`）仍未动。fixed probe canonical 结果不变（`%TEMP%\zd_r8_hotpath_probe_wired\probe_v2_wired\app_result.txt` 15,722 B / `b3b4729484e0ca7e9dc5d9ff34582c805af5eaeabe8f586ba19b88ad5da46357`，含 `HOTPATH_ADV_CHECKS=1019`、8 线程 960 项、`ZD_SV_HOTPATH_REGRESS_OK`、`ALL_EXIT_OK=1`、`PROBE_DONE=1`）；代码与测试树与本补记接线版本一致，本轮未重跑探针或四臂。下一步按既有 roadmap 进入契约固化前收口，再等契约固化后才进 vPTY；旧限制（x86_64 仅编译检查、现代工具链矩阵、16KB 运行时、P1-C、旧后端基准 tracer 参数、非安全沙箱、不能宣称替换 proot）均保留。
