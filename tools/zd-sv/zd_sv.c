@@ -3898,6 +3898,157 @@ static long getdents64_filter(int fd, void *buf, size_t count)
     }
 }
 
+// ===== 热路径快速解析（v2）：简单绝对路径的内核 openat2 预检 =====
+// 只对规范、无 . / .. / 重复或尾随斜杠、且不落在 /proc /sys 保护 bind
+// 的绝对 guest 路径做一次快速尝试。RESOLVE_NO_SYMLINKS / NO_MAGICLINKS /
+// NO_XDEV / BENEATH 保证成功路径没有越界、符号链接或挂载点穿越；任何失败
+// （包括 symlink、缺失、权限、非法 flags、内核不支持）都返回 0 回退原有
+// resolve_at() 逐组件解析器，保持原有错误码与路径/exec 语义不变。
+static int zd_fast_simple_rel(const char *path, int *out_base_fd,
+                              const char **out_rel, size_t *out_comp_count)
+{
+    if (!path || path[0] != '/' || path[1] == 0) return 0;
+    size_t plen = zslen(path);
+    if (plen >= ZD_MAX_PATH || path[plen - 1] == '/') return 0;
+    size_t comps = 0;
+    const char *p = path + 1;
+    while (*p) {
+        const char *cs = p;
+        while (*p && *p != '/') p++;
+        size_t cl = (size_t)(p - cs);
+        if (cl == 0 || cl > 255) return 0;
+        if ((cl == 1 && cs[0] == '.') ||
+            (cl == 2 && cs[0] == '.' && cs[1] == '.')) return 0;
+        comps++;
+        if (*p == '/') {
+            if (p[1] == 0 || p[1] == '/') return 0;
+            p++;
+        }
+    }
+    ensure_rootfd();
+    if (g_rootfd < 0) return 0;
+    const struct bind_ent *b = NULL;
+    size_t skip = 0;
+    int base_fd = g_rootfd;
+    const char *rel = path + 1;
+    if (match_bind(path, &b, &skip) == 0 && b != NULL) {
+        if (b->kind != ZD_BIND_NORMAL) return 0;
+        if (b->fd < 0 || path[skip] != '/' || path[skip + 1] == 0) return 0;
+        base_fd = b->fd;
+        rel = path + skip + 1;
+    }
+    if (!*rel) return 0;
+    *out_base_fd = base_fd;
+    *out_rel = rel;
+    *out_comp_count = comps;
+    return 1;
+}
+
+static int zd_fast_open_simple(const char *path, int flags, unsigned long mode,
+                               long *out_fd)
+{
+    int base_fd;
+    const char *rel;
+    size_t comps;
+    if (!zd_fast_simple_rel(path, &base_fd, &rel, &comps)) return 0;
+    int need_mode = ((flags & O_CREAT) != 0);
+#ifdef O_TMPFILE
+    if ((flags & O_TMPFILE) == O_TMPFILE) need_mode = 1;
+#endif
+    struct zd_open_how how;
+    how.flags = (uint64_t)(unsigned int)flags;
+    how.mode = need_mode ? (uint64_t)(mode & 07777) : 0;
+    how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
+                  RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV;
+    long fd = gate6(__NR_openat2, base_fd, (long)(uintptr_t)rel,
+                    (long)(uintptr_t)&how, (long)sizeof(how), 0, 0);
+    if (fd < 0) return 0;
+    if (g_stats_enabled) {
+        g_stats.resolve_calls++;
+        g_stats.resolve_steps += comps;
+    }
+    *out_fd = fd;
+    return 1;
+}
+
+static int zd_fast_stat_simple(const char *path, int follow, long guest_flags,
+                               void *guest_st, long *out_ret)
+{
+    unsigned long known_flags = (unsigned long)(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH);
+    if (((unsigned long)guest_flags & ~known_flags) != 0) return 0;
+    int base_fd;
+    const char *rel;
+    size_t comps;
+    if (!zd_fast_simple_rel(path, &base_fd, &rel, &comps)) return 0;
+    struct zd_open_how how;
+    // follow=0（lstat）用 O_NOFOLLOW 取得 symlink 本身；follow=1 不带
+    // O_NOFOLLOW，让内核 NO_SYMLINKS 在最终分量是 symlink 时返回 ELOOP 并回退
+    // 原解析器（不能像 O_PATH|O_NOFOLLOW 那样直接 stat symlink 而绕过跟随/限制）。
+    how.flags = O_PATH | O_CLOEXEC | (follow ? 0 : O_NOFOLLOW);
+    how.mode = 0;
+    how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
+                  RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV;
+    long pfd = gate6(__NR_openat2, base_fd, (long)(uintptr_t)rel,
+                     (long)(uintptr_t)&how, (long)sizeof(how), 0, 0);
+    if (pfd < 0) return 0;
+    struct stat st;
+    long fr = gate6(__NR_fstat, pfd, (long)(uintptr_t)&st, 0, 0, 0, 0);
+    gate6(__NR_close, pfd, 0, 0, 0, 0, 0);
+    if (fr < 0) return 0;
+    if (zdsv_user_write(guest_st, &st, sizeof(st)) != 0) {
+        *out_ret = -EFAULT;
+    } else {
+        *out_ret = 0;
+    }
+    if (g_stats_enabled) {
+        g_stats.resolve_calls++;
+        g_stats.resolve_steps += comps;
+    }
+    return 1;
+}
+
+static int zd_fast_readlink_simple(const char *path, void *guest_buf,
+                                   size_t bufsiz, long *out_ret)
+{
+    int base_fd;
+    const char *rel;
+    size_t comps;
+    if (!zd_fast_simple_rel(path, &base_fd, &rel, &comps)) return 0;
+    const char *slash = NULL;
+    for (const char *q = rel; *q; q++) {
+        if (*q == '/') slash = q;
+    }
+    int pfd = -1;
+    const char *name = rel;
+    if (slash) {
+        size_t plen = (size_t)(slash - rel);
+        if (plen == 0 || plen >= ZD_MAX_PATH) return 0;
+        char parent[ZD_MAX_PATH];
+        zmemcpy(parent, rel, plen);
+        parent[plen] = 0;
+        struct zd_open_how how;
+        how.flags = O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW;
+        how.mode = 0;
+        how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
+                      RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV;
+        long fd = gate6(__NR_openat2, base_fd, (long)(uintptr_t)parent,
+                        (long)(uintptr_t)&how, (long)sizeof(how), 0, 0);
+        if (fd < 0) return 0;
+        pfd = (int)fd;
+        name = slash + 1;
+    }
+    long rr = gate5(__NR_readlinkat, pfd >= 0 ? pfd : base_fd,
+                    (long)(uintptr_t)name, (long)(uintptr_t)guest_buf,
+                    (long)bufsiz);
+    if (pfd >= 0) gate6(__NR_close, pfd, 0, 0, 0, 0, 0);
+    if (g_stats_enabled) {
+        g_stats.resolve_calls++;
+        g_stats.resolve_steps += comps;
+    }
+    *out_ret = rr;
+    return 1;
+}
+
 static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumped)
 {
     *jumped = 0;
@@ -5662,6 +5813,30 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
                        : -EBADF;
             r[0] = (unsigned long)ret;
             return;
+        }
+        // v2 热路径：简单绝对路径直接尝试一次内核 openat2；失败/符号链接等
+        // 回退原有 resolve_at()，不改变语义与错误码。
+        if (nr == __NR_openat) {
+            long ffd = -1;
+            if (zd_fast_open_simple(path, (int)r[2], (unsigned long)r[3], &ffd)) {
+                r[0] = (unsigned long)ffd;
+                return;
+            }
+        } else if (nr == __NR_newfstatat) {
+            long fret = -ENOENT;
+            int stat_follow = ((r[3] & AT_SYMLINK_NOFOLLOW) == 0);
+            if (zd_fast_stat_simple(path, stat_follow, (long)r[3],
+                                    (void *)(uintptr_t)r[2], &fret)) {
+                r[0] = (unsigned long)fret;
+                return;
+            }
+        } else if (nr == __NR_readlinkat) {
+            long rret = -ENOENT;
+            if (zd_fast_readlink_simple(path, (void *)(uintptr_t)r[2],
+                                        (size_t)r[3], &rret)) {
+                r[0] = (unsigned long)rret;
+                return;
+            }
         }
         int follow = 1;
         if (nr == __NR_openat) {
