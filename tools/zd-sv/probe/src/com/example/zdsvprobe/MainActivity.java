@@ -304,6 +304,9 @@ public class MainActivity extends Activity {
                         "/tmp/zd_sv_smoke_pathfuzz.sh") ? 0 : 1;
                 fails += runGuest("SMOKE_POLICY", "/bin/bash", "--noprofile", "--norc",
                         "/tmp/zd_sv_smoke_policy.sh") ? 0 : 1;
+                if (!abi.startsWith("x86")) {
+                    fails += runHotpathGuest() ? 0 : 1;
+                }
                 try {
                     byte[] guardAfter = Files.readAllBytes(pathfuzzGuard.toPath());
                     if (!java.util.Arrays.equals(guardAfter, pathfuzzGuardBytes)) {
@@ -460,6 +463,59 @@ public class MainActivity extends Activity {
         int rc = p.waitFor();
         write(name + "_EXIT=" + rc + "\n");
         return rc == 0;
+    }
+
+    private boolean runHotpathGuest() throws java.io.IOException, InterruptedException {
+        write("--HOTPATH_ADV--\n");
+        ProcessBuilder pb = new ProcessBuilder(launcher, "/tmp/zd_sv_hotpath_test");
+        pb.redirectErrorStream(true);
+        pb.environment().clear();
+        pb.environment().putAll(guestEnv);
+        Process p = pb.start();
+        StringBuilder out = new StringBuilder();
+        try (BufferedReader r = new BufferedReader(
+                new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                write(line + "\n");
+                out.append(line).append('\n');
+            }
+        }
+        int rc = p.waitFor();
+        write("HOTPATH_ADV_EXIT=" + rc + "\n");
+        String text = out.toString();
+        boolean ok = rc == 0
+                && java.util.regex.Pattern.compile("(?m)^HOTPATH_ADV_OK$").matcher(text).find()
+                && java.util.regex.Pattern.compile("(?m)^HOTPATH_ADV_FAILS=0$").matcher(text).find();
+        int checks = -1;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?m)^HOTPATH_ADV_CHECKS=([0-9]+)\\s*$").matcher(text);
+        if (m.find()) {
+            try {
+                checks = Integer.parseInt(m.group(1));
+            } catch (Throwable ignored) {
+            }
+        }
+        int mtChecks = -1;
+        java.util.regex.Matcher mt = java.util.regex.Pattern
+                .compile("(?m)^HOTPATH_MT checks=([0-9]+) fails=0\\s*$").matcher(text);
+        if (mt.find()) {
+            try {
+                mtChecks = Integer.parseInt(mt.group(1));
+            } catch (Throwable ignored) {
+            }
+        }
+        write("HOTPATH_ADV_PARSED_CHECKS=" + checks + "\n");
+        write("HOTPATH_ADV_PARSED_MT_CHECKS=" + mtChecks + "\n");
+        if (checks < 1019 || mtChecks < 960) {
+            ok = false;
+        }
+        if (ok) {
+            write("ZD_SV_HOTPATH_REGRESS_OK\n");
+        } else {
+            write("ZD_SV_HOTPATH_REGRESS_FAIL=1\n");
+        }
+        return ok;
     }
 
     private void copyStream(Process p, String errPrefix) throws java.io.IOException {

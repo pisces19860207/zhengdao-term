@@ -89,6 +89,7 @@ adb_ push "$(host_path "$OUT/$ABI/zd_sv_userptr_test")" "$STAGE/zd_sv_userptr_te
 adb_ push "$(host_path "$OUT/$ABI/zd_sv_review4_test")" "$STAGE/zd_sv_review4_test" >/dev/null
 adb_ push "$(host_path "$OUT/$ABI/zd_sv_review5_test")" "$STAGE/zd_sv_review5_test" >/dev/null
 adb_ push "$(host_path "$OUT/$ABI/zd_sv_review6_test")" "$STAGE/zd_sv_review6_test" >/dev/null
+adb_ push "$(host_path "$OUT/$ABI/zd_sv_hotpath_test")" "$STAGE/zd_sv_hotpath_test" >/dev/null
 adb_ push "$(host_path "$ZDSV_DIR/smoke-debian.sh")" "$STAGE/smoke-debian.sh" >/dev/null
 adb_ push "$(host_path "$ZDSV_DIR/smoke-full.sh")" "$STAGE/smoke-full.sh" >/dev/null
 adb_ push "$(host_path "$ZDSV_DIR/smoke-mt.sh")" "$STAGE/smoke-mt.sh" >/dev/null
@@ -113,6 +114,8 @@ adb_ shell "run-as $PKG sh -c 'cat $STAGE/libzd_sv.so > files/libzd_sv.so && \
   chmod 755 files/rootfs/tmp/zd_sv_review5_test && \
   cat $STAGE/zd_sv_review6_test > files/rootfs/tmp/zd_sv_review6_test && \
   chmod 755 files/rootfs/tmp/zd_sv_review6_test && \
+  cat $STAGE/zd_sv_hotpath_test > files/rootfs/tmp/zd_sv_hotpath_test && \
+  chmod 755 files/rootfs/tmp/zd_sv_hotpath_test && \
   cat $STAGE/smoke-debian.sh > files/rootfs/tmp/zd_sv_smoke.sh && \
   cat $STAGE/smoke-full.sh > files/rootfs/tmp/zd_sv_smoke_full.sh && \
   cat $STAGE/smoke-mt.sh > files/rootfs/tmp/zd_sv_smoke_mt.sh && \
@@ -124,6 +127,12 @@ adb_ shell "run-as $PKG sh -c 'cat $STAGE/libzd_sv.so > files/libzd_sv.so && \
   cat $STAGE/smoke-policy.sh > files/rootfs/tmp/zd_sv_smoke_policy.sh && \
   rm -f files/app_result.txt'"
 adb_ shell "run-as $PKG sha256sum files/libzd_sv.so" | tr -d '\r'
+HOTPATH_DEPLOY_CHECK="$(adb_ shell "run-as $PKG sh -c 'test -x files/rootfs/tmp/zd_sv_hotpath_test && echo HOTPATH_TEST_DEPLOY_OK'" | tr -d '\r')"
+if [ "$HOTPATH_DEPLOY_CHECK" != "HOTPATH_TEST_DEPLOY_OK" ]; then
+  echo "hotpath 测试二进制未部署到位" >&2
+  exit 1
+fi
+echo "== hotpath test deployed: files/rootfs/tmp/zd_sv_hotpath_test"
 
 adb_ logcat -c >/dev/null 2>&1 || true
 adb_ shell "am force-stop $PKG; sleep 1; am start -n $PKG/.MainActivity" >/dev/null
@@ -152,12 +161,22 @@ echo "== result (saved to $OUT/app_result.txt)"
 printf '%s\n' "$RESULT"
 
 if [ "$ABI" = "arm64" ]; then
-  for marker in ZD_SV_DEBIAN_SMOKE_OK ZD_SV_FULL_ROOTFS_SMOKE_OK ZD_SV_MT_SMOKE_OK ZD_SV_EXEC_SMOKE_OK ZD_SV_GAPS_SMOKE_OK ZD_SV_INSTALL_SMOKE_OK ZD_SV_PATHS_SMOKE_OK ZD_SV_PATHFUZZ_SMOKE_OK ZD_SV_POLICY_SMOKE_OK ZD_SV_REVIEW4_REGRESS_OK ZD_SV_REVIEW5_REGRESS_OK ZD_SV_REVIEW6_REGRESS_OK 'ALL_EXIT_OK=1'; do
+  for marker in ZD_SV_DEBIAN_SMOKE_OK ZD_SV_FULL_ROOTFS_SMOKE_OK ZD_SV_MT_SMOKE_OK ZD_SV_EXEC_SMOKE_OK ZD_SV_GAPS_SMOKE_OK ZD_SV_INSTALL_SMOKE_OK ZD_SV_PATHS_SMOKE_OK ZD_SV_PATHFUZZ_SMOKE_OK ZD_SV_POLICY_SMOKE_OK ZD_SV_REVIEW4_REGRESS_OK ZD_SV_REVIEW5_REGRESS_OK ZD_SV_REVIEW6_REGRESS_OK HOTPATH_ADV_OK HOTPATH_ADV_FAILS=0 ZD_SV_HOTPATH_REGRESS_OK 'ALL_EXIT_OK=1'; do
     if ! printf '%s\n' "$RESULT" | grep -qF "$marker"; then
       echo "缺少标记: $marker" >&2
       exit 1
     fi
   done
+  HOTPATH_CHECKS="$(printf '%s\n' "$RESULT" | sed -n 's/^HOTPATH_ADV_CHECKS=\([0-9][0-9]*\)$/\1/p' | tail -n 1)"
+  if [ -z "$HOTPATH_CHECKS" ] || [ "$HOTPATH_CHECKS" -lt 1019 ]; then
+    echo "缺少或不足的标记: HOTPATH_ADV_CHECKS>=1019 (got '${HOTPATH_CHECKS:-none}')" >&2
+    exit 1
+  fi
+  HOTPATH_MT_CHECKS="$(printf '%s\n' "$RESULT" | sed -n 's/^HOTPATH_MT checks=\([0-9][0-9]*\) fails=0$/\1/p' | tail -n 1)"
+  if [ -z "$HOTPATH_MT_CHECKS" ] || [ "$HOTPATH_MT_CHECKS" -lt 960 ]; then
+    echo "缺少或不足的标记: HOTPATH_MT checks>=960 fails=0 (got '${HOTPATH_MT_CHECKS:-none}')" >&2
+    exit 1
+  fi
 else
   for marker in 'SMOKE16_EXIT=0' 'TARGET16_EXIT=0'; do
     if ! printf '%s\n' "$RESULT" | grep -qF "$marker"; then
