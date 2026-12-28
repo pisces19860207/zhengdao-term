@@ -481,6 +481,16 @@ if ! /tmp/zd_sv_userptr_test; then
   exit 1
 fi
 
+echo "== review4 P1/P2 regressions"
+if [ ! -x /tmp/zd_sv_review4_test ]; then
+  echo "ZD_SV_REVIEW4_REGRESS_MISSING" >&2
+  exit 1
+fi
+if ! /tmp/zd_sv_review4_test; then
+  echo "ZD_SV_REVIEW4_REGRESS_FAILED" >&2
+  exit 1
+fi
+
 echo "== shebang script exec"
 printf '#!/bin/sh\nexec /bin/echo EXEC_SCRIPT_OK\n' > /tmp/zd_sv_exec_script.sh
 chmod 755 /tmp/zd_sv_exec_script.sh
@@ -550,5 +560,6 @@ printf '%s\n' "$out" | grep -q '^EXEC_MT_AFTER=1$'
 printf '%s\n' "$out" | grep -q '^EXEC_MT_DONE$'
 
 rm -f "$PY" /tmp/zd_sv_exec_script.sh /tmp/zd_sv_bash_chain.sh \
-      /tmp/zd_sv_exec_link /tmp/zd_sv_bad_*
+      /tmp/zd_sv_exec_link /tmp/zd_sv_bad_* \
+      /tmp/zr4_* /tmp/zd_sv_review4_test
 echo ZD_SV_EXEC_SMOKE_OK

@@ -149,6 +149,9 @@ for abi_target in \
   "$CLANG" "--target=$target" -O2 -static -s \
     -Wl,-z,max-page-size=16384 \
     -o "$OUT/$abi/zd_sv_userptr_test" "$ZDSV_DIR/smoke-userptr.c"
+  "$CLANG" "--target=$target" -O2 -static -pthread -s \
+    -Wl,-z,max-page-size=16384 \
+    -o "$OUT/$abi/zd_sv_review4_test" "$ZDSV_DIR/smoke-review4.c"
 done
 cp "$OUT/arm64/libzd_sv_launch.so" "$OUT/build/apkroot/lib/arm64-v8a/libzd_sv_launch.so"
 cp "$OUT/x86_64/libzd_sv_launch.so" "$OUT/build/apkroot/lib/x86_64/libzd_sv_launch.so"

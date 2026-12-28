@@ -229,6 +229,7 @@ public class MainActivity extends Activity {
             guestEnv.put("ZD_SV_ROOT", rootfs.getAbsolutePath());
             guestEnv.put("ZD_SV_BINDS", "/dev=/dev,/proc=/proc,/sys=/sys");
             guestEnv.put("LD_PRELOAD", new File(filesDir, "libzd_sv.so").getAbsolutePath());
+            guestEnv.put("ZD_SV_HOST_ROOT", rootfs.getAbsolutePath());
 
             File pathfuzzGuard = new File(filesDir, "zd_sv_escape_guard");
             final byte[] pathfuzzGuardBytes =

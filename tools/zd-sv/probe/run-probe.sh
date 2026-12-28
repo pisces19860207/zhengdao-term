@@ -86,6 +86,7 @@ adb_ shell "rm -rf $STAGE && mkdir -p $STAGE"
 adb_ push "$(host_path "$OUT/$ABI/libzd_sv.so")" "$STAGE/libzd_sv.so" >/dev/null
 adb_ push "$(host_path "$OUT/$ABI/zd_sv_sigtest")" "$STAGE/zd_sv_sigtest" >/dev/null
 adb_ push "$(host_path "$OUT/$ABI/zd_sv_userptr_test")" "$STAGE/zd_sv_userptr_test" >/dev/null
+adb_ push "$(host_path "$OUT/$ABI/zd_sv_review4_test")" "$STAGE/zd_sv_review4_test" >/dev/null
 adb_ push "$(host_path "$ZDSV_DIR/smoke-debian.sh")" "$STAGE/smoke-debian.sh" >/dev/null
 adb_ push "$(host_path "$ZDSV_DIR/smoke-full.sh")" "$STAGE/smoke-full.sh" >/dev/null
 adb_ push "$(host_path "$ZDSV_DIR/smoke-mt.sh")" "$STAGE/smoke-mt.sh" >/dev/null
@@ -104,6 +105,8 @@ adb_ shell "run-as $PKG sh -c 'cat $STAGE/libzd_sv.so > files/libzd_sv.so && \
   chmod 755 files/rootfs/tmp/zd_sv_sigtest && \
   cat $STAGE/zd_sv_userptr_test > files/rootfs/tmp/zd_sv_userptr_test && \
   chmod 755 files/rootfs/tmp/zd_sv_userptr_test && \
+  cat $STAGE/zd_sv_review4_test > files/rootfs/tmp/zd_sv_review4_test && \
+  chmod 755 files/rootfs/tmp/zd_sv_review4_test && \
   cat $STAGE/smoke-debian.sh > files/rootfs/tmp/zd_sv_smoke.sh && \
   cat $STAGE/smoke-full.sh > files/rootfs/tmp/zd_sv_smoke_full.sh && \
   cat $STAGE/smoke-mt.sh > files/rootfs/tmp/zd_sv_smoke_mt.sh && \
@@ -143,7 +146,7 @@ echo "== result (saved to $OUT/app_result.txt)"
 printf '%s\n' "$RESULT"
 
 if [ "$ABI" = "arm64" ]; then
-  for marker in ZD_SV_DEBIAN_SMOKE_OK ZD_SV_FULL_ROOTFS_SMOKE_OK ZD_SV_MT_SMOKE_OK ZD_SV_EXEC_SMOKE_OK ZD_SV_GAPS_SMOKE_OK ZD_SV_INSTALL_SMOKE_OK ZD_SV_PATHS_SMOKE_OK ZD_SV_PATHFUZZ_SMOKE_OK ZD_SV_POLICY_SMOKE_OK 'ALL_EXIT_OK=1'; do
+  for marker in ZD_SV_DEBIAN_SMOKE_OK ZD_SV_FULL_ROOTFS_SMOKE_OK ZD_SV_MT_SMOKE_OK ZD_SV_EXEC_SMOKE_OK ZD_SV_GAPS_SMOKE_OK ZD_SV_INSTALL_SMOKE_OK ZD_SV_PATHS_SMOKE_OK ZD_SV_PATHFUZZ_SMOKE_OK ZD_SV_POLICY_SMOKE_OK ZD_SV_REVIEW4_REGRESS_OK 'ALL_EXIT_OK=1'; do
     if ! printf '%s\n' "$RESULT" | grep -qF "$marker"; then
       echo "缺少标记: $marker" >&2
       exit 1
