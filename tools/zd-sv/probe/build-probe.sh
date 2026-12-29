@@ -174,6 +174,10 @@ for abi_target in \
   "$CLANG" "--target=$target" -O2 -static -s \
     -Wl,-z,max-page-size=16384 \
     -o "$OUT/$abi/zd_sv_identity_test" "$ZDSV_DIR/smoke-identity.c"
+  # P0-2 /proc 路径语义回归 helper（仅测试二进制，不入生产）
+  "$CLANG" "--target=$target" -O2 -static -s \
+    -Wl,-z,max-page-size=16384 \
+    -o "$OUT/$abi/zd_sv_proc_test" "$ZDSV_DIR/smoke-proc.c"
 done
 cp "$OUT/arm64/libzd_sv_launch.so" "$OUT/build/apkroot/lib/arm64-v8a/libzd_sv_launch.so"
 cp "$OUT/x86_64/libzd_sv_launch.so" "$OUT/build/apkroot/lib/x86_64/libzd_sv_launch.so"
@@ -218,11 +222,13 @@ ls -l "$OUT/zdsv-probe.apk" \
       "$OUT/x86_64/libzd_sv.so" "$OUT/x86_64/libzd_sv_launch.so" "$OUT/x86_64/libzd_bench.so" \
       "$OUT/arm64/zd_sv_sigtest" "$OUT/x86_64/zd_sv_sigtest" \
       "$OUT/arm64/zd_sv_hotpath_test" "$OUT/x86_64/zd_sv_hotpath_test" \
-      "$OUT/arm64/zd_sv_identity_test" "$OUT/x86_64/zd_sv_identity_test"
+      "$OUT/arm64/zd_sv_identity_test" "$OUT/x86_64/zd_sv_identity_test" \
+      "$OUT/arm64/zd_sv_proc_test" "$OUT/x86_64/zd_sv_proc_test"
 if command -v sha256sum >/dev/null 2>&1; then
   sha256sum "$OUT/arm64/libzd_sv.so" "$OUT/x86_64/libzd_sv.so" \
             "$OUT/arm64/libzd_bench.so" "$OUT/x86_64/libzd_bench.so" \
             "$OUT/arm64/zd_sv_hotpath_test" "$OUT/x86_64/zd_sv_hotpath_test" \
             "$OUT/arm64/zd_sv_identity_test" "$OUT/x86_64/zd_sv_identity_test" \
+            "$OUT/arm64/zd_sv_proc_test" "$OUT/x86_64/zd_sv_proc_test" \
             "$OUT/zdsv-probe.apk"
 fi

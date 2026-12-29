@@ -92,6 +92,7 @@ adb_ push "$(host_path "$OUT/$ABI/zd_sv_review6_test")" "$STAGE/zd_sv_review6_te
 adb_ push "$(host_path "$OUT/$ABI/zd_sv_hotpath_test")" "$STAGE/zd_sv_hotpath_test" >/dev/null
 adb_ push "$(host_path "$OUT/$ABI/zd_sv_cloexec_raw")" "$STAGE/zd_sv_cloexec_raw" >/dev/null
 adb_ push "$(host_path "$OUT/$ABI/zd_sv_identity_test")" "$STAGE/zd_sv_identity_test" >/dev/null
+adb_ push "$(host_path "$OUT/$ABI/zd_sv_proc_test")" "$STAGE/zd_sv_proc_test" >/dev/null
 adb_ push "$(host_path "$ZDSV_DIR/smoke-debian.sh")" "$STAGE/smoke-debian.sh" >/dev/null
 adb_ push "$(host_path "$ZDSV_DIR/smoke-full.sh")" "$STAGE/smoke-full.sh" >/dev/null
 adb_ push "$(host_path "$ZDSV_DIR/smoke-mt.sh")" "$STAGE/smoke-mt.sh" >/dev/null
@@ -122,6 +123,8 @@ adb_ shell "run-as $PKG sh -c 'cat $STAGE/libzd_sv.so > files/libzd_sv.so && \
   chmod 755 files/rootfs/tmp/zd_sv_cloexec_raw && \
   cat $STAGE/zd_sv_identity_test > files/rootfs/tmp/zd_sv_identity_test && \
   chmod 755 files/rootfs/tmp/zd_sv_identity_test && \
+  cat $STAGE/zd_sv_proc_test > files/rootfs/tmp/zd_sv_proc_test && \
+  chmod 755 files/rootfs/tmp/zd_sv_proc_test && \
   cat $STAGE/smoke-debian.sh > files/rootfs/tmp/zd_sv_smoke.sh && \
   cat $STAGE/smoke-full.sh > files/rootfs/tmp/zd_sv_smoke_full.sh && \
   cat $STAGE/smoke-mt.sh > files/rootfs/tmp/zd_sv_smoke_mt.sh && \
@@ -151,6 +154,12 @@ if [ "$IDENTITY_DEPLOY_CHECK" != "IDENTITY_TEST_DEPLOY_OK" ]; then
   exit 1
 fi
 echo "== identity test deployed: files/rootfs/tmp/zd_sv_identity_test"
+PROC_DEPLOY_CHECK="$(adb_ shell "run-as $PKG sh -c 'test -x files/rootfs/tmp/zd_sv_proc_test && echo PROC_TEST_DEPLOY_OK'" | tr -d '\r')"
+if [ "$PROC_DEPLOY_CHECK" != "PROC_TEST_DEPLOY_OK" ]; then
+  echo "proc 测试二进制未部署到位" >&2
+  exit 1
+fi
+echo "== proc test deployed: files/rootfs/tmp/zd_sv_proc_test"
 
 adb_ logcat -c >/dev/null 2>&1 || true
 adb_ shell "am force-stop $PKG; sleep 1; am start -n $PKG/.MainActivity" >/dev/null
@@ -179,7 +188,7 @@ echo "== result (saved to $OUT/app_result.txt)"
 printf '%s\n' "$RESULT"
 
 if [ "$ABI" = "arm64" ]; then
-  for marker in ZD_SV_DEBIAN_SMOKE_OK ZD_SV_FULL_ROOTFS_SMOKE_OK ZD_SV_MT_SMOKE_OK ZD_SV_EXEC_SMOKE_OK SET_ROBUST_LIST_ABI_OK EXEC_AT_RANDOM_FRESH_OK EXEC_MODE_CHECK_OK ZD_SV_GAPS_SMOKE_OK ZD_SV_INSTALL_SMOKE_OK ZD_SV_PATHS_SMOKE_OK BINDS_OPENAT2_ROOT_EXDEV_OK ZD_SV_FD_META_OK ZD_SV_PATHFUZZ_SMOKE_OK BLOCK_IO_URING_SETUP_OK BLOCK_IO_URING_ENTER_OK ZD_SV_PIDFD_GETFD_DENIED ZD_SV_PROC_FD_VARIANT_OK ZD_SV_PROC_FD_VIEW_OK ZD_SV_POLICY_SMOKE_OK ZD_SV_REVIEW4_REGRESS_OK ZD_SV_CLOEXEC_RAW_OK ZD_SV_REVIEW5_REGRESS_OK ZD_SV_REVIEW6_REGRESS_OK P2E_BIND_PEER_OK HOTPATH_ADV_OK HOTPATH_ADV_FAILS=0 ZD_SV_HOTPATH_REGRESS_OK ZD_SV_IDENTITY_FAKE_OK ZD_SV_IDENTITY_OFF_OK ZD_SV_IDENTITY_OK 'ALL_EXIT_OK=1'; do
+  for marker in ZD_SV_DEBIAN_SMOKE_OK ZD_SV_FULL_ROOTFS_SMOKE_OK ZD_SV_MT_SMOKE_OK ZD_SV_EXEC_SMOKE_OK SET_ROBUST_LIST_ABI_OK EXEC_AT_RANDOM_FRESH_OK EXEC_MODE_CHECK_OK ZD_SV_GAPS_SMOKE_OK ZD_SV_INSTALL_SMOKE_OK ZD_SV_PATHS_SMOKE_OK BINDS_OPENAT2_ROOT_EXDEV_OK ZD_SV_FD_META_OK ZD_SV_PATHFUZZ_SMOKE_OK BLOCK_IO_URING_SETUP_OK BLOCK_IO_URING_ENTER_OK ZD_SV_PIDFD_GETFD_DENIED ZD_SV_PROC_FD_VARIANT_OK ZD_SV_PROC_FD_VIEW_OK ZD_SV_POLICY_SMOKE_OK ZD_SV_REVIEW4_REGRESS_OK ZD_SV_CLOEXEC_RAW_OK ZD_SV_REVIEW5_REGRESS_OK ZD_SV_REVIEW6_REGRESS_OK P2E_BIND_PEER_OK HOTPATH_ADV_OK HOTPATH_ADV_FAILS=0 ZD_SV_HOTPATH_REGRESS_OK ZD_SV_IDENTITY_FAKE_OK ZD_SV_IDENTITY_OFF_OK ZD_SV_IDENTITY_OK ZD_SV_PROC_P0_2_OK ZD_SV_PROC_P0_2_FAILS=0 'ALL_EXIT_OK=1'; do
     if ! printf '%s\n' "$RESULT" | grep -qF "$marker"; then
       echo "缺少标记: $marker" >&2
       exit 1
@@ -197,6 +206,11 @@ if [ "$ABI" = "arm64" ]; then
   HOTPATH_MT_CHECKS="$(printf '%s\n' "$RESULT" | sed -n 's/^HOTPATH_MT checks=\([0-9][0-9]*\) fails=0$/\1/p' | tail -n 1)"
   if [ -z "$HOTPATH_MT_CHECKS" ] || [ "$HOTPATH_MT_CHECKS" -lt 960 ]; then
     echo "缺少或不足的标记: HOTPATH_MT checks>=960 fails=0 (got '${HOTPATH_MT_CHECKS:-none}')" >&2
+    exit 1
+  fi
+  PROC_P0_2_CHECKS="$(printf '%s\n' "$RESULT" | sed -n 's/^ZD_SV_PROC_P0_2_CHECKS=\([0-9][0-9]*\)$/\1/p' | tail -n 1)"
+  if [ -z "$PROC_P0_2_CHECKS" ] || [ "$PROC_P0_2_CHECKS" -lt 53 ]; then
+    echo "缺少或不足的标记: ZD_SV_PROC_P0_2_CHECKS>=53 (got '${PROC_P0_2_CHECKS:-none}')" >&2
     exit 1
   fi
 else

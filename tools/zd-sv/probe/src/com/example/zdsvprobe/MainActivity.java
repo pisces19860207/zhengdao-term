@@ -319,6 +319,7 @@ public class MainActivity extends Activity {
                         write("ZD_SV_IDENTITY_FAIL=1\n");
                         fails += 1;
                     }
+                    fails += runGuest("PROC", "/tmp/zd_sv_proc_test") ? 0 : 1;
                 }
                 try {
                     byte[] guardAfter = Files.readAllBytes(pathfuzzGuard.toPath());
