@@ -917,6 +917,13 @@ mod tests {
     #[test]
     fn seqlock_concurrent_writer_reader_never_torn() {
         let seat = Arc::new(SharedSeat::create("/tmp/zd_vseat_test_seat_seq").unwrap());
+        // Make the pre-thread state satisfy the same invariant as every writer
+        // iteration; otherwise the first validated read can observe the seat's
+        // heterogeneous default termios and fail spuriously.
+        let mut init = Termios::default_linux_tty();
+        init.iflag = 0x5a5a_a5a5;
+        init.lflag = init.iflag;
+        seat.write_termios(&init).unwrap();
         let writer = Arc::clone(&seat);
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop_w = Arc::clone(&stop);
