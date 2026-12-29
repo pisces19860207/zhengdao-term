@@ -242,6 +242,49 @@
 #define __NR_recvmmsg 299
 #endif
 #endif
+#ifndef __NR_getuid
+#if defined(__aarch64__)
+#define __NR_getuid 174
+#define __NR_geteuid 175
+#define __NR_getgid 176
+#define __NR_getegid 177
+#define __NR_getresuid 148
+#define __NR_getresgid 150
+#define __NR_setuid 146
+#define __NR_setgid 144
+#define __NR_setreuid 145
+#define __NR_setregid 143
+#define __NR_setresuid 147
+#define __NR_setresgid 149
+#define __NR_setgroups 159
+#define __NR_capset 91
+#define __NR_sethostname 161
+#define __NR_setdomainname 162
+#define __NR_chroot 51
+#define __NR_getsockopt 209
+#define __NR_fstat 80
+#elif defined(__x86_64__)
+#define __NR_getuid 102
+#define __NR_geteuid 107
+#define __NR_getgid 104
+#define __NR_getegid 108
+#define __NR_getresuid 118
+#define __NR_getresgid 120
+#define __NR_setuid 105
+#define __NR_setgid 106
+#define __NR_setreuid 113
+#define __NR_setregid 114
+#define __NR_setresuid 117
+#define __NR_setresgid 119
+#define __NR_setgroups 116
+#define __NR_capset 126
+#define __NR_sethostname 170
+#define __NR_setdomainname 171
+#define __NR_chroot 161
+#define __NR_getsockopt 55
+#define __NR_fstat 5
+#endif
+#endif
 #ifndef __NR_dup3
 #if defined(__aarch64__)
 #define __NR_dup3 24
@@ -467,6 +510,12 @@ static int g_rootfd = -1;
 static struct bind_ent g_binds[ZD_MAX_BINDS];
 static int g_nbinds;
 static int g_filter_ready;
+// Opt-in fake-root virtual identity (ZD_SV_FAKE_ROOT=1). Disabled by default:
+// when zero, no identity syscall is added to the seccomp trap table and all
+// existing behavior remains unchanged. When enabled, observable identity
+// calls match production zd_proot -0 semantics (static virtual root identity,
+// not a dynamic Linux UID/GID state machine).
+static int g_fake_root;
 // vfork-child -> parent exec completion channel (MAP_SHARED anon page)
 static volatile int *g_exec_notify_page;
 static int g_exec_notify_active;
@@ -2224,6 +2273,176 @@ static int zdsv_user_write(void *udst, const void *src, size_t len)
     long n = gate6(__NR_process_vm_writev, self_tid, (long)(uintptr_t)&li, 1,
                    (long)(uintptr_t)&ri, 1, 0);
     return n == (long)len ? 0 : -EFAULT;
+}
+
+// ===== opt-in fake-root virtual identity helpers =====
+// Only called from the SIGSYS handler when g_fake_root is enabled (or from
+// the fast stat path, which checks g_fake_root before zeroing). Guest memory
+// is always accessed through zdsv_user_read/write so a bad guest pointer
+// returns -EFAULT instead of raising SIGSEGV in the handler.
+
+static int identity_zero_guest_u32(void *base, size_t off)
+{
+    uintptr_t a = (uintptr_t)base;
+    if (a != 0 && a > UINTPTR_MAX - off) return -EFAULT;
+    uint32_t zero = 0;
+    if (zdsv_user_write((void *)(a + off), &zero, sizeof(zero)) != 0) {
+        return -EFAULT;
+    }
+    return 0;
+}
+
+static long identity_getresx(long p0, long p1, long p2)
+{
+    if (p0 == 0 || p1 == 0 || p2 == 0) return -EFAULT;
+    uint32_t zero = 0;
+    if (zdsv_user_write((void *)(uintptr_t)p0, &zero, sizeof(zero)) != 0 ||
+        zdsv_user_write((void *)(uintptr_t)p1, &zero, sizeof(zero)) != 0 ||
+        zdsv_user_write((void *)(uintptr_t)p2, &zero, sizeof(zero)) != 0) {
+        return -EFAULT;
+    }
+    return 0;
+}
+
+static long identity_fixup_stat_result(long nr, long ret, unsigned long guest_ptr)
+{
+    if (!g_fake_root || ret != 0) return ret;
+    if (nr == __NR_newfstatat) {
+        if (identity_zero_guest_u32((void *)(uintptr_t)guest_ptr,
+                                    offsetof(struct stat, st_uid)) != 0 ||
+            identity_zero_guest_u32((void *)(uintptr_t)guest_ptr,
+                                    offsetof(struct stat, st_gid)) != 0) {
+            return -EFAULT;
+        }
+    } else if (nr == __NR_statx) {
+        if (identity_zero_guest_u32((void *)(uintptr_t)guest_ptr,
+                                    offsetof(struct statx, stx_uid)) != 0 ||
+            identity_zero_guest_u32((void *)(uintptr_t)guest_ptr,
+                                    offsetof(struct statx, stx_gid)) != 0) {
+            return -EFAULT;
+        }
+    }
+    return ret;
+}
+
+static long identity_validate_setgroups(unsigned long size, unsigned long listp)
+{
+    // Production zd_proot -0 treats a well-formed setgroups call as success.
+    // Keep the same success result for valid input, while rejecting malformed
+    // pointers/counts instead of silently accepting them.
+    if (size > 65536UL) return -EINVAL;
+    if (size == 0) return 0;
+    if (listp == 0) return -EFAULT;
+    for (unsigned long i = 0; i < size; i++) {
+        uintptr_t off = (uintptr_t)i * sizeof(uint32_t);
+        if (listp > UINTPTR_MAX - off) return -EFAULT;
+        uint32_t gid = 0;
+        if (zdsv_user_read(&gid, (const void *)(uintptr_t)(listp + off),
+                           sizeof(gid)) != 0) {
+            return -EFAULT;
+        }
+    }
+    return 0;
+}
+
+struct zd_cap_header_local {
+    uint32_t version;
+    int32_t pid;
+};
+struct zd_cap_data_local {
+    uint32_t effective;
+    uint32_t permitted;
+    uint32_t inheritable;
+};
+
+static long identity_validate_capset(unsigned long hdr, unsigned long data)
+{
+    // capset(NULL, NULL) is exercised by the production identity fixture and
+    // must remain a successful no-op. Non-null arguments are only checked for
+    // guest-memory readability; no host capability change is attempted.
+    if (hdr != 0) {
+        struct zd_cap_header_local h;
+        if (zdsv_user_read(&h, (const void *)(uintptr_t)hdr, sizeof(h)) != 0) {
+            return -EFAULT;
+        }
+    }
+    if (data != 0) {
+        struct zd_cap_data_local d[2];
+        if (zdsv_user_read(d, (const void *)(uintptr_t)data, sizeof(d)) != 0) {
+            return -EFAULT;
+        }
+    }
+    return 0;
+}
+
+static int identity_fd_is_unix(int fd)
+{
+    struct sockaddr_storage ss;
+    socklen_t sl = (socklen_t)sizeof(ss);
+    memset(&ss, 0, sizeof(ss));
+    long gr = gate6(__NR_getsockname, fd, (long)(uintptr_t)&ss,
+                    (long)(uintptr_t)&sl, 0, 0, 0);
+    return gr == 0 && sl >= (socklen_t)sizeof(ss.ss_family) &&
+           ss.ss_family == AF_UNIX;
+}
+
+static long identity_getsockopt(unsigned long *r)
+{
+    int level = (int)r[1];
+    int optname = (int)r[2];
+    if (level != SOL_SOCKET || optname != SO_PEERCRED) {
+        // Every other getsockopt is an untouched direct pass-through.
+        return gate6(__NR_getsockopt, (long)r[0], (long)r[1], (long)r[2],
+                     (long)r[3], (long)r[4], 0);
+    }
+    // For SO_PEERCRED, if optlen itself is unreadable let the kernel produce
+    // the exact error for the original call (including EBADF ordering).
+    int in_len = 0;
+    if (r[4] == 0 ||
+        zdsv_user_read(&in_len, (const void *)(uintptr_t)r[4], sizeof(in_len)) != 0) {
+        return gate6(__NR_getsockopt, (long)r[0], (long)r[1], (long)r[2],
+                     (long)r[3], (long)r[4], 0);
+    }
+    if (in_len < 0) return -EINVAL;
+    unsigned char buf[128];
+    memset(buf, 0, sizeof(buf));
+    int out_len = in_len;
+    if (out_len > (int)sizeof(buf)) out_len = (int)sizeof(buf);
+    long rr = gate6(__NR_getsockopt, (long)r[0], level, optname,
+                    (long)(uintptr_t)buf, (long)(uintptr_t)&out_len, 0);
+    if (rr != 0) return rr;
+    if (out_len < 0 || out_len > (int)sizeof(buf)) return -EINVAL;
+    if (identity_fd_is_unix((int)r[0]) &&
+        out_len >= (int)sizeof(struct ucred)) {
+        struct ucred uc;
+        memcpy(&uc, buf, sizeof(uc));
+        uc.uid = 0;
+        uc.gid = 0;
+        memcpy(buf, &uc, sizeof(uc));
+    }
+    if (out_len > 0 &&
+        zdsv_user_write((void *)(uintptr_t)r[3], buf, (size_t)out_len) != 0) {
+        return -EFAULT;
+    }
+    if (zdsv_user_write((void *)(uintptr_t)r[4], &out_len,
+                        sizeof(out_len)) != 0) {
+        return -EFAULT;
+    }
+    return 0;
+}
+
+static long identity_fstat_guest(int fd, unsigned long ustat)
+{
+    if (fd < 0 || is_internal_fd(fd) || !zfd_alive(fd)) return -EBADF;
+    struct stat st;
+    long rr = gate6(__NR_fstat, fd, (long)(uintptr_t)&st, 0, 0, 0, 0);
+    if (rr != 0) return rr;
+    st.st_uid = 0;
+    st.st_gid = 0;
+    if (zdsv_user_write((void *)(uintptr_t)ustat, &st, sizeof(st)) != 0) {
+        return -EFAULT;
+    }
+    return 0;
 }
 
 // Page-granular copy of a NUL-terminated guest string. Reading up to the next
@@ -4397,6 +4616,10 @@ static int zd_fast_stat_simple(const char *path, int follow, long guest_flags,
     long fr = gate6(__NR_fstat, pfd, (long)(uintptr_t)&st, 0, 0, 0, 0);
     gate6(__NR_close, pfd, 0, 0, 0, 0, 0);
     if (fr < 0) return 0;
+    if (g_fake_root) {
+        st.st_uid = 0;
+        st.st_gid = 0;
+    }
     if (zdsv_user_write(guest_st, &st, sizeof(st)) != 0) {
         *out_ret = -EFAULT;
     } else {
@@ -4455,6 +4678,55 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
 {
     *jumped = 0;
     long ret = -ENOSYS;
+
+    // Opt-in fake-root virtual identity (ZD_SV_FAKE_ROOT=1). This block is
+    // only reachable when the identity syscalls are present in the trap table
+    // installed by install_filter(); with the switch off the table and old
+    // behavior are untouched. It matches production zd_proot -0's static
+    // virtual root identity and never changes host credentials/files/UTS.
+    if (g_fake_root) {
+        if (nr == __NR_getuid || nr == __NR_geteuid ||
+            nr == __NR_getgid || nr == __NR_getegid) {
+            r[0] = 0;
+            return;
+        }
+        if (nr == __NR_getresuid || nr == __NR_getresgid) {
+            r[0] = (unsigned long)identity_getresx((long)r[0], (long)r[1],
+                                                   (long)r[2]);
+            return;
+        }
+        if (nr == __NR_setuid || nr == __NR_setgid ||
+            nr == __NR_setreuid || nr == __NR_setregid ||
+            nr == __NR_setresuid || nr == __NR_setresgid) {
+            r[0] = 0;
+            return;
+        }
+        if (nr == __NR_setgroups) {
+            r[0] = (unsigned long)identity_validate_setgroups(r[0], r[1]);
+            return;
+        }
+        if (nr == __NR_capset) {
+            r[0] = (unsigned long)identity_validate_capset(r[0], r[1]);
+            return;
+        }
+        if (nr == __NR_fchown || nr == __NR_fchownat) {
+            r[0] = 0;
+            return;
+        }
+        if (nr == __NR_chroot || nr == __NR_sethostname ||
+            nr == __NR_setdomainname) {
+            r[0] = 0;
+            return;
+        }
+        if (nr == __NR_fstat) {
+            r[0] = (unsigned long)identity_fstat_guest((int)r[0], r[1]);
+            return;
+        }
+        if (nr == __NR_getsockopt) {
+            r[0] = (unsigned long)identity_getsockopt(r);
+            return;
+        }
+    }
 
     if (nr == ZD_NR_getdents64) {
         if (is_internal_fd((int)r[0])) {
@@ -6241,6 +6513,11 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             ret = fdok ? gate6(nr, (long)r[0], (long)(uintptr_t)path, (long)r[2],
                                (long)r[3], (long)r[4], (long)r[5])
                        : -EBADF;
+            if (nr == __NR_newfstatat) {
+                ret = identity_fixup_stat_result(nr, ret, r[2]);
+            } else if (nr == __NR_statx) {
+                ret = identity_fixup_stat_result(nr, ret, r[4]);
+            }
             r[0] = (unsigned long)ret;
             return;
         }
@@ -6425,6 +6702,11 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             }
             if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
             break;
+        }
+        if (nr == __NR_newfstatat) {
+            ret = identity_fixup_stat_result(nr, ret, r[2]);
+        } else if (nr == __NR_statx) {
+            ret = identity_fixup_stat_result(nr, ret, r[4]);
         }
         r[0] = (unsigned long)ret;
         return;
@@ -6716,6 +6998,27 @@ static int install_filter(void)
         filter[n++] = (struct sock_filter){ .code = BPF_JMP | BPF_JEQ | BPF_K,
                                              .jt = 0, .jf = 0, .k = (uint32_t)trapped[i] };
     }
+    if (g_fake_root) {
+        // Identity syscalls are trapped only when ZD_SV_FAKE_ROOT=1 so the
+        // default filter table and old behavior are bit-for-bit unchanged.
+        static const int trapped_identity[] = {
+            __NR_getuid, __NR_geteuid, __NR_getgid, __NR_getegid,
+            __NR_getresuid, __NR_getresgid,
+            __NR_setuid, __NR_setgid, __NR_setreuid, __NR_setregid,
+            __NR_setresuid, __NR_setresgid, __NR_setgroups, __NR_capset,
+            __NR_fstat, __NR_getsockopt,
+            __NR_chroot, __NR_sethostname, __NR_setdomainname,
+        };
+        for (unsigned i = 0; i < sizeof(trapped_identity) / sizeof(trapped_identity[0]); i++) {
+            if (ntrap >= 192) {
+                return -1;
+            }
+            trap_jeq[ntrap++] = n;
+            filter[n++] = (struct sock_filter){ .code = BPF_JMP | BPF_JEQ | BPF_K,
+                                                 .jt = 0, .jf = 0,
+                                                 .k = (uint32_t)trapped_identity[i] };
+        }
+    }
     // Legacy clone: only vfork-style (CLONE_VFORK) creation is trapped and
     // emulated as a plain fork; threads/coroutines and plain fork pass through.
     int clone_jeq = -1, clone_vfork_js = -1;
@@ -6783,6 +7086,12 @@ static void zdsv_init(void)
         if (st && st[0] == '1' && st[1] == 0) {
             g_stats_enabled = 1;
             g_stats_pid = (int)getpid();
+        }
+    }
+    {
+        const char *fr = getenv("ZD_SV_FAKE_ROOT");
+        if (fr && fr[0] == '1' && fr[1] == 0) {
+            g_fake_root = 1;
         }
     }
 
