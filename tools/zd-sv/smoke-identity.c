@@ -168,6 +168,9 @@ static int run_fake(unsigned int expected_uid)
     errno = 0;
     rc = syscall(__NR_getresuid, NULL, NULL, NULL);
     check("fake_getresuid_null_efault", rc == -1 && errno == EFAULT);
+    errno = 0;
+    rc = syscall(__NR_getresgid, NULL, NULL, NULL);
+    check("fake_getresgid_null_efault", rc == -1 && errno == EFAULT);
 
     // Production identity fixture calls these exact forms and expects success.
     check("fake_setuid_0", syscall(__NR_setuid, 0) == 0);
@@ -190,6 +193,10 @@ static int run_fake(unsigned int expected_uid)
     errno = 0;
     rc = syscall(__NR_capset, (void *)(uintptr_t)1, (void *)(uintptr_t)1);
     check("fake_capset_badptr_efault", rc == -1 && errno == EFAULT);
+    uint32_t cap_hdr[2] = {0x20080522u, 0}; // valid readable header
+    errno = 0;
+    rc = syscall(__NR_capset, (void *)cap_hdr, (void *)(uintptr_t)1);
+    check("fake_capset_header_bad_data_efault", rc == -1 && errno == EFAULT);
 
     // No set* call may modify the host App credentials.
     check("status_read_after", read_status_ids(u1, g1) == 0);
@@ -276,7 +283,8 @@ static int run_fake(unsigned int expected_uid)
                          &cr, &clen);
             check("fake_peercred_peer_direction",
                   rc == 0 && clen == sizeof(cr) &&
-                  cr.uid == 0 && cr.gid == 0 && cr.pid > 0);
+                  cr.uid == 0 && cr.gid == 0 && expected_pid > 0 &&
+                  cr.pid == expected_pid);
 
             int so_type = 0;
             socklen_t tlen = (socklen_t)sizeof(so_type);
@@ -346,6 +354,35 @@ static int run_fake(unsigned int expected_uid)
                   pid11 == (int)expected_pid && mid11_ok &&
                   raw11[11] == 0x5a);
 
+            // optlen=1..3: kernel returns only the first 1..3 pid bytes.
+            // No uid/gid byte may appear; unwritten tail keeps sentinel;
+            // optlen is written back as the actual truncated length.
+            unsigned char pid_bytes[sizeof(expected_pid)];
+            memcpy(pid_bytes, &expected_pid, sizeof(pid_bytes));
+            for (socklen_t slen = 1; slen <= 3; slen++) {
+                unsigned char raw_short[12];
+                memset(raw_short, 0xa5, sizeof(raw_short));
+                socklen_t got_len = slen;
+                errno = 0;
+                rc = syscall(__NR_getsockopt, sv[0], SOL_SOCKET, SO_PEERCRED,
+                             raw_short, &got_len);
+                int short_ok = rc == 0 && got_len == slen && expected_pid > 0;
+                if (short_ok) {
+                    for (socklen_t k = 0; k < slen; k++) {
+                        if (raw_short[k] != pid_bytes[k]) short_ok = 0;
+                    }
+                    for (socklen_t k = slen;
+                         k < (socklen_t)sizeof(raw_short); k++) {
+                        if (raw_short[k] != 0xa5) short_ok = 0;
+                    }
+                }
+                char name[64];
+                snprintf(name, sizeof(name),
+                         "fake_peercred_len%u_pid_prefix_tail_sentinel",
+                         (unsigned)slen);
+                check(name, short_ok);
+            }
+
             errno = 0;
             rc = syscall(__NR_getsockopt, sv[0], SOL_SOCKET, SO_PEERCRED,
                          NULL, &small);
@@ -362,7 +399,7 @@ static int run_fake(unsigned int expected_uid)
         errno = 0;
         rc = syscall(__NR_getsockopt, fd, SOL_SOCKET, SO_PEERCRED, &cr,
                      &(socklen_t){sizeof(cr)});
-        check("fake_peercred_non_socket_denied", rc == -1);
+        check("fake_peercred_non_socket_denied", rc == -1 && errno == ENOTSOCK);
         close(fd);
     }
 
