@@ -42,7 +42,7 @@
 #include <ucontext.h>
 #include <unistd.h>
 #include <sys/wait.h>
-#include "zd_vpty_seat.h"
+#include "zd_vseat_seat.h"
 #ifndef FUTEX_WAIT
 #define FUTEX_WAIT 0
 #endif
@@ -385,8 +385,10 @@
 #define ZD_EXEC_STR_CAP (512 * 1024)
 #define ZD_MAX_SHEBANG_DEPTH 5
 
-/* T35 A vPTY guest-side minimal tty/seat bridge (temporary C host bridge).
- * Disabled unless ZD_VPTY_SEAT_FD=198 is present in the launcher environment. */
+/* T35 A vseat guest-side minimal tty/seat bridge (temporary C host bridge).
+ * Disabled unless ZD_VSEAT_FD=198 is present in the launcher environment.
+ * The bootstrap fd 198 is moved into the internal fd protection domain
+ * (>= ZD_INTERNAL_FD_MIN) and removed from the guest fd table by vseat_init(). */
 #ifndef TCGETS
 #define TCGETS 0x5401u
 #endif
@@ -442,7 +444,7 @@
 #define STATX_BASIC_STATS 0x7ffu
 #endif
 
-struct zd_vpty_termios {
+struct zd_vseat_termios {
     uint32_t iflag;
     uint32_t oflag;
     uint32_t cflag;
@@ -450,18 +452,18 @@ struct zd_vpty_termios {
     uint8_t line;
     uint8_t cc[19];
 };
-struct zd_vpty_winsize {
+struct zd_vseat_winsize {
     uint16_t ws_row;
     uint16_t ws_col;
     uint16_t ws_xpixel;
     uint16_t ws_ypixel;
 };
-struct zd_vpty_statx_ts {
+struct zd_vseat_statx_ts {
     int64_t tv_sec;
     uint32_t tv_nsec;
     int32_t __pad;
 };
-struct zd_vpty_statx {
+struct zd_vseat_statx {
     uint32_t stx_mask;
     uint32_t stx_blksize;
     uint64_t stx_attributes;
@@ -474,10 +476,10 @@ struct zd_vpty_statx {
     uint64_t stx_size;
     uint64_t stx_blocks;
     uint64_t stx_attributes_mask;
-    struct zd_vpty_statx_ts stx_atime;
-    struct zd_vpty_statx_ts stx_btime;
-    struct zd_vpty_statx_ts stx_ctime;
-    struct zd_vpty_statx_ts stx_mtime;
+    struct zd_vseat_statx_ts stx_atime;
+    struct zd_vseat_statx_ts stx_btime;
+    struct zd_vseat_statx_ts stx_ctime;
+    struct zd_vseat_statx_ts stx_mtime;
     uint32_t stx_rdev_major;
     uint32_t stx_rdev_minor;
     uint32_t stx_dev_major;
@@ -487,25 +489,26 @@ struct zd_vpty_statx {
     uint32_t stx_dio_offset_align;
     uint64_t __spare3[12];
 };
-_Static_assert(sizeof(struct zd_vpty_termios) == ZD_VPTY_TERMIOS_SIZE,
-               "zd_vpty termios ABI");
-_Static_assert(sizeof(struct zd_vpty_winsize) == ZD_VPTY_WINSIZE_SIZE,
-               "zd_vpty winsize ABI");
-_Static_assert(sizeof(struct zd_vpty_statx) == 256, "zd_vpty statx ABI");
+_Static_assert(sizeof(struct zd_vseat_termios) == ZD_VSEAT_TERMIOS_SIZE,
+               "zd_vseat termios ABI");
+_Static_assert(sizeof(struct zd_vseat_winsize) == ZD_VSEAT_WINSIZE_SIZE,
+               "zd_vseat winsize ABI");
+_Static_assert(sizeof(struct zd_vseat_statx) == 256, "zd_vseat statx ABI");
 #if defined(__aarch64__)
-_Static_assert(sizeof(struct stat) == 128, "zd_vpty arm64 stat ABI");
+_Static_assert(sizeof(struct stat) == 128, "zd_vseat arm64 stat ABI");
 #endif
 
-struct zd_vpty_state {
+struct zd_vseat_state {
     int configured;
     int active;
     int failed;
     int have_stream_id;
+    int seat_fd; /* internal fd >= ZD_INTERNAL_FD_MIN; bootstrap fd 198 is closed */
     dev_t stream_dev;
     ino_t stream_ino;
     unsigned char *map;
 };
-static struct zd_vpty_state g_vpty;
+static struct zd_vseat_state g_vseat = { .seat_fd = -1 };
 
 static int g_timer_ids[ZD_MAX_TIMERS];
 static int g_ntimers;
@@ -950,23 +953,24 @@ static int is_internal_fd(int fd)
 {
     if (fd < 0) return 0;
     if (fd == g_rootfd) return 1;
+    if (g_vseat.seat_fd >= 0 && fd == g_vseat.seat_fd) return 1;
     for (int i = 0; i < g_nbinds; i++) {
         if (fd == g_binds[i].fd) return 1;
     }
     return 0;
 }
 
-/* T35 A: guest fd is the vPTY seat stream (0/1/2 socket or a dup of it).
- * Identity is the socket dev/ino recorded once at vpty_init(); this survives
+/* T35 A: guest fd is the vseat seat stream (0/1/2 socket or a dup of it).
+ * Identity is the socket dev/ino recorded once at vseat_init(); this survives
  * dup/open(/dev/tty) and does not depend on the descriptor number. */
-static int vpty_fd_is_seat(int fd)
+static int vseat_fd_is_seat(int fd)
 {
-    if (!g_vpty.configured || !g_vpty.have_stream_id) return 0;
+    if (!g_vseat.configured || !g_vseat.have_stream_id) return 0;
     if (fd < 0 || fd >= ZD_INTERNAL_FD_MIN || is_internal_fd(fd)) return 0;
     struct stat st;
     long fr = gate6(__NR_fstat, fd, (long)(uintptr_t)&st, 0, 0, 0, 0);
     return fr == 0 && S_ISSOCK(st.st_mode) &&
-           st.st_dev == g_vpty.stream_dev && st.st_ino == g_vpty.stream_ino;
+           st.st_dev == g_vseat.stream_dev && st.st_ino == g_vseat.stream_ino;
 }
 
 static int zclaim_internal_fd_raw(long fd)
@@ -1913,12 +1917,12 @@ static int zdsv_user_write(void *udst, const void *src, size_t len);
 static long proc_fd_readlink_view(int pvfd, void *ubuf, size_t ubufsz)
 {
     if (is_internal_fd(pvfd) || !zfd_alive(pvfd)) return -ENOENT;
-    if (g_vpty.configured && vpty_fd_is_seat(pvfd)) {
-        if (!g_vpty.active || g_vpty.failed) return -EIO;
+    if (g_vseat.configured && vseat_fd_is_seat(pvfd)) {
+        if (!g_vseat.active || g_vseat.failed) return -EIO;
         if (ubufsz == 0) return -EINVAL;
         if (ubuf == NULL) return -EFAULT;
-        const char *view = ZD_VPTY_TTY_PATH;
-        size_t vlen = sizeof(ZD_VPTY_TTY_PATH) - 1;
+        const char *view = ZD_VSEAT_TTY_PATH;
+        size_t vlen = sizeof(ZD_VSEAT_TTY_PATH) - 1;
         size_t copy = vlen < ubufsz ? vlen : ubufsz;
         if (zdsv_user_write(ubuf, view, copy) != 0) return -EFAULT;
         return (long)copy;
@@ -2372,9 +2376,9 @@ static int zdsv_user_write(void *udst, const void *src, size_t len)
     return n == (long)len ? 0 : -EFAULT;
 }
 
-/* ===== T35 A vPTY guest-side minimal tty/seat bridge ===== */
+/* ===== T35 A vseat guest-side minimal tty/seat bridge ===== */
 
-static void vpty_cpu_relax(void)
+static void vseat_cpu_relax(void)
 {
 #if defined(__aarch64__)
     __asm__ volatile("yield" ::: "memory");
@@ -2383,18 +2387,18 @@ static void vpty_cpu_relax(void)
 #endif
 }
 
-static int vpty_seat_read_state(unsigned char out[64])
+static int vseat_seat_read_state(unsigned char out[64])
 {
-    if (!g_vpty.configured || !g_vpty.active || !g_vpty.map) return -EIO;
+    if (!g_vseat.configured || !g_vseat.active || !g_vseat.map) return -EIO;
     volatile uint32_t *seq =
-        (volatile uint32_t *)(g_vpty.map + ZD_VPTY_OFF_SEQ);
+        (volatile uint32_t *)(g_vseat.map + ZD_VSEAT_OFF_SEQ);
     for (int attempt = 0; attempt < 1024; attempt++) {
         uint32_t s1 = __atomic_load_n(seq, __ATOMIC_ACQUIRE);
         if (s1 & 1u) {
-            vpty_cpu_relax();
+            vseat_cpu_relax();
             continue;
         }
-        volatile uint8_t *src = g_vpty.map + ZD_VPTY_OFF_TERMIOS;
+        volatile uint8_t *src = g_vseat.map + ZD_VSEAT_OFF_TERMIOS;
         for (size_t i = 0; i < 64; i++) out[i] = src[i];
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         uint32_t s2 = __atomic_load_n(seq, __ATOMIC_RELAXED);
@@ -2403,11 +2407,11 @@ static int vpty_seat_read_state(unsigned char out[64])
     return -EIO;
 }
 
-static int vpty_seat_write_field(size_t off, const void *src, size_t len)
+static int vseat_seat_write_field(size_t off, const void *src, size_t len)
 {
-    if (!g_vpty.configured || !g_vpty.active || !g_vpty.map) return -EIO;
-    if (off + len > ZD_VPTY_PAGE_SIZE) return -EINVAL;
-    uint32_t *lock = (uint32_t *)(g_vpty.map + ZD_VPTY_OFF_LOCK);
+    if (!g_vseat.configured || !g_vseat.active || !g_vseat.map) return -EIO;
+    if (off + len > ZD_VSEAT_PAGE_SIZE) return -EINVAL;
+    uint32_t *lock = (uint32_t *)(g_vseat.map + ZD_VSEAT_OFF_LOCK);
     int got = 0;
     for (int attempt = 0; attempt < 10000; attempt++) {
         uint32_t expected = 0;
@@ -2416,14 +2420,14 @@ static int vpty_seat_write_field(size_t off, const void *src, size_t len)
             got = 1;
             break;
         }
-        vpty_cpu_relax();
+        vseat_cpu_relax();
     }
     if (!got) return -EBUSY;
-    uint32_t *seq = (uint32_t *)(g_vpty.map + ZD_VPTY_OFF_SEQ);
+    uint32_t *seq = (uint32_t *)(g_vseat.map + ZD_VSEAT_OFF_SEQ);
     uint32_t s = __atomic_load_n(seq, __ATOMIC_RELAXED);
     __atomic_store_n(seq, s + 1u, __ATOMIC_RELEASE);
     __atomic_thread_fence(__ATOMIC_RELEASE);
-    volatile uint8_t *dst = g_vpty.map + off;
+    volatile uint8_t *dst = g_vseat.map + off;
     const uint8_t *sp = (const uint8_t *)src;
     for (size_t i = 0; i < len; i++) dst[i] = sp[i];
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
@@ -2432,10 +2436,10 @@ static int vpty_seat_write_field(size_t off, const void *src, size_t len)
     return 0;
 }
 
-static void vpty_send_fg_signal(int sig)
+static void vseat_send_fg_signal(int sig)
 {
     unsigned char buf[64];
-    if (vpty_seat_read_state(buf) != 0) return;
+    if (vseat_seat_read_state(buf) != 0) return;
     int32_t pgid = 0;
     zmemcpy(&pgid, buf + 48, sizeof(pgid));
     if (pgid > 1) {
@@ -2443,21 +2447,21 @@ static void vpty_send_fg_signal(int sig)
     }
 }
 
-static void vpty_fill_fake_stat(struct stat *st)
+static void vseat_fill_fake_stat(struct stat *st)
 {
     memset(st, 0, sizeof(*st));
-    st->st_dev = (dev_t)ZD_VPTY_ST_DEV;
-    st->st_ino = (ino_t)ZD_VPTY_ST_INO;
+    st->st_dev = (dev_t)ZD_VSEAT_ST_DEV;
+    st->st_ino = (ino_t)ZD_VSEAT_ST_INO;
     st->st_mode = (mode_t)(S_IFCHR | 0620);
     st->st_nlink = 1;
     st->st_uid = (uid_t)g_uid;
     st->st_gid = (gid_t)g_gid;
-    st->st_rdev = (dev_t)(((ZD_VPTY_TTY_MAJOR & 0xfffu) << 8) |
-                          (ZD_VPTY_TTY_MINOR & 0xffu));
+    st->st_rdev = (dev_t)(((ZD_VSEAT_TTY_MAJOR & 0xfffu) << 8) |
+                          (ZD_VSEAT_TTY_MINOR & 0xffu));
     st->st_blksize = 4096;
 }
 
-static void vpty_fill_fake_statx(struct zd_vpty_statx *sx)
+static void vseat_fill_fake_statx(struct zd_vseat_statx *sx)
 {
     memset(sx, 0, sizeof(*sx));
     sx->stx_mask = STATX_BASIC_STATS;
@@ -2466,37 +2470,37 @@ static void vpty_fill_fake_statx(struct zd_vpty_statx *sx)
     sx->stx_uid = (uint32_t)g_uid;
     sx->stx_gid = (uint32_t)g_gid;
     sx->stx_mode = (uint16_t)(S_IFCHR | 0620);
-    sx->stx_ino = (uint64_t)ZD_VPTY_ST_INO;
-    sx->stx_rdev_major = ZD_VPTY_TTY_MAJOR;
-    sx->stx_rdev_minor = ZD_VPTY_TTY_MINOR;
+    sx->stx_ino = (uint64_t)ZD_VSEAT_ST_INO;
+    sx->stx_rdev_major = ZD_VSEAT_TTY_MAJOR;
+    sx->stx_rdev_minor = ZD_VSEAT_TTY_MINOR;
     sx->stx_dev_major = 0;
-    sx->stx_dev_minor = (uint32_t)ZD_VPTY_ST_DEV;
+    sx->stx_dev_minor = (uint32_t)ZD_VSEAT_ST_DEV;
 }
 
-static int vpty_try_map_fd(int fd, unsigned char **out_map)
+static int vseat_try_map_fd(int fd, unsigned char **out_map)
 {
-    long mp = gate6(__NR_mmap, 0, ZD_VPTY_PAGE_SIZE,
+    long mp = gate6(__NR_mmap, 0, ZD_VSEAT_PAGE_SIZE,
                     PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (syscall_err(mp)) return -1;
     volatile unsigned char *m = (volatile unsigned char *)(uintptr_t)mp;
     int magic_ok = 1;
-    for (size_t i = 0; i < ZD_VPTY_MAGIC_SIZE; i++) {
-        if (m[i] != (unsigned char)ZD_VPTY_MAGIC[i]) {
+    for (size_t i = 0; i < ZD_VSEAT_MAGIC_SIZE; i++) {
+        if (m[i] != (unsigned char)ZD_VSEAT_MAGIC[i]) {
             magic_ok = 0;
             break;
         }
     }
-    uint32_t version = (uint32_t)m[ZD_VPTY_OFF_VERSION] |
-                       ((uint32_t)m[ZD_VPTY_OFF_VERSION + 1] << 8) |
-                       ((uint32_t)m[ZD_VPTY_OFF_VERSION + 2] << 16) |
-                       ((uint32_t)m[ZD_VPTY_OFF_VERSION + 3] << 24);
-    uint32_t pagesz = (uint32_t)m[ZD_VPTY_OFF_PAGE_SIZE] |
-                      ((uint32_t)m[ZD_VPTY_OFF_PAGE_SIZE + 1] << 8) |
-                      ((uint32_t)m[ZD_VPTY_OFF_PAGE_SIZE + 2] << 16) |
-                      ((uint32_t)m[ZD_VPTY_OFF_PAGE_SIZE + 3] << 24);
-    if (!magic_ok || version != ZD_VPTY_VERSION ||
-        pagesz != ZD_VPTY_PAGE_SIZE) {
-        (void)gate6(__NR_munmap, (long)(uintptr_t)m, ZD_VPTY_PAGE_SIZE,
+    uint32_t version = (uint32_t)m[ZD_VSEAT_OFF_VERSION] |
+                       ((uint32_t)m[ZD_VSEAT_OFF_VERSION + 1] << 8) |
+                       ((uint32_t)m[ZD_VSEAT_OFF_VERSION + 2] << 16) |
+                       ((uint32_t)m[ZD_VSEAT_OFF_VERSION + 3] << 24);
+    uint32_t pagesz = (uint32_t)m[ZD_VSEAT_OFF_PAGE_SIZE] |
+                      ((uint32_t)m[ZD_VSEAT_OFF_PAGE_SIZE + 1] << 8) |
+                      ((uint32_t)m[ZD_VSEAT_OFF_PAGE_SIZE + 2] << 16) |
+                      ((uint32_t)m[ZD_VSEAT_OFF_PAGE_SIZE + 3] << 24);
+    if (!magic_ok || version != ZD_VSEAT_VERSION ||
+        pagesz != ZD_VSEAT_PAGE_SIZE) {
+        (void)gate6(__NR_munmap, (long)(uintptr_t)m, ZD_VSEAT_PAGE_SIZE,
                     0, 0, 0, 0);
         return -1;
     }
@@ -2504,76 +2508,114 @@ static int vpty_try_map_fd(int fd, unsigned char **out_map)
     return 0;
 }
 
-static void vpty_init(void)
+static int vseat_proc_fd_path(int fd, char *out, size_t cap)
 {
-    const char *efd = getenv("ZD_VPTY_SEAT_FD");
+    static const char pfx[] = "/proc/self/fd/";
+    char digits[16];
+    int n = 0;
+    unsigned int v = (fd < 0) ? 0u : (unsigned int)fd;
+    do {
+        digits[n++] = (char)('0' + (v % 10u));
+        v /= 10u;
+    } while (v != 0u && n < (int)sizeof(digits));
+    size_t need = (sizeof(pfx) - 1u) + (size_t)n + 1u;
+    if (need > cap) return -1;
+    size_t o = 0;
+    for (size_t i = 0; i < sizeof(pfx) - 1u; i++) out[o++] = pfx[i];
+    while (n > 0) out[o++] = digits[--n];
+    out[o] = '\0';
+    return 0;
+}
+
+static void vseat_init(void)
+{
+    const char *efd = getenv("ZD_VSEAT_FD");
     if (!efd) return;
-    g_vpty.configured = 1;
-    g_vpty.active = 0;
-    g_vpty.failed = 1;
-    g_vpty.map = NULL;
+    g_vseat.configured = 1;
+    g_vseat.active = 0;
+    g_vseat.failed = 1;
+    g_vseat.map = NULL;
+    g_vseat.seat_fd = -1;
     struct stat st;
     if (gate6(__NR_fstat, 0, (long)(uintptr_t)&st, 0, 0, 0, 0) == 0 &&
         S_ISSOCK(st.st_mode)) {
-        g_vpty.stream_dev = st.st_dev;
-        g_vpty.stream_ino = st.st_ino;
-        g_vpty.have_stream_id = 1;
+        g_vseat.stream_dev = st.st_dev;
+        g_vseat.stream_ino = st.st_ino;
+        g_vseat.have_stream_id = 1;
     }
-    if (zscmp(efd, "198") != 0) return;
-    unsigned char *map = NULL;
-    if (vpty_try_map_fd(ZD_VPTY_SEAT_FD_NUM, &map) != 0) return;
-    g_vpty.map = map;
-    g_vpty.active = 1;
-    g_vpty.failed = 0;
-}
-
-static void vpty_seat_pre_exec(void)
-{
-    if (!g_vpty.configured) return;
-    if (g_vpty.map) {
-        (void)gate6(__NR_munmap, (long)(uintptr_t)g_vpty.map,
-                    ZD_VPTY_PAGE_SIZE, 0, 0, 0, 0);
-        g_vpty.map = NULL;
-    }
-    g_vpty.active = 0;
-    g_vpty.failed = 1;
-}
-
-static void vpty_seat_remap_after_exec(void)
-{
-    if (!g_vpty.configured) return;
-    if (g_vpty.map) {
-        (void)gate6(__NR_munmap, (long)(uintptr_t)g_vpty.map,
-                    ZD_VPTY_PAGE_SIZE, 0, 0, 0, 0);
-        g_vpty.map = NULL;
-    }
-    g_vpty.active = 0;
-    g_vpty.failed = 1;
-    unsigned char *map = NULL;
-    if (vpty_try_map_fd(ZD_VPTY_SEAT_FD_NUM, &map) == 0) {
-        g_vpty.map = map;
-        g_vpty.active = 1;
-        g_vpty.failed = 0;
+    int valid_env = (zscmp(efd, "198") == 0);
+    /* Move the launch-bridge fd into the internal protection domain (>=900)
+     * and close fd 198 before any guest code runs. From here on, guest fd
+     * close/dup/fcntl/close_range and exec CLOEXEC scans cannot touch it. */
+    int ifd = zclaim_internal_fd_raw(ZD_VSEAT_FD);
+    (void)unsetenv("ZD_VSEAT_FD");
+    if (!valid_env || ifd < ZD_INTERNAL_FD_MIN) {
+        if (ifd >= 0) (void)gate6(__NR_close, ifd, 0, 0, 0, 0, 0);
         return;
     }
-    long ofd = gate6(__NR_openat, AT_FDCWD,
-                     (long)(uintptr_t)"/proc/self/fd/198",
-                     O_RDWR | O_CLOEXEC, 0, 0, 0);
-    if (ofd >= 0) {
-        int ok = (vpty_try_map_fd((int)ofd, &map) == 0);
-        (void)gate6(__NR_close, ofd, 0, 0, 0, 0, 0);
-        if (ok) {
-            g_vpty.map = map;
-            g_vpty.active = 1;
-            g_vpty.failed = 0;
-            return;
-        }
+    g_vseat.seat_fd = ifd;
+    unsigned char *map = NULL;
+    if (vseat_try_map_fd(g_vseat.seat_fd, &map) != 0) {
+        (void)gate6(__NR_close, g_vseat.seat_fd, 0, 0, 0, 0, 0);
+        g_vseat.seat_fd = -1;
+        return;
     }
-    g_vpty.active = 0;
-    g_vpty.failed = 1;
+    g_vseat.map = map;
+    g_vseat.active = 1;
+    g_vseat.failed = 0;
 }
 
-static int vpty_guest_norm(int dirfd, const char *path, char *out, size_t cap)
+static void vseat_seat_pre_exec(void)
+{
+    if (!g_vseat.configured) return;
+    if (g_vseat.map) {
+        (void)gate6(__NR_munmap, (long)(uintptr_t)g_vseat.map,
+                    ZD_VSEAT_PAGE_SIZE, 0, 0, 0, 0);
+        g_vseat.map = NULL;
+    }
+    g_vseat.active = 0;
+    g_vseat.failed = 1;
+}
+
+static void vseat_seat_remap_after_exec(void)
+{
+    if (!g_vseat.configured) return;
+    if (g_vseat.map) {
+        (void)gate6(__NR_munmap, (long)(uintptr_t)g_vseat.map,
+                    ZD_VSEAT_PAGE_SIZE, 0, 0, 0, 0);
+        g_vseat.map = NULL;
+    }
+    g_vseat.active = 0;
+    g_vseat.failed = 1;
+    if (g_vseat.seat_fd < ZD_INTERNAL_FD_MIN || !zfd_alive(g_vseat.seat_fd))
+        return;
+    unsigned char *map = NULL;
+    if (vseat_try_map_fd(g_vseat.seat_fd, &map) == 0) {
+        g_vseat.map = map;
+        g_vseat.active = 1;
+        g_vseat.failed = 0;
+        return;
+    }
+    char pbuf[48];
+    if (vseat_proc_fd_path(g_vseat.seat_fd, pbuf, sizeof(pbuf)) == 0) {
+        long ofd = gate6(__NR_openat, AT_FDCWD, (long)(uintptr_t)pbuf,
+                         O_RDWR | O_CLOEXEC, 0, 0, 0);
+        if (ofd >= 0) {
+            int ok = (vseat_try_map_fd((int)ofd, &map) == 0);
+            (void)gate6(__NR_close, ofd, 0, 0, 0, 0, 0);
+            if (ok) {
+                g_vseat.map = map;
+                g_vseat.active = 1;
+                g_vseat.failed = 0;
+                return;
+            }
+        }
+    }
+    g_vseat.active = 0;
+    g_vseat.failed = 1;
+}
+
+static int vseat_guest_norm(int dirfd, const char *path, char *out, size_t cap)
 {
     char abs[ZD_MAX_PATH];
     int rr = guest_abs_for_at(dirfd, path, abs, sizeof(abs));
@@ -2582,14 +2624,14 @@ static int vpty_guest_norm(int dirfd, const char *path, char *out, size_t cap)
     return 0;
 }
 
-static long vpty_open_seat_stream(int oflags)
+static long vseat_open_seat_stream(int oflags)
 {
-    if (!g_vpty.configured) return -ENOENT;
-    if (!g_vpty.active || g_vpty.failed) return -EIO;
+    if (!g_vseat.configured) return -ENOENT;
+    if (!g_vseat.active || g_vseat.failed) return -EIO;
     if (oflags & O_DIRECTORY) return -ENOTDIR;
     int src = -1;
     for (int fd = 0; fd < ZD_INTERNAL_FD_MIN; fd++) {
-        if (vpty_fd_is_seat(fd)) {
+        if (vseat_fd_is_seat(fd)) {
             src = fd;
             break;
         }
@@ -2599,23 +2641,23 @@ static long vpty_open_seat_stream(int oflags)
     return gate6(__NR_fcntl, (long)src, (long)cmd, 0, 0, 0, 0);
 }
 
-static long vpty_handle_ioctl(int fd, unsigned long request, void *arg)
+static long vseat_handle_ioctl(int fd, unsigned long request, void *arg)
 {
     if (fd < 0 || fd >= ZD_INTERNAL_FD_MIN || is_internal_fd(fd)) return -EBADF;
-    if (!g_vpty.configured || !vpty_fd_is_seat(fd)) {
+    if (!g_vseat.configured || !vseat_fd_is_seat(fd)) {
         return gate6(__NR_ioctl, (long)fd, (long)request,
                      (long)(uintptr_t)arg, 0, 0, 0);
     }
     unsigned int req = (unsigned int)request;
-    int seat_failed = (!g_vpty.active || g_vpty.failed);
+    int seat_failed = (!g_vseat.active || g_vseat.failed);
     switch (req) {
     case TCGETS: {
         if (seat_failed) return -EIO;
         if (!arg) return -EFAULT;
         unsigned char buf[64];
-        int rr = vpty_seat_read_state(buf);
+        int rr = vseat_seat_read_state(buf);
         if (rr != 0) return rr;
-        if (zdsv_user_write(arg, buf, ZD_VPTY_TERMIOS_SIZE) != 0) return -EFAULT;
+        if (zdsv_user_write(arg, buf, ZD_VSEAT_TERMIOS_SIZE) != 0) return -EFAULT;
         return 0;
     }
     case TCSETS:
@@ -2623,18 +2665,18 @@ static long vpty_handle_ioctl(int fd, unsigned long request, void *arg)
     case TCSETSF: {
         if (seat_failed) return -EIO;
         if (!arg) return -EFAULT;
-        struct zd_vpty_termios t;
+        struct zd_vseat_termios t;
         if (zdsv_user_read(&t, arg, sizeof(t)) != 0) return -EFAULT;
-        int rr = vpty_seat_write_field(ZD_VPTY_OFF_TERMIOS, &t, sizeof(t));
+        int rr = vseat_seat_write_field(ZD_VSEAT_OFF_TERMIOS, &t, sizeof(t));
         if (rr != 0) return rr;
         if (req == TCSETSF) {
             unsigned char buf[64];
-            rr = vpty_seat_read_state(buf);
+            rr = vseat_seat_read_state(buf);
             if (rr != 0) return rr;
             uint32_t flush = 0;
             zmemcpy(&flush, buf + 52, sizeof(flush));
             flush++;
-            rr = vpty_seat_write_field(ZD_VPTY_OFF_FLUSH_SEQ, &flush,
+            rr = vseat_seat_write_field(ZD_VSEAT_OFF_FLUSH_SEQ, &flush,
                                        sizeof(flush));
             if (rr != 0) return rr;
         }
@@ -2644,9 +2686,9 @@ static long vpty_handle_ioctl(int fd, unsigned long request, void *arg)
         if (seat_failed) return -EIO;
         if (!arg) return -EFAULT;
         unsigned char buf[64];
-        int rr = vpty_seat_read_state(buf);
+        int rr = vseat_seat_read_state(buf);
         if (rr != 0) return rr;
-        if (zdsv_user_write(arg, buf + 40, ZD_VPTY_WINSIZE_SIZE) != 0) {
+        if (zdsv_user_write(arg, buf + 40, ZD_VSEAT_WINSIZE_SIZE) != 0) {
             return -EFAULT;
         }
         return 0;
@@ -2654,29 +2696,29 @@ static long vpty_handle_ioctl(int fd, unsigned long request, void *arg)
     case TIOCSWINSZ: {
         if (seat_failed) return -EIO;
         if (!arg) return -EFAULT;
-        struct zd_vpty_winsize w;
+        struct zd_vseat_winsize w;
         if (zdsv_user_read(&w, arg, sizeof(w)) != 0) return -EFAULT;
         unsigned char buf[64];
-        int rr = vpty_seat_read_state(buf);
+        int rr = vseat_seat_read_state(buf);
         if (rr != 0) return rr;
         int changed = 0;
         const unsigned char *wb = (const unsigned char *)&w;
-        for (size_t i = 0; i < ZD_VPTY_WINSIZE_SIZE; i++) {
+        for (size_t i = 0; i < ZD_VSEAT_WINSIZE_SIZE; i++) {
             if (buf[40 + i] != wb[i]) {
                 changed = 1;
                 break;
             }
         }
-        rr = vpty_seat_write_field(ZD_VPTY_OFF_WINSIZE, &w, sizeof(w));
+        rr = vseat_seat_write_field(ZD_VSEAT_OFF_WINSIZE, &w, sizeof(w));
         if (rr != 0) return rr;
-        if (changed) vpty_send_fg_signal(SIGWINCH);
+        if (changed) vseat_send_fg_signal(SIGWINCH);
         return 0;
     }
     case TIOCGPGRP: {
         if (seat_failed) return -EIO;
         if (!arg) return -EFAULT;
         unsigned char buf[64];
-        int rr = vpty_seat_read_state(buf);
+        int rr = vseat_seat_read_state(buf);
         if (rr != 0) return rr;
         if (zdsv_user_write(arg, buf + 48, 4) != 0) return -EFAULT;
         return 0;
@@ -2687,7 +2729,7 @@ static long vpty_handle_ioctl(int fd, unsigned long request, void *arg)
         int32_t pgid = 0;
         if (zdsv_user_read(&pgid, arg, sizeof(pgid)) != 0) return -EFAULT;
         if (pgid <= 1) return -EINVAL;
-        return vpty_seat_write_field(ZD_VPTY_OFF_FG_PGID, &pgid,
+        return vseat_seat_write_field(ZD_VSEAT_OFF_FG_PGID, &pgid,
                                      sizeof(pgid));
     }
     case TIOCGPTN: {
@@ -4044,7 +4086,7 @@ static int do_execve_fd(int fd, int close_fd, const char *guest_path,
 
     // From here the old image may be gone. Any failure must not return into
     // unmapped old code; when an old image was present, terminate instead.
-    if (old_was_mapped) vpty_seat_pre_exec();
+    if (old_was_mapped) vseat_seat_pre_exec();
     unmap_exec_regions();
     if (main_is_exec) {
         r = map_parsed_elf(fd, &mplan, &main_obj, &mreg);
@@ -4219,7 +4261,7 @@ static int do_execve_fd(int fd, int close_fd, const char *guest_path,
     // handlers to SIG_DFL (preserve SIG_IGN), drop alternate signal stack and
     // POSIX timers. Internal zd_sv directory fds are protected from the scan.
     zd_close_cloexec_fds();
-    vpty_seat_remap_after_exec();
+    vseat_seat_remap_after_exec();
     zd_reset_guest_signals();
 
     *out_entry = interp_obj.entry;
@@ -4682,7 +4724,7 @@ static int copy_link_fallback(int odfd, const char *oname,
 static long close_range_skip_internal(unsigned int first, unsigned int last,
                                       unsigned int flags)
 {
-    unsigned int internal[ZD_MAX_BINDS + 2];
+    unsigned int internal[ZD_MAX_BINDS + 3];
     int n = 0;
     if (first > last) {
         return gate6(__NR_close_range, first, last, flags, 0, 0, 0);
@@ -4692,6 +4734,10 @@ static long close_range_skip_internal(unsigned int first, unsigned int last,
     }
     if (g_rootfd >= 0 && (unsigned int)g_rootfd >= first &&
         (unsigned int)g_rootfd <= last) internal[n++] = (unsigned int)g_rootfd;
+    if (g_vseat.seat_fd >= 0 && (unsigned int)g_vseat.seat_fd >= first &&
+        (unsigned int)g_vseat.seat_fd <= last) {
+        internal[n++] = (unsigned int)g_vseat.seat_fd;
+    }
     for (int i = 0; i < g_nbinds; i++) {
         if (g_binds[i].fd >= 0 && (unsigned int)g_binds[i].fd >= first &&
             (unsigned int)g_binds[i].fd <= last) {
@@ -5004,13 +5050,13 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             r[0] = (unsigned long)-EBADF;
             return;
         }
-        if (g_vpty.configured && vpty_fd_is_seat(fd)) {
-            if (!g_vpty.active || g_vpty.failed) {
+        if (g_vseat.configured && vseat_fd_is_seat(fd)) {
+            if (!g_vseat.active || g_vseat.failed) {
                 r[0] = (unsigned long)-EIO;
                 return;
             }
             struct stat st;
-            vpty_fill_fake_stat(&st);
+            vseat_fill_fake_stat(&st);
             if (zdsv_user_write((void *)(uintptr_t)r[1], &st, sizeof(st)) != 0) {
                 r[0] = (unsigned long)-EFAULT;
                 return;
@@ -5023,7 +5069,7 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         return;
     }
     if (nr == __NR_ioctl) {
-        r[0] = (unsigned long)vpty_handle_ioctl(
+        r[0] = (unsigned long)vseat_handle_ioctl(
             (int)r[0], r[1], (void *)(uintptr_t)r[2]);
         return;
     }
@@ -6759,21 +6805,21 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         }
         if (empty_fd_op) {
             int fd = (int)r[0];
-            if (g_vpty.configured && vpty_fd_is_seat(fd) &&
+            if (g_vseat.configured && vseat_fd_is_seat(fd) &&
                 (nr == __NR_newfstatat || nr == __NR_statx)) {
-                if (!g_vpty.active || g_vpty.failed) {
+                if (!g_vseat.active || g_vseat.failed) {
                     r[0] = (unsigned long)-EIO;
                     return;
                 }
                 long vr = 0;
                 if (nr == __NR_newfstatat) {
                     struct stat st;
-                    vpty_fill_fake_stat(&st);
+                    vseat_fill_fake_stat(&st);
                     vr = zdsv_user_write((void *)(uintptr_t)r[2],
                                          &st, sizeof(st)) == 0 ? 0 : -EFAULT;
                 } else {
-                    struct zd_vpty_statx sx;
-                    vpty_fill_fake_statx(&sx);
+                    struct zd_vseat_statx sx;
+                    vseat_fill_fake_statx(&sx);
                     vr = zdsv_user_write((void *)(uintptr_t)r[4],
                                          &sx, sizeof(sx)) == 0 ? 0 : -EFAULT;
                 }
@@ -6788,33 +6834,33 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             r[0] = (unsigned long)ret;
             return;
         }
-        /* T35 A vPTY virtual tty identity / path contract. Handled before
+        /* T35 A vseat virtual tty identity / path contract. Handled before
          * the generic proc-fd and fast-path resolvers so /dev/pts/0,
          * /dev/tty and /proc/self/fd/<seat> never leak host paths. */
-        if (g_vpty.configured && path[0]) {
+        if (g_vseat.configured && path[0]) {
             char vnorm[ZD_MAX_PATH];
-            if (vpty_guest_norm((int)r[0], path, vnorm, sizeof(vnorm)) == 0) {
-                int is_pts0 = (zscmp(vnorm, ZD_VPTY_TTY_PATH) == 0);
+            if (vseat_guest_norm((int)r[0], path, vnorm, sizeof(vnorm)) == 0) {
+                int is_pts0 = (zscmp(vnorm, ZD_VSEAT_TTY_PATH) == 0);
                 int is_devtty = (zscmp(vnorm, "/dev/tty") == 0);
                 int is_tty_node = (is_pts0 || is_devtty);
                 if (nr == __NR_openat && is_tty_node) {
-                    r[0] = (unsigned long)vpty_open_seat_stream((int)r[2]);
+                    r[0] = (unsigned long)vseat_open_seat_stream((int)r[2]);
                     return;
                 }
                 if ((nr == __NR_newfstatat || nr == __NR_statx) && is_tty_node) {
-                    if (!g_vpty.active || g_vpty.failed) {
+                    if (!g_vseat.active || g_vseat.failed) {
                         r[0] = (unsigned long)-EIO;
                         return;
                     }
                     long vr = 0;
                     if (nr == __NR_newfstatat) {
                         struct stat st;
-                        vpty_fill_fake_stat(&st);
+                        vseat_fill_fake_stat(&st);
                         vr = zdsv_user_write((void *)(uintptr_t)r[2],
                                              &st, sizeof(st)) == 0 ? 0 : -EFAULT;
                     } else {
-                        struct zd_vpty_statx sx;
-                        vpty_fill_fake_statx(&sx);
+                        struct zd_vseat_statx sx;
+                        vseat_fill_fake_statx(&sx);
                         vr = zdsv_user_write((void *)(uintptr_t)r[4],
                                              &sx, sizeof(sx)) == 0 ? 0 : -EFAULT;
                     }
@@ -6822,7 +6868,7 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
                     return;
                 }
                 if ((nr == __NR_faccessat || nr == __NR_faccessat2) && is_tty_node) {
-                    if (!g_vpty.active || g_vpty.failed) {
+                    if (!g_vseat.active || g_vseat.failed) {
                         r[0] = (unsigned long)-EIO;
                         return;
                     }
@@ -6842,7 +6888,7 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
                 }
                 int pvfd = -1;
                 if (proc_fd_guest_path_parse(vnorm, &pvfd)) {
-                    if (nr == __NR_openat && vpty_fd_is_seat(pvfd)) {
+                    if (nr == __NR_openat && vseat_fd_is_seat(pvfd)) {
                         int oflags = (int)r[2];
                         int ofollow = ((oflags & O_NOFOLLOW) == 0);
                         if ((oflags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) {
@@ -6852,7 +6898,7 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
                             r[0] = (unsigned long)-ELOOP;
                             return;
                         }
-                        r[0] = (unsigned long)vpty_open_seat_stream(oflags);
+                        r[0] = (unsigned long)vseat_open_seat_stream(oflags);
                         return;
                     }
                     int follow_flag = 1;
@@ -6862,20 +6908,20 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
                         follow_flag = ((r[2] & AT_SYMLINK_NOFOLLOW) == 0);
                     }
                     if ((nr == __NR_newfstatat || nr == __NR_statx) &&
-                        follow_flag && vpty_fd_is_seat(pvfd)) {
-                        if (!g_vpty.active || g_vpty.failed) {
+                        follow_flag && vseat_fd_is_seat(pvfd)) {
+                        if (!g_vseat.active || g_vseat.failed) {
                             r[0] = (unsigned long)-EIO;
                             return;
                         }
                         long vr = 0;
                         if (nr == __NR_newfstatat) {
                             struct stat st;
-                            vpty_fill_fake_stat(&st);
+                            vseat_fill_fake_stat(&st);
                             vr = zdsv_user_write((void *)(uintptr_t)r[2],
                                                  &st, sizeof(st)) == 0 ? 0 : -EFAULT;
                         } else {
-                            struct zd_vpty_statx sx;
-                            vpty_fill_fake_statx(&sx);
+                            struct zd_vseat_statx sx;
+                            vseat_fill_fake_statx(&sx);
                             vr = zdsv_user_write((void *)(uintptr_t)r[4],
                                                  &sx, sizeof(sx)) == 0 ? 0 : -EFAULT;
                         }
@@ -7551,7 +7597,7 @@ static void zdsv_init(void)
     // right before the first guest exec after any launcher lazy setup.
     snapshot_base_maps();
 
-    vpty_init();
+    vseat_init();
 
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));

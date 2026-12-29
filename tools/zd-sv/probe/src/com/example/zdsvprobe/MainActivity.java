@@ -306,7 +306,7 @@ public class MainActivity extends Activity {
                         "/tmp/zd_sv_smoke_policy.sh") ? 0 : 1;
                 if (!abi.startsWith("x86")) {
                     fails += runHotpathGuest() ? 0 : 1;
-                    fails += runVptyProbe() ? 0 : 1;
+                    fails += runVseatProbe() ? 0 : 1;
                 }
                 try {
                     byte[] guardAfter = Files.readAllBytes(pathfuzzGuard.toPath());
@@ -519,16 +519,16 @@ public class MainActivity extends Activity {
         return ok;
     }
 
-    private boolean runVptyProbe() throws java.io.IOException, InterruptedException {
-        write("--VPTY_T35A_BATCH1--\n");
+    private boolean runVseatProbe() throws java.io.IOException, InterruptedException {
+        write("--ZD_VSEAT_T35A_BATCH1--\n");
         String hostBin = new File(getApplicationInfo().nativeLibraryDir,
-                "libzd_vpty_host.so").getAbsolutePath();
+                "libzd_vseat_host.so").getAbsolutePath();
         if (!new File(hostBin).exists()) {
-            write("ZD_VPTY_HOST_MISSING=1\n");
-            write("ZD_VPTY_T35A_BATCH1_HARD_GATE_FAIL=1\n");
+            write("ZD_VSEAT_HOST_MISSING=1\n");
+            write("ZD_VSEAT_T35A_BATCH1_HARD_GATE_FAIL=1\n");
             return false;
         }
-        File seatFile = new File(filesDir, "zd_vpty_seat.bin");
+        File seatFile = new File(filesDir, "zd_vseat_seat.bin");
         try {
             if (seatFile.exists()) {
                 seatFile.delete();
@@ -567,33 +567,36 @@ public class MainActivity extends Activity {
         } else {
             rc = p.exitValue();
         }
-        write("VPTY_HOST_EXIT=" + rc + "\n");
+        write("ZD_VSEAT_HOST_EXIT=" + rc + "\n");
         String text = out.toString();
         String[] markers = new String[] {
-                "ZD_VPTY_T35A_BATCH1_OK",
-                "ZD_VPTY_HOST_SURVIVED_OK",
-                "ZD_VPTY_STATIC_RAW_OK",
-                "ZD_VPTY_TTY_IDENTITY_OK",
-                "ZD_VPTY_EXEC_SEAT_OK",
-                "ZD_VPTY_SEAT_LOST_FAIL_CLOSED_OK",
-                "ZD_VPTY_BASH_I_OK",
-                "ZD_VPTY_DASH_I_OK",
-                "ZD_VPTY_INTR_OK",
-                "ZD_VPTY_JOBS_OK",
-                "ZD_VPTY_WINCH_OK",
-                "ZD_VPTY_READ_LINE_OK"
+                "ZD_VSEAT_T35A_BATCH1_OK",
+                "ZD_VSEAT_HOST_SURVIVED_OK",
+                "ZD_VSEAT_STATIC_RAW_OK",
+                "ZD_VSEAT_TTY_IDENTITY_OK",
+                "ZD_VSEAT_EXEC_SEAT_OK",
+                "ZD_VSEAT_SEAT_LOST_FAIL_CLOSED_OK",
+                "ZD_VSEAT_BASH_I_OK",
+                "ZD_VSEAT_DASH_I_OK",
+                "ZD_VSEAT_INTR_OK",
+                "ZD_VSEAT_JOBS_OK",
+                "ZD_VSEAT_WINCH_OK",
+                "ZD_VSEAT_READ_LINE_OK",
+                "ZD_VSEAT_CLOSE_RANGE_EXEC_OK",
+                "ZD_VSEAT_PY_SUBPROCESS_OK",
+                "ZD_VSEAT_SEAT_FD_HIDDEN_OK"
         };
         boolean ok = finished && rc == 0;
         for (String m : markers) {
             if (!java.util.regex.Pattern.compile("(?m)^" + m + "$").matcher(text).find()) {
-                write("VPTY_MISSING_MARKER=" + m + "\n");
+                write("ZD_VSEAT_MISSING_MARKER=" + m + "\n");
                 ok = false;
             }
         }
         if (ok) {
-            write("ZD_VPTY_T35A_BATCH1_HARD_GATE_OK\n");
+            write("ZD_VSEAT_T35A_BATCH1_HARD_GATE_OK\n");
         } else {
-            write("ZD_VPTY_T35A_BATCH1_HARD_GATE_FAIL=1\n");
+            write("ZD_VSEAT_T35A_BATCH1_HARD_GATE_FAIL=1\n");
         }
         return ok;
     }

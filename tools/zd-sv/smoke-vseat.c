@@ -1,6 +1,6 @@
-/* 证道终端第一方原型 · zd_vpty guest 侧静态验收 helper（仅测试用）
+/* 证道终端第一方原型 · zd_vseat guest 侧静态验收 helper（仅测试用）
  * 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
- * 仅用于 T35 A vPTY 原型候选验证，不进入生产 APK／jniLibs。
+ * 仅用于 T35 A vseat 原型候选验证，不进入生产 APK／jniLibs。
  *
  * 所有 tty 身份/ioctl/stat/fstat/readlinkat/statx 检查均走 raw syscall()，
  * 不依赖 glibc/bionic 的 tty 包装函数；静态链接 bionic libc。
@@ -37,7 +37,13 @@ extern char **environ;
 #define ZD_ST_DEV 0x5aUL
 #define ZD_ST_INO 1UL
 #define ZD_STATX_BASIC_STATS 0x7ffU
-#define ZD_SEAT_FD 198
+#define ZD_VSEAT_FD 198
+#ifndef __NR_close_range
+#define __NR_close_range 436
+#endif
+#ifndef __NR_getdents64
+#define __NR_getdents64 61
+#endif
 
 struct zd_termios {
     uint32_t iflag;
@@ -169,16 +175,16 @@ static long x_fcntl(int fd, int cmd, long arg) {
 static int fail_count = 0;
 static void report(const char *name, int ok, long a, long b) {
     if (ok) {
-        printf("VPty_OK:%s\n", name);
+        printf("ZD_VSEAT_OK:%s\n", name);
     } else {
-        printf("VPty_FAIL:%s a=%ld b=%ld errno=%d\n", name, a, b, errno);
+        printf("ZD_VSEAT_FAIL:%s a=%ld b=%ld errno=%d\n", name, a, b, errno);
         fail_count++;
     }
 }
 
 static void print_guest_meta(void) {
-    printf("VPty_GUEST_PID=%d\n", (int)getpid());
-    printf("VPty_GUEST_PGRP=%d\n", (int)getpgrp());
+    printf("ZD_VSEAT_GUEST_PID=%d\n", (int)getpid());
+    printf("ZD_VSEAT_GUEST_PGRP=%d\n", (int)getpgrp());
     int fd = (int)x_openat(AT_FDCWD, "/proc/self/status", O_RDONLY, 0);
     if (fd >= 0) {
         char b[2048];
@@ -190,12 +196,12 @@ static void print_guest_meta(void) {
             if (p) {
                 int v = 0;
                 if (sscanf(p, "Seccomp_filters:%d", &v) == 1) {
-                    printf("VPty_GUEST_SECCOMP_FILTERS=%d\n", v);
+                    printf("ZD_VSEAT_GUEST_SECCOMP_FILTERS=%d\n", v);
                 }
             }
         }
     }
-    printf("VPty_HELPER_STATIC=1\n");
+    printf("ZD_VSEAT_HELPER_STATIC=1\n");
     fflush(stdout);
 }
 
@@ -257,7 +263,7 @@ static int mode_check_basic(void) {
     report("TCGETS", r == 0 && (t.lflag != 0 || t.cc[0] != 0), r, errno);
     r = x_ioctl(0, TIOCGWINSZ, &w);
     report("TIOCGWINSZ", r == 0 && w.ws_row > 0 && w.ws_col > 0, r, errno);
-    printf("VPty_WINSIZE rows=%u cols=%u\n", w.ws_row, w.ws_col);
+    printf("ZD_VSEAT_WINSIZE rows=%u cols=%u\n", w.ws_row, w.ws_col);
     r = x_ioctl(0, TIOCGPGRP, &pgrp);
     report("TIOCGPGRP", r == 0 && pgrp > 1, r, pgrp);
     r = x_ioctl(0, TIOCGPTN, &ptn);
@@ -267,7 +273,7 @@ static int mode_check_basic(void) {
     memset(linkbuf, 0, sizeof(linkbuf));
     r = x_readlinkat(AT_FDCWD, "/proc/self/fd/0", linkbuf, sizeof(linkbuf) - 1);
     report("readlink_proc_self_fd0", r > 0 && strcmp(linkbuf, "/dev/pts/0") == 0, r, errno);
-    printf("VPty_READLINK0=%s\n", linkbuf);
+    printf("ZD_VSEAT_READLINK0=%s\n", linkbuf);
 
     struct zd_kstat st0, stpath, stproc;
     memset(&st0, 0, sizeof(st0));
@@ -288,7 +294,7 @@ static int mode_check_basic(void) {
                && st0.st_ino == stpath.st_ino && st0.st_rdev == stpath.st_rdev
                && st0.st_mode == stpath.st_mode,
            0, 0);
-    printf("VPty_IDENTITY_MATCH=%d\n",
+    printf("ZD_VSEAT_IDENTITY_MATCH=%d\n",
            (fstat_chr && path_chr && rf == 0 && rp == 0
             && st0.st_dev == stpath.st_dev && st0.st_ino == stpath.st_ino
             && st0.st_rdev == stpath.st_rdev) ? 1 : 0);
@@ -333,11 +339,11 @@ static int mode_check_basic(void) {
     }
 
     char *tn = ttyname(0);
-    printf("VPty_BIONIC_TTYNAME=%s\n", tn ? tn : "(null)");
+    printf("ZD_VSEAT_BIONIC_TTYNAME=%s\n", tn ? tn : "(null)");
     if (tn && strcmp(tn, "/dev/pts/0") == 0) {
-        printf("VPty_BIONIC_TTYNAME_OK=1\n");
+        printf("ZD_VSEAT_BIONIC_TTYNAME_OK=1\n");
     } else {
-        printf("VPty_BIONIC_TTYNAME_OK=0\n");
+        printf("ZD_VSEAT_BIONIC_TTYNAME_OK=0\n");
         fail_count++;
     }
 
@@ -355,7 +361,7 @@ static int mode_check_basic(void) {
                  && stt.st_rdev == ZD_ST_RDEV && rl > 0
                  && strcmp(lb, "/dev/pts/0") == 0;
         report("dev_tty_open_fstat_identity", ok, rft, rl);
-        const char *tmsg = "VPty_DEVT_TTY_OPEN_OK=1\n";
+        const char *tmsg = "ZD_VSEAT_DEVT_TTY_OPEN_OK=1\n";
         long wr = write((int)tfd, tmsg, strlen(tmsg));
         report("dev_tty_write", wr == (long)strlen(tmsg), wr, errno);
         x_close((int)tfd);
@@ -371,7 +377,7 @@ static int mode_check_basic(void) {
         int ok = rfp == 0 && (stp.st_mode & ZD_S_IFMT) == ZD_S_IFCHR
                  && stp.st_rdev == ZD_ST_RDEV;
         report("dev_pts0_open_fstat_identity", ok, rfp, stp.st_rdev);
-        const char *pmsg = "VPty_DEVPTS0_OPEN_OK=1\n";
+        const char *pmsg = "ZD_VSEAT_DEVPTS0_OPEN_OK=1\n";
         long wr = write((int)pfd, pmsg, strlen(pmsg));
         report("dev_pts0_write", wr == (long)strlen(pmsg), wr, errno);
         x_close((int)pfd);
@@ -379,15 +385,15 @@ static int mode_check_basic(void) {
         report("dev_pts0_open", 0, pfd, errno);
     }
 
-    printf("VPty_BASIC_FAILS=%d\n", fail_count - before);
-    printf("VPty_BASIC_PROCFD_BADPTR=%d\n", proc_ok ? 1 : 0);
-    printf("VPty_BASIC_DONE=1\n");
+    printf("ZD_VSEAT_BASIC_FAILS=%d\n", fail_count - before);
+    printf("ZD_VSEAT_BASIC_PROCFD_BADPTR=%d\n", proc_ok ? 1 : 0);
+    printf("ZD_VSEAT_BASIC_DONE=1\n");
     fflush(stdout);
     return (fail_count == before) ? 0 : 1;
 }
 
 static int mode_exec_chain(const char *stage_arg) {
-    const char *self = "/tmp/zd_sv_vpty_test";
+    const char *self = "/tmp/zd_sv_vseat_test";
     int stage = stage_arg ? atoi(stage_arg) : 0;
     struct zd_termios t;
     struct zd_winsize w;
@@ -398,34 +404,34 @@ static int mode_exec_chain(const char *stage_arg) {
     if (stage == 0) {
         long r = x_ioctl(0, TCGETS, &t);
         if (r != 0) {
-            printf("VPty_FAIL:exec0_TCGETS errno=%d\n", errno);
+            printf("ZD_VSEAT_FAIL:exec0_TCGETS errno=%d\n", errno);
             return 1;
         }
         t.cc[2] = 8; /* VERASE = Ctrl-H */
         r = x_ioctl(0, TCSETS, &t);
         if (r != 0) {
-            printf("VPty_FAIL:exec0_TCSETS errno=%d\n", errno);
+            printf("ZD_VSEAT_FAIL:exec0_TCSETS errno=%d\n", errno);
             return 1;
         }
         w.ws_row = 37;
         w.ws_col = 111;
         r = x_ioctl(0, TIOCSWINSZ, &w);
         if (r != 0) {
-            printf("VPty_FAIL:exec0_TIOCSWINSZ errno=%d\n", errno);
+            printf("ZD_VSEAT_FAIL:exec0_TIOCSWINSZ errno=%d\n", errno);
             return 1;
         }
         pgrp = (int)getpgrp();
         r = x_ioctl(0, TIOCSPGRP, &pgrp);
         if (r != 0) {
-            printf("VPty_FAIL:exec0_TIOCSPGRP pgrp=%d errno=%d\n", pgrp, errno);
+            printf("ZD_VSEAT_FAIL:exec0_TIOCSPGRP pgrp=%d errno=%d\n", pgrp, errno);
             return 1;
         }
-        printf("VPty_EXEC_STAGE0=set verase=%u rows=%u cols=%u pgrp=%d\n",
+        printf("ZD_VSEAT_EXEC_STAGE0=set verase=%u rows=%u cols=%u pgrp=%d\n",
                t.cc[2], w.ws_row, w.ws_col, pgrp);
         fflush(stdout);
         char *argv[] = {(char *)self, (char *)"exec-chain", (char *)"1", NULL};
         x_execve(self, argv);
-        printf("VPty_FAIL:exec0_execve errno=%d\n", errno);
+        printf("ZD_VSEAT_FAIL:exec0_execve errno=%d\n", errno);
         return 1;
     }
     if (stage == 1) {
@@ -435,10 +441,10 @@ static int mode_exec_chain(const char *stage_arg) {
         int ok = r1 == 0 && r2 == 0 && r3 == 0 && t.cc[2] == 8
                  && w.ws_row == 37 && w.ws_col == 111 && pgrp > 1
                  && pgrp == (int)getpgrp();
-        printf("VPty_EXEC_STAGE1_SEAT_OK=%d verase=%u rows=%u cols=%u pgrp=%d getpgrp=%d\n",
+        printf("ZD_VSEAT_EXEC_STAGE1_SEAT_OK=%d verase=%u rows=%u cols=%u pgrp=%d getpgrp=%d\n",
                ok ? 1 : 0, t.cc[2], w.ws_row, w.ws_col, pgrp, (int)getpgrp());
         if (!ok) {
-            printf("VPty_EXEC_STAGE1_ERR r1=%ld r2=%ld r3=%ld errno=%d\n",
+            printf("ZD_VSEAT_EXEC_STAGE1_ERR r1=%ld r2=%ld r3=%ld errno=%d\n",
                    r1, r2, r3, errno);
             return 1;
         }
@@ -448,13 +454,13 @@ static int mode_exec_chain(const char *stage_arg) {
         w.ws_col = 99;
         r2 = x_ioctl(0, TIOCSWINSZ, &w);
         if (r1 != 0 || r2 != 0) {
-            printf("VPty_FAIL:exec1_update r1=%ld r2=%ld errno=%d\n", r1, r2, errno);
+            printf("ZD_VSEAT_FAIL:exec1_update r1=%ld r2=%ld errno=%d\n", r1, r2, errno);
             return 1;
         }
         fflush(stdout);
         char *argv[] = {(char *)self, (char *)"exec-chain", (char *)"2", NULL};
         x_execve(self, argv);
-        printf("VPty_FAIL:exec1_execve errno=%d\n", errno);
+        printf("ZD_VSEAT_FAIL:exec1_execve errno=%d\n", errno);
         return 1;
     }
     long r1 = x_ioctl(0, TCGETS, &t);
@@ -463,34 +469,33 @@ static int mode_exec_chain(const char *stage_arg) {
     int ok = r1 == 0 && r2 == 0 && r3 == 0 && t.cc[2] == 127
              && w.ws_row == 41 && w.ws_col == 99 && pgrp > 1
              && pgrp == (int)getpgrp();
-    printf("VPty_EXEC_STAGE2_SEAT_OK=%d verase=%u rows=%u cols=%u pgrp=%d\n",
+    printf("ZD_VSEAT_EXEC_STAGE2_SEAT_OK=%d verase=%u rows=%u cols=%u pgrp=%d\n",
            ok ? 1 : 0, t.cc[2], w.ws_row, w.ws_col, pgrp);
-    printf("VPty_EXEC_FINAL_VERASE=%u\n", t.cc[2]);
-    printf("VPty_EXEC_FINAL_ROWS=%u\n", w.ws_row);
-    printf("VPty_EXEC_FINAL_COLS=%u\n", w.ws_col);
-    printf("VPty_EXEC_FINAL_PGRP=%d\n", pgrp);
-    printf("VPty_EXEC_STAGE2_DONE=%d\n", ok ? 1 : 0);
+    printf("ZD_VSEAT_EXEC_FINAL_VERASE=%u\n", t.cc[2]);
+    printf("ZD_VSEAT_EXEC_FINAL_ROWS=%u\n", w.ws_row);
+    printf("ZD_VSEAT_EXEC_FINAL_COLS=%u\n", w.ws_col);
+    printf("ZD_VSEAT_EXEC_FINAL_PGRP=%d\n", pgrp);
+    printf("ZD_VSEAT_EXEC_STAGE2_DONE=%d\n", ok ? 1 : 0);
     fflush(stdout);
     return ok ? 0 : 1;
 }
 
-static int mode_exec_lose_seat(const char *stage_arg) {
-    const char *self = "/tmp/zd_sv_vpty_test";
-    int lost = stage_arg && strcmp(stage_arg, "lost") == 0;
-    if (!lost) {
-        long r = x_fcntl(ZD_SEAT_FD, 2 /* F_SETFD */, 1 /* FD_CLOEXEC */);
-        if (r != 0) {
-            printf("VPty_FAIL:lose_seat_fcntl r=%ld errno=%d\n", r, errno);
-            return 1;
-        }
-        printf("VPty_LOSE_SEAT_CLOEXEC_SET=1\n");
-        fflush(stdout);
-        char *argv[] = {(char *)self, (char *)"exec-lose-seat", (char *)"lost", NULL};
-        x_execve(self, argv);
-        printf("VPty_FAIL:lose_seat_execve errno=%d\n", errno);
-        return 1;
-    }
+struct zd_dirent64 {
+    uint64_t d_ino;
+    int64_t d_off;
+    uint16_t d_reclen;
+    uint8_t d_type;
+    char d_name[];
+};
+
+/* Controlled fail-closed check: the host fixture corrupts the shared-page
+ * magic before launch, so zdsv must reject the seat mapping and close the
+ * bootstrap fd without exposing any production seat fd to the guest. */
+static int mode_seat_fault_check(void) {
     int before = fail_count;
+    errno = 0;
+    long rf = x_fcntl(ZD_VSEAT_FD, F_GETFD, 0);
+    report("lost_bridge_fd_closed", rf == -1 && errno == EBADF, rf, errno);
     struct zd_termios t;
     struct zd_kstat st;
     char lb[64];
@@ -519,9 +524,225 @@ static int mode_exec_lose_seat(const char *stage_arg) {
     errno = 0;
     r = x_openat(AT_FDCWD, "/dev/pts/0", O_RDWR, 0);
     report("lost_open_pts0_EIO", r == -1 && errno == EIO, r, errno);
-    printf("VPty_SEAT_LOST_FAILS=%d\n", fail_count - before);
+    printf("ZD_VSEAT_SEAT_LOST_FAILS=%d\n", fail_count - before);
     if (fail_count == before) {
-        printf("ZD_VPTY_SEAT_LOST_FAIL_CLOSED_OK\n");
+        printf("ZD_VSEAT_SEAT_LOST_FAIL_CLOSED_OK\n");
+        fflush(stdout);
+        return 0;
+    }
+    fflush(stdout);
+    return 1;
+}
+
+/* Stage 0: set observable termios/winsize/fg_pgid, close every guest fd > 2
+ * with raw close_range(3, ~0), then exec an external shell command that hands
+ * off to the raw post-exec verifier. */
+static int mode_close_range_exec(void) {
+    struct zd_termios t;
+    memset(&t, 0, sizeof(t));
+    if (x_ioctl(0, TCGETS, &t) != 0) {
+        printf("ZD_VSEAT_FAIL:close_range_TCGETS errno=%d\n", errno);
+        return 1;
+    }
+    t.cc[2] = 8; /* VERASE */
+    if (x_ioctl(0, TCSETS, &t) != 0) {
+        printf("ZD_VSEAT_FAIL:close_range_TCSETS errno=%d\n", errno);
+        return 1;
+    }
+    struct zd_winsize w;
+    memset(&w, 0, sizeof(w));
+    w.ws_row = 37;
+    w.ws_col = 111;
+    if (x_ioctl(0, TIOCSWINSZ, &w) != 0) {
+        printf("ZD_VSEAT_FAIL:close_range_TIOCSWINSZ errno=%d\n", errno);
+        return 1;
+    }
+    int pgrp = (int)getpgrp();
+    if (x_ioctl(0, TIOCSPGRP, &pgrp) != 0) {
+        printf("ZD_VSEAT_FAIL:close_range_TIOCSPGRP pgrp=%d errno=%d\n", pgrp, errno);
+        return 1;
+    }
+    printf("ZD_VSEAT_CLOSE_RANGE_PREP=1 verase=8 rows=37 cols=111 pgrp=%d\n", pgrp);
+    fflush(stdout);
+    errno = 0;
+    long cr = syscall(__NR_close_range, 3L, (long)0xffffffffL, 0L, 0L, 0L, 0L);
+    if (cr != 0) {
+        printf("ZD_VSEAT_FAIL:close_range_rc r=%ld errno=%d\n", cr, errno);
+        return 1;
+    }
+    printf("ZD_VSEAT_CLOSE_RANGE_RC=0\n");
+    fflush(stdout);
+    static const char sh_cmd[] =
+        "test -t 0 && echo ZD_VSEAT_CLOSE_RANGE_SH_TTY_OK=1 && "
+        "stty -a >/dev/null 2>&1 && echo ZD_VSEAT_CLOSE_RANGE_SH_STTY_OK=1 && "
+        "exec /tmp/zd_sv_vseat_test close-range-check";
+    char *argv[] = {
+        (char *)"/bin/sh",
+        (char *)"-c",
+        (char *)sh_cmd,
+        NULL,
+    };
+    x_execve("/bin/sh", argv);
+    printf("ZD_VSEAT_FAIL:close_range_execve errno=%d\n", errno);
+    return 1;
+}
+
+/* Post-exec stage: verify termios/winsize/fg_pgid survived close_range+exec. */
+static int mode_close_range_check(void) {
+    int before = fail_count;
+    struct zd_termios t;
+    struct zd_winsize w;
+    int pgrp = -1;
+    memset(&t, 0, sizeof(t));
+    memset(&w, 0, sizeof(w));
+    errno = 0;
+    long r1 = x_ioctl(0, TCGETS, &t);
+    long r2 = x_ioctl(0, TIOCGWINSZ, &w);
+    long r3 = x_ioctl(0, TIOCGPGRP, &pgrp);
+    int self = (int)getpgrp();
+    report("close_range_TCGETS",
+           r1 == 0 && t.cc[2] == 8,
+           r1, t.cc[2]);
+    report("close_range_winsize",
+           r2 == 0 && w.ws_row == 37 && w.ws_col == 111,
+           r2, ((long)w.ws_row << 16) | w.ws_col);
+    report("close_range_fg_pgid",
+           r3 == 0 && pgrp > 1 && pgrp == self,
+           r3, pgrp);
+    struct zd_kstat st;
+    memset(&st, 0, sizeof(st));
+    errno = 0;
+    long r4 = x_fstat(0, &st);
+    report("close_range_fstat0",
+           r4 == 0 && ((st.st_mode & ZD_S_IFMT) == ZD_S_IFCHR) &&
+               st.st_dev == ZD_ST_DEV && st.st_ino == ZD_ST_INO,
+           r4, (long)st.st_mode);
+    errno = 0;
+    long ttyfd = x_openat(AT_FDCWD, "/dev/tty", O_RDWR | O_CLOEXEC, 0);
+    report("close_range_open_devtty", ttyfd >= 0, ttyfd, errno);
+    if (ttyfd >= 0) {
+        long rr = x_ioctl((int)ttyfd, TCGETS, &t);
+        report("close_range_devtty_TCGETS", rr == 0, rr, errno);
+        x_close((int)ttyfd);
+    }
+    printf("ZD_VSEAT_CLOSE_RANGE_FINAL verase=%u rows=%u cols=%u pgrp=%d getpgrp=%d\n",
+           t.cc[2], w.ws_row, w.ws_col, pgrp, self);
+    printf("ZD_VSEAT_CLOSE_RANGE_FAILS=%d\n", fail_count - before);
+    if (fail_count == before) {
+        printf("ZD_VSEAT_CLOSE_RANGE_AFTER_OK=1\n");
+        fflush(stdout);
+        return 0;
+    }
+    fflush(stdout);
+    return 1;
+}
+
+/* Verify the seat fd is hidden in the internal fd domain: /proc/self/fd does
+ * not list it, bridge fd 198 is closed, and old-entry close/fcntl do not
+ * affect the active seat. */
+static int mode_check_seat_hidden(void) {
+    int before = fail_count;
+    int has0 = 0, has1 = 0, has2 = 0;
+    int saw_198 = 0, saw_ge900 = 0, numeric = 0;
+    char list[256];
+    size_t list_len = 0;
+    list[0] = '\0';
+    errno = 0;
+    long dfd = x_openat(AT_FDCWD, "/proc/self/fd",
+                        O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+    report("hidden_open_proc_fd", dfd >= 0, dfd, errno);
+    if (dfd >= 0) {
+        unsigned char buf[4096] __attribute__((aligned(8)));
+        for (;;) {
+            errno = 0;
+            long n = syscall(__NR_getdents64, (long)dfd,
+                             (long)(uintptr_t)buf, (long)sizeof(buf), 0L, 0L, 0L);
+            if (n < 0) {
+                printf("ZD_VSEAT_FAIL:getdents64 errno=%d\n", errno);
+                fail_count++;
+                break;
+            }
+            if (n == 0) break;
+            for (long pos = 0; pos < n;) {
+                struct zd_dirent64 *d = (struct zd_dirent64 *)(buf + pos);
+                if (d->d_reclen == 0) break;
+                int alldig = 1;
+                unsigned long val = 0;
+                int digits = 0;
+                for (size_t i = 0; d->d_name[i] != '\0'; i++) {
+                    char c = d->d_name[i];
+                    if (c >= '0' && c <= '9') {
+                        digits++;
+                        if (digits <= 9) val = val * 10UL + (unsigned long)(c - '0');
+                    } else {
+                        alldig = 0;
+                        break;
+                    }
+                }
+                if (alldig && digits > 0) {
+                    numeric++;
+                    if (val == 0) has0 = 1;
+                    if (val == 1) has1 = 1;
+                    if (val == 2) has2 = 1;
+                    if (val == ZD_VSEAT_FD) saw_198 = 1;
+                    if (val >= 900UL) saw_ge900 = 1;
+                    int w = snprintf(list + list_len, sizeof(list) - list_len,
+                                     "%s%lu", list_len ? "," : "", val);
+                    if (w > 0 && (size_t)w < sizeof(list) - list_len) {
+                        list_len += (size_t)w;
+                    }
+                }
+                pos += d->d_reclen;
+            }
+        }
+        x_close((int)dfd);
+    }
+    printf("ZD_VSEAT_PROC_FD_SCAN numeric=%d has0=%d has1=%d has2=%d sees198=%d sees_ge900=%d list=%s\n",
+           numeric, has0, has1, has2, saw_198, saw_ge900, list);
+    if (numeric < 3 || !has0 || !has1 || !has2 || saw_198 || saw_ge900) {
+        printf("ZD_VSEAT_FAIL:proc_fd_visibility numeric=%d has0=%d has1=%d has2=%d sees198=%d sees_ge900=%d\n",
+               numeric, has0, has1, has2, saw_198, saw_ge900);
+        fail_count++;
+    }
+    const char *efd = getenv("ZD_VSEAT_FD");
+    report("hidden_bootstrap_env_absent", efd == NULL, efd != NULL, 0);
+    errno = 0;
+    long rf = x_fcntl(ZD_VSEAT_FD, F_GETFD, 0);
+    report("hidden_fcntl198_EBADF", rf == -1 && errno == EBADF, rf, errno);
+    errno = 0;
+    long rc = x_close(ZD_VSEAT_FD);
+    report("hidden_close198_EBADF", rc == -1 && errno == EBADF, rc, errno);
+    errno = 0;
+    long rs = x_fcntl(ZD_VSEAT_FD, F_SETFD, FD_CLOEXEC);
+    report("hidden_cloexec198_EBADF", rs == -1 && errno == EBADF, rs, errno);
+    errno = 0;
+    long rd = x_fcntl(ZD_VSEAT_FD, F_DUPFD_CLOEXEC, 3);
+    report("hidden_dup198_EBADF", rd == -1 && errno == EBADF, rd, errno);
+    errno = 0;
+    char lb[64];
+    long rl = x_readlinkat(AT_FDCWD, "/proc/self/fd/198", lb, sizeof(lb));
+    report("hidden_proc_198_ENOENT", rl == -1 && errno == ENOENT, rl, errno);
+    struct zd_termios t;
+    struct zd_winsize w;
+    int pgrp = -1;
+    memset(&t, 0, sizeof(t));
+    memset(&w, 0, sizeof(w));
+    errno = 0;
+    long r1 = x_ioctl(0, TCGETS, &t);
+    long r2 = x_ioctl(0, TIOCGWINSZ, &w);
+    long r3 = x_ioctl(0, TIOCGPGRP, &pgrp);
+    report("hidden_seat_ioctl_after_198",
+           r1 == 0 && r2 == 0 && r3 == 0 && pgrp > 1, r1, r2);
+    struct zd_kstat st;
+    memset(&st, 0, sizeof(st));
+    long r4 = x_fstat(0, &st);
+    report("hidden_seat_fstat_after_198",
+           r4 == 0 && ((st.st_mode & ZD_S_IFMT) == ZD_S_IFCHR) &&
+               st.st_dev == ZD_ST_DEV && st.st_ino == ZD_ST_INO,
+           r4, (long)st.st_mode);
+    printf("ZD_VSEAT_SEAT_FD_HIDDEN_FAILS=%d\n", fail_count - before);
+    if (fail_count == before) {
+        printf("ZD_VSEAT_SEAT_FD_HIDDEN_OK=1\n");
         fflush(stdout);
         return 0;
     }
@@ -549,20 +770,20 @@ static int mode_winch(void) {
     sa.sa_handler = on_alarm;
     sigaction(SIGALRM, &sa, NULL);
     alarm(5);
-    printf("VPty_WINCH_READY=1 pid=%d pgrp=%d\n", (int)getpid(), (int)getpgrp());
+    printf("ZD_VSEAT_WINCH_READY=1 pid=%d pgrp=%d\n", (int)getpid(), (int)getpgrp());
     fflush(stdout);
     while (!winch_got && !winch_timeout) {
         pause();
     }
     if (!winch_got) {
-        printf("VPty_FAIL:winch_timeout\n");
+        printf("ZD_VSEAT_FAIL:winch_timeout\n");
         return 1;
     }
     struct zd_winsize w;
     memset(&w, 0, sizeof(w));
     long r = x_ioctl(0, TIOCGWINSZ, &w);
     int ok = r == 0 && w.ws_row == 40 && w.ws_col == 100;
-    printf("VPty_WINCH_OK=%d rows=%u cols=%u\n", ok ? 1 : 0, w.ws_row, w.ws_col);
+    printf("ZD_VSEAT_WINCH_OK=%d rows=%u cols=%u\n", ok ? 1 : 0, w.ws_row, w.ws_col);
     fflush(stdout);
     return ok ? 0 : 1;
 }
@@ -592,7 +813,7 @@ static int mode_winch_ioctl(void) {
     long r3 = x_ioctl(0, TIOCGWINSZ, &w2);
     int ok = r1 == 0 && r2 == 0 && winch_got && !winch_timeout && r3 == 0
              && w2.ws_row == 33 && w2.ws_col == 101;
-    printf("VPty_WINCH_IOCTL_OK=%d got=%d timeout=%d rows=%u cols=%u r1=%ld r2=%ld\n",
+    printf("ZD_VSEAT_WINCH_IOCTL_OK=%d got=%d timeout=%d rows=%u cols=%u r1=%ld r2=%ld\n",
            ok ? 1 : 0, (int)winch_got, (int)winch_timeout, w2.ws_row, w2.ws_col, r1, r2);
     fflush(stdout);
     return ok ? 0 : 1;
@@ -603,17 +824,17 @@ static int mode_read_line(void) {
     memset(buf, 0, sizeof(buf));
     ssize_t n = read(0, buf, sizeof(buf) - 1);
     if (n < 0) {
-        printf("VPty_FAIL:read_line errno=%d\n", errno);
+        printf("ZD_VSEAT_FAIL:read_line errno=%d\n", errno);
         return 1;
     }
-    printf("VPty_READ_LINE_OK=%d len=%ld\n", strcmp(buf, "abY\n") == 0 ? 1 : 0, (long)n);
-    printf("VPty_READ_LINE_VAL=[%s]\n", buf);
+    printf("ZD_VSEAT_READ_LINE_OK=%d len=%ld\n", strcmp(buf, "abY\n") == 0 ? 1 : 0, (long)n);
+    printf("ZD_VSEAT_READ_LINE_VAL=[%s]\n", buf);
     fflush(stdout);
     return strcmp(buf, "abY\n") == 0 ? 0 : 1;
 }
 
 static int mode_crash(void) {
-    printf("VPty_CRASHING=1\n");
+    printf("ZD_VSEAT_CRASHING=1\n");
     fflush(stdout);
     kill((int)getpid(), SIGSEGV);
     return 0;
@@ -631,8 +852,17 @@ int main(int argc, char **argv) {
     if (strcmp(mode, "exec-chain") == 0) {
         return mode_exec_chain(argc > 2 ? argv[2] : "0");
     }
-    if (strcmp(mode, "exec-lose-seat") == 0) {
-        return mode_exec_lose_seat(argc > 2 ? argv[2] : NULL);
+    if (strcmp(mode, "seat-fault-check") == 0) {
+        return mode_seat_fault_check();
+    }
+    if (strcmp(mode, "close-range-exec") == 0) {
+        return mode_close_range_exec();
+    }
+    if (strcmp(mode, "close-range-check") == 0) {
+        return mode_close_range_check();
+    }
+    if (strcmp(mode, "check-seat-hidden") == 0) {
+        return mode_check_seat_hidden();
     }
     if (strcmp(mode, "winch") == 0) {
         return mode_winch();
@@ -646,6 +876,6 @@ int main(int argc, char **argv) {
     if (strcmp(mode, "crash") == 0) {
         return mode_crash();
     }
-    printf("VPty_FAIL:unknown_mode=%s\n", mode);
+    printf("ZD_VSEAT_FAIL:unknown_mode=%s\n", mode);
     return 2;
 }

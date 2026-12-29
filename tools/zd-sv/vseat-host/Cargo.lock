@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "zd_vpty_host"
+name = "zd_vseat_host"
 version = "0.1.0"

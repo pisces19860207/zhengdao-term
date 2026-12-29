@@ -1,12 +1,12 @@
-// 证道终端第一方原型 · zd_vpty host Unix/Android 运行时（socketpair/seat/fork-exec/回收）
+// 证道终端第一方原型 · zd_vseat host Unix/Android 运行时（socketpair/seat/fork-exec/回收）
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
-// 第一方 Rust，零第三方 crate；仅用于 T35 A vPTY 原型候选验证。
+// 第一方 Rust，零第三方 crate；仅用于 T35 A vseat 原型候选验证。
 #![cfg(unix)]
 
 use crate::ldisc::{LineDiscipline, OutputPost, SIGWINCH};
 use crate::seat::{
-    decode_page, encode_page, SeatState, Termios, Winsize, PAGE_SIZE, SEAT_FD_NUM, TERMIOS_SIZE,
-    WINSIZE_SIZE,
+    decode_page, encode_page, SeatState, Termios, Winsize, BOOTSTRAP_FD, FD_ENV, PAGE_SIZE,
+    TERMIOS_SIZE, WINSIZE_SIZE,
 };
 use std::ffi::c_char;
 use std::ffi::c_int;
@@ -70,7 +70,7 @@ unsafe impl Sync for SharedSeat {}
 impl SharedSeat {
     pub fn create(fallback_path: &str) -> io::Result<Self> {
         let mut path_used = None;
-        let name = CString::new("zd-vpty-seat").expect("static cstring");
+        let name = CString::new("zd-vseat-seat").expect("static cstring");
         let fd = unsafe { ffi::memfd_create(name.as_ptr(), MFD_CLOEXEC) };
         let file = if fd >= 0 {
             // SAFETY: fd is a freshly created memfd owned by us.
@@ -288,7 +288,28 @@ fn append_to_output(output: &Arc<(Mutex<OutputBuf>, Condvar)>, bytes: &[u8]) {
 
 impl Session {
     pub fn spawn(cfg: &SessionConfig, mirror_stdout: bool) -> io::Result<Self> {
+        Self::spawn_inner(cfg, mirror_stdout, false)
+    }
+
+    /// Test-fixture entry point for the fail-closed seat contract: the host
+    /// corrupts the shared page magic before launch so the guest zdsv rejects
+    /// the seat mapping. This does not expose any production seat fd to the guest.
+    pub fn spawn_with_bad_seat_page(cfg: &SessionConfig, mirror_stdout: bool) -> io::Result<Self> {
+        Self::spawn_inner(cfg, mirror_stdout, true)
+    }
+
+    fn spawn_inner(
+        cfg: &SessionConfig,
+        mirror_stdout: bool,
+        fault_bad_seat_page: bool,
+    ) -> io::Result<Self> {
         let seat = Arc::new(SharedSeat::create(&cfg.seat_file)?);
+        if fault_bad_seat_page {
+            // Controlled fault injection: corrupt the magic byte in the host's
+            // shared page before the guest zdsv constructor validates it.
+            unsafe { write_volatile(seat.map, b'X') };
+            compiler_fence(Ordering::SeqCst);
+        }
         let host_pid = std::process::id() as i32;
         let (master, slave) = UnixStream::pair()?;
         let slave_fd = slave.as_raw_fd();
@@ -312,7 +333,7 @@ impl Session {
         cmd.env("ZD_SV_ROOT", &cfg.root);
         cmd.env("ZD_SV_BINDS", &cfg.binds);
         cmd.env("LD_PRELOAD", &cfg.preload);
-        cmd.env("ZD_VPTY_SEAT_FD", SEAT_FD_NUM.to_string());
+        cmd.env(FD_ENV, BOOTSTRAP_FD.to_string());
         if !cfg.host_root.is_empty() {
             cmd.env("ZD_SV_HOST_ROOT", &cfg.host_root);
         }
@@ -333,7 +354,7 @@ impl Session {
                         return Err(io::Error::last_os_error());
                     }
                 }
-                if ffi::dup2(seat_fd, SEAT_FD_NUM) < 0 {
+                if ffi::dup2(seat_fd, BOOTSTRAP_FD) < 0 {
                     return Err(io::Error::last_os_error());
                 }
                 Ok(())

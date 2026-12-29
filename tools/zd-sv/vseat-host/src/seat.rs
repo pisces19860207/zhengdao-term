@@ -1,11 +1,14 @@
-// 证道终端第一方原型 · zd_vpty seat 共享页布局（Rust 与 C 同契约）
+// 证道终端第一方原型 · zd_vseat seat 共享页布局（Rust 与 C 同契约）
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
-// 仅用于 T35 A vPTY 原型候选验证，不进入生产 APK／jniLibs。
+// 仅用于 T35 A vseat 原型候选验证，不进入生产 APK／jniLibs。
 
-pub const MAGIC: &[u8; 8] = b"ZDVPTY01";
+pub const MAGIC: &[u8; 8] = b"ZDVSEAT1";
 pub const VERSION: u32 = 1;
 pub const PAGE_SIZE: usize = 4096;
-pub const SEAT_FD_NUM: i32 = 198;
+pub const FD_ENV: &str = "ZD_VSEAT_FD";
+/// Launch-bridge fd number. zdsv moves this fd into its internal protection
+/// domain (>= 900) and closes 198 before guest code starts.
+pub const BOOTSTRAP_FD: i32 = 198;
 pub const TTY_PATH: &str = "/dev/pts/0";
 pub const TTY_MAJOR: u32 = 136;
 pub const TTY_MINOR: u32 = 0;
@@ -296,5 +299,14 @@ mod tests {
         let mut page = encode_page(&st);
         page[OFF_VERSION] = 9;
         assert!(decode_page(&page).is_none());
+    }
+
+    #[test]
+    fn bootstrap_fd_and_env_contract() {
+        assert_eq!(FD_ENV, "ZD_VSEAT_FD");
+        assert_eq!(BOOTSTRAP_FD, 198);
+        const {
+            assert!(BOOTSTRAP_FD < 900);
+        }
     }
 }

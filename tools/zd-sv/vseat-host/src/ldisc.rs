@@ -1,6 +1,6 @@
-// 证道终端第一方原型 · zd_vpty host 用户态行规程（纯状态机，可宿主单测）
+// 证道终端第一方原型 · zd_vseat host 用户态行规程（纯状态机，可宿主单测）
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
-// 仅用于 T35 A vPTY 原型候选验证，不进入生产 APK／jniLibs。
+// 仅用于 T35 A vseat 原型候选验证，不进入生产 APK／jniLibs。
 
 use crate::seat::{Termios, ECHO, ECHOCTL, ICANON, ICRNL, ONLCR, OPOST, VEOF, VERASE, VINTR};
 

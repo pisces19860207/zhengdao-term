@@ -1,6 +1,6 @@
-// 证道终端第一方原型 · zd_vpty host 进程入口（--suite 探针 / --host 交互）
+// 证道终端第一方原型 · zd_vseat host 进程入口（--suite 探针 / --host 交互）
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
-// 第一方 Rust，零第三方 crate；仅用于 T35 A vPTY 原型候选验证。
+// 第一方 Rust，零第三方 crate；仅用于 T35 A vseat 原型候选验证。
 
 #[cfg(unix)]
 use std::io::Read;
@@ -16,7 +16,7 @@ use std::time::Duration;
 #[cfg(unix)]
 fn usage() -> ! {
     eprintln!(
-        "usage: zd_vpty_host --launcher PATH --preload PATH --root PATH --binds STR \
+        "usage: zd_vseat_host --launcher PATH --preload PATH --root PATH --binds STR \
          [--host-root PATH] [--seat-file PATH] (--suite | --host GUEST [ARGS...])"
     );
     std::process::exit(2);
@@ -32,7 +32,7 @@ fn main() -> ExitCode {
     let mut root = String::new();
     let mut binds = String::new();
     let mut host_root = String::new();
-    let mut seat_file = "/data/local/tmp/zd_vpty_seat.bin".to_string();
+    let mut seat_file = "/data/local/tmp/zd_vseat_seat.bin".to_string();
     let mut guest: Option<String> = None;
     let mut guest_args: Vec<String> = Vec::new();
     let mut i = 1;
@@ -84,7 +84,7 @@ fn main() -> ExitCode {
         usage();
     }
     if suite_mode {
-        let base = zd_vpty_host::suite::BaseConfig {
+        let base = zd_vseat_host::suite::BaseConfig {
             launcher,
             preload,
             root,
@@ -92,7 +92,7 @@ fn main() -> ExitCode {
             host_root,
             seat_file,
         };
-        let mut s = zd_vpty_host::suite::Suite::new(base);
+        let mut s = zd_vseat_host::suite::Suite::new(base);
         let ok = s.run();
         return if ok {
             ExitCode::SUCCESS
@@ -102,7 +102,7 @@ fn main() -> ExitCode {
     }
     if host_mode {
         let guest = guest.unwrap_or_else(|| usage());
-        let cfg = zd_vpty_host::unix::SessionConfig {
+        let cfg = zd_vseat_host::unix::SessionConfig {
             launcher,
             preload,
             root,
@@ -113,10 +113,10 @@ fn main() -> ExitCode {
             guest_args,
             extra_env: Vec::new(),
         };
-        let mut session = match zd_vpty_host::unix::Session::spawn(&cfg, true) {
+        let mut session = match zd_vseat_host::unix::Session::spawn(&cfg, true) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("zd_vpty_host: spawn failed: {}", e);
+                eprintln!("zd_vseat_host: spawn failed: {}", e);
                 return ExitCode::from(125);
             }
         };
@@ -154,6 +154,6 @@ fn main() -> ExitCode {
 
 #[cfg(not(unix))]
 fn main() {
-    eprintln!("zd_vpty_host is a Unix/Android-only test host");
+    eprintln!("zd_vseat_host is a Unix/Android-only test host");
     std::process::exit(2);
 }
