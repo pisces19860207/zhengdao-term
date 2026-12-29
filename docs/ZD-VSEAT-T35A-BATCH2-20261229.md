@@ -130,5 +130,12 @@ DONE
 
 ## 10. 旧名核对与工作树边界
 
-- 本单指定的 4 组历史旧标识（含大小写/路径变体）对 9 个修改文件以及本报告执行 `git grep -n -E` 核对：**计数 0**；全工作树 tracked 文件同样 0。新代码、测试名、硬门名、二进制名、证据目录统一使用 `zd_vseat`／`ZD_VSEAT_*`／`vseat-host`／`zd_vseat_host`；`zd_sv`／`libzd_sv.so`／`ZD_SV_*` 作为虚径历史技术名保留未改。
+- 本单指定的 4 组历史旧标识（含大小写/路径变体）对 9 个修改文件以及本报告执行 `git grep -n -E` 核对：**计数 0**；全工作树 tracked 文件仅第一批历史报告保留 3 行旧分支/worktree 路径（按命名口径作为历史引用保留），其余为 0。新代码、测试名、硬门名、二进制名、证据目录统一使用 `zd_vseat`／`ZD_VSEAT_*`／`vseat-host`／`zd_vseat_host`；`zd_sv`／`libzd_sv.so`／`ZD_SV_*` 作为虚径历史技术名保留未改。
 - `git status --short` 仅含 9 个修改文件 + 本报告；未夹带目标目录、日志或他人 WIP；未触碰第一批旧工作树/旧分支、冻结对象、契约文档、账本、jniLibs、zd_proot、生产 APK/版本；仅本地提交，不 push、不合 main、不建 tag。
+
+---
+
+## 11. 蓝总管验收附记（2026-12-29）
+
+- **验收结论：通过**（本批候选开发）。独立复跑：`cargo fmt --check`、`cargo test --locked --offline`（20 passed / 0 failed）、`cargo clippy --all-targets --locked --offline -- -D warnings`、`cargo check --target aarch64-linux-android --locked --offline`、`tools/zd-sv/check-declarations.sh`（`files=35`）、`bash -n tools/zd-sv/probe/run-probe.sh`、`python3 tools/check-security-gates.py`、`git diff --check 7a80a6c..HEAD` 均通过。真机证据、两轮变异记录、构建产物与源码 SHA-256 与交付报告逐项一致；最终 22/22 用例、28 项原虚径固定门、11 项 B2 分类门及总门全部命中。
+- **报告校正**：原 §10 写“全工作树 tracked 文件同样 0”不准确；全工作树中仅第一批历史报告保留 3 行旧分支/worktree 路径（按命名口径属于允许保留的历史引用）。本批 9 个修改文件、本报告、新代码/测试/标记/证据目录为 0。已在本节上方与 §10 更正；本附记及校改仅动本报告，不改实现、源码、证据或结论，原交付提交 `50e7b1f` 的源码与证据仍然有效。
