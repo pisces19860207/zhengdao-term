@@ -117,7 +117,7 @@
 ## 5. 生命周期、失败语义与保护边界
 
 - **初始化**：共享页创建/mmap 失败 host 不启动 guest；guest 端 magic/version/page_size 或 fd 桥校验失败进入 `failed` fail-closed，不回落普通 socket；旧 198 在 guest 代码前关闭，guest 看到 EBADF/ENOENT，`/proc/self/fd` 不列内部 fd。
-- **seat 丢失／坏页**：受控故障注入（host 写坏 magic）下，tty 白名单操作（`TCGETS`、seat 流 `fstat`、`/dev/tty`、`/dev/pts/0` open、`readlinkat` 等）返回 `-EIO`；`TIOCGSID`/`TIOCSCTTY` 同样 `-EIO`；普通非 seat socket I/O 仍可写错误标记。B1 `seat_lost` 回归覆盖。
+- **seat 丢失／坏页**：受控故障注入（host 写坏 magic）下，既有 tty 白名单操作（`TCGETS`、seat 流 `fstat`、`/dev/tty`、`/dev/pts/0` open、`readlinkat` 等）返回 `-EIO`；普通非 seat socket I/O 仍可写错误标记。B1 `seat_lost` 回归覆盖。新增 `TIOCGSID`/`TIOCSCTTY` 在 `seat_failed` 时同样按代码路径返回 `-EIO`，但坏页夹具未单独调用这两个新 ioctl，故其坏页行为列为**未单独验证**；正常 seat 下的正例／子进程负例由 B3 `b3_session_ctty` 覆盖。
 - **跨 exec**：每次 guest 内 exec 后重新映射同一 seat fd 对象；内部 fd 不被 CLOEXEC 扫描关闭；fd 198 不重现；B1 `exec_seat`/`seat_close_range_exec`/`seat_fd_hidden` 覆盖。
 - **进程回收**：host `waitpid` 回收 guest，崩溃/信号只影响该 guest，不影响 App，继续后续用例（B1 crash_reap）。
 - **保护边界**：内部 fd 保护依赖 `zd_sv` 的 SIGSYS trap 层，是同地址空间原型，**不是安全沙箱，不隔离恶意 guest**；guest 可主动破坏自身内存/正常调用被拦截之外的资源；只针对正常程序（shell、Python、全屏 TUI、close_range/exec/子进程）保护 seat 通道。
