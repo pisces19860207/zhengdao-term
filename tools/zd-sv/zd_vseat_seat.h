@@ -32,8 +32,43 @@
 #define ZD_VSEAT_OFF_FLUSH_SEQ 116u
 #define ZD_VSEAT_OFF_HOST_PID 120u
 #define ZD_VSEAT_OFF_GUEST_PID 124u
+#define ZD_VSEAT_OFF_EOF_SEQ 128u
+#define ZD_VSEAT_OFF_EOF_ACK 132u
+#define ZD_VSEAT_EOF_FIELDS_SIZE 8u
 #define ZD_VSEAT_TERMIOS_SIZE 36u
 #define ZD_VSEAT_WINSIZE_SIZE 8u
+
+/* Linux/arm64 asm-generic c_cc indices used by the line discipline. */
+#define ZD_VSEAT_VINTR 0u
+#define ZD_VSEAT_VQUIT 1u
+#define ZD_VSEAT_VERASE 2u
+#define ZD_VSEAT_VKILL 3u
+#define ZD_VSEAT_VEOF 4u
+#define ZD_VSEAT_VTIME 5u
+#define ZD_VSEAT_VMIN 6u
+#define ZD_VSEAT_VSUSP 10u
+#define ZD_VSEAT_VEOL 11u
+#define ZD_VSEAT_VREPRINT 12u
+#define ZD_VSEAT_VWERASE 14u
+#define ZD_VSEAT_VLNEXT 15u
+#define ZD_VSEAT_VEOL2 16u
+
+/* Linux/arm64 asm-generic termios flag bits (C/Rust shared). */
+#define ZD_VSEAT_ICRNL 0x100u
+#define ZD_VSEAT_IXON 0x400u
+#define ZD_VSEAT_OPOST 0x1u
+#define ZD_VSEAT_ONLCR 0x4u
+#define ZD_VSEAT_ISIG 0x1u
+#define ZD_VSEAT_ICANON 0x2u
+#define ZD_VSEAT_ECHO 0x8u
+#define ZD_VSEAT_ECHOE 0x10u
+#define ZD_VSEAT_ECHOK 0x20u
+#define ZD_VSEAT_ECHONL 0x40u
+#define ZD_VSEAT_NOFLSH 0x80u
+#define ZD_VSEAT_TOSTOP 0x100u
+#define ZD_VSEAT_ECHOCTL 0x200u
+#define ZD_VSEAT_ECHOKE 0x800u
+#define ZD_VSEAT_IEXTEN 0x8000u
 
 /* Linux/arm64 asm-generic struct termios ABI (4*u32 + u8 + u8[19]). */
 _Static_assert(sizeof(uint32_t) == 4, "u32 ABI");
@@ -41,6 +76,9 @@ _Static_assert(ZD_VSEAT_OFF_TERMIOS + ZD_VSEAT_TERMIOS_SIZE <= ZD_VSEAT_OFF_WINS
                "termios layout");
 _Static_assert(ZD_VSEAT_OFF_WINSIZE + ZD_VSEAT_WINSIZE_SIZE <= ZD_VSEAT_OFF_FG_PGID,
                "winsize layout");
-_Static_assert(ZD_VSEAT_OFF_HOST_PID + 4 <= ZD_VSEAT_PAGE_SIZE, "page layout");
+_Static_assert(ZD_VSEAT_OFF_HOST_PID + 4 <= ZD_VSEAT_OFF_EOF_SEQ,
+               "host pid layout");
+_Static_assert(ZD_VSEAT_OFF_EOF_ACK + 4 <= ZD_VSEAT_PAGE_SIZE,
+               "page layout");
 
 #endif /* ZD_VSEAT_SEAT_H */

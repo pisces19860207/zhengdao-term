@@ -840,6 +840,245 @@ static int mode_crash(void) {
     return 0;
 }
 
+/* ===== T35 A batch 2: termios / job-control helper modes ===== */
+#define ZD_VSEAT_VINTR 0
+#define ZD_VSEAT_VQUIT 1
+#define ZD_VSEAT_VERASE 2
+#define ZD_VSEAT_VKILL 3
+#define ZD_VSEAT_VEOF 4
+#define ZD_VSEAT_VTIME 5
+#define ZD_VSEAT_VMIN 6
+#define ZD_VSEAT_VSUSP 10
+#define ZD_VSEAT_VREPRINT 12
+#define ZD_VSEAT_VWERASE 14
+#define ZD_VSEAT_ISIG 0x1U
+#define ZD_VSEAT_ICANON 0x2U
+#define ZD_VSEAT_ECHO 0x8U
+#define ZD_VSEAT_ECHOE 0x10U
+#define ZD_VSEAT_ECHOK 0x20U
+#define ZD_VSEAT_ECHOCTL 0x200U
+#define ZD_VSEAT_ECHOKE 0x800U
+#define ZD_VSEAT_IEXTEN 0x8000U
+#define ZD_VSEAT_ONLCR 0x4U
+
+static void print_hex_bytes(const char *tag, const unsigned char *b, ssize_t n) {
+    printf("ZD_VSEAT_B2_%s_LEN=%ld HEX=", tag, (long)n);
+    for (ssize_t i = 0; i < n; i++) printf("%02x", (unsigned)b[i]);
+    printf("\n");
+    fflush(stdout);
+}
+
+static int mode_termios_set(void) {
+    struct zd_termios t, orig, back;
+    memset(&orig, 0, sizeof(orig));
+    if (x_ioctl(0, TCGETS, &orig) != 0) {
+        printf("ZD_VSEAT_B2_TERMIOS_FAIL:TCGETS errno=%d\n", errno);
+        return 1;
+    }
+    t = orig;
+    t.cc[ZD_VSEAT_VMIN] = 3;
+    t.cc[ZD_VSEAT_VTIME] = 2;
+    t.cc[ZD_VSEAT_VEOF] = 5;
+    t.cc[ZD_VSEAT_VERASE] = 8;
+    t.cc[ZD_VSEAT_VKILL] = 21;
+    t.cc[ZD_VSEAT_VWERASE] = 23;
+    t.cc[ZD_VSEAT_VREPRINT] = 18;
+    t.cc[ZD_VSEAT_VINTR] = 3;
+    t.cc[ZD_VSEAT_VQUIT] = 28;
+    t.cc[ZD_VSEAT_VSUSP] = 26;
+    t.lflag &= ~(ZD_VSEAT_ECHOE | ZD_VSEAT_ECHOK | ZD_VSEAT_ECHOCTL |
+                 ZD_VSEAT_ECHOKE | ZD_VSEAT_IEXTEN);
+    t.oflag &= ~ZD_VSEAT_ONLCR;
+    if (x_ioctl(0, TCSETS, &t) != 0) {
+        printf("ZD_VSEAT_B2_TERMIOS_FAIL:TCSETS errno=%d\n", errno);
+        return 1;
+    }
+    memset(&back, 0, sizeof(back));
+    if (x_ioctl(0, TCGETS, &back) != 0) {
+        printf("ZD_VSEAT_B2_TERMIOS_FAIL:TCGETS2 errno=%d\n", errno);
+        return 1;
+    }
+    int ok = memcmp(&t, &back, sizeof(t)) == 0;
+    printf("ZD_VSEAT_B2_TERMIOS_SET_OK=%d\n", ok ? 1 : 0);
+    fflush(stdout);
+    return ok ? 0 : 1;
+}
+
+static int mode_termios_edit(void) {
+    char buf[128];
+    for (int i = 0; i < 4; i++) {
+        memset(buf, 0, sizeof(buf));
+        ssize_t n = read(0, buf, sizeof(buf) - 1);
+        if (n < 0 && errno == EINTR) { i--; continue; }
+        if (n < 0) {
+            printf("ZD_VSEAT_B2_EDIT_FAIL:read%d errno=%d\n", i, errno);
+            return 1;
+        }
+        char tag[32];
+        snprintf(tag, sizeof(tag), "EDIT_LINE_%d", i);
+        print_hex_bytes(tag, (unsigned char *)buf, n);
+    }
+    struct zd_termios t;
+    memset(&t, 0, sizeof(t));
+    if (x_ioctl(0, TCGETS, &t) != 0) return 1;
+    t.lflag &= ~ZD_VSEAT_ECHOCTL;
+    if (x_ioctl(0, TCSETS, &t) != 0) return 1;
+    printf("ZD_VSEAT_B2_EDIT_READY5=1\n");
+    fflush(stdout);
+    memset(buf, 0, sizeof(buf));
+    ssize_t n = read(0, buf, sizeof(buf) - 1);
+    if (n < 0) return 1;
+    print_hex_bytes("EDIT_LINE_4", (unsigned char *)buf, n);
+    printf("ZD_VSEAT_B2_TERMIOS_EDIT_OK=1\n");
+    fflush(stdout);
+    return 0;
+}
+
+static int mode_vmin_vtime(void) {
+    struct zd_termios orig, t;
+    memset(&orig, 0, sizeof(orig));
+    if (x_ioctl(0, TCGETS, &orig) != 0) return 1;
+    t = orig;
+    t.lflag &= ~(ZD_VSEAT_ICANON | ZD_VSEAT_ECHO);
+    char buf[32];
+    memset(buf, 0, sizeof(buf));
+    t.cc[ZD_VSEAT_VMIN] = 2;
+    t.cc[ZD_VSEAT_VTIME] = 0;
+    if (x_ioctl(0, TCSETS, &t) != 0) return 1;
+    printf("ZD_VSEAT_B2_VT_READY=m2t0\n");
+    fflush(stdout);
+    ssize_t n = read(0, buf, sizeof(buf));
+    print_hex_bytes("VT_M2T0", (unsigned char *)buf, n);
+
+    t.cc[ZD_VSEAT_VMIN] = 0;
+    t.cc[ZD_VSEAT_VTIME] = 1;
+    if (x_ioctl(0, TCSETS, &t) != 0) return 1;
+    printf("ZD_VSEAT_B2_VT_READY=m0t1\n");
+    fflush(stdout);
+    memset(buf, 0, sizeof(buf));
+    n = read(0, buf, sizeof(buf));
+    print_hex_bytes("VT_M0T1_EMPTY", (unsigned char *)buf, n);
+
+    printf("ZD_VSEAT_B2_VT_READY=m0t1_data\n");
+    fflush(stdout);
+    memset(buf, 0, sizeof(buf));
+    n = read(0, buf, sizeof(buf));
+    print_hex_bytes("VT_M0T1_DATA", (unsigned char *)buf, n);
+
+    t.cc[ZD_VSEAT_VMIN] = 2;
+    t.cc[ZD_VSEAT_VTIME] = 2;
+    if (x_ioctl(0, TCSETS, &t) != 0) return 1;
+    printf("ZD_VSEAT_B2_VT_READY=m2t2\n");
+    fflush(stdout);
+    memset(buf, 0, sizeof(buf));
+    n = read(0, buf, sizeof(buf));
+    print_hex_bytes("VT_M2T2_PARTIAL", (unsigned char *)buf, n);
+
+    if (x_ioctl(0, TCSETS, &orig) != 0) return 1;
+    printf("ZD_VSEAT_B2_VMIN_VTIME_HELPER_OK=1\n");
+    fflush(stdout);
+    return 0;
+}
+
+static int mode_veof(void) {
+    char buf[128];
+    printf("ZD_VSEAT_B2_VEOF_READY=partial\n");
+    fflush(stdout);
+    memset(buf, 0, sizeof(buf));
+    ssize_t n = read(0, buf, sizeof(buf) - 1);
+    print_hex_bytes("VEOF_PARTIAL", (unsigned char *)buf, n);
+
+    printf("ZD_VSEAT_B2_VEOF_READY=empty\n");
+    fflush(stdout);
+    memset(buf, 0, sizeof(buf));
+    n = read(0, buf, sizeof(buf) - 1);
+    print_hex_bytes("VEOF_EMPTY", (unsigned char *)buf, n);
+
+    printf("ZD_VSEAT_B2_VEOF_READY=after\n");
+    fflush(stdout);
+    memset(buf, 0, sizeof(buf));
+    n = read(0, buf, sizeof(buf) - 1);
+    print_hex_bytes("VEOF_AFTER", (unsigned char *)buf, n);
+    printf("ZD_VSEAT_B2_VEOF_HELPER_OK=1\n");
+    fflush(stdout);
+    return 0;
+}
+
+static volatile sig_atomic_t b2_quit_got = 0;
+static void b2_on_quit(int sig) {
+    (void)sig;
+    b2_quit_got = 1;
+}
+
+static int mode_quit_wait(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = b2_on_quit;
+    if (sigaction(SIGQUIT, &sa, NULL) != 0) return 1;
+    printf("ZD_VSEAT_B2_QUIT_READY=1\n");
+    fflush(stdout);
+    while (!b2_quit_got) pause();
+    printf("ZD_VSEAT_B2_QUIT_SIGNAL_OK=1\n");
+    fflush(stdout);
+    return 0;
+}
+
+static int mode_bg_read(void) {
+    printf("ZD_VSEAT_B2_BG_READ_READY=1\n");
+    fflush(stdout);
+    char buf[128];
+    for (;;) {
+        memset(buf, 0, sizeof(buf));
+        ssize_t n = read(0, buf, sizeof(buf) - 1);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) {
+            printf("ZD_VSEAT_B2_BG_READ_FAIL errno=%d\n", errno);
+            return 1;
+        }
+        print_hex_bytes("BG_READ", (unsigned char *)buf, n);
+        printf("ZD_VSEAT_B2_BG_READ_RESUMED_OK=1\n");
+        fflush(stdout);
+        return 0;
+    }
+}
+
+static int mode_bg_write(void) {
+    struct zd_termios t;
+    memset(&t, 0, sizeof(t));
+    if (x_ioctl(0, TCGETS, &t) == 0) {
+        t.lflag |= 0x100U; /* TOSTOP */
+        (void)x_ioctl(0, TCSETS, &t);
+    }
+    const char msg[] = "ZD_VSEAT_B2_BG_WRITE_RESUMED_OK=1\n";
+    for (;;) {
+        errno = 0;
+        long r = syscall(__NR_write, 1L, (long)msg, (long)(sizeof(msg) - 1),
+                         0L, 0L, 0L);
+        if (r < 0 && errno == EINTR) continue;
+        if (r == (long)(sizeof(msg) - 1)) return 0;
+        printf("ZD_VSEAT_B2_BG_WRITE_FAIL r=%ld errno=%d\n", r, errno);
+        return 1;
+    }
+}
+
+static int mode_bg_tcsetpgrp(void) {
+    printf("ZD_VSEAT_B2_BG_TCSET_READY=1 pgrp=%d\n", (int)getpgrp());
+    fflush(stdout);
+    int pgrp = (int)getpgrp();
+    for (;;) {
+        errno = 0;
+        long r = x_ioctl(0, TIOCSPGRP, &pgrp);
+        if (r < 0 && errno == EINTR) continue;
+        if (r == 0) {
+            printf("ZD_VSEAT_B2_BG_TCSET_RESUMED_OK=1\n");
+            fflush(stdout);
+            return 0;
+        }
+        printf("ZD_VSEAT_B2_BG_TCSET_FAIL errno=%d\n", errno);
+        return 1;
+    }
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     if (argc < 2) {
@@ -875,6 +1114,30 @@ int main(int argc, char **argv) {
     }
     if (strcmp(mode, "crash") == 0) {
         return mode_crash();
+    }
+    if (strcmp(mode, "termios-set") == 0) {
+        return mode_termios_set();
+    }
+    if (strcmp(mode, "termios-edit") == 0) {
+        return mode_termios_edit();
+    }
+    if (strcmp(mode, "vmin-vtime") == 0) {
+        return mode_vmin_vtime();
+    }
+    if (strcmp(mode, "veof") == 0) {
+        return mode_veof();
+    }
+    if (strcmp(mode, "quit-wait") == 0) {
+        return mode_quit_wait();
+    }
+    if (strcmp(mode, "bg-read") == 0) {
+        return mode_bg_read();
+    }
+    if (strcmp(mode, "bg-write") == 0) {
+        return mode_bg_write();
+    }
+    if (strcmp(mode, "bg-tcsetpgrp") == 0) {
+        return mode_bg_tcsetpgrp();
     }
     printf("ZD_VSEAT_FAIL:unknown_mode=%s\n", mode);
     return 2;

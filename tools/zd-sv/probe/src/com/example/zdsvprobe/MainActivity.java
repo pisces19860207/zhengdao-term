@@ -521,11 +521,13 @@ public class MainActivity extends Activity {
 
     private boolean runVseatProbe() throws java.io.IOException, InterruptedException {
         write("--ZD_VSEAT_T35A_BATCH1--\n");
+        write("--ZD_VSEAT_T35A_BATCH2--\n");
         String hostBin = new File(getApplicationInfo().nativeLibraryDir,
                 "libzd_vseat_host.so").getAbsolutePath();
         if (!new File(hostBin).exists()) {
             write("ZD_VSEAT_HOST_MISSING=1\n");
             write("ZD_VSEAT_T35A_BATCH1_HARD_GATE_FAIL=1\n");
+            write("ZD_VSEAT_T35A_B2_HARD_GATE_FAIL=1\n");
             return false;
         }
         File seatFile = new File(filesDir, "zd_vseat_seat.bin");
@@ -559,7 +561,7 @@ public class MainActivity extends Activity {
                 out.append(line).append('\n');
             }
         }
-        boolean finished = p.waitFor(240, TimeUnit.SECONDS);
+        boolean finished = p.waitFor(900, TimeUnit.SECONDS);
         int rc;
         if (!finished) {
             p.destroyForcibly();
@@ -584,7 +586,19 @@ public class MainActivity extends Activity {
                 "ZD_VSEAT_READ_LINE_OK",
                 "ZD_VSEAT_CLOSE_RANGE_EXEC_OK",
                 "ZD_VSEAT_PY_SUBPROCESS_OK",
-                "ZD_VSEAT_SEAT_FD_HIDDEN_OK"
+                "ZD_VSEAT_SEAT_FD_HIDDEN_OK",
+                "ZD_VSEAT_T35A_B2_OK",
+                "ZD_VSEAT_B2_TERMIOS_ROUNDTRIP_OK",
+                "ZD_VSEAT_B2_TERMIOS_EDIT_OK",
+                "ZD_VSEAT_B2_VMIN_VTIME_OK",
+                "ZD_VSEAT_B2_VEOF_OK",
+                "ZD_VSEAT_B2_SIGNALS_OK",
+                "ZD_VSEAT_B2_JOB_CONTROL_OK",
+                "ZD_VSEAT_B2_SIGTTIN_OK",
+                "ZD_VSEAT_B2_SIGTTOU_TOSTOP_OK",
+                "ZD_VSEAT_B2_BG_TCSETPGRP_OK",
+                "ZD_VSEAT_B2_TUI_WATCH_OK",
+                "ZD_VSEAT_B2_TUI_LESS_OK"
         };
         boolean ok = finished && rc == 0;
         for (String m : markers) {
@@ -595,8 +609,10 @@ public class MainActivity extends Activity {
         }
         if (ok) {
             write("ZD_VSEAT_T35A_BATCH1_HARD_GATE_OK\n");
+            write("ZD_VSEAT_T35A_B2_HARD_GATE_OK\n");
         } else {
             write("ZD_VSEAT_T35A_BATCH1_HARD_GATE_FAIL=1\n");
+            write("ZD_VSEAT_T35A_B2_HARD_GATE_FAIL=1\n");
         }
         return ok;
     }

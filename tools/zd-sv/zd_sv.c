@@ -38,6 +38,7 @@
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/un.h>
+#include <sys/uio.h>
 #include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
@@ -2447,6 +2448,220 @@ static void vseat_send_fg_signal(int sig)
     }
 }
 
+static int vseat_seat_read_field(size_t off, void *dst, size_t len)
+{
+    if (!g_vseat.configured || !g_vseat.active || !g_vseat.map) return -EIO;
+    if (off + len > ZD_VSEAT_PAGE_SIZE) return -EINVAL;
+    volatile uint32_t *seq =
+        (volatile uint32_t *)(g_vseat.map + ZD_VSEAT_OFF_SEQ);
+    for (int attempt = 0; attempt < 1024; attempt++) {
+        uint32_t s1 = __atomic_load_n(seq, __ATOMIC_ACQUIRE);
+        if (s1 & 1u) {
+            vseat_cpu_relax();
+            continue;
+        }
+        volatile uint8_t *src = g_vseat.map + off;
+        uint8_t *dp = (uint8_t *)dst;
+        for (size_t i = 0; i < len; i++) dp[i] = src[i];
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        uint32_t s2 = __atomic_load_n(seq, __ATOMIC_RELAXED);
+        if (s1 == s2) return 0;
+    }
+    return -EIO;
+}
+
+static int vseat_current_pgid(void)
+{
+    long pg = gate6(__NR_getpgid, 0, 0, 0, 0, 0, 0);
+    return pg > 0 ? (int)pg : -1;
+}
+
+/* True when the guest has SIG_IGN or the signal blocked in this thread. */
+static int vseat_sig_ignored_or_blocked(int sig, const ucontext_t *uc)
+{
+    if (sig <= 0 || sig > 64) return 0;
+    if (g_guest_sigacts[sig].handler == (uintptr_t)SIG_IGN) return 1;
+    if (uc) {
+        unsigned long sm = 0;
+        zmemcpy(&sm, (const void *)&uc->uc_sigmask, sizeof(sm));
+        if (sm & (1UL << (sig - 1))) return 1;
+    }
+    return 0;
+}
+
+/* Returns 0 if allowed, -EIO if fail-closed for an ignored/blocked SIGTTIN,
+ * -EINTR after signaling the calling process group to stop. */
+static int vseat_check_bg_access(const unsigned char st[64], int writing,
+                                 const ucontext_t *uc)
+{
+    int32_t fg = 0;
+    zmemcpy(&fg, st + 48, sizeof(fg));
+    if (fg <= 1) return 0;
+    int my = vseat_current_pgid();
+    if (my <= 1 || my == (int)fg) return 0;
+    int sig = writing ? SIGTTOU : SIGTTIN;
+    if (vseat_sig_ignored_or_blocked(sig, uc)) {
+        return writing ? 0 : -EIO;
+    }
+    (void)gate6(__NR_kill, -(long)my, (long)sig, 0, 0, 0, 0);
+    return -EINTR;
+}
+
+static int vseat_seat_eof_pending(void)
+{
+    uint8_t raw[ZD_VSEAT_EOF_FIELDS_SIZE];
+    if (vseat_seat_read_field(ZD_VSEAT_OFF_EOF_SEQ, raw, sizeof(raw)) != 0)
+        return 0;
+    uint32_t seq = 0, ack = 0;
+    zmemcpy(&seq, raw, sizeof(seq));
+    zmemcpy(&ack, raw + 4, sizeof(ack));
+    if (seq == ack) return 0;
+    (void)vseat_seat_write_field(ZD_VSEAT_OFF_EOF_ACK, &seq, sizeof(seq));
+    return 1;
+}
+
+struct zd_vseat_pollfd {
+    int fd;
+    short events;
+    short revents;
+};
+struct zd_vseat_timespec {
+    long tv_sec;
+    long tv_nsec;
+};
+
+/* 1 readable, 0 timeout, negative errno on interruption/error. */
+static int vseat_poll_readable(int fd, int timeout_ms)
+{
+    struct zd_vseat_pollfd p;
+    p.fd = fd;
+    p.events = 1; /* POLLIN */
+    p.revents = 0;
+    struct zd_vseat_timespec ts;
+    if (timeout_ms < 0) timeout_ms = 0;
+    ts.tv_sec = timeout_ms / 1000;
+    ts.tv_nsec = (long)(timeout_ms % 1000) * 1000000L;
+    long r = gate6(__NR_ppoll, (long)(uintptr_t)&p, 1,
+                   (long)(uintptr_t)&ts, 0, 0, 0);
+    if (r < 0) return (int)r;
+    return r > 0 ? 1 : 0;
+}
+
+static long vseat_handle_read(int fd, void *buf, size_t count,
+                              const ucontext_t *uc, int is_readv, long a3)
+{
+    if (!g_vseat.configured || !g_vseat.active || g_vseat.failed ||
+        !vseat_fd_is_seat(fd)) {
+        if (is_readv)
+            return gate6(__NR_readv, fd, (long)(uintptr_t)buf, a3, 0, 0, 0);
+        return gate6(__NR_read, fd, (long)(uintptr_t)buf, (long)count, 0, 0, 0);
+    }
+    if (is_readv) {
+        if (a3 <= 0 || a3 > 1024) {
+            return gate6(__NR_readv, fd, (long)(uintptr_t)buf, a3, 0, 0, 0);
+        }
+        if (a3 == 1) {
+            struct iovec iov;
+            if (zdsv_user_read(&iov, buf, sizeof(iov)) != 0) return -EFAULT;
+            return vseat_handle_read(fd, iov.iov_base, iov.iov_len, uc, 0, 0);
+        }
+    }
+    unsigned char st[64];
+    int rr = vseat_seat_read_state(st);
+    if (rr != 0) return rr;
+    int jc = vseat_check_bg_access(st, 0, uc);
+    if (jc != 0) return jc;
+    if (count == 0) return 0;
+    if (vseat_seat_eof_pending()) return 0;
+    uint32_t lflag = 0;
+    zmemcpy(&lflag, st + 12, sizeof(lflag));
+    if (is_readv) {
+        return gate6(__NR_readv, fd, (long)(uintptr_t)buf, a3, 0, 0, 0);
+    }
+    if (lflag & ZD_VSEAT_ICANON) {
+        /* Canonical reads wait for either socket data or a host-published
+         * empty-buffer VEOF event (shared seq/ack), so a guest read that
+         * blocks before VEOF arrives still returns 0. */
+        for (;;) {
+            if (vseat_seat_eof_pending()) return 0;
+            int pr = vseat_poll_readable(fd, 50);
+            if (pr < 0) return pr;
+            if (pr == 0) continue;
+            if (vseat_seat_eof_pending()) return 0;
+            return gate6(__NR_read, fd, (long)(uintptr_t)buf, (long)count,
+                         0, 0, 0);
+        }
+    }
+    unsigned char vmin = st[17 + ZD_VSEAT_VMIN];
+    unsigned char vtime = st[17 + ZD_VSEAT_VTIME];
+    if (vmin == 0 && vtime == 0) {
+        long r = gate6(__NR_recvfrom, fd, (long)(uintptr_t)buf, (long)count,
+                       MSG_DONTWAIT, 0, 0);
+        if (r == -EAGAIN || r == -EWOULDBLOCK) return 0;
+        return r;
+    }
+    if (vmin == 0) {
+        int pr = vseat_poll_readable(fd, (int)vtime * 100);
+        if (pr <= 0) return pr;
+        return gate6(__NR_read, fd, (long)(uintptr_t)buf, (long)count,
+                     0, 0, 0);
+    }
+    size_t target = count < (size_t)vmin ? count : (size_t)vmin;
+    if (target == 0) return 0;
+    if (vtime == 0) {
+        size_t got = 0;
+        while (got < target) {
+            long r = gate6(__NR_read, fd,
+                           (long)(uintptr_t)((unsigned char *)buf + got),
+                           (long)(count - got), 0, 0, 0);
+            if (r < 0) return got ? (long)got : r;
+            if (r == 0) return (long)got;
+            got += (size_t)r;
+        }
+        return (long)got;
+    }
+    long first = gate6(__NR_read, fd, (long)(uintptr_t)buf, (long)count,
+                       0, 0, 0);
+    if (first <= 0) return first;
+    size_t got = (size_t)first;
+    while (got < target) {
+        int pr = vseat_poll_readable(fd, (int)vtime * 100);
+        if (pr < 0) return got ? (long)got : (long)pr;
+        if (pr == 0) break;
+        long r = gate6(__NR_read, fd,
+                       (long)(uintptr_t)((unsigned char *)buf + got),
+                       (long)(count - got), 0, 0, 0);
+        if (r < 0) return got ? (long)got : r;
+        if (r == 0) break;
+        got += (size_t)r;
+    }
+    return (long)got;
+}
+
+static long vseat_handle_write(int fd, const void *buf, size_t count,
+                               const ucontext_t *uc, int is_writev, long a3)
+{
+    if (!g_vseat.configured || !g_vseat.active || g_vseat.failed ||
+        !vseat_fd_is_seat(fd)) {
+        if (is_writev)
+            return gate6(__NR_writev, fd, (long)(uintptr_t)buf, a3, 0, 0, 0);
+        return gate6(__NR_write, fd, (long)(uintptr_t)buf, (long)count,
+                     0, 0, 0);
+    }
+    unsigned char st[64];
+    if (vseat_seat_read_state(st) == 0) {
+        uint32_t lflag = 0;
+        zmemcpy(&lflag, st + 12, sizeof(lflag));
+        if (lflag & ZD_VSEAT_TOSTOP) {
+            int jc = vseat_check_bg_access(st, 1, uc);
+            if (jc != 0) return jc;
+        }
+    }
+    if (is_writev)
+        return gate6(__NR_writev, fd, (long)(uintptr_t)buf, a3, 0, 0, 0);
+    return gate6(__NR_write, fd, (long)(uintptr_t)buf, (long)count, 0, 0, 0);
+}
+
 static void vseat_fill_fake_stat(struct stat *st)
 {
     memset(st, 0, sizeof(*st));
@@ -2641,7 +2856,8 @@ static long vseat_open_seat_stream(int oflags)
     return gate6(__NR_fcntl, (long)src, (long)cmd, 0, 0, 0, 0);
 }
 
-static long vseat_handle_ioctl(int fd, unsigned long request, void *arg)
+static long vseat_handle_ioctl(int fd, unsigned long request, void *arg,
+                               const ucontext_t *uc)
 {
     if (fd < 0 || fd >= ZD_INTERNAL_FD_MIN || is_internal_fd(fd)) return -EBADF;
     if (!g_vseat.configured || !vseat_fd_is_seat(fd)) {
@@ -2729,6 +2945,17 @@ static long vseat_handle_ioctl(int fd, unsigned long request, void *arg)
         int32_t pgid = 0;
         if (zdsv_user_read(&pgid, arg, sizeof(pgid)) != 0) return -EFAULT;
         if (pgid <= 1) return -EINVAL;
+        unsigned char st[64];
+        int rr = vseat_seat_read_state(st);
+        if (rr != 0) return rr;
+        int32_t fg = 0;
+        zmemcpy(&fg, st + 48, sizeof(fg));
+        int my = vseat_current_pgid();
+        if (my > 1 && fg > 1 && my != (int)fg &&
+            !vseat_sig_ignored_or_blocked(SIGTTOU, uc)) {
+            (void)gate6(__NR_kill, -(long)my, (long)SIGTTOU, 0, 0, 0, 0);
+            return -EINTR;
+        }
         return vseat_seat_write_field(ZD_VSEAT_OFF_FG_PGID, &pgid,
                                      sizeof(pgid));
     }
@@ -5070,7 +5297,27 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
     }
     if (nr == __NR_ioctl) {
         r[0] = (unsigned long)vseat_handle_ioctl(
-            (int)r[0], r[1], (void *)(uintptr_t)r[2]);
+            (int)r[0], r[1], (void *)(uintptr_t)r[2], uc);
+        return;
+    }
+    if (nr == __NR_read) {
+        r[0] = (unsigned long)vseat_handle_read(
+            (int)r[0], (void *)(uintptr_t)r[1], (size_t)r[2], uc, 0, 0);
+        return;
+    }
+    if (nr == __NR_readv) {
+        r[0] = (unsigned long)vseat_handle_read(
+            (int)r[0], (void *)(uintptr_t)r[1], (size_t)r[2], uc, 1, r[2]);
+        return;
+    }
+    if (nr == __NR_write) {
+        r[0] = (unsigned long)vseat_handle_write(
+            (int)r[0], (const void *)(uintptr_t)r[1], (size_t)r[2], uc, 0, 0);
+        return;
+    }
+    if (nr == __NR_writev) {
+        r[0] = (unsigned long)vseat_handle_write(
+            (int)r[0], (const void *)(uintptr_t)r[1], (size_t)r[2], uc, 1, r[2]);
         return;
     }
     if (nr == __NR_fcntl) {
@@ -7390,6 +7637,7 @@ static int install_filter(void)
         __NR_fsetxattr, __NR_fremovexattr,
         __NR_close, __NR_close_range, __NR_dup, __NR_dup3, __NR_fcntl,
         __NR_fstat, __NR_ioctl,
+        __NR_read, __NR_readv, __NR_write, __NR_writev,
         ZD_NR_getdents64,
         __NR_exit, __NR_exit_group, __NR_timer_create, __NR_timer_delete,
 #ifdef __NR_vfork

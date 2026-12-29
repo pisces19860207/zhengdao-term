@@ -26,6 +26,9 @@ pub const OFF_FG_PGID: usize = 112;
 pub const OFF_FLUSH_SEQ: usize = 116;
 pub const OFF_HOST_PID: usize = 120;
 pub const OFF_GUEST_PID: usize = 124;
+pub const OFF_EOF_SEQ: usize = 128;
+pub const OFF_EOF_ACK: usize = 132;
+pub const EOF_FIELDS_SIZE: usize = 8;
 pub const TERMIOS_SIZE: usize = 36;
 pub const WINSIZE_SIZE: usize = 8;
 
@@ -57,6 +60,9 @@ pub const ICANON: u32 = 0x2;
 pub const ECHO: u32 = 0x8;
 pub const ECHOE: u32 = 0x10;
 pub const ECHOK: u32 = 0x20;
+pub const ECHONL: u32 = 0x40;
+pub const NOFLSH: u32 = 0x80;
+pub const TOSTOP: u32 = 0x100;
 pub const ECHOCTL: u32 = 0x200;
 pub const ECHOKE: u32 = 0x800;
 pub const IEXTEN: u32 = 0x8000;
@@ -175,6 +181,8 @@ pub struct SeatState {
     pub flush_seq: u32,
     pub host_pid: i32,
     pub guest_pid: i32,
+    pub eof_seq: u32,
+    pub eof_ack: u32,
 }
 
 impl SeatState {
@@ -191,6 +199,8 @@ impl SeatState {
             flush_seq: 0,
             host_pid,
             guest_pid,
+            eof_seq: 0,
+            eof_ack: 0,
         }
     }
 }
@@ -207,6 +217,8 @@ pub fn encode_page(state: &SeatState) -> [u8; PAGE_SIZE] {
     page[OFF_FLUSH_SEQ..OFF_FLUSH_SEQ + 4].copy_from_slice(&state.flush_seq.to_le_bytes());
     page[OFF_HOST_PID..OFF_HOST_PID + 4].copy_from_slice(&state.host_pid.to_le_bytes());
     page[OFF_GUEST_PID..OFF_GUEST_PID + 4].copy_from_slice(&state.guest_pid.to_le_bytes());
+    page[OFF_EOF_SEQ..OFF_EOF_SEQ + 4].copy_from_slice(&state.eof_seq.to_le_bytes());
+    page[OFF_EOF_ACK..OFF_EOF_ACK + 4].copy_from_slice(&state.eof_ack.to_le_bytes());
     page
 }
 
@@ -234,6 +246,8 @@ pub fn decode_page(page: &[u8; PAGE_SIZE]) -> Option<SeatState> {
         flush_seq: u32::from_le_bytes(page[OFF_FLUSH_SEQ..OFF_FLUSH_SEQ + 4].try_into().ok()?),
         host_pid: rd_i32(OFF_HOST_PID),
         guest_pid: rd_i32(OFF_GUEST_PID),
+        eof_seq: u32::from_le_bytes(page[OFF_EOF_SEQ..OFF_EOF_SEQ + 4].try_into().ok()?),
+        eof_ack: u32::from_le_bytes(page[OFF_EOF_ACK..OFF_EOF_ACK + 4].try_into().ok()?),
     })
 }
 
@@ -254,6 +268,8 @@ mod tests {
         assert_eq!(OFF_FLUSH_SEQ, 116);
         assert_eq!(OFF_HOST_PID, 120);
         assert_eq!(OFF_GUEST_PID, 124);
+        assert_eq!(OFF_EOF_SEQ, 128);
+        assert_eq!(OFF_EOF_ACK, 132);
         assert_eq!(TERMIOS_SIZE, 36);
         assert_eq!(WINSIZE_SIZE, 8);
         const { assert!(OFF_GUEST_PID + 4 <= PAGE_SIZE) };
@@ -285,6 +301,8 @@ mod tests {
             flush_seq: 7,
             host_pid: 100,
             guest_pid: 101,
+            eof_seq: 2,
+            eof_ack: 1,
         };
         let page = encode_page(&st);
         assert_eq!(decode_page(&page), Some(st));

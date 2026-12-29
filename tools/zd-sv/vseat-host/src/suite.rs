@@ -4,7 +4,10 @@
 #![cfg(unix)]
 
 use crate::ldisc::{LineDiscipline, OutputPost};
-use crate::seat::{Termios, VERASE};
+use crate::seat::{
+    Termios, ECHO, ECHOCTL, ECHOE, ECHOK, ECHOKE, ICANON, IEXTEN, ISIG, ONLCR, OPOST, VEOF, VERASE,
+    VINTR, VKILL, VMIN, VQUIT, VREPRINT, VSUSP, VTIME, VWERASE,
+};
 use crate::unix::{describe_exit, read_self_seccomp_filters, Session, SessionConfig};
 use std::time::{Duration, Instant};
 
@@ -90,6 +93,41 @@ fn dump_transcript(name: &str, bytes: &[u8]) {
         }
     }
     println!("--ZD_VSEAT_TRANSCRIPT_END {}--", name);
+}
+
+fn run_cmd_wait(s: &mut Session, cmd: &str, marker: &str, timeout_secs: u64) -> bool {
+    let start = s.output_len();
+    if s.feed(cmd.as_bytes()).is_err() || s.feed(b"\n").is_err() {
+        return false;
+    }
+    s.wait_for_after(start, marker, Duration::from_secs(timeout_secs))
+}
+
+fn has_alt_enter(bytes: &[u8]) -> bool {
+    contains_bytes(bytes, b"\x1b[?1049h")
+        || contains_bytes(bytes, b"\x1b[?1047h")
+        || contains_bytes(bytes, b"\x1b[?47h")
+        || contains_bytes(bytes, b"\x1b[2J")
+}
+
+fn has_alt_exit(bytes: &[u8]) -> bool {
+    contains_bytes(bytes, b"\x1b[?1049l")
+        || contains_bytes(bytes, b"\x1b[?1047l")
+        || contains_bytes(bytes, b"\x1b[?47l")
+}
+
+fn wait_parse_i32(s: &Session, start: usize, prefix: &str, timeout: Duration) -> Option<i32> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let text = sanitize(&s.output_since(start));
+        if let Some(v) = parse_value_i32(&text, prefix) {
+            return Some(v);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
 }
 
 impl Suite {
@@ -957,6 +995,1037 @@ impl Suite {
         self.case("read_line_static", ok)
     }
 
+    pub fn run_termios_roundtrip(&mut self) -> bool {
+        let mut ok = true;
+        // 1) stty -a observable roundtrip via interactive bash.
+        match self.session("/bin/bash", &["-i"]) {
+            Ok(mut s) => {
+                let _ = s.wait_for_any(&["# ", "$ ", "bash-"], Duration::from_secs(5));
+                let start = s.output_len();
+                let cmd = b"m1='ZD_VSEAT_B2_STTY_'MOD=; m2='ZD_VSEAT_B2_STTY_'REST=; saved=$(stty -g); stty min 3 time 2 -echoctl; stty -a | tr '\\n' ' ' | sed \"s/^/$m1 /\"; stty \"$saved\"; stty -a | tr '\\n' ' ' | sed \"s/^/$m2 /\"\n";
+                let _ = s.feed(cmd);
+                let got_mod =
+                    s.wait_for_after(start, "ZD_VSEAT_B2_STTY_MOD= ", Duration::from_secs(5));
+                let got_rest =
+                    s.wait_for_after(start, "ZD_VSEAT_B2_STTY_REST= ", Duration::from_secs(5));
+                let text = sanitize(&s.output_since(start));
+                let mod_line = text
+                    .lines()
+                    .find(|l| l.contains("ZD_VSEAT_B2_STTY_MOD= "))
+                    .unwrap_or("");
+                let rest_line = text
+                    .lines()
+                    .find(|l| l.contains("ZD_VSEAT_B2_STTY_REST= "))
+                    .unwrap_or("");
+                let mod_ok = mod_line.contains("min = 3")
+                    && mod_line.contains("time = 2")
+                    && mod_line.contains("-echoctl");
+                let rest_ok = rest_line.contains("min = 1")
+                    && rest_line.contains("time = 0")
+                    && rest_line.contains("echoctl");
+                println!(
+                    "ZD_VSEAT_B2_STTY_READING mod_seen={} rest_seen={} mod_ok={} rest_ok={} mod_len={} rest_len={}",
+                    got_mod, got_rest, mod_ok, rest_ok, mod_line.len(), rest_line.len()
+                );
+                if !(got_mod && got_rest && mod_ok && rest_ok) {
+                    println!("ZD_VSEAT_ASSERT_FAIL b2_termios_roundtrip:stty");
+                    ok = false;
+                }
+                let _ = s.feed(b"exit\n");
+                let st = s.wait_exit(Duration::from_secs(5));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                if !st.map(|e| e.success()).unwrap_or(false) {
+                    ok = false;
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b2_termios_roundtrip bash spawn:{}", e);
+                ok = false;
+            }
+        }
+        // 2) Raw ioctl roundtrip of every batch-2 cc field and flag; host snapshot oracle.
+        match self.session("/tmp/zd_sv_vseat_test", &["termios-set"]) {
+            Ok(mut s) => {
+                let st = s.wait_exit(Duration::from_secs(8));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let bytes = s.output_bytes();
+                let text = sanitize(&bytes);
+                dump_transcript("b2_termios_set", &bytes);
+                let exit_ok = st.map(|e| e.success()).unwrap_or(false);
+                let set_ok = text.contains("ZD_VSEAT_B2_TERMIOS_SET_OK=1");
+                let raw_nl_ok = contains_bytes(&bytes, b"ZD_VSEAT_B2_TERMIOS_SET_OK=1\n")
+                    && !contains_bytes(&bytes, b"ZD_VSEAT_B2_TERMIOS_SET_OK=1\r\n");
+                let snap = s.snapshot_state();
+                let snap_ok = match &snap {
+                    Ok(se) => {
+                        let t = &se.termios;
+                        let l = t.lflag;
+                        t.cc[VMIN] == 3
+                            && t.cc[VTIME] == 2
+                            && t.cc[VEOF] == 5
+                            && t.cc[VERASE] == 8
+                            && t.cc[VKILL] == 21
+                            && t.cc[VWERASE] == 23
+                            && t.cc[VREPRINT] == 18
+                            && t.cc[VINTR] == 3
+                            && t.cc[VQUIT] == 28
+                            && t.cc[VSUSP] == 26
+                            && (l & (ISIG | ICANON | ECHO)) == (ISIG | ICANON | ECHO)
+                            && (l & (ECHOE | ECHOK | ECHOCTL | ECHOKE | IEXTEN)) == 0
+                            && (t.oflag & OPOST) != 0
+                            && (t.oflag & ONLCR) == 0
+                    }
+                    Err(_) => false,
+                };
+                for (n, v) in [
+                    ("exit0", exit_ok),
+                    ("set_ok", set_ok),
+                    ("onlcr_off_raw_nl", raw_nl_ok),
+                    ("host_snapshot", snap_ok),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b2_termios_roundtrip:{}", n);
+                        ok = false;
+                    }
+                }
+                if let Ok(se) = snap {
+                    println!(
+                        "ZD_VSEAT_B2_TERMIOS_SNAPSHOT vmin={} vtime={} vEOF={} verase={} vkill={} vwerase={} vrprnt={} lflag=0x{:x} oflag=0x{:x}",
+                        se.termios.cc[VMIN],
+                        se.termios.cc[VTIME],
+                        se.termios.cc[VEOF],
+                        se.termios.cc[VERASE],
+                        se.termios.cc[VKILL],
+                        se.termios.cc[VWERASE],
+                        se.termios.cc[VREPRINT],
+                        se.termios.lflag,
+                        se.termios.oflag
+                    );
+                }
+            }
+            Err(e) => {
+                println!(
+                    "ZD_VSEAT_ASSERT_FAIL b2_termios_roundtrip helper spawn:{}",
+                    e
+                );
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_B2_TERMIOS_ROUNDTRIP_OK");
+        }
+        self.case("b2_termios_roundtrip", ok)
+    }
+
+    pub fn run_termios_edit(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/tmp/zd_sv_vseat_test", &["termios-edit"]) {
+            Ok(mut s) => {
+                let mut checks: Vec<(&str, bool)> = Vec::new();
+                let expect = [
+                    (
+                        b"abX\x7fY\n".as_slice(),
+                        "ZD_VSEAT_B2_EDIT_LINE_0_LEN=4 HEX=6162590a",
+                        "line0_erase",
+                    ),
+                    (
+                        b"junk\x15ok\n".as_slice(),
+                        "ZD_VSEAT_B2_EDIT_LINE_1_LEN=3 HEX=6f6b0a",
+                        "line1_kill",
+                    ),
+                    (
+                        b"one two\x17three\n".as_slice(),
+                        "ZD_VSEAT_B2_EDIT_LINE_2_LEN=10 HEX=6f6e652074687265650a",
+                        "line2_werase",
+                    ),
+                    (
+                        b"par\x12tial\n".as_slice(),
+                        "ZD_VSEAT_B2_EDIT_LINE_3_LEN=8 HEX=7061727469616c0a",
+                        "line3_reprint",
+                    ),
+                ];
+                let mut chunks: Vec<Vec<u8>> = Vec::new();
+                for (idx, (feed, marker, name)) in expect.iter().enumerate() {
+                    let start = s.output_len();
+                    let _ = s.feed(feed);
+                    let seen = s.wait_for_after(start, marker, Duration::from_secs(4));
+                    chunks.push(s.output_since(start));
+                    checks.push((name, seen));
+                    if !seen {
+                        println!("ZD_VSEAT_ASSERT_FAIL b2_termios_edit:{} idx={}", name, idx);
+                    }
+                }
+                checks.push((
+                    "echo_erase_pattern",
+                    contains_bytes(&chunks[0], b"abX\x08 \x08Y"),
+                ));
+                checks.push((
+                    "echo_kill_pattern",
+                    contains_bytes(&chunks[1], b"\x08 \x08\x08 \x08"),
+                ));
+                checks.push((
+                    "echo_werase_pattern",
+                    contains_bytes(&chunks[2], b"\x08 \x08"),
+                ));
+                checks.push((
+                    "echo_reprint_pattern",
+                    contains_bytes(&chunks[3], b"^R\r\npar"),
+                ));
+                let ready5 = s.wait_for("ZD_VSEAT_B2_EDIT_READY5=1", Duration::from_secs(4));
+                let start5 = s.output_len();
+                let _ = s.feed(&[1, b'\n']);
+                let seen5 = s.wait_for_after(
+                    start5,
+                    "ZD_VSEAT_B2_EDIT_LINE_4_LEN=2 HEX=010a",
+                    Duration::from_secs(4),
+                );
+                let chunk5 = s.output_since(start5);
+                checks.push(("ready5", ready5));
+                checks.push(("line4_echoctl_off_guest", seen5));
+                checks.push((
+                    "line4_echoctl_off_raw_echo",
+                    contains_bytes(&chunk5, &[1]) && !contains_bytes(&chunk5, b"^A"),
+                ));
+                let st = s.wait_exit(Duration::from_secs(6));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let bytes = s.output_bytes();
+                let text = sanitize(&bytes);
+                dump_transcript("b2_termios_edit", &bytes);
+                checks.push(("exit0", st.map(|e| e.success()).unwrap_or(false)));
+                checks.push(("helper_ok", text.contains("ZD_VSEAT_B2_TERMIOS_EDIT_OK=1")));
+                for (n, v) in &checks {
+                    if !*v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b2_termios_edit:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b2_termios_edit spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_B2_TERMIOS_EDIT_OK");
+        }
+        self.case("b2_termios_edit", ok)
+    }
+
+    pub fn run_vmin_vtime(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/tmp/zd_sv_vseat_test", &["vmin-vtime"]) {
+            Ok(mut s) => {
+                let mut checks: Vec<(&str, bool)> = Vec::new();
+                checks.push((
+                    "ready_m2t0",
+                    s.wait_for("ZD_VSEAT_B2_VT_READY=m2t0", Duration::from_secs(4)),
+                ));
+                let _ = s.feed(b"a");
+                std::thread::sleep(Duration::from_millis(180));
+                let early = s.wait_for("ZD_VSEAT_B2_VT_M2T0_LEN", Duration::from_millis(20));
+                checks.push(("m2t0_waits_for_min", !early));
+                let _ = s.feed(b"b");
+                checks.push((
+                    "m2t0_two_bytes",
+                    s.wait_for("ZD_VSEAT_B2_VT_M2T0_LEN=2 HEX=6162", Duration::from_secs(4)),
+                ));
+                checks.push((
+                    "ready_m0t1",
+                    s.wait_for("ZD_VSEAT_B2_VT_READY=m0t1", Duration::from_secs(4)),
+                ));
+                let t0 = Instant::now();
+                let empty_ok = s.wait_for(
+                    "ZD_VSEAT_B2_VT_M0T1_EMPTY_LEN=0 HEX=",
+                    Duration::from_secs(4),
+                );
+                let empty_ms = t0.elapsed().as_millis() as u64;
+                checks.push(("m0t1_timeout_zero", empty_ok && empty_ms >= 60));
+                checks.push(("m0t1_timeout_not_huge", empty_ms <= 1500));
+                println!("ZD_VSEAT_B2_VT_M0T1_EMPTY_MS={}", empty_ms);
+                checks.push((
+                    "ready_m0t1_data",
+                    s.wait_for("ZD_VSEAT_B2_VT_READY=m0t1_data", Duration::from_secs(4)),
+                ));
+                let _ = s.feed(b"Z");
+                checks.push((
+                    "m0t1_data_returns",
+                    s.wait_for(
+                        "ZD_VSEAT_B2_VT_M0T1_DATA_LEN=1 HEX=5a",
+                        Duration::from_secs(4),
+                    ),
+                ));
+                checks.push((
+                    "ready_m2t2",
+                    s.wait_for("ZD_VSEAT_B2_VT_READY=m2t2", Duration::from_secs(4)),
+                ));
+                let t1 = Instant::now();
+                let _ = s.feed(b"x");
+                let partial_ok = s.wait_for(
+                    "ZD_VSEAT_B2_VT_M2T2_PARTIAL_LEN=1 HEX=78",
+                    Duration::from_secs(4),
+                );
+                let partial_ms = t1.elapsed().as_millis() as u64;
+                checks.push(("m2t2_partial", partial_ok && partial_ms >= 120));
+                checks.push(("m2t2_partial_not_huge", partial_ms <= 2000));
+                println!("ZD_VSEAT_B2_VT_M2T2_PARTIAL_MS={}", partial_ms);
+                checks.push((
+                    "helper_ok",
+                    s.wait_for("ZD_VSEAT_B2_VMIN_VTIME_HELPER_OK=1", Duration::from_secs(4)),
+                ));
+                let st = s.wait_exit(Duration::from_secs(4));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let bytes = s.output_bytes();
+                dump_transcript("b2_vmin_vtime", &bytes);
+                checks.push(("exit0", st.map(|e| e.success()).unwrap_or(false)));
+                for (n, v) in &checks {
+                    if !*v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b2_vmin_vtime:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b2_vmin_vtime spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_B2_VMIN_VTIME_OK");
+        }
+        self.case("b2_vmin_vtime", ok)
+    }
+
+    pub fn run_veof(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/tmp/zd_sv_vseat_test", &["veof"]) {
+            Ok(mut s) => {
+                let mut checks: Vec<(&str, bool)> = Vec::new();
+                checks.push((
+                    "ready_partial",
+                    s.wait_for("ZD_VSEAT_B2_VEOF_READY=partial", Duration::from_secs(4)),
+                ));
+                let _ = s.feed(b"abc");
+                std::thread::sleep(Duration::from_millis(80));
+                let _ = s.feed(&[4]);
+                checks.push((
+                    "partial_eof_no_nl",
+                    s.wait_for(
+                        "ZD_VSEAT_B2_VEOF_PARTIAL_LEN=3 HEX=616263",
+                        Duration::from_secs(4),
+                    ),
+                ));
+                checks.push((
+                    "ready_empty",
+                    s.wait_for("ZD_VSEAT_B2_VEOF_READY=empty", Duration::from_secs(4)),
+                ));
+                let t0 = Instant::now();
+                let _ = s.feed(&[4]);
+                let empty_ok =
+                    s.wait_for("ZD_VSEAT_B2_VEOF_EMPTY_LEN=0 HEX=", Duration::from_secs(4));
+                let empty_ms = t0.elapsed().as_millis() as u64;
+                checks.push(("empty_eof_returns_zero", empty_ok && empty_ms < 1000));
+                println!("ZD_VSEAT_B2_VEOF_EMPTY_MS={}", empty_ms);
+                checks.push((
+                    "ready_after",
+                    s.wait_for("ZD_VSEAT_B2_VEOF_READY=after", Duration::from_secs(4)),
+                ));
+                let _ = s.feed(b"after\n");
+                checks.push((
+                    "after_empty_eof_usable",
+                    s.wait_for(
+                        "ZD_VSEAT_B2_VEOF_AFTER_LEN=6 HEX=61667465720a",
+                        Duration::from_secs(4),
+                    ),
+                ));
+                checks.push((
+                    "helper_ok",
+                    s.wait_for("ZD_VSEAT_B2_VEOF_HELPER_OK=1", Duration::from_secs(4)),
+                ));
+                let st = s.wait_exit(Duration::from_secs(4));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let bytes = s.output_bytes();
+                dump_transcript("b2_veof", &bytes);
+                checks.push(("exit0", st.map(|e| e.success()).unwrap_or(false)));
+                for (n, v) in &checks {
+                    if !*v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b2_veof:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b2_veof spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_B2_VEOF_OK");
+        }
+        self.case("b2_veof", ok)
+    }
+
+    pub fn run_signals_b2(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/tmp/zd_sv_vseat_test", &["quit-wait"]) {
+            Ok(mut s) => {
+                let ready = s.wait_for("ZD_VSEAT_B2_QUIT_READY=1", Duration::from_secs(4));
+                let _ = s.feed(&[28]);
+                let got = s.wait_for("ZD_VSEAT_B2_QUIT_SIGNAL_OK=1", Duration::from_secs(4));
+                let st = s.wait_exit(Duration::from_secs(4));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let bytes = s.output_bytes();
+                dump_transcript("b2_signals_quit", &bytes);
+                let checks = [
+                    ("ready", ready),
+                    ("vquit_signal", got),
+                    ("exit0", st.map(|e| e.success()).unwrap_or(false)),
+                ];
+                for (n, v) in &checks {
+                    if !*v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b2_signals:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b2_signals spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_B2_SIGNALS_OK");
+        }
+        self.case("b2_signals", ok)
+    }
+
+    pub fn run_job_control(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/bin/bash", &["-i"]) {
+            Ok(mut s) => {
+                let _ = s.wait_for_any(&["# ", "$ ", "bash-"], Duration::from_secs(5));
+                let mut checks: Vec<(&str, bool)> = Vec::new();
+
+                let pstart = s.output_len();
+                let _ = s.feed(b"echo ZD_VSEAT_B2_BASH_PID=$$\n");
+                let bash_pid =
+                    wait_parse_i32(&s, pstart, "ZD_VSEAT_B2_BASH_PID=", Duration::from_secs(4))
+                        .unwrap_or(-1);
+                checks.push(("bash_pid", bash_pid > 1));
+                checks.push((
+                    "idle_fg_is_bash",
+                    s.snapshot_state()
+                        .map(|se| se.fg_pgid == bash_pid)
+                        .unwrap_or(false),
+                ));
+
+                let bstart = s.output_len();
+                let _ = s.feed(b"sleep 30 & echo ZD_VSEAT_B2_BG1=$!\n");
+                let bg1 = wait_parse_i32(&s, bstart, "ZD_VSEAT_B2_BG1=", Duration::from_secs(4))
+                    .unwrap_or(-1);
+                checks.push(("bg_pid", bg1 > 1));
+                checks.push((
+                    "bg_keeps_bash_fg",
+                    s.snapshot_state()
+                        .map(|se| se.fg_pgid == bash_pid)
+                        .unwrap_or(false),
+                ));
+
+                let fstart = s.output_len();
+                let _ = s.feed(b"sh -c 'echo ZD_VSEAT_B2_FG_PID=$$; exec sleep 30'\n");
+                let fg_pid =
+                    wait_parse_i32(&s, fstart, "ZD_VSEAT_B2_FG_PID=", Duration::from_secs(4))
+                        .unwrap_or(-1);
+                std::thread::sleep(Duration::from_millis(250));
+                checks.push(("fg_pid", fg_pid > 1 && fg_pid != bash_pid));
+                checks.push((
+                    "fg_switch_shared_pgid",
+                    s.snapshot_state()
+                        .map(|se| se.fg_pgid == fg_pid)
+                        .unwrap_or(false),
+                ));
+
+                // Ctrl-Z: VSUSP -> host SIGTSTP to shared fg_pgid -> bash stops job & reclaims tty.
+                let zpos = s.output_len();
+                let _ = s.feed(&[26]);
+                std::thread::sleep(Duration::from_millis(450));
+                let after_susp = run_cmd_wait(
+                    &mut s,
+                    "echo ZD_VSEAT_B2_AFTER_\"SUSP=1\"",
+                    "ZD_VSEAT_B2_AFTER_SUSP=1",
+                    5,
+                );
+                checks.push(("ctrl_z_returns_shell", after_susp));
+                std::thread::sleep(Duration::from_millis(120));
+                checks.push((
+                    "shell_reclaims_fg_after_stop",
+                    s.snapshot_state()
+                        .map(|se| se.fg_pgid == bash_pid)
+                        .unwrap_or(false),
+                ));
+                let jstart = s.output_len();
+                let _ = s.feed(b"jobs; echo ZD_VSEAT_B2_JOBS_\"DONE=1\"\n");
+                let _ = s.wait_for_after(jstart, "ZD_VSEAT_B2_JOBS_DONE=1", Duration::from_secs(4));
+                let jchunk = sanitize(&s.output_since(jstart));
+                let stopped_seen = jchunk.contains("Stopped");
+                println!(
+                    "ZD_VSEAT_B2_JOB_JOBS_AFTER_SUSP stopped={} chunk_len={}",
+                    stopped_seen,
+                    jchunk.len()
+                );
+                checks.push(("jobs_shows_stopped", stopped_seen));
+
+                let bgpos = s.output_len();
+                let _ = s.feed(b"bg %+\n");
+                std::thread::sleep(Duration::from_millis(450));
+                let _ = s.feed(b"jobs; echo ZD_VSEAT_B2_JOBS_\"RUN=1\"\n");
+                let _ = s.wait_for_after(bgpos, "ZD_VSEAT_B2_JOBS_RUN=1", Duration::from_secs(4));
+                let runchunk = sanitize(&s.output_since(bgpos));
+                let running_seen = runchunk.contains("Running");
+                println!("ZD_VSEAT_B2_JOB_JOBS_AFTER_BG running={}", running_seen);
+                checks.push(("bg_resumes_background", running_seen));
+                checks.push((
+                    "bg_keeps_bash_fg2",
+                    s.snapshot_state()
+                        .map(|se| se.fg_pgid == bash_pid)
+                        .unwrap_or(false),
+                ));
+
+                let fgpos = s.output_len();
+                let _ = s.feed(b"fg %+\n");
+                std::thread::sleep(Duration::from_millis(300));
+                checks.push((
+                    "fg_resumes_shared_pgid",
+                    s.snapshot_state()
+                        .map(|se| se.fg_pgid == fg_pid)
+                        .unwrap_or(false),
+                ));
+                let _ = s.feed(&[3]);
+                std::thread::sleep(Duration::from_millis(400));
+                let after_intr = run_cmd_wait(
+                    &mut s,
+                    "echo ZD_VSEAT_B2_AFTER_FG_\"INTR=1\"",
+                    "ZD_VSEAT_B2_AFTER_FG_INTR=1",
+                    5,
+                );
+                checks.push(("fg_ctrl_c_returns_shell", after_intr));
+                std::thread::sleep(Duration::from_millis(120));
+                checks.push((
+                    "shell_reclaims_fg_after_intr",
+                    s.snapshot_state()
+                        .map(|se| se.fg_pgid == bash_pid)
+                        .unwrap_or(false),
+                ));
+                let _ = s.feed(
+                    b"kill %1 2>/dev/null; wait 2>/dev/null; echo ZD_VSEAT_B2_JOB_\"CLEAN=1\"\n",
+                );
+                let _ = s.wait_for_after(fgpos, "ZD_VSEAT_B2_JOB_CLEAN=1", Duration::from_secs(4));
+                let _ = s.feed(b"exit\n");
+                let st = s.wait_exit(Duration::from_secs(5));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let bytes = s.output_bytes();
+                let text = sanitize(&bytes);
+                dump_transcript("b2_job_control", &bytes);
+                checks.push(("exit0", st.map(|e| e.success()).unwrap_or(false)));
+                checks.push((
+                    "no_job_control_warning",
+                    !text.contains("no job control")
+                        && !text.contains("cannot set terminal process group"),
+                ));
+                let _ = zpos;
+                for (n, v) in &checks {
+                    if !*v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b2_job_control:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b2_job_control spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_B2_JOB_CONTROL_OK");
+        }
+        self.case("b2_job_control", ok)
+    }
+
+    pub fn run_bg_read_sigttin(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/bin/bash", &["-i"]) {
+            Ok(mut s) => {
+                let _ = s.wait_for_any(&["# ", "$ ", "bash-"], Duration::from_secs(5));
+                let mut checks: Vec<(&str, bool)> = Vec::new();
+                let brace_start = s.output_len();
+                run_cmd_wait(
+                    &mut s,
+                    "echo ZD_VSEAT_B2_BGREAD_\"BASH=$$\"",
+                    "ZD_VSEAT_B2_BGREAD_BASH=",
+                    4,
+                );
+                let bash_pid = wait_parse_i32(
+                    &s,
+                    brace_start,
+                    "ZD_VSEAT_B2_BGREAD_BASH=",
+                    Duration::from_secs(4),
+                )
+                .unwrap_or(-1);
+                let start = s.output_len();
+                let _ = s.feed(
+                    b"/tmp/zd_sv_vseat_test bg-read & echo ZD_VSEAT_B2_BGREAD_\"STARTED=$!\"\n",
+                );
+                let started =
+                    s.wait_for_after(start, "ZD_VSEAT_B2_BGREAD_STARTED=", Duration::from_secs(4));
+                let ready = s.wait_for("ZD_VSEAT_B2_BG_READ_READY=1", Duration::from_secs(4));
+                std::thread::sleep(Duration::from_millis(450));
+                let jstart = s.output_len();
+                let _ = s.feed(b"jobs; echo ZD_VSEAT_B2_BGREAD_\"JOBS=1\"\n");
+                let _ =
+                    s.wait_for_after(jstart, "ZD_VSEAT_B2_BGREAD_JOBS=1", Duration::from_secs(4));
+                let jchunk = sanitize(&s.output_since(jstart));
+                let stopped = jchunk.contains("Stopped");
+                println!("ZD_VSEAT_B2_SIGTTIN_JOBS stopped={}", stopped);
+                checks.push(("started", started));
+                checks.push(("helper_ready", ready));
+                checks.push(("background_read_stopped", stopped));
+                checks.push((
+                    "fg_still_bash",
+                    s.snapshot_state()
+                        .map(|se| se.fg_pgid == bash_pid)
+                        .unwrap_or(false),
+                ));
+                let fstart = s.output_len();
+                let _ = s.feed(b"fg %+\n");
+                std::thread::sleep(Duration::from_millis(350));
+                let _ = s.feed(b"hello\n");
+                let resumed = s.wait_for_after(
+                    fstart,
+                    "ZD_VSEAT_B2_BG_READ_RESUMED_OK=1",
+                    Duration::from_secs(5),
+                );
+                let data_ok = s.wait_for_after(
+                    fstart,
+                    "ZD_VSEAT_B2_BG_READ_LEN=6 HEX=68656c6c6f0a",
+                    Duration::from_secs(4),
+                );
+                checks.push(("fg_resumes_read", resumed && data_ok));
+                let done = run_cmd_wait(
+                    &mut s,
+                    "echo ZD_VSEAT_B2_BGREAD_\"DONE=1\"",
+                    "ZD_VSEAT_B2_BGREAD_DONE=1",
+                    5,
+                );
+                checks.push(("shell_after_job", done));
+                let _ = s.feed(b"exit\n");
+                let st = s.wait_exit(Duration::from_secs(5));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let bytes = s.output_bytes();
+                dump_transcript("b2_bg_read_sigttin", &bytes);
+                checks.push(("exit0", st.map(|e| e.success()).unwrap_or(false)));
+                for (n, v) in &checks {
+                    if !*v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b2_sigttin:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b2_sigttin spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_B2_SIGTTIN_OK");
+        }
+        self.case("b2_sigttin", ok)
+    }
+
+    pub fn run_tostop_sigttou(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/bin/bash", &["-i"]) {
+            Ok(mut s) => {
+                let _ = s.wait_for_any(&["# ", "$ ", "bash-"], Duration::from_secs(5));
+                let mut checks: Vec<(&str, bool)> = Vec::new();
+                let start = s.output_len();
+                let _ = s.feed(
+                    b"/tmp/zd_sv_vseat_test bg-write & echo ZD_VSEAT_B2_TOSTOP_\"STARTED=$!\"\n",
+                );
+                let started =
+                    s.wait_for_after(start, "ZD_VSEAT_B2_TOSTOP_STARTED=", Duration::from_secs(4));
+                std::thread::sleep(Duration::from_millis(500));
+                let snap = s.snapshot_state();
+                let tostop_set = snap
+                    .as_ref()
+                    .map(|se| (se.termios.lflag & crate::seat::TOSTOP) != 0)
+                    .unwrap_or(false);
+                let fg_bash = snap.as_ref().map(|se| se.fg_pgid > 1).unwrap_or(false);
+                println!(
+                    "ZD_VSEAT_B2_TOSTOP_SNAPSHOT tostop={} fg={}",
+                    tostop_set,
+                    snap.as_ref().map(|se| se.fg_pgid).unwrap_or(-1)
+                );
+                let jstart = s.output_len();
+                let _ = s.feed(b"jobs; echo ZD_VSEAT_B2_TOSTOP_\"JOBS=1\"\n");
+                let _ =
+                    s.wait_for_after(jstart, "ZD_VSEAT_B2_TOSTOP_JOBS=1", Duration::from_secs(4));
+                let jchunk = sanitize(&s.output_since(jstart));
+                let stopped = jchunk.contains("Stopped");
+                println!("ZD_VSEAT_B2_SIGTTOU_JOBS stopped={}", stopped);
+                checks.push(("started", started));
+                checks.push(("tostop_visible_in_seat", tostop_set));
+                checks.push(("fg_pgid_valid", fg_bash));
+                checks.push(("background_write_stopped", stopped));
+                let fstart = s.output_len();
+                let _ = s.feed(b"fg %+\n");
+                let resumed = s.wait_for_after(
+                    fstart,
+                    "ZD_VSEAT_B2_BG_WRITE_RESUMED_OK=1",
+                    Duration::from_secs(5),
+                );
+                checks.push(("fg_resumes_write", resumed));
+                let done = run_cmd_wait(
+                    &mut s,
+                    "echo ZD_VSEAT_B2_TOSTOP_\"DONE=1\"",
+                    "ZD_VSEAT_B2_TOSTOP_DONE=1",
+                    5,
+                );
+                checks.push(("shell_after_job", done));
+                let _ = s.feed(b"exit\n");
+                let st = s.wait_exit(Duration::from_secs(5));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let bytes = s.output_bytes();
+                dump_transcript("b2_tostop_sigttou", &bytes);
+                checks.push(("exit0", st.map(|e| e.success()).unwrap_or(false)));
+                for (n, v) in &checks {
+                    if !*v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b2_sigttou_tostop:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b2_sigttou_tostop spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_B2_SIGTTOU_TOSTOP_OK");
+        }
+        self.case("b2_sigttou_tostop", ok)
+    }
+
+    pub fn run_bg_tcsetpgrp(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/bin/bash", &["-i"]) {
+            Ok(mut s) => {
+                let _ = s.wait_for_any(&["# ", "$ ", "bash-"], Duration::from_secs(5));
+                let mut checks: Vec<(&str, bool)> = Vec::new();
+                let start = s.output_len();
+                let _ = s.feed(
+                    b"/tmp/zd_sv_vseat_test bg-tcsetpgrp & echo ZD_VSEAT_B2_TCSET_\"STARTED=$!\"\n",
+                );
+                let started =
+                    s.wait_for_after(start, "ZD_VSEAT_B2_TCSET_STARTED=", Duration::from_secs(4));
+                let ready = s.wait_for("ZD_VSEAT_B2_BG_TCSET_READY=1", Duration::from_secs(4));
+                std::thread::sleep(Duration::from_millis(450));
+                let jstart = s.output_len();
+                let _ = s.feed(b"jobs; echo ZD_VSEAT_B2_TCSET_\"JOBS=1\"\n");
+                let _ =
+                    s.wait_for_after(jstart, "ZD_VSEAT_B2_TCSET_JOBS=1", Duration::from_secs(4));
+                let jchunk = sanitize(&s.output_since(jstart));
+                let stopped = jchunk.contains("Stopped");
+                println!("ZD_VSEAT_B2_BG_TCSET_JOBS stopped={}", stopped);
+                checks.push(("started", started));
+                checks.push(("helper_ready", ready));
+                checks.push(("background_tcsetpgrp_stopped", stopped));
+                let fstart = s.output_len();
+                let _ = s.feed(b"fg %+\n");
+                let resumed = s.wait_for_after(
+                    fstart,
+                    "ZD_VSEAT_B2_BG_TCSET_RESUMED_OK=1",
+                    Duration::from_secs(5),
+                );
+                checks.push(("fg_resumes_tcsetpgrp", resumed));
+                let done = run_cmd_wait(
+                    &mut s,
+                    "echo ZD_VSEAT_B2_TCSET_\"DONE=1\"",
+                    "ZD_VSEAT_B2_TCSET_DONE=1",
+                    5,
+                );
+                checks.push(("shell_after_job", done));
+                let _ = s.feed(b"exit\n");
+                let st = s.wait_exit(Duration::from_secs(5));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let bytes = s.output_bytes();
+                dump_transcript("b2_bg_tcsetpgrp", &bytes);
+                checks.push(("exit0", st.map(|e| e.success()).unwrap_or(false)));
+                for (n, v) in &checks {
+                    if !*v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b2_bg_tcsetpgrp:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b2_bg_tcsetpgrp spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_B2_BG_TCSETPGRP_OK");
+        }
+        self.case("b2_bg_tcsetpgrp", ok)
+    }
+
+    fn run_tui_program(&mut self, kind: &str, duration_ms: u64) -> bool {
+        let label = kind.to_uppercase();
+        let mut ok = true;
+        match self.session("/bin/bash", &["-i"]) {
+            Ok(mut s) => {
+                let _ = s.wait_for_any(&["# ", "$ ", "bash-"], Duration::from_secs(5));
+                let mut checks: Vec<(String, bool)> = Vec::new();
+                let bash_start = s.output_len();
+                run_cmd_wait(
+                    &mut s,
+                    "echo ZD_VSEAT_B2_TUI_\"BASH=$$\"",
+                    "ZD_VSEAT_B2_TUI_BASH=",
+                    4,
+                );
+                let bash_pid = wait_parse_i32(
+                    &s,
+                    bash_start,
+                    "ZD_VSEAT_B2_TUI_BASH=",
+                    Duration::from_secs(4),
+                )
+                .unwrap_or(-1);
+                checks.push(("bash_pid".into(), bash_pid > 1));
+                if kind == "less" {
+                    let setup = "i=1; while [ $i -le 400 ]; do echo ZD_VSEAT_B2_LESS_LINE_$i; i=$((i+1)); done > /tmp/zd_vseat_b2_less.txt; echo ZD_VSEAT_B2_LESS_FILE_\"READY=1\"\n";
+                    let _ = s.feed(setup.as_bytes());
+                    let ready = s.wait_for("ZD_VSEAT_B2_LESS_FILE_READY=1", Duration::from_secs(6));
+                    checks.push(("less_file_ready".into(), ready));
+                }
+                let launch = if kind == "watch" {
+                    "watch -n 1 -t 'echo ZD_VSEAT_B2_WATCH_$(date +%s%N)'\n"
+                } else {
+                    "less /tmp/zd_vseat_b2_less.txt\n"
+                };
+                let t_start = Instant::now();
+                let start = s.output_len();
+                let _ = s.feed(launch.as_bytes());
+                std::thread::sleep(Duration::from_secs(2));
+                let raw_initial = s.output_since(start);
+                let enter_ok = has_alt_enter(&raw_initial);
+                let initial_len = raw_initial.len();
+                let snap = s.snapshot_state();
+                let tui_pgid = snap.as_ref().map(|se| se.fg_pgid).unwrap_or(-1);
+                let fg_tui = tui_pgid > 1 && tui_pgid != bash_pid;
+                let lflag_snap = snap.as_ref().map(|se| se.termios.lflag).unwrap_or(0);
+                println!(
+                    "ZD_VSEAT_B2_TUI_{}_START enter_fullscreen={} initial_bytes={} fg_pgid={} bash_pid={} lflag=0x{:x} isig={}",
+                    label,
+                    enter_ok,
+                    initial_len,
+                    tui_pgid,
+                    bash_pid,
+                    lflag_snap,
+                    (lflag_snap & ISIG) != 0
+                );
+                checks.push(("tui_fg_pgid".into(), fg_tui));
+                checks.push(("fullscreen_enter".into(), enter_ok));
+                checks.push(("initial_output".into(), initial_len > 32));
+                if kind == "watch" {
+                    checks.push((
+                        "watch_frame_initial".into(),
+                        contains_bytes(&raw_initial, b"ZD_VSEAT_B2_WATCH_"),
+                    ));
+                }
+
+                // Ctrl-Z suspend and fg resume while full-screen program is running.
+                let susp_start = s.output_len();
+                let _ = s.feed(&[26]);
+                std::thread::sleep(Duration::from_millis(500));
+                let susp_cmd = run_cmd_wait(
+                    &mut s,
+                    "jobs; echo ZD_VSEAT_B2_TUI_SUSP_\"OK=1\"",
+                    "ZD_VSEAT_B2_TUI_SUSP_OK=1",
+                    5,
+                );
+                let susp_chunk = sanitize(&s.output_since(susp_start));
+                let stopped = susp_chunk.contains("Stopped");
+                std::thread::sleep(Duration::from_millis(120));
+                let reclaim_ok = s
+                    .snapshot_state()
+                    .map(|se| se.fg_pgid == bash_pid)
+                    .unwrap_or(false);
+                println!(
+                    "ZD_VSEAT_B2_TUI_{}_SUSPEND shell={} stopped={} reclaim={}",
+                    label, susp_cmd, stopped, reclaim_ok
+                );
+                checks.push(("ctrl_z_prompt".into(), susp_cmd));
+                checks.push(("ctrl_z_stopped".into(), stopped));
+                checks.push(("ctrl_z_reclaim_fg".into(), reclaim_ok));
+
+                let resume_start = s.output_len();
+                let _ = s.feed(b"fg %+\n");
+                std::thread::sleep(Duration::from_millis(1200));
+                let resume_bytes = s.output_since(resume_start);
+                let resume_fg_ok = s
+                    .snapshot_state()
+                    .map(|se| se.fg_pgid == tui_pgid)
+                    .unwrap_or(false);
+                let resume_output_ok = !resume_bytes.is_empty();
+                println!(
+                    "ZD_VSEAT_B2_TUI_{}_RESUME bytes={} fg_ok={}",
+                    label,
+                    resume_bytes.len(),
+                    resume_fg_ok
+                );
+                checks.push(("resume_output".into(), resume_output_ok));
+                checks.push(("resume_fg_pgid".into(), resume_fg_ok));
+
+                let mut keys_sent = 0u32;
+                let mut key_output_growth = 0u32;
+                let mut resizes = 0u32;
+                let mut resize_snap_ok = 0u32;
+                let mut resize_grew = 0u32;
+                let mut last_resize = Instant::now();
+                let mut step = 0u32;
+                while t_start.elapsed() < Duration::from_millis(duration_ms) {
+                    let before = s.output_len();
+                    if kind == "less" {
+                        let _ = s.feed(if step % 2 == 0 { b" " } else { b"b" });
+                        keys_sent += 1;
+                    }
+                    std::thread::sleep(Duration::from_millis(1500));
+                    if s.output_len() > before {
+                        key_output_growth += 1;
+                    }
+                    if last_resize.elapsed() >= Duration::from_secs(16) {
+                        let sizes = [(30u16, 100u16), (34, 108), (28, 92), (38, 118)];
+                        let (r, c) = sizes[(resizes as usize) % sizes.len()];
+                        let rbefore = s.output_len();
+                        let _ = s.resize(r, c);
+                        std::thread::sleep(Duration::from_millis(1000));
+                        let sok = s
+                            .snapshot_state()
+                            .map(|se| se.winsize.rows == r && se.winsize.cols == c)
+                            .unwrap_or(false);
+                        let grew = s.output_len() > rbefore;
+                        if sok {
+                            resize_snap_ok += 1;
+                        }
+                        if grew {
+                            resize_grew += 1;
+                        }
+                        resizes += 1;
+                        last_resize = Instant::now();
+                        println!(
+                            "ZD_VSEAT_B2_TUI_{}_RESIZE n={} rows={} cols={} snap={} grew={}",
+                            label, resizes, r, c, sok, grew
+                        );
+                    }
+                    step += 1;
+                }
+                let elapsed_ms = t_start.elapsed().as_millis() as u64;
+                checks.push(("duration_ge_2min".into(), elapsed_ms >= 120_000));
+                if kind == "less" {
+                    checks.push(("keys_sent".into(), keys_sent >= 10));
+                }
+                checks.push(("output_growth".into(), key_output_growth >= 5));
+                checks.push(("resizes".into(), resizes >= 3));
+                checks.push(("resize_snapshot".into(), resize_snap_ok == resizes));
+                checks.push(("resize_redraw".into(), resize_grew >= 2));
+
+                let qpos = s.output_len();
+                let exit_key: &[u8] = if kind == "watch" { &[3] } else { b"q" };
+                let _ = s.feed(exit_key);
+                std::thread::sleep(Duration::from_millis(800));
+                let exit_ok = run_cmd_wait(
+                    &mut s,
+                    "echo ZD_VSEAT_B2_TUI_EXIT_\"OK=1\"",
+                    "ZD_VSEAT_B2_TUI_EXIT_OK=1",
+                    6,
+                );
+                std::thread::sleep(Duration::from_millis(120));
+                let exit_fg_ok = s
+                    .snapshot_state()
+                    .map(|se| se.fg_pgid == bash_pid)
+                    .unwrap_or(false);
+                let raw_all = s.output_bytes();
+                let exit_bytes = s.output_since(qpos);
+                let alt_exit = has_alt_exit(&exit_bytes) || has_alt_exit(&raw_all);
+                let text_all = sanitize(&raw_all);
+                let max_less_line = text_all
+                    .split("ZD_VSEAT_B2_LESS_LINE_")
+                    .skip(1)
+                    .filter_map(|r| {
+                        r.chars()
+                            .take_while(|c| c.is_ascii_digit())
+                            .collect::<String>()
+                            .parse::<u32>()
+                            .ok()
+                    })
+                    .max()
+                    .unwrap_or(0);
+                if kind == "less" {
+                    println!("ZD_VSEAT_B2_TUI_LESS_MAX_LINE={}", max_less_line);
+                    checks.push(("less_input_scrolled".into(), max_less_line >= 40));
+                }
+                println!(
+                    "ZD_VSEAT_B2_TUI_{}_SUMMARY elapsed_ms={} keys={} key_growth={} resizes={} snap_ok={} resize_grew={} exit_fullscreen={} max_less_line={}",
+                    label,
+                    elapsed_ms,
+                    keys_sent,
+                    key_output_growth,
+                    resizes,
+                    resize_snap_ok,
+                    resize_grew,
+                    alt_exit,
+                    max_less_line
+                );
+                checks.push(("q_returns_shell".into(), exit_ok));
+                checks.push(("exit_reclaims_fg".into(), exit_fg_ok));
+                checks.push(("exit_fullscreen_restore".into(), alt_exit));
+                let _ = s.wait_for_after(qpos, "ZD_VSEAT_B2_TUI_EXIT_OK=1", Duration::from_secs(2));
+                let _ = s.feed(b"exit\n");
+                let st = s.wait_exit(Duration::from_secs(5));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                checks.push((
+                    "bash_exit0".into(),
+                    st.map(|e| e.success()).unwrap_or(false),
+                ));
+                for (n, v) in &checks {
+                    if !*v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b2_tui_{}:{}", kind, n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b2_tui_{} spawn:{}", kind, e);
+                ok = false;
+            }
+        }
+        self.case(&format!("b2_tui_{}", kind), ok)
+    }
+
+    pub fn run_tui_watch(&mut self) -> bool {
+        let ok = self.run_tui_program("watch", 125_000);
+        if ok {
+            println!("ZD_VSEAT_B2_TUI_WATCH_OK");
+        }
+        ok
+    }
+
+    pub fn run_tui_less(&mut self) -> bool {
+        let ok = self.run_tui_program("less", 125_000);
+        if ok {
+            println!("ZD_VSEAT_B2_TUI_LESS_OK");
+        }
+        ok
+    }
+
     pub fn run(&mut self) -> bool {
         let mut all = true;
         all &= self.run_basic_and_static();
@@ -970,6 +2039,17 @@ impl Suite {
         all &= self.run_close_range_exec();
         all &= self.run_python_subprocess();
         all &= self.run_seat_fd_hidden();
+        all &= self.run_termios_roundtrip();
+        all &= self.run_termios_edit();
+        all &= self.run_vmin_vtime();
+        all &= self.run_veof();
+        all &= self.run_signals_b2();
+        all &= self.run_job_control();
+        all &= self.run_bg_read_sigttin();
+        all &= self.run_tostop_sigttou();
+        all &= self.run_bg_tcsetpgrp();
+        all &= self.run_tui_watch();
+        all &= self.run_tui_less();
         println!(
             "ZD_VSEAT_SUITE failed_cases={} all_pass={}",
             self.failures,
@@ -977,15 +2057,15 @@ impl Suite {
         );
         if all && self.failures == 0 {
             println!("ZD_VSEAT_T35A_BATCH1_OK");
+            println!("ZD_VSEAT_T35A_B2_OK");
             true
         } else {
             println!("ZD_VSEAT_T35A_BATCH1_FAIL=1");
+            println!("ZD_VSEAT_T35A_B2_FAIL=1");
             false
         }
     }
 }
-
-/// Keep pure symbols referenced so host-side unit tests/lints cover imports.
 #[allow(dead_code)]
 fn _keep_imports() {
     let _ = LineDiscipline::new();

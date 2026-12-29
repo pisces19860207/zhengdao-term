@@ -176,8 +176,8 @@ impl SharedSeat {
     }
 
     pub fn read_state(&self) -> Result<SeatState, i32> {
-        // One seqlock read covers offsets OFF_TERMIOS .. OFF_GUEST_PID+4 (64 bytes).
-        let mut buf = [0u8; 64];
+        // One seqlock read covers offsets OFF_TERMIOS .. OFF_EOF_ACK+4 (72 bytes).
+        let mut buf = [0u8; 72];
         self.read_field(crate::seat::OFF_TERMIOS, &mut buf)?;
         let mut tb = [0u8; TERMIOS_SIZE];
         tb.copy_from_slice(&buf[0..TERMIOS_SIZE]);
@@ -191,7 +191,19 @@ impl SharedSeat {
             flush_seq: u32::from_le_bytes(buf[52..56].try_into().unwrap()),
             host_pid: rd_i32(56),
             guest_pid: rd_i32(60),
+            eof_seq: u32::from_le_bytes(buf[64..68].try_into().unwrap()),
+            eof_ack: u32::from_le_bytes(buf[68..72].try_into().unwrap()),
         })
+    }
+
+    /// Publishes one empty-buffer VEOF event to the guest read trap. The guest
+    /// consumes it by advancing OFF_EOF_ACK; ordering is seq==ack.
+    pub fn bump_eof_seq(&self) -> Result<(), i32> {
+        let st = self.read_state()?;
+        self.write_field(
+            crate::seat::OFF_EOF_SEQ,
+            &st.eof_seq.wrapping_add(1).to_le_bytes(),
+        )
     }
 
     pub fn read_termios(&self) -> Termios {
@@ -417,6 +429,9 @@ impl Session {
         }
         if !out.guest_bytes.is_empty() {
             let _ = self.master.write_all(&out.guest_bytes);
+        }
+        for _ in 0..out.eof_events {
+            let _ = self.seat.bump_eof_seq();
         }
         for sig in out.signals {
             let fresh = self

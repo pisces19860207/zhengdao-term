@@ -2,9 +2,14 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 // 仅用于 T35 A vseat 原型候选验证，不进入生产 APK／jniLibs。
 
-use crate::seat::{Termios, ECHO, ECHOCTL, ICANON, ICRNL, ONLCR, OPOST, VEOF, VERASE, VINTR};
+use crate::seat::{
+    Termios, ECHO, ECHOCTL, ECHOE, ECHOK, ECHOKE, ECHONL, ICANON, ICRNL, IEXTEN, NOFLSH, ONLCR,
+    OPOST, VEOF, VERASE, VINTR, VKILL, VLNEXT, VQUIT, VREPRINT, VSUSP, VWERASE,
+};
 
 pub const SIGINT: i32 = 2;
+pub const SIGQUIT: i32 = 3;
+pub const SIGTSTP: i32 = 20;
 pub const SIGWINCH: i32 = 28;
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -15,12 +20,16 @@ pub struct LdiscOutput {
     pub echo: Vec<u8>,
     /// Signals the host should deliver to the current foreground process group.
     pub signals: Vec<i32>,
+    /// Empty-buffer VEOF events; the host publishes each as an EOF sequence
+    /// number in the seat page for the guest read trap to synthesize read()==0.
+    pub eof_events: u32,
 }
 
 pub struct LineDiscipline {
     line: Vec<u8>,
     last_flush_seq: u32,
     max_line: usize,
+    lnext_quote: bool,
 }
 
 impl Default for LineDiscipline {
@@ -35,6 +44,7 @@ impl LineDiscipline {
             line: Vec::new(),
             last_flush_seq: 0,
             max_line: 4096,
+            lnext_quote: false,
         }
     }
 
@@ -42,6 +52,7 @@ impl LineDiscipline {
     pub fn note_flush_seq(&mut self, seq: u32) {
         if seq != self.last_flush_seq {
             self.line.clear();
+            self.lnext_quote = false;
             self.last_flush_seq = seq;
         }
     }
@@ -52,6 +63,7 @@ impl LineDiscipline {
 
     pub fn clear_line(&mut self) {
         self.line.clear();
+        self.lnext_quote = false;
     }
 
     fn echo_byte(&self, t: &Termios, b: u8, out: &mut Vec<u8>) {
@@ -66,45 +78,157 @@ impl LineDiscipline {
         }
     }
 
+    fn echo_signal_char(&self, t: &Termios, ch: u8, caret: u8, out: &mut Vec<u8>) {
+        if !t.is_echo() {
+            return;
+        }
+        if (t.lflag & ECHOCTL) != 0 {
+            out.push(b'^');
+            out.push(caret);
+        } else {
+            out.push(ch);
+        }
+        out.extend_from_slice(b"\r\n");
+    }
+
+    fn echo_erase_chars(&self, t: &Termios, count: usize, out: &mut Vec<u8>) {
+        if !t.is_echo() {
+            return;
+        }
+        if (t.lflag & ECHOE) != 0 {
+            for _ in 0..count {
+                out.extend_from_slice(b"\x08 \x08");
+            }
+        } else {
+            let erase = t.cc[VERASE];
+            if erase != 0 {
+                self.echo_byte(t, erase, out);
+            }
+        }
+    }
+
+    fn is_special(&self, t: &Termios, b: u8, idx: usize) -> bool {
+        let c = t.cc[idx];
+        c != 0 && b == c
+    }
+
     pub fn process(&mut self, input: &[u8], t: &Termios) -> LdiscOutput {
         let mut out = LdiscOutput::default();
         for &raw in input {
+            if self.lnext_quote {
+                self.lnext_quote = false;
+                let q = raw;
+                if t.is_canon() {
+                    if self.line.len() < self.max_line {
+                        self.line.push(q);
+                    }
+                } else {
+                    out.guest_bytes.push(q);
+                }
+                self.echo_byte(t, q, &mut out.echo);
+                continue;
+            }
             let b = if raw == b'\r' && (t.iflag & ICRNL) != 0 {
                 b'\n'
             } else {
                 raw
             };
-            let is_intr = t.is_isig() && b == t.cc[VINTR] && t.cc[VINTR] != 0;
-            if is_intr {
-                self.line.clear();
-                if t.is_echo() {
-                    out.echo.extend_from_slice(b"^C\r\n");
+            if t.is_isig() && self.is_special(t, b, VINTR) {
+                if (t.lflag & NOFLSH) == 0 {
+                    self.line.clear();
                 }
+                self.echo_signal_char(t, t.cc[VINTR], b'C', &mut out.echo);
                 out.signals.push(SIGINT);
                 continue;
             }
+            if t.is_isig() && self.is_special(t, b, VQUIT) {
+                if (t.lflag & NOFLSH) == 0 {
+                    self.line.clear();
+                }
+                self.echo_signal_char(t, t.cc[VQUIT], b'\\', &mut out.echo);
+                out.signals.push(SIGQUIT);
+                continue;
+            }
+            if t.is_isig() && self.is_special(t, b, VSUSP) {
+                if (t.lflag & NOFLSH) == 0 {
+                    self.line.clear();
+                }
+                self.echo_signal_char(t, t.cc[VSUSP], b'Z', &mut out.echo);
+                out.signals.push(SIGTSTP);
+                continue;
+            }
             if t.is_canon() {
-                let is_eof = b == t.cc[VEOF] && t.cc[VEOF] != 0;
-                let is_erase = b == t.cc[VERASE] && t.cc[VERASE] != 0;
-                if is_eof {
+                if (t.lflag & IEXTEN) != 0 && self.is_special(t, b, VLNEXT) {
+                    self.lnext_quote = true;
+                    if t.is_echo() {
+                        self.echo_signal_char(t, t.cc[VLNEXT], b'V', &mut out.echo);
+                    }
+                    continue;
+                }
+                if self.is_special(t, b, VEOF) {
                     if !self.line.is_empty() {
                         out.guest_bytes.extend_from_slice(&self.line);
                         self.line.clear();
+                    } else {
+                        out.eof_events += 1;
                     }
-                    // 空缓冲 VEOF -> read(0)==0 的本批不支持边界见设计文档 §5。
                     continue;
                 }
-                if is_erase {
+                if self.is_special(t, b, VERASE) {
                     if !self.line.is_empty() {
                         self.line.pop();
+                        self.echo_erase_chars(t, 1, &mut out.echo);
+                    }
+                    continue;
+                }
+                if self.is_special(t, b, VKILL) {
+                    if !self.line.is_empty() {
+                        let n = self.line.len();
                         if t.is_echo() {
-                            out.echo.extend_from_slice(b"\x08 \x08");
+                            if (t.lflag & (ECHOKE | ECHOE)) == (ECHOKE | ECHOE) {
+                                for _ in 0..n {
+                                    out.echo.extend_from_slice(b"\x08 \x08");
+                                }
+                            } else if (t.lflag & ECHOK) != 0 {
+                                out.echo.push(b'\n');
+                            }
+                        }
+                        self.line.clear();
+                    }
+                    continue;
+                }
+                if (t.lflag & IEXTEN) != 0 && self.is_special(t, b, VWERASE) {
+                    let mut erased = 0usize;
+                    while let Some(&c) = self.line.last() {
+                        if c == b' ' || c == b'\t' {
+                            self.line.pop();
+                            erased += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    while let Some(&c) = self.line.last() {
+                        if c == b' ' || c == b'\t' {
+                            break;
+                        }
+                        self.line.pop();
+                        erased += 1;
+                    }
+                    self.echo_erase_chars(t, erased, &mut out.echo);
+                    continue;
+                }
+                if (t.lflag & IEXTEN) != 0 && self.is_special(t, b, VREPRINT) {
+                    if t.is_echo() {
+                        out.echo.extend_from_slice(b"^R\r\n");
+                        let line = self.line.clone();
+                        for c in line {
+                            self.echo_byte(t, c, &mut out.echo);
                         }
                     }
                     continue;
                 }
                 if b == b'\n' {
-                    if t.is_echo() {
+                    if t.is_echo() || (t.lflag & ECHONL) != 0 {
                         out.echo.push(b'\n');
                     }
                     out.guest_bytes.extend_from_slice(&self.line);
@@ -169,7 +293,10 @@ pub fn canonical_echo(t: &Termios) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::seat::{ECHO, ICANON, ICRNL, ISIG, ONLCR, VEOF, VERASE, VINTR};
+    use crate::seat::{
+        ECHO, ECHOCTL, ECHOE, ECHOK, ECHOKE, ICANON, ICRNL, IEXTEN, ISIG, ONLCR, VEOF, VERASE,
+        VINTR,
+    };
 
     #[test]
     fn canonical_line_edit_and_erase_echo() {
@@ -227,6 +354,19 @@ mod tests {
     }
 
     #[test]
+    fn vquit_and_vsusp_emit_signals_and_echo() {
+        let t = Termios::default_linux_tty();
+        let mut ld = LineDiscipline::new();
+        let q = ld.process(&[t.cc[VQUIT]], &t);
+        assert_eq!(q.signals, vec![SIGQUIT]);
+        assert_eq!(q.echo, b"^\\\r\n");
+        let z = ld.process(&[t.cc[VSUSP]], &t);
+        assert_eq!(z.signals, vec![SIGTSTP]);
+        assert_eq!(z.echo, b"^Z\r\n");
+        assert!(z.guest_bytes.is_empty());
+    }
+
+    #[test]
     fn isig_off_passes_ctrl_c_as_byte() {
         let mut t = Termios::default_linux_tty();
         t.lflag &= !(ISIG | ICANON);
@@ -258,12 +398,56 @@ mod tests {
     }
 
     #[test]
-    fn veof_empty_buffer_is_documented_noop_this_batch() {
+    fn veof_empty_buffer_publishes_eof_event() {
         let t = Termios::default_linux_tty();
         let mut ld = LineDiscipline::new();
         let out = ld.process(&[4], &t);
         assert!(out.guest_bytes.is_empty());
         assert!(out.signals.is_empty());
+        assert_eq!(out.eof_events, 1);
+    }
+
+    #[test]
+    fn vkill_werase_reprint_and_iexten_gate() {
+        let t = Termios::default_linux_tty();
+        let mut ld = LineDiscipline::new();
+        let out = ld.process(b"junk\x15ok\n", &t);
+        assert_eq!(out.guest_bytes, b"ok\n");
+        assert!(out
+            .echo
+            .starts_with(b"junk\x08 \x08\x08 \x08\x08 \x08\x08 \x08"));
+        let out = ld.process(b"one two\x17three\n", &t);
+        assert_eq!(out.guest_bytes, b"one three\n");
+        let out = ld.process(b"par\x12tial\n", &t);
+        assert_eq!(out.guest_bytes, b"partial\n");
+        assert!(out.echo.starts_with(b"par^R\r\npar"));
+        let mut noext = t;
+        noext.lflag &= !IEXTEN;
+        let out = ld.process(b"a\x17b\x12c\n", &noext);
+        assert_eq!(out.guest_bytes, b"a\x17b\x12c\n");
+    }
+
+    #[test]
+    fn echo_flags_change_observable_editing() {
+        let t = Termios::default_linux_tty();
+        let mut ld = LineDiscipline::new();
+        let mut noctl = t;
+        noctl.lflag &= !ECHOCTL;
+        let out = ld.process(&[1, b'\n'], &noctl);
+        assert_eq!(out.echo, vec![1, b'\n']);
+        let out = ld.process(&[1, b'\n'], &t);
+        assert_eq!(out.echo, b"^A\n");
+        let mut noechoe = t;
+        noechoe.lflag &= !ECHOE;
+        let out = ld.process(b"a\x7fb\n", &noechoe);
+        assert_eq!(out.guest_bytes, b"b\n");
+        assert!(out.echo.starts_with(b"a\x7fb\n"));
+        let mut echok = t;
+        echok.lflag &= !(ECHOKE | ECHOE);
+        echok.lflag |= ECHOK;
+        let out = ld.process(b"abc\x15z\n", &echok);
+        assert_eq!(out.guest_bytes, b"z\n");
+        assert_eq!(out.echo, b"abc\nz\n");
     }
 
     #[test]
@@ -289,6 +473,10 @@ mod tests {
         t2.oflag &= !ONLCR;
         let mut post = OutputPost::new();
         assert_eq!(post.translate(b"a\n", &t2), b"a\n");
+        let mut t3 = t;
+        t3.oflag &= !OPOST;
+        let mut post = OutputPost::new();
+        assert_eq!(post.translate(b"a\n", &t3), b"a\n");
     }
 
     #[test]
@@ -300,6 +488,8 @@ mod tests {
         assert_eq!(t.cc[VEOF], 4);
         assert_ne!(t.lflag & ICANON, 0);
         assert_ne!(t.iflag & ICRNL, 0);
+        assert_ne!(t.lflag & ECHOK, 0);
+        assert_ne!(t.lflag & IEXTEN, 0);
         let t2 = termios_with_lflag(t, ECHO | ICANON, 0);
         assert!(!canonical_echo(&t2));
     }
