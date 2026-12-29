@@ -616,6 +616,7 @@ public class MainActivity extends Activity {
                 "ZD_VSEAT_B4_SIGTTIN_IGNORE_BLOCK_OK",
                 "ZD_VSEAT_B4_READV_EDGES_OK",
                 "ZD_VSEAT_B4_VTIME_RACE_OK",
+                "ZD_VSEAT_B4_VTIME_FIRST_BYTE_OK",
                 "ZD_VSEAT_B4_SIGNALS_OWNERSHIP_OK",
                 "ZD_VSEAT_B4_PREEXEC_PUBLISH_OK",
                 "ZD_VSEAT_B4_HOST_EOF_PUBLISH_FAIL_OK"

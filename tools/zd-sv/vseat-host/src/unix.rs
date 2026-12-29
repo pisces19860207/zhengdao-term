@@ -47,7 +47,15 @@ mod ffi {
         pub fn fork() -> c_int;
         pub fn pause() -> c_int;
         pub fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+        pub fn signal(signum: c_int, handler: usize) -> usize;
+        pub fn _exit(status: c_int) -> !;
     }
+}
+
+extern "C" fn canary_on_winch_exit(_sig: c_int) {
+    // Async-signal-safe exit: lets ownership tests observe a leaked SIGWINCH
+    // even though the default SIGWINCH disposition is ignore.
+    unsafe { ffi::_exit(42) }
 }
 
 /// Host-side canary process created by fork (no exec, so it works under the
@@ -410,6 +418,7 @@ pub fn spawn_test_canary() -> io::Result<TestCanary> {
     if pid == 0 {
         unsafe {
             let _ = ffi::setpgid(0, 0);
+            let _ = ffi::signal(SIGWINCH, canary_on_winch_exit as *const () as usize);
             loop {
                 let _ = ffi::pause();
             }
@@ -700,12 +709,10 @@ impl Session {
         if new_w != st.winsize {
             self.seat.write_winsize(&new_w)?;
             let fresh = self.seat.read_state()?.fg_pgid;
-            if fresh > 1 {
-                self.check_guest_signal_target(fresh)?;
-                let rc = unsafe { ffi::kill(-fresh, SIGWINCH) };
-                if rc < 0 {
-                    return Err(-(io::Error::last_os_error().raw_os_error().unwrap_or(5)));
-                }
+            self.check_guest_signal_target(fresh)?;
+            let rc = unsafe { ffi::kill(-fresh, SIGWINCH) };
+            if rc < 0 {
+                return Err(-(io::Error::last_os_error().raw_os_error().unwrap_or(5)));
             }
         }
         Ok(())

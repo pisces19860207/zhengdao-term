@@ -7,7 +7,7 @@ pub const VERSION: u32 = 1;
 pub const PAGE_SIZE: usize = 4096;
 pub const FD_ENV: &str = "ZD_VSEAT_FD";
 /// Launch-bridge fd number. zdsv moves this fd into its internal protection
-/// domain (>= 900) and closes 198 before guest code starts.
+/// domain (>= 2048) and closes 198 before guest code starts.
 pub const BOOTSTRAP_FD: i32 = 198;
 pub const TTY_PATH: &str = "/dev/pts/0";
 pub const TTY_MAJOR: u32 = 136;

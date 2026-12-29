@@ -86,6 +86,21 @@ fn parse_value_i32(text: &str, prefix: &str) -> Option<i32> {
     parse_value_u32(text, prefix).map(|v| v as i32)
 }
 
+fn output_line<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    text.lines().find(|line| line.starts_with(prefix))
+}
+
+fn output_line_value(line: Option<&str>, line_prefix: &str) -> Option<i64> {
+    let rest = line?.strip_prefix(line_prefix)?;
+    rest.split_whitespace().next()?.parse::<i64>().ok()
+}
+
+fn output_line_field(line: Option<&str>, key: &str) -> Option<i64> {
+    let line = line?;
+    line.split_whitespace()
+        .find_map(|tok| tok.strip_prefix(key)?.parse::<i64>().ok())
+}
+
 fn dump_transcript(name: &str, bytes: &[u8]) {
     println!("--ZD_VSEAT_TRANSCRIPT {}--", name);
     for line in sanitize(bytes).split('\n') {
@@ -2864,21 +2879,18 @@ impl Suite {
                 let st = s.wait_exit(Duration::from_secs(4));
                 let _ = s.wait_closed(Duration::from_millis(300));
                 let text = sanitize(&s.output_bytes());
-                let p_ret =
-                    parse_value_i32(&text, "ZD_VSEAT_B4_VTIME_RACE_PARENT_RET=").unwrap_or(-9);
-                let c_ret =
-                    parse_value_i32(&text, "ZD_VSEAT_B4_VTIME_RACE_CHILD_RET=").unwrap_or(-9);
+                let parent_line = output_line(&text, "ZD_VSEAT_B4_VTIME_RACE_PARENT_RET=");
+                let child_line = output_line(&text, "ZD_VSEAT_B4_VTIME_RACE_CHILD_RET=");
+                let p_ret = output_line_value(parent_line, "ZD_VSEAT_B4_VTIME_RACE_PARENT_RET=")
+                    .unwrap_or(-9) as i32;
+                let c_ret = output_line_value(child_line, "ZD_VSEAT_B4_VTIME_RACE_CHILD_RET=")
+                    .unwrap_or(-9) as i32;
+                let p_err = output_line_field(parent_line, "ERRNO=").unwrap_or(-9);
+                let c_err = output_line_field(child_line, "ERRNO=").unwrap_or(-9);
                 let sum_ok = p_ret >= 0 && c_ret >= 0 && p_ret + c_ret == 1;
-                let no_err = text.contains("ZD_VSEAT_B4_VTIME_RACE_PARENT_RET=")
-                    && text.contains("ZD_VSEAT_B4_VTIME_RACE_CHILD_RET=")
-                    && text.contains(" ERRNO=0");
-                let ms = text
-                    .split("ZD_VSEAT_B4_VTIME_RACE_PARENT_RET=")
-                    .nth(1)
-                    .and_then(|l| l.split("MS=").nth(1))
-                    .and_then(|x| x.split_whitespace().next())
-                    .and_then(|x| x.parse::<i64>().ok())
-                    .unwrap_or(99999);
+                let no_err =
+                    parent_line.is_some() && child_line.is_some() && p_err == 0 && c_err == 0;
+                let ms = output_line_field(parent_line, "MS=").unwrap_or(99999);
                 for (n, v) in [
                     ("ready", ready),
                     ("parent_got", pgot),
@@ -2906,6 +2918,65 @@ impl Suite {
             println!("ZD_VSEAT_B4_VTIME_RACE_OK");
         }
         self.case("b4_vtime_race", ok)
+    }
+
+    pub fn run_b4_vtime_first_byte(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/tmp/zd_sv_vseat_test", &["vtime-first-byte"]) {
+            Ok(mut s) => {
+                let ready = s.wait_for("ZD_VSEAT_B4_VTIME_FIRST_READY=1", Duration::from_secs(4));
+                std::thread::sleep(Duration::from_millis(600));
+                let before_text = sanitize(&s.output_bytes());
+                let no_early_marker = !before_text.contains("ZD_VSEAT_B4_VTIME_FIRST_RET=");
+                let still_running = s.wait_exit(Duration::from_millis(0)).is_none();
+                let t_feed = std::time::Instant::now();
+                let feed_ok = matches!(s.feed(b"x"), Ok(()));
+                let got = s.wait_for("ZD_VSEAT_B4_VTIME_FIRST_RET=", Duration::from_secs(3));
+                let after_feed_ms = t_feed.elapsed().as_millis() as i64;
+                let st = s.wait_exit(Duration::from_secs(4));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let text = sanitize(&s.output_bytes());
+                let line = output_line(&text, "ZD_VSEAT_B4_VTIME_FIRST_RET=");
+                let ret = output_line_value(line, "ZD_VSEAT_B4_VTIME_FIRST_RET=").unwrap_or(-9);
+                let err = output_line_field(line, "ERRNO=").unwrap_or(-9);
+                let byte = output_line_field(line, "BYTE=").unwrap_or(-1);
+                let ms = output_line_field(line, "MS=").unwrap_or(99999);
+                for (n, v) in [
+                    ("ready", ready),
+                    (
+                        "blocked_past_vtime_without_first_byte",
+                        no_early_marker && still_running,
+                    ),
+                    ("feed_ok", feed_ok),
+                    ("ret_marker", got),
+                    ("ret1", ret == 1),
+                    ("errno0", err == 0),
+                    ("byte_x", byte == 120),
+                    (
+                        "post_first_byte_vtime_bound",
+                        (120..=900).contains(&after_feed_ms),
+                    ),
+                    ("total_ms_bound", (650..=2500).contains(&ms)),
+                    ("exit0", st.map(|e| e.success()).unwrap_or(false)),
+                ] {
+                    if !v {
+                        println!(
+                            "ZD_VSEAT_ASSERT_FAIL b4_vtime_first_byte:{} ret={} err={} byte={} ms={} after_feed_ms={}",
+                            n, ret, err, byte, ms, after_feed_ms
+                        );
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b4_vtime_first_byte spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_B4_VTIME_FIRST_BYTE_OK");
+        }
+        self.case("b4_vtime_first_byte", ok)
     }
 
     pub fn run_b4_signals_ownership(&mut self) -> bool {
@@ -2942,10 +3013,22 @@ impl Suite {
                 checks.push(("canary_alive_after_resize", test_kill(cpid, 0) == 0));
                 let _ = s.set_fg_pgid_for_test(2147480000);
                 checks.push(("feed_arbitrary_err", matches!(s.feed(&[3]), Err(-1))));
+                checks.push(("resize_arbitrary_err", matches!(s.resize(45, 121), Err(-1))));
+                checks.push((
+                    "canary_alive_after_resize_arbitrary",
+                    test_kill(cpid, 0) == 0,
+                ));
                 let _ = s.set_fg_pgid_for_test(0);
                 checks.push(("feed_zero_err", matches!(s.feed(&[3]), Err(-3))));
+                checks.push(("resize_zero_err", matches!(s.resize(46, 122), Err(-3))));
+                checks.push(("canary_alive_after_resize_zero", test_kill(cpid, 0) == 0));
                 let _ = s.set_fg_pgid_for_test(-7);
                 checks.push(("feed_negative_err", matches!(s.feed(&[3]), Err(-3))));
+                checks.push(("resize_negative_err", matches!(s.resize(47, 123), Err(-3))));
+                checks.push((
+                    "canary_alive_after_resize_negative",
+                    test_kill(cpid, 0) == 0,
+                ));
                 let _ = s.set_fg_pgid_for_test(guest);
                 let r_ok = s.feed(&[3]);
                 checks.push(("feed_valid_ok", matches!(r_ok, Ok(()))));
@@ -3186,6 +3269,7 @@ impl Suite {
         all &= self.run_b4_sigttin_ignore_block();
         all &= self.run_b4_readv_edges();
         all &= self.run_b4_vtime_race();
+        all &= self.run_b4_vtime_first_byte();
         all &= self.run_b4_signals_ownership();
         all &= self.run_b4_preexec_publish();
         all &= self.run_b4_host_eof_publish_fail();

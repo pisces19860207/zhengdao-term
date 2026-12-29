@@ -1818,6 +1818,29 @@ static int mode_vtime_race(void) {
     return 0;
 }
 
+static int mode_vtime_first_byte(void) {
+    struct zd_termios orig;
+    if (readv_set_mode(&orig, 0, 2, 2) != 0) return 1;
+    unsigned char b[4] = {0};
+    printf("ZD_VSEAT_B4_VTIME_FIRST_READY=1\n");
+    fflush(stdout);
+    alarm(4);
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    errno = 0;
+    long r = x_read(0, b, sizeof(b));
+    int e = errno;
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    long ms = (t1.tv_sec - t0.tv_sec) * 1000L +
+              (t1.tv_nsec - t0.tv_nsec) / 1000000L;
+    alarm(0);
+    (void)x_ioctl(0, TCSETS, &orig);
+    printf("ZD_VSEAT_B4_VTIME_FIRST_RET=%ld ERRNO=%d BYTE=%u MS=%ld\n",
+           r, e, (unsigned)b[0], ms);
+    fflush(stdout);
+    return (r == 1 && e == 0 && b[0] == 'x' && ms <= 2500) ? 0 : 1;
+}
+
 static int mode_tiocspgrp_invalid(void) {
     int before = fail_count;
     int bad_host = (int)getppid();
@@ -1991,6 +2014,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(mode, "vtime-race") == 0) {
         return mode_vtime_race();
+    }
+    if (strcmp(mode, "vtime-first-byte") == 0) {
+        return mode_vtime_first_byte();
     }
     if (strcmp(mode, "tiocspgrp-invalid") == 0) {
         return mode_tiocspgrp_invalid();

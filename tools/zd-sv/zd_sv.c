@@ -2813,15 +2813,16 @@ static long vseat_read_core(int fd, void *buf, size_t count,
         }
         return (long)got;
     }
-    long long now = vseat_monotonic_ms();
-    if (now < 0) return -EIO;
-    int timed_out = 0;
-    long first = vseat_wait_recv_until(fd, buf, count,
-                                       now + (long long)vtime * 100LL,
-                                       &timed_out);
-    if (first == -EAGAIN && timed_out) return 0;
+    /* VMIN > 0 && VTIME > 0: the VTIME timer starts only after the first
+     * byte arrives (POSIX/Linux). Block for the first byte without any
+     * VTIME deadline, responding only to signals/errors; start the VTIME
+     * deadline only when collecting the remaining VMIN bytes. */
+    long first = gate6(__NR_read, fd, (long)(uintptr_t)buf,
+                       (long)count, 0, 0, 0);
     if (first <= 0) return first;
     size_t got = (size_t)first;
+    long long now;
+    int timed_out;
     while (got < target) {
         now = vseat_monotonic_ms();
         if (now < 0) return got ? (long)got : -EIO;
@@ -3029,7 +3030,7 @@ static void vseat_init(void)
         g_vseat.have_stream_id = 1;
     }
     int valid_env = (zscmp(efd, "198") == 0);
-    /* Move the launch-bridge fd into the internal protection domain (>=900)
+    /* Move the launch-bridge fd into the internal protection domain (>=2048)
      * and close fd 198 before any guest code runs. From here on, guest fd
      * close/dup/fcntl/close_range and exec CLOEXEC scans cannot touch it. */
     int ifd = zclaim_internal_fd_raw(ZD_VSEAT_FD);
