@@ -14,7 +14,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/syscall.h>
+#include <sys/socket.h>
 #include <sys/uio.h>
+#include <stdarg.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
@@ -176,6 +178,79 @@ static long x_execve(const char *path, char *const argv[]) {
 static long x_fcntl(int fd, int cmd, long arg) {
     errno = 0;
     return syscall(__NR_fcntl, (long)fd, (long)cmd, arg, 0L, 0L, 0L);
+}
+
+static long x_read(int fd, void *buf, size_t count) {
+    errno = 0;
+    return syscall(__NR_read, (long)fd, (long)(uintptr_t)buf, (long)count,
+                   0L, 0L, 0L);
+}
+
+static long x_write(int fd, const void *buf, size_t count) {
+    errno = 0;
+    return syscall(__NR_write, (long)fd, (long)(uintptr_t)buf, (long)count,
+                   0L, 0L, 0L);
+}
+
+static long x_writev(int fd, const struct iovec *iov, int cnt) {
+    errno = 0;
+    return syscall(__NR_writev, (long)fd, (long)(uintptr_t)iov, (long)cnt,
+                   0L, 0L, 0L);
+}
+
+static long x_readv(int fd, struct iovec *iov, int cnt) {
+    errno = 0;
+    return syscall(__NR_readv, (long)fd, (long)(uintptr_t)iov, (long)cnt,
+                   0L, 0L, 0L);
+}
+
+static long x_dup3(int oldfd, int newfd) {
+    errno = 0;
+    return syscall(__NR_dup3, (long)oldfd, (long)newfd, 0L, 0L, 0L, 0L);
+}
+
+static long x_setsid(void) {
+    errno = 0;
+    return syscall(__NR_setsid, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+static long x_getsid(int pid) {
+    errno = 0;
+    return syscall(__NR_getsid, (long)pid, 0L, 0L, 0L, 0L, 0L);
+}
+
+static long x_getpgid(int pid) {
+    errno = 0;
+    return syscall(__NR_getpgid, (long)pid, 0L, 0L, 0L, 0L, 0L);
+}
+
+/* T35 A batch 4: bypass the seat stream for diagnostic output when the seat
+ * is intentionally failed. This uses a dedicated non-seat fd (199) prepared by
+ * the host fixture, never fd 0/1/2. */
+static void b4_emit(int fd, const char *fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n <= 0) {
+        return;
+    }
+    if (n > (int)sizeof(buf) - 1) {
+        n = (int)sizeof(buf) - 1;
+    }
+    x_write(fd, buf, (size_t)n);
+}
+
+static int b4_check(int dfd, int *fails, const char *name, int ok, long a, long b,
+                    int err) {
+    if (!ok) {
+        (*fails)++;
+        b4_emit(dfd, "ZD_VSEAT_FAIL:%s a=%ld b=%ld errno=%d\n", name, a, b, err);
+    } else {
+        b4_emit(dfd, "ZD_VSEAT_OK:%s\n", name);
+    }
+    return ok;
 }
 
 static int fail_count = 0;
@@ -499,44 +574,82 @@ struct zd_dirent64 {
  * bootstrap fd without exposing any production seat fd to the guest. */
 static int mode_seat_fault_check(void) {
     int before = fail_count;
+    int dfd = 1;
+    const char *ds = getenv("ZD_VSEAT_TEST_DIAG_FD");
+    if (ds && *ds) {
+        int v = atoi(ds);
+        if (v >= 0 && v != 1) {
+            dfd = v;
+        }
+    }
+    int fails = 0;
     errno = 0;
     long rf = x_fcntl(ZD_VSEAT_FD, F_GETFD, 0);
-    report("lost_bridge_fd_closed", rf == -1 && errno == EBADF, rf, errno);
+    b4_check(dfd, &fails, "lost_bridge_fd_closed", rf == -1 && errno == EBADF, rf, 0, errno);
     struct zd_termios t;
     struct zd_kstat st;
-    char lb[64];
     struct zd_statx sx;
+    char lb[64];
+    char rb[8];
+    char wb[1] = {'x'};
     memset(&t, 0, sizeof(t));
     memset(&st, 0, sizeof(st));
     memset(&sx, 0, sizeof(sx));
     errno = 0;
     long r = x_ioctl(0, TCGETS, &t);
-    report("lost_TCGETS_EIO", r == -1 && errno == EIO, r, errno);
+    b4_check(dfd, &fails, "lost_TCGETS_EIO", r == -1 && errno == EIO, r, 0, errno);
     errno = 0;
     r = x_fstat(0, &st);
-    report("lost_fstat_EIO", r == -1 && errno == EIO, r, errno);
+    b4_check(dfd, &fails, "lost_fstat_EIO", r == -1 && errno == EIO, r, 0, errno);
     errno = 0;
     r = x_readlinkat(AT_FDCWD, "/proc/self/fd/0", lb, sizeof(lb));
-    report("lost_readlink_EIO", r == -1 && errno == EIO, r, errno);
+    b4_check(dfd, &fails, "lost_readlink_EIO", r == -1 && errno == EIO, r, 0, errno);
     errno = 0;
     r = x_newfstatat(AT_FDCWD, "/dev/pts/0", &st, 0);
-    report("lost_stat_EIO", r == -1 && errno == EIO, r, errno);
+    b4_check(dfd, &fails, "lost_stat_EIO", r == -1 && errno == EIO, r, 0, errno);
     errno = 0;
     r = x_statx(AT_FDCWD, "/dev/pts/0", 0, ZD_STATX_BASIC_STATS, &sx);
-    report("lost_statx_EIO", r == -1 && errno == EIO, r, errno);
+    b4_check(dfd, &fails, "lost_statx_EIO", r == -1 && errno == EIO, r, 0, errno);
     errno = 0;
     r = x_openat(AT_FDCWD, "/dev/tty", O_RDWR, 0);
-    report("lost_open_devtty_EIO", r == -1 && errno == EIO, r, errno);
+    b4_check(dfd, &fails, "lost_open_devtty_EIO", r == -1 && errno == EIO, r, 0, errno);
     errno = 0;
     r = x_openat(AT_FDCWD, "/dev/pts/0", O_RDWR, 0);
-    report("lost_open_pts0_EIO", r == -1 && errno == EIO, r, errno);
-    printf("ZD_VSEAT_SEAT_LOST_FAILS=%d\n", fail_count - before);
-    if (fail_count == before) {
-        printf("ZD_VSEAT_SEAT_LOST_FAIL_CLOSED_OK\n");
-        fflush(stdout);
+    b4_check(dfd, &fails, "lost_open_pts0_EIO", r == -1 && errno == EIO, r, 0, errno);
+    errno = 0;
+    r = x_read(0, rb, sizeof(rb));
+    b4_check(dfd, &fails, "lost_read_EIO", r == -1 && errno == EIO, r, 0, errno);
+    {
+        struct iovec iov = {rb, sizeof(rb)};
+        errno = 0;
+        r = x_readv(0, &iov, 1);
+        b4_check(dfd, &fails, "lost_readv_EIO", r == -1 && errno == EIO, r, 0, errno);
+    }
+    errno = 0;
+    r = x_write(1, wb, 1);
+    b4_check(dfd, &fails, "lost_write_EIO", r == -1 && errno == EIO, r, 0, errno);
+    {
+        struct iovec iov = {wb, 1};
+        errno = 0;
+        r = x_writev(1, &iov, 1);
+        b4_check(dfd, &fails, "lost_writev_EIO", r == -1 && errno == EIO, r, 0, errno);
+    }
+    {
+        int sid = -1;
+        errno = 0;
+        r = x_ioctl(0, TIOCGSID, &sid);
+        b4_check(dfd, &fails, "lost_TIOCGSID_EIO", r == -1 && errno == EIO, r, sid, errno);
+    }
+    errno = 0;
+    r = x_ioctl(0, TIOCSCTTY, 0);
+    b4_check(dfd, &fails, "lost_TIOCSCTTY_EIO", r == -1 && errno == EIO, r, 0, errno);
+    b4_emit(dfd, "ZD_VSEAT_SEAT_LOST_FAILS=%d\n", fails);
+    if (fails == 0 && fail_count == before) {
+        b4_emit(dfd, "ZD_VSEAT_SEAT_LOST_FAIL_CLOSED_OK\n");
+        b4_emit(dfd, "ZD_VSEAT_B4_SEAT_FAULT_OK=1\n");
         return 0;
     }
-    fflush(stdout);
+    b4_emit(dfd, "ZD_VSEAT_SEAT_LOST_FAIL_CLOSED_OK=0\n");
     return 1;
 }
 
@@ -866,6 +979,8 @@ static int mode_crash(void) {
 #define ZD_VSEAT_ECHOKE 0x800U
 #define ZD_VSEAT_IEXTEN 0x8000U
 #define ZD_VSEAT_ONLCR 0x4U
+#define ZD_VSEAT_ECHONL 0x40U
+#define ZD_VSEAT_NOFLSH 0x80U
 
 static void print_hex_bytes(const char *tag, const unsigned char *b, ssize_t n) {
     printf("ZD_VSEAT_B2_%s_LEN=%ld HEX=", tag, (long)n);
@@ -1086,32 +1201,6 @@ static int mode_bg_tcsetpgrp(void) {
 }
 
 /* ===== T35 A batch 3: session/ctty and multi-iovec readv boundary helpers ===== */
-static long x_setsid(void) {
-    errno = 0;
-    return syscall(__NR_setsid, 0L, 0L, 0L, 0L, 0L, 0L);
-}
-
-static long x_getsid(int pid) {
-    errno = 0;
-    return syscall(__NR_getsid, (long)pid, 0L, 0L, 0L, 0L, 0L);
-}
-
-static long x_getpgid(int pid) {
-    errno = 0;
-    return syscall(__NR_getpgid, (long)pid, 0L, 0L, 0L, 0L, 0L);
-}
-
-static long x_readv(int fd, struct iovec *iov, int cnt) {
-    errno = 0;
-    return syscall(__NR_readv, (long)fd, (long)(uintptr_t)iov, (long)cnt,
-                   0L, 0L, 0L);
-}
-
-static long x_read(int fd, void *buf, size_t count) {
-    errno = 0;
-    return syscall(__NR_read, (long)fd, (long)(uintptr_t)buf, (long)count,
-                   0L, 0L, 0L);
-}
 
 static int mode_session_ctty(void) {
     int before = fail_count;
@@ -1331,6 +1420,465 @@ static int mode_readv_eof(void) {
             a[0] == 'a' && b[0] == 'b') ? 0 : 1;
 }
 
+/* ===== T35 A batch 4: F2/F3/F4/F5/F6/F7 behavioral boundary helpers ===== */
+
+static int mode_eof_ack_fault(void) {
+    struct zd_termios orig;
+    if (readv_set_mode(&orig, 1, 1, 0) != 0) return 1;
+    unsigned char buf[8];
+    memset(buf, 0, sizeof(buf));
+    printf("ZD_VSEAT_B4_EOF_FAULT_READY=1\n");
+    fflush(stdout);
+    usleep(700000);
+    alarm(3);
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    errno = 0;
+    long r = x_read(0, buf, sizeof(buf));
+    int e = errno;
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    long ms = (t1.tv_sec - t0.tv_sec) * 1000L +
+              (t1.tv_nsec - t0.tv_nsec) / 1000000L;
+    printf("ZD_VSEAT_B4_EOF_FAULT_RET=%ld ERRNO=%d MS=%ld\n", r, e, ms);
+    fflush(stdout);
+    return (r == -1 && e == EBUSY && ms < 1000) ? 0 : 1;
+}
+
+static int mode_fd900_passthrough(void) {
+    int before = fail_count;
+    struct zd_termios t;
+    memset(&t, 0, sizeof(t));
+    errno = 0;
+    long rt = x_ioctl(0, TCGETS, &t);
+    int plain = (rt == -1 && errno == ENOTTY) ? 1 : 0;
+    printf("ZD_VSEAT_B4_PLAIN_MODE=%d\n", plain);
+    fflush(stdout);
+    static const int targets[3] = {3, 900, 1000};
+    for (int ti = 0; ti < 3; ti++) {
+        for (int kind = 0; kind < 3; kind++) {
+            int target = targets[ti];
+            int sv[2] = {-1, -1};
+            int peer = -1;
+            long orig = -1;
+            if (kind == 0 || kind == 1) {
+                int cr = (kind == 0) ? pipe(sv) : socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
+                if (cr != 0) {
+                    printf("ZD_VSEAT_FAIL:fd900_create kind=%d errno=%d\n", kind, errno);
+                    fail_count++;
+                    continue;
+                }
+                orig = sv[0];
+                peer = sv[1];
+            } else {
+                const char *path = "/tmp/zd_vseat_b4_fd900_file";
+                struct zd_termios dummy;
+                (void)dummy;
+                long f = x_openat(AT_FDCWD, path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+                if (f < 0) {
+                    printf("ZD_VSEAT_FAIL:fd900_file_open errno=%d\n", errno);
+                    fail_count++;
+                    continue;
+                }
+                long wr = x_write((int)f, "abcdef", 6);
+                x_close((int)f);
+                if (wr != 6) {
+                    printf("ZD_VSEAT_FAIL:fd900_file_write wr=%ld errno=%d\n", wr, errno);
+                    fail_count++;
+                    continue;
+                }
+                f = x_openat(AT_FDCWD, path, O_RDONLY, 0);
+                if (f < 0) {
+                    printf("ZD_VSEAT_FAIL:fd900_file_reopen errno=%d\n", errno);
+                    fail_count++;
+                    continue;
+                }
+                orig = f;
+            }
+            x_close(target);
+            errno = 0;
+            long dr = x_dup3((int)orig, target);
+            if (dr != target) {
+                printf("ZD_VSEAT_FAIL:fd900_dup3 target=%d kind=%d r=%ld errno=%d\n",
+                       target, kind, dr, errno);
+                fail_count++;
+                x_close((int)orig);
+                if (peer >= 0) x_close(peer);
+                continue;
+            }
+            x_close((int)orig);
+            if (peer >= 0) {
+                long wr = x_write(peer, "abcdef", 6);
+                if (wr != 6) {
+                    printf("ZD_VSEAT_FAIL:fd900_peer_write target=%d kind=%d wr=%ld errno=%d\n",
+                           target, kind, wr, errno);
+                    fail_count++;
+                }
+            }
+            struct zd_kstat st;
+            memset(&st, 0, sizeof(st));
+            errno = 0;
+            long fr = x_fstat(target, &st);
+            unsigned int want_type = (kind == 0) ? 0010000U
+                                   : (kind == 1) ? 0140000U : 0100000U;
+            unsigned int got_type = (unsigned int)(st.st_mode & 0170000U);
+            char nm[80];
+            snprintf(nm, sizeof(nm), "fd%d_k%d_fstat", target, kind);
+            report(nm, fr == 0 && got_type == want_type, fr,
+                   ((long)got_type << 16) | (long)(st.st_mode & 0777));
+            int avail = -1;
+            errno = 0;
+            long ir = x_ioctl(target, FIONREAD, &avail);
+            int ie = errno;
+            int iok = (kind == 2) ? !(ir == -1 && ie == EBADF)
+                                  : (ir == 0 && avail == 6);
+            snprintf(nm, sizeof(nm), "fd%d_k%d_ioctl", target, kind);
+            report(nm, iok, ir, (long)avail);
+            unsigned char a[2] = {0}, b[4] = {0};
+            struct iovec iov[2] = {{a, 2}, {b, 4}};
+            errno = 0;
+            long rv = x_readv(target, iov, 2);
+            int re = errno;
+            snprintf(nm, sizeof(nm), "fd%d_k%d_readv", target, kind);
+            report(nm, rv == 6 && re == 0 && memcmp(a, "ab", 2) == 0 &&
+                           memcmp(b, "cdef", 4) == 0,
+                   rv, (long)re);
+            x_close(target);
+            if (peer >= 0) x_close(peer);
+            if (kind == 2) {
+                unlink("/tmp/zd_vseat_b4_fd900_file");
+            }
+        }
+    }
+    if (plain) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            errno = 0;
+            long sr = x_setsid();
+            int se = errno;
+            long sid = x_getsid(0);
+            printf("ZD_VSEAT_B4_PLAIN_SETSID_RET=%ld ERRNO=%d SID_EQ_PID=%d\n",
+                   sr, se, sid == (long)getpid() ? 1 : 0);
+            fflush(stdout);
+            _exit(0);
+        }
+        int ws = 0;
+        if (pid > 0) {
+            waitpid(pid, &ws, 0);
+        }
+    }
+    printf("ZD_VSEAT_B4_FD900_FAILS=%d\n", fail_count - before);
+    if (fail_count == before) {
+        printf("ZD_VSEAT_B4_FD900_HELPER_OK=1\n");
+        fflush(stdout);
+        return 0;
+    }
+    printf("ZD_VSEAT_B4_FD900_HELPER_OK=0\n");
+    fflush(stdout);
+    return 1;
+}
+
+static int mode_echonl(void) {
+    struct zd_termios orig;
+    if (readv_set_mode(&orig, 1, 1, 0) != 0) return 1;
+    struct zd_termios t = orig;
+    t.lflag &= ~(ZD_VSEAT_ECHO | ZD_VSEAT_ECHOE);
+    t.lflag |= ZD_VSEAT_ECHONL;
+    errno = 0;
+    long sr = x_ioctl(0, TCSETS, &t);
+    if (sr != 0) {
+        printf("ZD_VSEAT_FAIL:echonl_set errno=%d\n", errno);
+        return 1;
+    }
+    unsigned char buf[8] = {0};
+    printf("ZD_VSEAT_B4_ECHONL_READY=1\n");
+    fflush(stdout);
+    errno = 0;
+    long n = x_read(0, buf, sizeof(buf));
+    int e = errno;
+    printf("ZD_VSEAT_B4_ECHONL_RET=%ld ERRNO=%d HEX=", n, e);
+    for (long i = 0; i < (n > 0 ? n : 0); i++)
+        printf("%02x", (unsigned)buf[i]);
+    printf("\n");
+    (void)x_ioctl(0, TCSETS, &orig);
+    fflush(stdout);
+    return (n == 8 && e == 0 && memcmp(buf, "line\nend", 8) == 0) ? 0 : 1;
+}
+
+static volatile sig_atomic_t g_b4_intr_count = 0;
+
+static void b4_intr_handler(int sig) {
+    (void)sig;
+    g_b4_intr_count++;
+}
+
+static int mode_noflsh(void) {
+    struct zd_termios orig;
+    if (readv_set_mode(&orig, 1, 1, 0) != 0) return 1;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = b4_intr_handler;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, NULL);
+    g_b4_intr_count = 0;
+    struct zd_termios t = orig;
+    t.lflag &= ~(ZD_VSEAT_ECHO | ZD_VSEAT_ECHOE);
+    t.lflag |= ZD_VSEAT_NOFLSH | ZD_VSEAT_ISIG;
+    errno = 0;
+    long sr = x_ioctl(0, TCSETS, &t);
+    if (sr != 0) {
+        printf("ZD_VSEAT_FAIL:noflsh_set errno=%d\n", errno);
+        return 1;
+    }
+    unsigned char buf[16] = {0};
+    printf("ZD_VSEAT_B4_NOFLSH_READY=1\n");
+    fflush(stdout);
+    errno = 0;
+    long n = -1;
+    int e = 0;
+    for (int i = 0; i < 8; i++) {
+        errno = 0;
+        n = x_read(0, buf, sizeof(buf));
+        e = errno;
+        if (!(n == -1 && e == EINTR)) {
+            break;
+        }
+    }
+    printf("ZD_VSEAT_B4_NOFLSH_RET=%ld ERRNO=%d INTR=%d HEX=", n, e,
+           (int)g_b4_intr_count);
+    for (long i = 0; i < (n > 0 ? n : 0); i++)
+        printf("%02x", (unsigned)buf[i]);
+    printf("\n");
+    (void)x_ioctl(0, TCSETS, &orig);
+    fflush(stdout);
+    return (n == 5 && e == 0 && memcmp(buf, "keep\n", 5) == 0 &&
+            g_b4_intr_count >= 1)
+               ? 0
+               : 1;
+}
+
+static int mode_sigttin_fail(const char *how) {
+    int is_ignore = (strcmp(how, "ignore") == 0);
+    const char *tag = is_ignore ? "IGNORE" : "BLOCK";
+    if (is_ignore) {
+        signal(SIGTTIN, SIG_IGN);
+    } else {
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, SIGTTIN);
+        if (sigprocmask(SIG_BLOCK, &set, NULL) != 0) {
+            printf("ZD_VSEAT_FAIL:sigttin_block errno=%d\n", errno);
+            return 1;
+        }
+    }
+    printf("ZD_VSEAT_B4_SIGTTIN_%s_READY=1\n", tag);
+    fflush(stdout);
+    unsigned char c = 0;
+    errno = 0;
+    long r = x_read(0, &c, 1);
+    int e = errno;
+    printf("ZD_VSEAT_B4_SIGTTIN_%s_RET=%ld ERRNO=%d\n", tag, r, e);
+    fflush(stdout);
+    return (r == -1 && e == EIO) ? 0 : 1;
+}
+
+static int mode_readv_badargs(void) {
+    int before = fail_count;
+    unsigned char buf[4] = {0};
+    struct iovec iov[1] = {{buf, 1}};
+    errno = 0;
+    long r0 = x_readv(0, iov, 0);
+    report("readv_iovcnt0_EINVAL", r0 == -1 && errno == EINVAL, r0, errno);
+    errno = 0;
+    long rn = x_readv(0, iov, -1);
+    report("readv_iovcnt_neg_EINVAL", rn == -1 && errno == EINVAL, rn, errno);
+    errno = 0;
+    long rl = x_readv(0, iov, 1025);
+    report("readv_iovcnt1025_EINVAL", rl == -1 && errno == EINVAL, rl, errno);
+    errno = 0;
+    long rp = x_readv(0, (struct iovec *)(uintptr_t)1, 1);
+    report("readv_bad_iov_EFAULT", rp == -1 && errno == EFAULT, rp, errno);
+    printf("ZD_VSEAT_B4_READV_BADARGS_FAILS=%d\n", fail_count - before);
+    if (fail_count == before) {
+        printf("ZD_VSEAT_B4_READV_BADARGS_HELPER_OK=1\n");
+        fflush(stdout);
+        return 0;
+    }
+    printf("ZD_VSEAT_B4_READV_BADARGS_HELPER_OK=0\n");
+    fflush(stdout);
+    return 1;
+}
+
+static int mode_readv_partial(void) {
+    struct zd_termios orig;
+    if (readv_set_mode(&orig, 0, 1, 0) != 0) return 1;
+    unsigned char a[1] = {0}, b[2] = {0}, c[3] = {0};
+    struct iovec iov[3] = {{a, 1}, {b, 2}, {c, 3}};
+    printf("ZD_VSEAT_B4_READV_PARTIAL_READY=1\n");
+    fflush(stdout);
+    errno = 0;
+    long n = x_readv(0, iov, 3);
+    int e = errno;
+    printf("ZD_VSEAT_B4_READV_PARTIAL_RET=%ld ERRNO=%d A=%02x%02x%02x\n", n, e,
+           (unsigned)a[0], (unsigned)b[0], (unsigned)b[1]);
+    printf("ZD_VSEAT_B4_READV_PARTIAL_TAIL=%02x%02x%02x\n",
+           (unsigned)c[0], (unsigned)c[1], (unsigned)c[2]);
+    (void)x_ioctl(0, TCSETS, &orig);
+    fflush(stdout);
+    return (n == 6 && e == 0 && a[0] == 'a' && b[0] == 'b' &&
+            b[1] == 'c' && c[0] == 'd' && c[1] == 'e' && c[2] == 'f')
+               ? 0
+               : 1;
+}
+
+static int mode_readv_badptr(void) {
+    struct zd_termios orig;
+    if (readv_set_mode(&orig, 0, 1, 0) != 0) return 1;
+    unsigned char a[2] = {0};
+    struct iovec iov[2] = {{a, 2}, {(void *)(uintptr_t)1, 2}};
+    printf("ZD_VSEAT_B4_READV_BADPTR_READY=1\n");
+    fflush(stdout);
+    errno = 0;
+    long n = x_readv(0, iov, 2);
+    int e = errno;
+    printf("ZD_VSEAT_B4_READV_BADPTR_RET=%ld ERRNO=%d A0=%02x\n", n, e,
+           (unsigned)a[0]);
+    (void)x_ioctl(0, TCSETS, &orig);
+    fflush(stdout);
+    return (n == -1 && e == EFAULT) ? 0 : 1;
+}
+
+static int mode_readv_cap(void) {
+    struct zd_termios orig;
+    if (readv_set_mode(&orig, 0, 1, 0) != 0) return 1;
+    static unsigned char a[4096];
+    static unsigned char b[4096];
+    memset(a, 0, sizeof(a));
+    memset(b, 0, sizeof(b));
+    struct iovec iov[2] = {{a, sizeof(a)}, {b, sizeof(b)}};
+    printf("ZD_VSEAT_B4_READV_CAP_READY=1\n");
+    fflush(stdout);
+    errno = 0;
+    long n = x_readv(0, iov, 2);
+    int e = errno;
+    printf("ZD_VSEAT_B4_READV_CAP_RET=%ld ERRNO=%d A0=%02x ALAST=%02x B0=%02x\n",
+           n, e, (unsigned)a[0], (unsigned)a[4095], (unsigned)b[0]);
+    (void)x_ioctl(0, TCSETS, &orig);
+    fflush(stdout);
+    return (n == 4096 && e == 0 && a[0] == 'A' && a[4095] == 'A' && b[0] == 0)
+               ? 0
+               : 1;
+}
+
+static int mode_vtime_race(void) {
+    struct zd_termios orig;
+    if (readv_set_mode(&orig, 0, 0, 2) != 0) return 1;
+    printf("ZD_VSEAT_B4_VTIME_RACE_READY=1\n");
+    fflush(stdout);
+    pid_t ch = fork();
+    if (ch == 0) {
+        usleep(400000);
+        alarm(4);
+        unsigned char b[4] = {0};
+        errno = 0;
+        long r = x_read(0, b, sizeof(b));
+        int e = errno;
+        printf("ZD_VSEAT_B4_VTIME_RACE_CHILD_RET=%ld ERRNO=%d\n", r, e);
+        fflush(stdout);
+        _exit(0);
+    }
+    if (ch < 0) {
+        printf("ZD_VSEAT_FAIL:vtime_fork errno=%d\n", errno);
+        return 1;
+    }
+    usleep(400000);
+    alarm(4);
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    unsigned char b[4] = {0};
+    errno = 0;
+    long r = x_read(0, b, sizeof(b));
+    int e = errno;
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    long ms = (t1.tv_sec - t0.tv_sec) * 1000L +
+              (t1.tv_nsec - t0.tv_nsec) / 1000000L;
+    int ws = 0;
+    waitpid(ch, &ws, 0);
+    alarm(0);
+    (void)x_ioctl(0, TCSETS, &orig);
+    printf("ZD_VSEAT_B4_VTIME_RACE_PARENT_RET=%ld ERRNO=%d MS=%ld\n", r, e, ms);
+    fflush(stdout);
+    if (r < 0 || e != 0 || ms > 900) {
+        return 1;
+    }
+    return 0;
+}
+
+static int mode_tiocspgrp_invalid(void) {
+    int before = fail_count;
+    int bad_host = (int)getppid();
+    int bad_host_pgid = (int)x_getpgid(bad_host);
+    int bad_any = 2147480000;
+    int self = (int)getpgrp();
+    struct zd_termios orig;
+    if (readv_set_mode(&orig, 1, 1, 0) != 0) return 1;
+    errno = 0;
+    long r = x_ioctl(0, TIOCSPGRP, &self);
+    report("tiocspgrp_valid_ok", r == 0, r, errno);
+    errno = 0;
+    r = x_ioctl(0, TIOCSPGRP, &bad_host);
+    report("tiocspgrp_host_pid_EPERM", r == -1 && (errno == EPERM || errno == ESRCH),
+           r, errno);
+    errno = 0;
+    r = x_ioctl(0, TIOCSPGRP, &bad_host_pgid);
+    report("tiocspgrp_host_pgid_EPERM",
+           r == -1 && (errno == EPERM || errno == ESRCH), r, errno);
+    errno = 0;
+    r = x_ioctl(0, TIOCSPGRP, &bad_any);
+    report("tiocspgrp_nonexistent_ESRCH", r == -1 && errno == ESRCH, r, errno);
+    (void)x_ioctl(0, TCSETS, &orig);
+    printf("ZD_VSEAT_B4_TIOCSPGRP_INVALID_FAILS=%d\n", fail_count - before);
+    if (fail_count == before) {
+        printf("ZD_VSEAT_B4_TIOCSPGRP_INVALID_OK=1\n");
+        fflush(stdout);
+        return 0;
+    }
+    printf("ZD_VSEAT_B4_TIOCSPGRP_INVALID_OK=0\n");
+    fflush(stdout);
+    return 1;
+}
+
+static int mode_publish_check(void) {
+    usleep(250000);
+    int pid = (int)getpid();
+    int pgid = (int)getpgrp();
+    int sid = (int)x_getsid(0);
+    int fg = -1;
+    errno = 0;
+    long r = x_ioctl(0, TIOCGPGRP, &fg);
+    int e = errno;
+    printf("ZD_VSEAT_B4_PUBLISH_PID=%d FG=%d R=%ld ERRNO=%d\n", pid, fg, r, e);
+    int ok = (r == 0 && fg == pid && pgid == pid && sid == pid);
+    printf("ZD_VSEAT_B4_PUBLISH_OK=%d\n", ok ? 1 : 0);
+    fflush(stdout);
+    return ok ? 0 : 1;
+}
+
+static int mode_tiocswinsz_invalid_fg(void) {
+    printf("ZD_VSEAT_B4_TIOCSWINSZ_INVALID_READY=1\n");
+    fflush(stdout);
+    usleep(700000);
+    struct zd_winsize w;
+    memset(&w, 0, sizeof(w));
+    w.ws_row = 33;
+    w.ws_col = 101;
+    errno = 0;
+    long r = x_ioctl(0, TIOCSWINSZ, &w);
+    int e = errno;
+    printf("ZD_VSEAT_B4_TIOCSWINSZ_INVALID_RET=%ld ERRNO=%d\n", r, e);
+    fflush(stdout);
+    return (r == -1 && (e == EPERM || e == ESRCH)) ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     if (argc < 2) {
@@ -1405,6 +1953,48 @@ int main(int argc, char **argv) {
     }
     if (strcmp(mode, "veof-multi") == 0) {
         return mode_veof_multi();
+    }
+    if (strcmp(mode, "eof-ack-fault") == 0) {
+        return mode_eof_ack_fault();
+    }
+    if (strcmp(mode, "fd900-passthrough") == 0) {
+        return mode_fd900_passthrough();
+    }
+    if (strcmp(mode, "echonl") == 0) {
+        return mode_echonl();
+    }
+    if (strcmp(mode, "noflsh") == 0) {
+        return mode_noflsh();
+    }
+    if (strcmp(mode, "sigttin-ignore") == 0) {
+        return mode_sigttin_fail("ignore");
+    }
+    if (strcmp(mode, "sigttin-block") == 0) {
+        return mode_sigttin_fail("block");
+    }
+    if (strcmp(mode, "readv-badargs") == 0) {
+        return mode_readv_badargs();
+    }
+    if (strcmp(mode, "readv-partial") == 0) {
+        return mode_readv_partial();
+    }
+    if (strcmp(mode, "readv-badptr") == 0) {
+        return mode_readv_badptr();
+    }
+    if (strcmp(mode, "readv-cap") == 0) {
+        return mode_readv_cap();
+    }
+    if (strcmp(mode, "vtime-race") == 0) {
+        return mode_vtime_race();
+    }
+    if (strcmp(mode, "tiocspgrp-invalid") == 0) {
+        return mode_tiocspgrp_invalid();
+    }
+    if (strcmp(mode, "tiocswinsz-invalid-fg") == 0) {
+        return mode_tiocswinsz_invalid_fg();
+    }
+    if (strcmp(mode, "publish-check") == 0) {
+        return mode_publish_check();
     }
     printf("ZD_VSEAT_FAIL:unknown_mode=%s\n", mode);
     return 2;

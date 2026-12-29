@@ -20,7 +20,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::ptr::{null_mut, read_volatile, write_volatile};
-use std::sync::atomic::{compiler_fence, AtomicU32, Ordering};
+use std::sync::atomic::{fence, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -41,8 +41,39 @@ mod ffi {
         pub fn munmap(addr: *mut c_void, len: usize) -> c_int;
         pub fn dup2(oldfd: c_int, newfd: c_int) -> c_int;
         pub fn setsid() -> c_int;
+        pub fn setpgid(pid: c_int, pgid: c_int) -> c_int;
         pub fn kill(pid: c_int, sig: c_int) -> c_int;
         pub fn getpid() -> c_int;
+        pub fn fork() -> c_int;
+        pub fn pause() -> c_int;
+        pub fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+    }
+}
+
+/// Host-side canary process created by fork (no exec, so it works under the
+/// Android app domain without depending on /system/bin/sleep SELinux rules).
+pub struct TestCanary {
+    pid: i32,
+}
+
+impl TestCanary {
+    pub fn id(&self) -> u32 {
+        self.pid as u32
+    }
+
+    pub fn wait(&mut self) -> io::Result<()> {
+        let mut status: c_int = 0;
+        loop {
+            let r = unsafe { ffi::waitpid(self.pid, &mut status, 0) };
+            if r < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(e);
+            }
+            return Ok(());
+        }
     }
 }
 
@@ -122,7 +153,7 @@ impl SharedSeat {
         let lock = atomic_at(self.map, crate::seat::OFF_LOCK);
         seq.store(0, Ordering::Release);
         lock.store(0, Ordering::Release);
-        compiler_fence(Ordering::SeqCst);
+        fence(Ordering::SeqCst);
         Ok(())
     }
 
@@ -137,8 +168,11 @@ impl SharedSeat {
             for (i, slot) in dst.iter_mut().enumerate() {
                 *slot = unsafe { read_volatile(self.map.add(off + i)) };
             }
-            compiler_fence(Ordering::Acquire);
-            let s2 = seq.load(Ordering::Relaxed);
+            // Hardware acquire fence + acquire load of the second sequence
+            // word so data reads cannot be reordered after validation and
+            // the validating load observes the writer's release store.
+            fence(Ordering::Acquire);
+            let s2 = seq.load(Ordering::Acquire);
             if s1 == s2 {
                 return Ok(());
             }
@@ -164,12 +198,12 @@ impl SharedSeat {
         }
         let seq = atomic_at(self.map, crate::seat::OFF_SEQ);
         let s = seq.load(Ordering::Relaxed);
-        seq.store(s.wrapping_add(1), Ordering::Release);
-        compiler_fence(Ordering::Release);
+        seq.store(s.wrapping_add(1), Ordering::Relaxed);
+        fence(Ordering::Release);
         for (i, b) in src.iter().enumerate() {
             unsafe { write_volatile(self.map.add(off + i), *b) };
         }
-        compiler_fence(Ordering::Acquire);
+        fence(Ordering::Release);
         seq.store(s.wrapping_add(2), Ordering::Release);
         lock.store(0, Ordering::Release);
         Ok(())
@@ -229,10 +263,32 @@ impl SharedSeat {
     }
 
     /// Runs in the forked child before exec: only async-signal-safe atomics/volatile
-    /// writes, no allocation. Publishes guest pid and initial fg_pgid.
-    pub fn preexec_set_guest_pid(&self, pid: i32) {
-        let _ = self.write_field(crate::seat::OFF_GUEST_PID, &pid.to_le_bytes());
-        let _ = self.write_field(crate::seat::OFF_FG_PGID, &pid.to_le_bytes());
+    /// writes, no allocation. Publishes guest pid and initial fg_pgid. A failed
+    /// publication is returned to pre_exec so spawn fails instead of exec'ing a
+    /// guest with an unowned/stale seat state.
+    pub fn preexec_set_guest_pid(&self, pid: i32, partial: bool) -> Result<(), i32> {
+        self.write_field(crate::seat::OFF_GUEST_PID, &pid.to_le_bytes())?;
+        if !partial {
+            self.write_field(crate::seat::OFF_FG_PGID, &pid.to_le_bytes())?;
+        }
+        Ok(())
+    }
+
+    /// Test-only shared-page fault injection: hold the seqlock lock so the
+    /// next guest read/eof-ack or host publish must fail closed (EBUSY).
+    pub fn fault_lock_page_for_test(&self) {
+        let lock = atomic_at(self.map, crate::seat::OFF_LOCK);
+        lock.store(1, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+    }
+
+    /// Test-only fault injection for F2: publish one pending EOF event and
+    /// hold the lock so the guest's ack write fails with -EBUSY.
+    pub fn fault_eof_ack_lock_for_test(&self) -> Result<(), i32> {
+        self.write_field(crate::seat::OFF_EOF_SEQ, &1u32.to_le_bytes())?;
+        self.write_field(crate::seat::OFF_EOF_ACK, &0u32.to_le_bytes())?;
+        self.fault_lock_page_for_test();
+        Ok(())
     }
 
     pub fn snapshot_page(&self) -> Result<[u8; PAGE_SIZE], i32> {
@@ -286,9 +342,19 @@ pub struct Session {
     echo_post: OutputPost,
     output: Arc<(Mutex<OutputBuf>, Condvar)>,
     reader: Option<JoinHandle<()>>,
+    diag_reader: Option<JoinHandle<()>>,
     exit_status: Option<ExitStatus>,
     pub guest_pid: i32,
     pub host_pid: i32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SpawnMode {
+    Normal,
+    BadSeatPage,
+    PartialPreExecPublish,
+    LockedBeforeSpawn,
+    NoVseat,
 }
 
 fn append_to_output(output: &Arc<(Mutex<OutputBuf>, Condvar)>, bytes: &[u8]) {
@@ -298,34 +364,125 @@ fn append_to_output(output: &Arc<(Mutex<OutputBuf>, Condvar)>, bytes: &[u8]) {
     cvar.notify_all();
 }
 
+fn parse_proc_stat_pgrp_sid(text: &str) -> Option<(i32, i32)> {
+    let close = text.rfind(')')?;
+    let mut parts = text[close + 1..].split_whitespace();
+    let _state = parts.next()?;
+    let _ppid = parts.next()?;
+    let pgrp = parts.next()?.parse::<i32>().ok()?;
+    let sid = parts.next()?.parse::<i32>().ok()?;
+    Some((pgrp, sid))
+}
+
+fn proc_has_session_pgrp(pgid: i32, session: i32) -> bool {
+    let dir = match std::fs::read_dir("/proc") {
+        Ok(d) => d,
+        Err(_) => return false,
+    };
+    for ent in dir.flatten() {
+        let name = ent.file_name();
+        let name = name.to_string_lossy();
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let path = format!("/proc/{}/stat", name);
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(_) => continue,
+        };
+        if let Some((p, s)) = parse_proc_stat_pgrp_sid(&text) {
+            if p == pgid && s == session {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Spawn a host-side canary process in its own process group within the host
+/// session (not the guest session), used by signal-ownership tests. The child
+/// only calls async-signal-safe setpgid/pause after fork.
+pub fn spawn_test_canary() -> io::Result<TestCanary> {
+    let pid = unsafe { ffi::fork() };
+    if pid < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if pid == 0 {
+        unsafe {
+            let _ = ffi::setpgid(0, 0);
+            loop {
+                let _ = ffi::pause();
+            }
+        }
+    }
+    Ok(TestCanary { pid })
+}
+
+pub fn test_kill(pid: i32, sig: i32) -> i32 {
+    unsafe { ffi::kill(pid, sig) }
+}
+
 impl Session {
     pub fn spawn(cfg: &SessionConfig, mirror_stdout: bool) -> io::Result<Self> {
-        Self::spawn_inner(cfg, mirror_stdout, false)
+        Self::spawn_inner(cfg, mirror_stdout, SpawnMode::Normal)
     }
 
     /// Test-fixture entry point for the fail-closed seat contract: the host
     /// corrupts the shared page magic before launch so the guest zdsv rejects
     /// the seat mapping. This does not expose any production seat fd to the guest.
     pub fn spawn_with_bad_seat_page(cfg: &SessionConfig, mirror_stdout: bool) -> io::Result<Self> {
-        Self::spawn_inner(cfg, mirror_stdout, true)
+        Self::spawn_inner(cfg, mirror_stdout, SpawnMode::BadSeatPage)
     }
 
-    fn spawn_inner(
+    /// Test fixture: simulate pre_exec publishing guest_pid but failing to
+    /// publish fg_pgid; the parent must unconditionally repair and verify both.
+    pub fn spawn_with_partial_preexec_publish(
         cfg: &SessionConfig,
         mirror_stdout: bool,
-        fault_bad_seat_page: bool,
     ) -> io::Result<Self> {
+        Self::spawn_inner(cfg, mirror_stdout, SpawnMode::PartialPreExecPublish)
+    }
+
+    /// Test fixture: hold the seat page lock before spawn so pre_exec
+    /// publication fails and spawn must fail closed without exec'ing a guest.
+    pub fn spawn_with_locked_seat_page(
+        cfg: &SessionConfig,
+        mirror_stdout: bool,
+    ) -> io::Result<Self> {
+        Self::spawn_inner(cfg, mirror_stdout, SpawnMode::LockedBeforeSpawn)
+    }
+
+    /// Test fixture: launch through the same launcher/preload path without
+    /// ZD_VSEAT_FD or the bootstrap seat fd, exercising the unconfigured guest.
+    pub fn spawn_without_vseat(cfg: &SessionConfig, mirror_stdout: bool) -> io::Result<Self> {
+        Self::spawn_inner(cfg, mirror_stdout, SpawnMode::NoVseat)
+    }
+
+    fn spawn_inner(cfg: &SessionConfig, mirror_stdout: bool, mode: SpawnMode) -> io::Result<Self> {
         let seat = Arc::new(SharedSeat::create(&cfg.seat_file)?);
-        if fault_bad_seat_page {
-            // Controlled fault injection: corrupt the magic byte in the host's
-            // shared page before the guest zdsv constructor validates it.
-            unsafe { write_volatile(seat.map, b'X') };
-            compiler_fence(Ordering::SeqCst);
+        match mode {
+            SpawnMode::BadSeatPage => {
+                // Controlled fault injection: corrupt the magic byte in the host's
+                // shared page before the guest zdsv constructor validates it.
+                unsafe { write_volatile(seat.map, b'X') };
+                fence(Ordering::SeqCst);
+            }
+            SpawnMode::LockedBeforeSpawn => {
+                seat.fault_lock_page_for_test();
+            }
+            _ => {}
         }
         let host_pid = std::process::id() as i32;
         let (master, slave) = UnixStream::pair()?;
+        let (diag_read, diag_write) = if mode == SpawnMode::BadSeatPage {
+            let (r, w) = UnixStream::pair()?;
+            (Some(r), Some(w))
+        } else {
+            (None, None)
+        };
         let slave_fd = slave.as_raw_fd();
         let seat_fd = seat.fd();
+        let diag_fd = diag_write.as_ref().map(|w| w.as_raw_fd());
         let seat_for_pre = Arc::clone(&seat);
         let mut cmd = Command::new(&cfg.launcher);
         cmd.arg(&cfg.guest_path);
@@ -345,7 +502,14 @@ impl Session {
         cmd.env("ZD_SV_ROOT", &cfg.root);
         cmd.env("ZD_SV_BINDS", &cfg.binds);
         cmd.env("LD_PRELOAD", &cfg.preload);
-        cmd.env(FD_ENV, BOOTSTRAP_FD.to_string());
+        if mode != SpawnMode::NoVseat {
+            cmd.env(FD_ENV, BOOTSTRAP_FD.to_string());
+        }
+        if mode == SpawnMode::BadSeatPage {
+            // Independent non-seat diagnostic fd: after the seat is failed the
+            // guest cannot use stdout/stderr (seat stream must return -EIO).
+            cmd.env("ZD_VSEAT_TEST_DIAG_FD", "199");
+        }
         if !cfg.host_root.is_empty() {
             cmd.env("ZD_SV_HOST_ROOT", &cfg.host_root);
         }
@@ -364,29 +528,49 @@ impl Session {
                     return Err(io::Error::last_os_error());
                 }
                 let pid = ffi::getpid();
-                seat_for_pre.preexec_set_guest_pid(pid);
+                let partial = mode == SpawnMode::PartialPreExecPublish;
+                seat_for_pre
+                    .preexec_set_guest_pid(pid, partial)
+                    .map_err(|e| io::Error::from_raw_os_error(-e))?;
                 for fd in 0..3 {
                     if ffi::dup2(slave_fd, fd) < 0 {
                         return Err(io::Error::last_os_error());
                     }
                 }
-                if ffi::dup2(seat_fd, BOOTSTRAP_FD) < 0 {
+                if mode != SpawnMode::NoVseat && ffi::dup2(seat_fd, BOOTSTRAP_FD) < 0 {
                     return Err(io::Error::last_os_error());
+                }
+                if let Some(dfd) = diag_fd {
+                    if ffi::dup2(dfd, 199) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
                 }
                 Ok(())
             });
         }
-        let child = cmd.spawn()?;
+        let mut child = cmd.spawn()?;
         // Parent no longer needs slave; child owns its duped copies and the original
         // slave is CLOEXEC and closes at exec.
         drop(slave);
+        if let Some(dw) = diag_write {
+            drop(dw);
+        }
         let guest_pid = child.id() as i32;
-        let st = seat
-            .read_state()
-            .unwrap_or_else(|_| SeatState::initial(host_pid, guest_pid));
-        if st.guest_pid == 0 {
-            let _ = seat.write_guest_pid(guest_pid);
-            let _ = seat.write_fg_pgid(guest_pid);
+        // F8: never trust the child's publication blindly. Overwrite both fields
+        // unconditionally, read them back, and kill/reap on failure.
+        let repair = (|| -> Result<(), i32> {
+            seat.write_guest_pid(guest_pid)?;
+            seat.write_fg_pgid(guest_pid)?;
+            let st = seat.read_state()?;
+            if st.guest_pid != guest_pid || st.fg_pgid != guest_pid {
+                return Err(-5);
+            }
+            Ok(())
+        })();
+        if let Err(e) = repair {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::from_raw_os_error(-e));
         }
         let output = Arc::new((
             Mutex::new(OutputBuf {
@@ -401,6 +585,20 @@ impl Session {
         let reader = thread::spawn(move || {
             reader_loop(master_read, seat_reader, output_reader, mirror_stdout);
         });
+        let diag_reader = diag_read.map(|mut dr| {
+            let output_diag = Arc::clone(&output);
+            thread::spawn(move || {
+                let mut buf = [0u8; 512];
+                loop {
+                    match dr.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => append_to_output(&output_diag, &buf[..n]),
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                }
+            })
+        });
         Ok(Session {
             seat,
             master,
@@ -409,6 +607,7 @@ impl Session {
             echo_post: OutputPost::new(),
             output,
             reader: Some(reader),
+            diag_reader,
             exit_status: None,
             guest_pid,
             host_pid,
@@ -423,6 +622,36 @@ impl Session {
         self.seat.read_state()
     }
 
+    pub fn fault_eof_ack_lock(&self) -> Result<(), i32> {
+        self.seat.fault_eof_ack_lock_for_test()
+    }
+
+    pub fn fault_lock_page(&self) -> Result<(), i32> {
+        self.seat.fault_lock_page_for_test();
+        Ok(())
+    }
+
+    pub fn set_fg_pgid_for_test(&self, pgid: i32) -> Result<(), i32> {
+        self.seat.write_fg_pgid(pgid)
+    }
+
+    /// True only when at least one live process group member belongs to the
+    /// guest session created for this seat (setsid at spawn, guest cannot
+    /// create another session while seat-configured).
+    pub fn pgid_belongs_to_guest(&self, pgid: i32) -> bool {
+        pgid > 1 && proc_has_session_pgrp(pgid, self.guest_pid)
+    }
+
+    fn check_guest_signal_target(&self, pgid: i32) -> Result<(), i32> {
+        if pgid <= 1 {
+            return Err(-3); // -ESRCH
+        }
+        if !self.pgid_belongs_to_guest(pgid) {
+            return Err(-1); // -EPERM
+        }
+        Ok(())
+    }
+
     pub fn feed(&mut self, bytes: &[u8]) -> Result<(), i32> {
         let st = self.seat.read_state()?;
         self.ldisc.note_flush_seq(st.flush_seq);
@@ -432,28 +661,26 @@ impl Session {
             append_to_output(&self.output, &translated);
         }
         if !out.guest_bytes.is_empty() {
-            let _ = self.master.write_all(&out.guest_bytes);
+            self.master
+                .write_all(&out.guest_bytes)
+                .map_err(|e| -(e.raw_os_error().unwrap_or(5)))?;
         }
         for _ in 0..out.eof_events {
-            let _ = self.seat.bump_eof_seq();
+            self.seat.bump_eof_seq()?;
         }
         for sig in out.signals {
-            let fresh = self
-                .seat
-                .read_state()
-                .map(|s| s.fg_pgid)
-                .unwrap_or(st.fg_pgid);
-            if fresh > 1 {
-                unsafe {
-                    let _ = ffi::kill(-fresh, sig);
-                }
+            let fresh = self.seat.read_state()?.fg_pgid;
+            self.check_guest_signal_target(fresh)?;
+            let rc = unsafe { ffi::kill(-fresh, sig) };
+            if rc < 0 {
+                return Err(-(io::Error::last_os_error().raw_os_error().unwrap_or(5)));
             }
         }
         Ok(())
     }
 
     pub fn inject_intr(&mut self) -> Result<(), i32> {
-        let t = self.seat.read_termios();
+        let t = self.seat.read_state()?.termios;
         let byte = if t.cc[crate::seat::VINTR] != 0 {
             t.cc[crate::seat::VINTR]
         } else {
@@ -472,9 +699,12 @@ impl Session {
         };
         if new_w != st.winsize {
             self.seat.write_winsize(&new_w)?;
-            if st.fg_pgid > 1 {
-                unsafe {
-                    let _ = ffi::kill(-st.fg_pgid, SIGWINCH);
+            let fresh = self.seat.read_state()?.fg_pgid;
+            if fresh > 1 {
+                self.check_guest_signal_target(fresh)?;
+                let rc = unsafe { ffi::kill(-fresh, SIGWINCH) };
+                if rc < 0 {
+                    return Err(-(io::Error::last_os_error().raw_os_error().unwrap_or(5)));
                 }
             }
         }
@@ -575,6 +805,9 @@ impl Session {
             match self.child.try_wait() {
                 Ok(Some(st)) => {
                     self.exit_status = Some(st);
+                    if let Some(h) = self.diag_reader.take() {
+                        let _ = h.join();
+                    }
                     return Some(st);
                 }
                 Ok(None) => {}
@@ -635,6 +868,9 @@ impl Drop for Session {
         if let Some(h) = self.reader.take() {
             let _ = h.join();
         }
+        if let Some(h) = self.diag_reader.take() {
+            let _ = h.join();
+        }
     }
 }
 
@@ -663,10 +899,51 @@ pub fn read_self_seccomp_filters() -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn describe_exit_handles_signal_encoding() {
         // Can't construct ExitStatus on all platforms; just ensure helper exists.
         let _ = describe_exit;
+    }
+
+    #[test]
+    fn bump_eof_seq_propagates_write_failure() {
+        let seat = SharedSeat::create("/tmp/zd_vseat_test_seat_bump").unwrap();
+        seat.fault_lock_page_for_test();
+        assert_eq!(seat.bump_eof_seq(), Err(-16));
+    }
+
+    #[test]
+    fn seqlock_concurrent_writer_reader_never_torn() {
+        let seat = Arc::new(SharedSeat::create("/tmp/zd_vseat_test_seat_seq").unwrap());
+        let writer = Arc::clone(&seat);
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_w = Arc::clone(&stop);
+        let t = std::thread::spawn(move || {
+            for i in 0..20000u32 {
+                let mut t = Termios::default_linux_tty();
+                let marker = i.wrapping_mul(2654435761);
+                t.iflag = marker;
+                t.lflag = marker;
+                t.cc[0] = (i & 0xff) as u8;
+                let _ = writer.write_field(crate::seat::OFF_TERMIOS, &t.to_bytes());
+            }
+            stop_w.store(true, Ordering::Release);
+        });
+        let mut reads = 0u32;
+        while !stop.load(Ordering::Acquire) || reads < 2000 {
+            if let Ok(st) = seat.read_state() {
+                // Both fields are written from one 36-byte field payload; a
+                // validated seqlock read must observe a consistent payload.
+                assert_eq!(st.termios.iflag, st.termios.lflag);
+                reads += 1;
+            }
+            if reads >= 4000 && stop.load(Ordering::Acquire) {
+                break;
+            }
+        }
+        t.join().unwrap();
+        assert!(reads > 0);
     }
 }

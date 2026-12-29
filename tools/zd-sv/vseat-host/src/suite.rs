@@ -8,7 +8,9 @@ use crate::seat::{
     Termios, ECHO, ECHOCTL, ECHOE, ECHOK, ECHOKE, ICANON, IEXTEN, ISIG, ONLCR, OPOST, VEOF, VERASE,
     VINTR, VKILL, VMIN, VQUIT, VREPRINT, VSUSP, VTIME, VWERASE,
 };
-use crate::unix::{describe_exit, read_self_seccomp_filters, Session, SessionConfig};
+use crate::unix::{
+    describe_exit, read_self_seccomp_filters, spawn_test_canary, test_kill, Session, SessionConfig,
+};
 use std::time::{Duration, Instant};
 
 pub struct BaseConfig {
@@ -167,6 +169,26 @@ impl Suite {
         let cfg = cfg_for(&self.base, guest, args);
         Session::spawn_with_bad_seat_page(&cfg, false)
             .map_err(|e| format!("spawn {}: {}", guest, e))
+    }
+
+    fn session_with_partial_publish(&self, guest: &str, args: &[&str]) -> Result<Session, String> {
+        let cfg = cfg_for(&self.base, guest, args);
+        Session::spawn_with_partial_preexec_publish(&cfg, false)
+            .map_err(|e| format!("spawn {}: {}", guest, e))
+    }
+
+    fn session_with_locked_seat(
+        &self,
+        guest: &str,
+        args: &[&str],
+    ) -> Result<Session, std::io::Error> {
+        let cfg = cfg_for(&self.base, guest, args);
+        Session::spawn_with_locked_seat_page(&cfg, false)
+    }
+
+    fn session_without_vseat(&self, guest: &str, args: &[&str]) -> Result<Session, String> {
+        let cfg = cfg_for(&self.base, guest, args);
+        Session::spawn_without_vseat(&cfg, false).map_err(|e| format!("spawn {}: {}", guest, e))
     }
 
     pub fn run_basic_and_static(&mut self) -> bool {
@@ -418,10 +440,24 @@ impl Suite {
                         "open_pts0_eio",
                         text.contains("ZD_VSEAT_OK:lost_open_pts0_EIO"),
                     ),
+                    ("read_eio", text.contains("ZD_VSEAT_OK:lost_read_EIO")),
+                    ("readv_eio", text.contains("ZD_VSEAT_OK:lost_readv_EIO")),
+                    ("write_eio", text.contains("ZD_VSEAT_OK:lost_write_EIO")),
+                    ("writev_eio", text.contains("ZD_VSEAT_OK:lost_writev_EIO")),
+                    (
+                        "tiocgsid_eio",
+                        text.contains("ZD_VSEAT_OK:lost_TIOCGSID_EIO"),
+                    ),
+                    (
+                        "tiocsctty_eio",
+                        text.contains("ZD_VSEAT_OK:lost_TIOCSCTTY_EIO"),
+                    ),
                     (
                         "helper_marker",
                         text.contains("ZD_VSEAT_SEAT_LOST_FAIL_CLOSED_OK"),
                     ),
+                    ("b4_fault_ok", text.contains("ZD_VSEAT_B4_SEAT_FAULT_OK=1")),
+                    ("no_fail", !text.contains("ZD_VSEAT_FAIL:")),
                 ];
                 for (n, v) in &checks {
                     if !*v {
@@ -1894,7 +1930,7 @@ impl Suite {
                 while t_start.elapsed() < Duration::from_millis(duration_ms) {
                     let before = s.output_len();
                     if kind == "less" {
-                        let _ = s.feed(if step % 2 == 0 { b" " } else { b"b" });
+                        let _ = s.feed(if step.is_multiple_of(2) { b" " } else { b"b" });
                         keys_sent += 1;
                     }
                     std::thread::sleep(Duration::from_millis(1500));
@@ -2271,7 +2307,7 @@ impl Suite {
                     Duration::from_millis(900),
                 );
                 let elapsed_ms = t0.elapsed().as_millis() as u64;
-                let fast = elapsed_ms >= 60 && elapsed_ms <= 700;
+                let fast = (60..=700).contains(&elapsed_ms);
                 println!(
                     "ZD_VSEAT_B3_READV_TIMEOUT ready={} ret0={} elapsed_ms={}",
                     ready, got, elapsed_ms
@@ -2370,6 +2406,751 @@ impl Suite {
         self.case("b3_readv_semantics", ok)
     }
 
+    pub fn run_b4_eof_ack_fault(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/tmp/zd_sv_vseat_test", &["eof-ack-fault"]) {
+            Ok(mut s) => {
+                let ready = s.wait_for("ZD_VSEAT_B4_EOF_FAULT_READY=1", Duration::from_secs(4));
+                let inj = s.fault_eof_ack_lock().is_ok();
+                let got = s.wait_for(
+                    "ZD_VSEAT_B4_EOF_FAULT_RET=-1 ERRNO=16",
+                    Duration::from_secs(4),
+                );
+                let st = s.wait_exit(Duration::from_secs(3));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let text = sanitize(&s.output_bytes());
+                let ms = text
+                    .split("ZD_VSEAT_B4_EOF_FAULT_RET=")
+                    .nth(1)
+                    .and_then(|l| l.split("MS=").nth(1))
+                    .and_then(|x| x.split_whitespace().next())
+                    .and_then(|x| x.parse::<i64>().ok())
+                    .unwrap_or(-1);
+                let checks = vec![
+                    ("ready", ready),
+                    ("inject", inj),
+                    ("returns_EBUSY", got),
+                    ("bounded_ms", (0..1000).contains(&ms)),
+                    ("exit0", st.map(|e| e.success()).unwrap_or(false)),
+                    ("no_fail", !text.contains("ZD_VSEAT_FAIL:")),
+                ];
+                for (n, v) in checks {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b4_eof_ack_fault:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b4_eof_ack_fault spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_B4_EOF_ACK_FAULT_OK");
+        }
+        self.case("b4_eof_ack_fault", ok)
+    }
+
+    pub fn run_b4_seat_lost_rw(&mut self) -> bool {
+        let mut ok = true;
+        match self.session_with_bad_seat("/tmp/zd_sv_vseat_test", &["seat-fault-check"]) {
+            Ok(mut s) => {
+                let st = s.wait_exit(Duration::from_secs(8));
+                let _ = s.wait_closed(Duration::from_millis(500));
+                let text = sanitize(&s.output_bytes());
+                let checks = vec![
+                    ("exit0", st.map(|e| e.success()).unwrap_or(false)),
+                    ("fault_ok", text.contains("ZD_VSEAT_B4_SEAT_FAULT_OK=1")),
+                    ("fails0", text.contains("ZD_VSEAT_SEAT_LOST_FAILS=0")),
+                    ("read_eio", text.contains("ZD_VSEAT_OK:lost_read_EIO")),
+                    ("readv_eio", text.contains("ZD_VSEAT_OK:lost_readv_EIO")),
+                    ("write_eio", text.contains("ZD_VSEAT_OK:lost_write_EIO")),
+                    ("writev_eio", text.contains("ZD_VSEAT_OK:lost_writev_EIO")),
+                    (
+                        "tiocgsid_eio",
+                        text.contains("ZD_VSEAT_OK:lost_TIOCGSID_EIO"),
+                    ),
+                    (
+                        "tiocsctty_eio",
+                        text.contains("ZD_VSEAT_OK:lost_TIOCSCTTY_EIO"),
+                    ),
+                    ("no_fail", !text.contains("ZD_VSEAT_FAIL:")),
+                ];
+                for (n, v) in checks {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b4_seat_lost_rw:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b4_seat_lost_rw spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_B4_SEAT_LOST_RW_OK");
+        }
+        self.case("b4_seat_lost_rw", ok)
+    }
+
+    pub fn run_b4_fd900_passthrough(&mut self) -> bool {
+        let mut ok = true;
+        for plain in [false, true] {
+            let label = if plain { "plain" } else { "configured" };
+            let res = if plain {
+                self.session_without_vseat("/tmp/zd_sv_vseat_test", &["fd900-passthrough"])
+            } else {
+                self.session("/tmp/zd_sv_vseat_test", &["fd900-passthrough"])
+            };
+            match res {
+                Ok(mut s) => {
+                    let st = s.wait_exit(Duration::from_secs(15));
+                    let _ = s.wait_closed(Duration::from_millis(400));
+                    let text = sanitize(&s.output_bytes());
+                    if !st.map(|e| e.success()).unwrap_or(false) {
+                        dump_transcript(&format!("b4_fd900_{}", label), &s.output_bytes());
+                    }
+                    let mut checks: Vec<(String, bool)> = vec![
+                        ("exit0".into(), st.map(|e| e.success()).unwrap_or(false)),
+                        (
+                            "plain_mode".into(),
+                            text.contains(&format!(
+                                "ZD_VSEAT_B4_PLAIN_MODE={}",
+                                if plain { 1 } else { 0 }
+                            )),
+                        ),
+                        ("fails0".into(), text.contains("ZD_VSEAT_B4_FD900_FAILS=0")),
+                        (
+                            "helper_ok".into(),
+                            text.contains("ZD_VSEAT_B4_FD900_HELPER_OK=1"),
+                        ),
+                        ("no_fail".into(), !text.contains("ZD_VSEAT_FAIL:")),
+                    ];
+                    for target in [3, 900, 1000] {
+                        for kind in 0..3 {
+                            for field in ["fstat", "ioctl", "readv"] {
+                                checks.push((
+                                    format!("fd{}_k{}_{}", target, kind, field),
+                                    text.contains(&format!(
+                                        "ZD_VSEAT_OK:fd{}_k{}_{}",
+                                        target, kind, field
+                                    )),
+                                ));
+                            }
+                        }
+                    }
+                    if plain {
+                        checks.push((
+                            "plain_setsid_passthrough".into(),
+                            text.contains("ZD_VSEAT_B4_PLAIN_SETSID_RET=")
+                                && text.contains("ERRNO=0 SID_EQ_PID=1"),
+                        ));
+                    } else {
+                        checks.push((
+                            "configured_no_plain_setsid".into(),
+                            !text.contains("ZD_VSEAT_B4_PLAIN_SETSID_RET="),
+                        ));
+                    }
+                    for (n, v) in checks {
+                        if !v {
+                            println!("ZD_VSEAT_ASSERT_FAIL b4_fd900:{}:{}", label, n);
+                            ok = false;
+                        }
+                    }
+                }
+                Err(e) => {
+                    println!("ZD_VSEAT_ASSERT_FAIL b4_fd900:{} spawn:{}", label, e);
+                    ok = false;
+                }
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_B4_FD900_PASSTHROUGH_OK");
+        }
+        self.case("b4_fd900_passthrough", ok)
+    }
+
+    pub fn run_b4_echonl(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/tmp/zd_sv_vseat_test", &["echonl"]) {
+            Ok(mut s) => {
+                let ready = s.wait_for("ZD_VSEAT_B4_ECHONL_READY=1", Duration::from_secs(4));
+                let estart = s.output_len();
+                let _ = s.feed(b"line\n");
+                let got = s.wait_for(
+                    "ZD_VSEAT_B4_ECHONL_RET=8 ERRNO=0 HEX=6c696e650a656e64",
+                    Duration::from_secs(4),
+                );
+                let chunk = s.output_since(estart);
+                let echo_nl = chunk.windows(2).any(|w| w == b"\r\n");
+                let no_line_echo = !chunk.windows(4).any(|w| w == b"line");
+                let st = s.wait_exit(Duration::from_secs(3));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let text = sanitize(&s.output_bytes());
+                for (n, v) in [
+                    ("ready", ready),
+                    ("ret8", got),
+                    ("echo_newline", echo_nl),
+                    ("no_line_echo", no_line_echo),
+                    ("exit0", st.map(|e| e.success()).unwrap_or(false)),
+                    ("no_fail", !text.contains("ZD_VSEAT_FAIL:")),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b4_echonl:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b4_echonl spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_B4_ECHONL_OK");
+        }
+        self.case("b4_echonl", ok)
+    }
+
+    pub fn run_b4_noflsh(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/tmp/zd_sv_vseat_test", &["noflsh"]) {
+            Ok(mut s) => {
+                let ready = s.wait_for("ZD_VSEAT_B4_NOFLSH_READY=1", Duration::from_secs(4));
+                let _ = s.feed(b"keep");
+                std::thread::sleep(Duration::from_millis(80));
+                let _ = s.feed(&[3]);
+                std::thread::sleep(Duration::from_millis(150));
+                let _ = s.feed(b"\n");
+                let got = s.wait_for(
+                    "ZD_VSEAT_B4_NOFLSH_RET=5 ERRNO=0 INTR=1 HEX=6b6565700a",
+                    Duration::from_secs(4),
+                );
+                let st = s.wait_exit(Duration::from_secs(3));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let text = sanitize(&s.output_bytes());
+                for (n, v) in [
+                    ("ready", ready),
+                    ("kept_and_intr", got),
+                    ("exit0", st.map(|e| e.success()).unwrap_or(false)),
+                    ("no_fail", !text.contains("ZD_VSEAT_FAIL:")),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b4_noflsh:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b4_noflsh spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_B4_NOFLSH_OK");
+        }
+        self.case("b4_noflsh", ok)
+    }
+
+    pub fn run_b4_sigttin_ignore_block(&mut self) -> bool {
+        let mut ok = true;
+        for (mode, tag) in [("sigttin-ignore", "IGNORE"), ("sigttin-block", "BLOCK")] {
+            match self.session("/bin/bash", &["-i"]) {
+                Ok(mut s) => {
+                    let _ = s.wait_for_any(&["# ", "$ ", "bash-"], Duration::from_secs(5));
+                    let start = s.output_len();
+                    let cmd = format!(
+                        "/tmp/zd_sv_vseat_test {} & echo ZD_VSEAT_B4_BG_{}=\"$!\"\n",
+                        mode, tag
+                    );
+                    let _ = s.feed(cmd.as_bytes());
+                    let ready = s.wait_for_after(
+                        start,
+                        &format!("ZD_VSEAT_B4_SIGTTIN_{}_READY=1", tag),
+                        Duration::from_secs(4),
+                    );
+                    let got = s.wait_for_after(
+                        start,
+                        &format!("ZD_VSEAT_B4_SIGTTIN_{}_RET=-1 ERRNO=5", tag),
+                        Duration::from_secs(4),
+                    );
+                    let jstart = s.output_len();
+                    let _ = s.feed(
+                        format!("jobs; echo ZD_VSEAT_B4_SIGTTIN_{}_JOBS=1\n", tag).as_bytes(),
+                    );
+                    let _ = s.wait_for_after(
+                        jstart,
+                        &format!("ZD_VSEAT_B4_SIGTTIN_{}_JOBS=1", tag),
+                        Duration::from_secs(4),
+                    );
+                    let jchunk = sanitize(&s.output_since(jstart));
+                    let not_stopped = !jchunk.contains("Stopped");
+                    for (n, v) in [("ready", ready), ("eio", got), ("not_stopped", not_stopped)] {
+                        if !v {
+                            println!("ZD_VSEAT_ASSERT_FAIL b4_sigttin_ignore_block:{}:{}", tag, n);
+                            ok = false;
+                        }
+                    }
+                    let _ = s.feed(b"exit\n");
+                    let st = s.wait_exit(Duration::from_secs(5));
+                    let _ = s.wait_closed(Duration::from_millis(300));
+                    if !st.map(|e| e.success()).unwrap_or(false) {
+                        println!("ZD_VSEAT_ASSERT_FAIL b4_sigttin_ignore_block:{}:exit0", tag);
+                        ok = false;
+                    }
+                }
+                Err(e) => {
+                    println!(
+                        "ZD_VSEAT_ASSERT_FAIL b4_sigttin_ignore_block:{} spawn:{}",
+                        tag, e
+                    );
+                    ok = false;
+                }
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_B4_SIGTTIN_IGNORE_BLOCK_OK");
+        }
+        self.case("b4_sigttin_ignore_block", ok)
+    }
+
+    pub fn run_b4_readv_edges(&mut self) -> bool {
+        let mut ok = true;
+        // bad iovcnt / bad iovec pointer
+        match self.session("/tmp/zd_sv_vseat_test", &["readv-badargs"]) {
+            Ok(mut s) => {
+                let st = s.wait_exit(Duration::from_secs(6));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let text = sanitize(&s.output_bytes());
+                for (n, v) in [
+                    ("badargs_exit0", st.map(|e| e.success()).unwrap_or(false)),
+                    (
+                        "badargs_ok",
+                        text.contains("ZD_VSEAT_B4_READV_BADARGS_HELPER_OK=1")
+                            && text.contains("ZD_VSEAT_B4_READV_BADARGS_FAILS=0"),
+                    ),
+                    (
+                        "b0_einval",
+                        text.contains("ZD_VSEAT_OK:readv_iovcnt0_EINVAL"),
+                    ),
+                    (
+                        "bneg_einval",
+                        text.contains("ZD_VSEAT_OK:readv_iovcnt_neg_EINVAL"),
+                    ),
+                    (
+                        "b1025_einval",
+                        text.contains("ZD_VSEAT_OK:readv_iovcnt1025_EINVAL"),
+                    ),
+                    (
+                        "badptr_efault",
+                        text.contains("ZD_VSEAT_OK:readv_bad_iov_EFAULT"),
+                    ),
+                    ("no_fail", !text.contains("ZD_VSEAT_FAIL:")),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b4_readv_edges:badargs:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b4_readv_edges:badargs spawn:{}", e);
+                ok = false;
+            }
+        }
+        // partial scatter
+        match self.session("/tmp/zd_sv_vseat_test", &["readv-partial"]) {
+            Ok(mut s) => {
+                let ready = s.wait_for("ZD_VSEAT_B4_READV_PARTIAL_READY=1", Duration::from_secs(4));
+                let _ = s.feed(b"abcdef");
+                let got = s.wait_for(
+                    "ZD_VSEAT_B4_READV_PARTIAL_RET=6 ERRNO=0 A=616263",
+                    Duration::from_secs(4),
+                );
+                let tail = s.wait_for(
+                    "ZD_VSEAT_B4_READV_PARTIAL_TAIL=646566",
+                    Duration::from_millis(500),
+                );
+                let st = s.wait_exit(Duration::from_secs(3));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                for (n, v) in [
+                    ("partial_ready", ready),
+                    ("partial_ret", got),
+                    ("partial_tail", tail),
+                    ("partial_exit0", st.map(|e| e.success()).unwrap_or(false)),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b4_readv_edges:partial:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b4_readv_edges:partial spawn:{}", e);
+                ok = false;
+            }
+        }
+        // bad second iovec pointer
+        match self.session("/tmp/zd_sv_vseat_test", &["readv-badptr"]) {
+            Ok(mut s) => {
+                let ready = s.wait_for("ZD_VSEAT_B4_READV_BADPTR_READY=1", Duration::from_secs(4));
+                let _ = s.feed(b"abcd");
+                let got = s.wait_for(
+                    "ZD_VSEAT_B4_READV_BADPTR_RET=-1 ERRNO=14 A0=61",
+                    Duration::from_secs(4),
+                );
+                let st = s.wait_exit(Duration::from_secs(3));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                for (n, v) in [
+                    ("badptr_ready", ready),
+                    ("badptr_efault", got),
+                    ("badptr_exit0", st.map(|e| e.success()).unwrap_or(false)),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b4_readv_edges:badptr:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b4_readv_edges:badptr spawn:{}", e);
+                ok = false;
+            }
+        }
+        // 4096 byte cap across two large iovecs
+        match self.session("/tmp/zd_sv_vseat_test", &["readv-cap"]) {
+            Ok(mut s) => {
+                let ready = s.wait_for("ZD_VSEAT_B4_READV_CAP_READY=1", Duration::from_secs(4));
+                let _ = s.feed(&vec![b'A'; 5000]);
+                let got = s.wait_for(
+                    "ZD_VSEAT_B4_READV_CAP_RET=4096 ERRNO=0 A0=41 ALAST=41 B0=00",
+                    Duration::from_secs(4),
+                );
+                let st = s.wait_exit(Duration::from_secs(3));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                for (n, v) in [
+                    ("cap_ready", ready),
+                    ("cap_4096", got),
+                    ("cap_exit0", st.map(|e| e.success()).unwrap_or(false)),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b4_readv_edges:cap:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b4_readv_edges:cap spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_B4_READV_EDGES_OK");
+        }
+        self.case("b4_readv_edges", ok)
+    }
+
+    pub fn run_b4_vtime_race(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/tmp/zd_sv_vseat_test", &["vtime-race"]) {
+            Ok(mut s) => {
+                let ready = s.wait_for("ZD_VSEAT_B4_VTIME_RACE_READY=1", Duration::from_secs(4));
+                std::thread::sleep(Duration::from_millis(480));
+                let _ = s.feed(b"x");
+                let pgot = s.wait_for("ZD_VSEAT_B4_VTIME_RACE_PARENT_RET=", Duration::from_secs(4));
+                let cgot = s.wait_for("ZD_VSEAT_B4_VTIME_RACE_CHILD_RET=", Duration::from_secs(4));
+                let st = s.wait_exit(Duration::from_secs(4));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let text = sanitize(&s.output_bytes());
+                let p_ret =
+                    parse_value_i32(&text, "ZD_VSEAT_B4_VTIME_RACE_PARENT_RET=").unwrap_or(-9);
+                let c_ret =
+                    parse_value_i32(&text, "ZD_VSEAT_B4_VTIME_RACE_CHILD_RET=").unwrap_or(-9);
+                let sum_ok = p_ret >= 0 && c_ret >= 0 && p_ret + c_ret == 1;
+                let no_err = text.contains("ZD_VSEAT_B4_VTIME_RACE_PARENT_RET=")
+                    && text.contains("ZD_VSEAT_B4_VTIME_RACE_CHILD_RET=")
+                    && text.contains(" ERRNO=0");
+                let ms = text
+                    .split("ZD_VSEAT_B4_VTIME_RACE_PARENT_RET=")
+                    .nth(1)
+                    .and_then(|l| l.split("MS=").nth(1))
+                    .and_then(|x| x.split_whitespace().next())
+                    .and_then(|x| x.parse::<i64>().ok())
+                    .unwrap_or(99999);
+                for (n, v) in [
+                    ("ready", ready),
+                    ("parent_got", pgot),
+                    ("child_got", cgot),
+                    ("one_reader_only", sum_ok),
+                    ("errno0", no_err),
+                    ("bounded_ms", (0..=900).contains(&ms)),
+                    ("exit0", st.map(|e| e.success()).unwrap_or(false)),
+                ] {
+                    if !v {
+                        println!(
+                            "ZD_VSEAT_ASSERT_FAIL b4_vtime_race:{} p={} c={} ms={}",
+                            n, p_ret, c_ret, ms
+                        );
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b4_vtime_race spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_B4_VTIME_RACE_OK");
+        }
+        self.case("b4_vtime_race", ok)
+    }
+
+    pub fn run_b4_signals_ownership(&mut self) -> bool {
+        let mut ok = true;
+        // Host-side fg_pgid ownership validation for feed/resize.
+        match self.session("/tmp/zd_sv_vseat_test", &["read-line"]) {
+            Ok(mut s) => {
+                std::thread::sleep(Duration::from_millis(120));
+                let st = s.snapshot_state();
+                let guest = s.guest_pid;
+                let init_ok = st
+                    .map(|x| x.guest_pid == guest && x.fg_pgid == guest)
+                    .unwrap_or(false);
+                let mut canary = match spawn_test_canary() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        println!(
+                            "ZD_VSEAT_ASSERT_FAIL b4_signals_ownership:canary_spawn:{}",
+                            e
+                        );
+                        return self.case("b4_signals_ownership", false);
+                    }
+                };
+                let cpid = canary.id() as i32;
+                std::thread::sleep(Duration::from_millis(80));
+                let mut checks: Vec<(&str, bool)> = vec![("init_fg", init_ok)];
+                let _ = s.set_fg_pgid_for_test(cpid);
+                std::thread::sleep(Duration::from_millis(30));
+                let r_sig = s.feed(&[3]);
+                checks.push(("feed_canary_err", matches!(r_sig, Err(-1))));
+                checks.push(("canary_alive_after_feed", test_kill(cpid, 0) == 0));
+                let r_resz = s.resize(44, 120);
+                checks.push(("resize_canary_err", matches!(r_resz, Err(-1))));
+                checks.push(("canary_alive_after_resize", test_kill(cpid, 0) == 0));
+                let _ = s.set_fg_pgid_for_test(2147480000);
+                checks.push(("feed_arbitrary_err", matches!(s.feed(&[3]), Err(-1))));
+                let _ = s.set_fg_pgid_for_test(0);
+                checks.push(("feed_zero_err", matches!(s.feed(&[3]), Err(-3))));
+                let _ = s.set_fg_pgid_for_test(-7);
+                checks.push(("feed_negative_err", matches!(s.feed(&[3]), Err(-3))));
+                let _ = s.set_fg_pgid_for_test(guest);
+                let r_ok = s.feed(&[3]);
+                checks.push(("feed_valid_ok", matches!(r_ok, Ok(()))));
+                checks.push(("canary_alive_after_all", test_kill(cpid, 0) == 0));
+                let _ = test_kill(cpid, 9);
+                let _ = canary.wait();
+                let st_exit = s.wait_exit(Duration::from_secs(3));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                checks.push((
+                    "guest_intr_exit",
+                    st_exit
+                        .map(|e| describe_exit(e).contains("signal=2"))
+                        .unwrap_or(false),
+                ));
+                for (n, v) in checks {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b4_signals_ownership:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b4_signals_ownership spawn:{}", e);
+                ok = false;
+            }
+        }
+        // Guest TIOCSPGRP rejects host/foreign/nonexistent target pgrps.
+        match self.session("/tmp/zd_sv_vseat_test", &["tiocspgrp-invalid"]) {
+            Ok(mut s) => {
+                let st = s.wait_exit(Duration::from_secs(6));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let text = sanitize(&s.output_bytes());
+                for (n, v) in [
+                    ("tiocspgrp_exit0", st.map(|e| e.success()).unwrap_or(false)),
+                    (
+                        "tiocspgrp_ok",
+                        text.contains("ZD_VSEAT_B4_TIOCSPGRP_INVALID_OK=1")
+                            && text.contains("ZD_VSEAT_B4_TIOCSPGRP_INVALID_FAILS=0"),
+                    ),
+                    (
+                        "tiocspgrp_valid",
+                        text.contains("ZD_VSEAT_OK:tiocspgrp_valid_ok"),
+                    ),
+                    (
+                        "tiocspgrp_host",
+                        text.contains("ZD_VSEAT_OK:tiocspgrp_host_pid_EPERM"),
+                    ),
+                    (
+                        "tiocspgrp_host_pgid",
+                        text.contains("ZD_VSEAT_OK:tiocspgrp_host_pgid_EPERM"),
+                    ),
+                    (
+                        "tiocspgrp_esrch",
+                        text.contains("ZD_VSEAT_OK:tiocspgrp_nonexistent_ESRCH"),
+                    ),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b4_signals_ownership:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!(
+                    "ZD_VSEAT_ASSERT_FAIL b4_signals_ownership:tiocspgrp spawn:{}",
+                    e
+                );
+                ok = false;
+            }
+        }
+        // Guest TIOCSWINSZ with foreign fg_pgid must fail and not signal canary.
+        match self.session("/tmp/zd_sv_vseat_test", &["tiocswinsz-invalid-fg"]) {
+            Ok(mut s) => {
+                let ready = s.wait_for(
+                    "ZD_VSEAT_B4_TIOCSWINSZ_INVALID_READY=1",
+                    Duration::from_secs(4),
+                );
+                let mut canary = match spawn_test_canary() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        println!(
+                            "ZD_VSEAT_ASSERT_FAIL b4_signals_ownership:canary2_spawn:{}",
+                            e
+                        );
+                        return self.case("b4_signals_ownership", false);
+                    }
+                };
+                let cpid = canary.id() as i32;
+                let _ = s.set_fg_pgid_for_test(cpid);
+                let got = s.wait_for(
+                    "ZD_VSEAT_B4_TIOCSWINSZ_INVALID_RET=-1 ERRNO=1",
+                    Duration::from_secs(4),
+                );
+                let alive = test_kill(cpid, 0) == 0;
+                let _ = test_kill(cpid, 9);
+                let _ = canary.wait();
+                let st = s.wait_exit(Duration::from_secs(3));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                for (n, v) in [
+                    ("winsz_ready", ready),
+                    ("winsz_eperm", got),
+                    ("winsz_canary_alive", alive),
+                    ("winsz_exit0", st.map(|e| e.success()).unwrap_or(false)),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b4_signals_ownership:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!(
+                    "ZD_VSEAT_ASSERT_FAIL b4_signals_ownership:winsz spawn:{}",
+                    e
+                );
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_B4_SIGNALS_OWNERSHIP_OK");
+        }
+        self.case("b4_signals_ownership", ok)
+    }
+
+    pub fn run_b4_preexec_publish(&mut self) -> bool {
+        let mut ok = true;
+        match self.session_with_partial_publish("/tmp/zd_sv_vseat_test", &["publish-check"]) {
+            Ok(mut s) => {
+                let st = s.wait_exit(Duration::from_secs(6));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let text = sanitize(&s.output_bytes());
+                let guest = s.guest_pid;
+                let snap = s.snapshot_state();
+                let repaired = snap
+                    .map(|x| x.guest_pid == guest && x.fg_pgid == guest)
+                    .unwrap_or(false);
+                for (n, v) in [
+                    ("partial_exit0", st.map(|e| e.success()).unwrap_or(false)),
+                    ("publish_ok", text.contains("ZD_VSEAT_B4_PUBLISH_OK=1")),
+                    ("parent_repaired", repaired),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b4_preexec_publish:partial:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!(
+                    "ZD_VSEAT_ASSERT_FAIL b4_preexec_publish:partial spawn:{}",
+                    e
+                );
+                ok = false;
+            }
+        }
+        match self.session_with_locked_seat("/tmp/zd_sv_vseat_test", &["publish-check"]) {
+            Err(e) => {
+                let raw = e.raw_os_error();
+                if raw != Some(16) {
+                    println!(
+                        "ZD_VSEAT_ASSERT_FAIL b4_preexec_publish:locked_err expected16 got {:?} ({})",
+                        raw, e
+                    );
+                    ok = false;
+                }
+            }
+            Ok(mut s) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b4_preexec_publish:locked_spawn_unexpected_ok");
+                let _ = s.wait_exit(Duration::from_millis(500));
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_B4_PREEXEC_PUBLISH_OK");
+        }
+        self.case("b4_preexec_publish", ok)
+    }
+
+    pub fn run_b4_host_eof_publish_fail(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/tmp/zd_sv_vseat_test", &["read-line"]) {
+            Ok(mut s) => {
+                std::thread::sleep(Duration::from_millis(120));
+                let lock = s.fault_lock_page().is_ok();
+                let r = s.feed(&[4]);
+                let err_ok = matches!(r, Err(-16));
+                if !lock || !err_ok {
+                    println!(
+                        "ZD_VSEAT_ASSERT_FAIL b4_host_eof_publish_fail:lock={} r={:?}",
+                        lock, r
+                    );
+                    ok = false;
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b4_host_eof_publish_fail spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_B4_HOST_EOF_PUBLISH_FAIL_OK");
+        }
+        self.case("b4_host_eof_publish_fail", ok)
+    }
+
     pub fn run(&mut self) -> bool {
         let mut all = true;
         all &= self.run_basic_and_static();
@@ -2397,6 +3178,17 @@ impl Suite {
         all &= self.run_b3_session_ctty();
         all &= self.run_b3_veof_multi();
         all &= self.run_b3_readv_semantics();
+        all &= self.run_b4_eof_ack_fault();
+        all &= self.run_b4_seat_lost_rw();
+        all &= self.run_b4_fd900_passthrough();
+        all &= self.run_b4_echonl();
+        all &= self.run_b4_noflsh();
+        all &= self.run_b4_sigttin_ignore_block();
+        all &= self.run_b4_readv_edges();
+        all &= self.run_b4_vtime_race();
+        all &= self.run_b4_signals_ownership();
+        all &= self.run_b4_preexec_publish();
+        all &= self.run_b4_host_eof_publish_fail();
         println!(
             "ZD_VSEAT_SUITE failed_cases={} all_pass={}",
             self.failures,
@@ -2406,11 +3198,13 @@ impl Suite {
             println!("ZD_VSEAT_T35A_BATCH1_OK");
             println!("ZD_VSEAT_T35A_B2_OK");
             println!("ZD_VSEAT_T35A_B3_OK");
+            println!("ZD_VSEAT_T35A_B4_OK");
             true
         } else {
             println!("ZD_VSEAT_T35A_BATCH1_FAIL=1");
             println!("ZD_VSEAT_T35A_B2_FAIL=1");
             println!("ZD_VSEAT_T35A_B3_FAIL=1");
+            println!("ZD_VSEAT_T35A_B4_FAIL=1");
             false
         }
     }

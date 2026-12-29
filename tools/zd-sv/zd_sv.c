@@ -973,7 +973,7 @@ static int is_internal_fd(int fd)
 static int vseat_fd_is_seat(int fd)
 {
     if (!g_vseat.configured || !g_vseat.have_stream_id) return 0;
-    if (fd < 0 || fd >= ZD_INTERNAL_FD_MIN || is_internal_fd(fd)) return 0;
+    if (fd < 0 || is_internal_fd(fd)) return 0;
     struct stat st;
     long fr = gate6(__NR_fstat, fd, (long)(uintptr_t)&st, 0, 0, 0, 0);
     return fr == 0 && S_ISSOCK(st.st_mode) &&
@@ -2408,7 +2408,7 @@ static int vseat_seat_read_state(unsigned char out[64])
         volatile uint8_t *src = g_vseat.map + ZD_VSEAT_OFF_TERMIOS;
         for (size_t i = 0; i < 64; i++) out[i] = src[i];
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        uint32_t s2 = __atomic_load_n(seq, __ATOMIC_RELAXED);
+        uint32_t s2 = __atomic_load_n(seq, __ATOMIC_ACQUIRE);
         if (s1 == s2) return 0;
     }
     return -EIO;
@@ -2432,26 +2432,170 @@ static int vseat_seat_write_field(size_t off, const void *src, size_t len)
     if (!got) return -EBUSY;
     uint32_t *seq = (uint32_t *)(g_vseat.map + ZD_VSEAT_OFF_SEQ);
     uint32_t s = __atomic_load_n(seq, __ATOMIC_RELAXED);
-    __atomic_store_n(seq, s + 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(seq, s + 1u, __ATOMIC_RELAXED);
     __atomic_thread_fence(__ATOMIC_RELEASE);
     volatile uint8_t *dst = g_vseat.map + off;
     const uint8_t *sp = (const uint8_t *)src;
     for (size_t i = 0; i < len; i++) dst[i] = sp[i];
-    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
     __atomic_store_n(seq, s + 2u, __ATOMIC_RELEASE);
     __atomic_store_n(lock, 0u, __ATOMIC_RELEASE);
     return 0;
 }
 
-static void vseat_send_fg_signal(int sig)
+static int vseat_send_fg_signal(int sig);
+
+struct zd_vseat_dirent64 {
+    uint64_t d_ino;
+    int64_t d_off;
+    unsigned short d_reclen;
+    unsigned char d_type;
+    char d_name[];
+};
+
+static int vseat_parse_pid_name(const char *name)
+{
+    if (!name || !*name) return -1;
+    long v = 0;
+    int digits = 0;
+    for (size_t i = 0; name[i]; i++) {
+        if (name[i] < '0' || name[i] > '9') return -1;
+        v = v * 10 + (name[i] - '0');
+        digits++;
+        if (digits > 9 || v > 2147483647L) return -1;
+    }
+    return digits > 0 ? (int)v : -1;
+}
+
+static int vseat_parse_proc_stat(const char *buf, long n, int *pgrp, int *sid)
+{
+    long end = -1;
+    for (long i = 0; i < n; i++) {
+        if (buf[i] == ')') end = i;
+    }
+    if (end < 0 || end + 2 >= n) return -1;
+    long i = end + 2;
+    while (i < n && buf[i] != ' ') i++; /* state */
+    int vals[3] = {0, 0, 0};
+    for (int f = 0; f < 3; f++) {
+        while (i < n && buf[i] == ' ') i++;
+        long v = 0;
+        int any = 0;
+        while (i < n && buf[i] >= '0' && buf[i] <= '9') {
+            v = v * 10 + (buf[i] - '0');
+            any = 1;
+            i++;
+        }
+        if (!any || v > 2147483647L) return -1;
+        vals[f] = (int)v;
+    }
+    *pgrp = vals[1];
+    *sid = vals[2];
+    return 0;
+}
+
+static int vseat_make_pid_stat_rel(char *out, size_t cap, int pid)
+{
+    char digits[16];
+    int nd = 0;
+    unsigned int v = (unsigned int)pid;
+    if (pid <= 0) return -1;
+    while (v > 0 && nd < (int)sizeof(digits)) {
+        digits[nd++] = (char)('0' + (v % 10u));
+        v /= 10u;
+    }
+    if (v != 0 || nd + 6 > (int)cap) return -1;
+    int k = 0;
+    for (int i = nd - 1; i >= 0; i--) out[k++] = digits[i];
+    out[k++] = '/';
+    out[k++] = 's';
+    out[k++] = 't';
+    out[k++] = 'a';
+    out[k++] = 't';
+    out[k] = '\0';
+    return 0;
+}
+
+/* 0 = no such process group, 1 = group has a member in our current session,
+ * 2 = group exists only outside our session (or attribution could not be
+ * verified; callers must reject). Scans host /proc via raw gate syscalls so
+ * the guest's own /proc path virtualization cannot alter the answer. */
+static int vseat_pgid_session_status(int pgid)
+{
+    if (pgid <= 1) return 0;
+    long sid_l = gate6(__NR_getsid, 0, 0, 0, 0, 0, 0);
+    if (sid_l <= 1) return 2;
+    int want_sid = (int)sid_l;
+    long dfd = gate6(__NR_openat, AT_FDCWD, (long)(uintptr_t)"/proc",
+                     O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
+    if (dfd < 0) return 2;
+    int in_session = 0;
+    int other = 0;
+    unsigned char buf[4096] __attribute__((aligned(8)));
+    for (;;) {
+        long n = gate6(ZD_NR_getdents64, dfd, (long)(uintptr_t)buf,
+                       sizeof(buf), 0, 0, 0);
+        if (n < 0) {
+            if (n == -EINTR) continue;
+            other = 1;
+            break;
+        }
+        if (n == 0) break;
+        long off = 0;
+        while (off < n) {
+            struct zd_vseat_dirent64 *de =
+                (struct zd_vseat_dirent64 *)(buf + off);
+            if (de->d_reclen == 0 || off + (long)de->d_reclen > n) break;
+            int pid = vseat_parse_pid_name(de->d_name);
+            if (pid > 0) {
+                char rel[32];
+                if (vseat_make_pid_stat_rel(rel, sizeof(rel), pid) != 0) {
+                    off += de->d_reclen;
+                    continue;
+                }
+                long pfd = gate6(__NR_openat, (long)dfd,
+                                 (long)(uintptr_t)rel,
+                                 O_RDONLY | O_CLOEXEC, 0, 0, 0);
+                if (pfd >= 0) {
+                    char sb[512];
+                    long sr = gate6(__NR_read, pfd, (long)(uintptr_t)sb,
+                                    sizeof(sb), 0, 0, 0);
+                    (void)gate6(__NR_close, pfd, 0, 0, 0, 0, 0);
+                    if (sr > 0) {
+                        int pg = 0, sid = 0;
+                        if (vseat_parse_proc_stat(sb, sr, &pg, &sid) == 0 &&
+                            pg == pgid) {
+                            if (sid == want_sid)
+                                in_session = 1;
+                            else
+                                other = 1;
+                        }
+                    }
+                }
+            }
+            off += de->d_reclen;
+        }
+        if (in_session) break;
+    }
+    (void)gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+    if (in_session) return 1;
+    if (other) return 2;
+    return 0;
+}
+
+static int vseat_send_fg_signal(int sig)
 {
     unsigned char buf[64];
-    if (vseat_seat_read_state(buf) != 0) return;
+    int rr = vseat_seat_read_state(buf);
+    if (rr != 0) return rr;
     int32_t pgid = 0;
     zmemcpy(&pgid, buf + 48, sizeof(pgid));
-    if (pgid > 1) {
-        (void)gate6(__NR_kill, -(long)pgid, (long)sig, 0, 0, 0, 0);
-    }
+    if (pgid <= 1) return 0;
+    int status = vseat_pgid_session_status(pgid);
+    if (status != 1) return status == 2 ? -EPERM : -ESRCH;
+    long kr = gate6(__NR_kill, -(long)pgid, (long)sig, 0, 0, 0, 0);
+    if (kr < 0) return (int)kr;
+    return 0;
 }
 
 static int vseat_seat_read_field(size_t off, void *dst, size_t len)
@@ -2470,7 +2614,7 @@ static int vseat_seat_read_field(size_t off, void *dst, size_t len)
         uint8_t *dp = (uint8_t *)dst;
         for (size_t i = 0; i < len; i++) dp[i] = src[i];
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        uint32_t s2 = __atomic_load_n(seq, __ATOMIC_RELAXED);
+        uint32_t s2 = __atomic_load_n(seq, __ATOMIC_ACQUIRE);
         if (s1 == s2) return 0;
     }
     return -EIO;
@@ -2513,11 +2657,13 @@ static int vseat_check_bg_access(const unsigned char st[64], int writing,
     return -EINTR;
 }
 
+/* 1 = one pending empty-buffer VEOF consumed, 0 = none, negative errno =
+ * fail-closed seat read/ack failure (never report failure as "no EOF"). */
 static int vseat_seat_eof_pending(void)
 {
     uint8_t raw[ZD_VSEAT_EOF_FIELDS_SIZE];
-    if (vseat_seat_read_field(ZD_VSEAT_OFF_EOF_SEQ, raw, sizeof(raw)) != 0)
-        return 0;
+    int rr = vseat_seat_read_field(ZD_VSEAT_OFF_EOF_SEQ, raw, sizeof(raw));
+    if (rr != 0) return rr < 0 ? rr : -EIO;
     uint32_t seq = 0, ack = 0;
     zmemcpy(&seq, raw, sizeof(seq));
     zmemcpy(&ack, raw + 4, sizeof(ack));
@@ -2526,8 +2672,8 @@ static int vseat_seat_eof_pending(void)
      * Advancing ack by one (not jumping to seq) preserves N queued EOF
      * events as N zero-length reads instead of coalescing them. */
     uint32_t next = ack + 1u;
-    if (vseat_seat_write_field(ZD_VSEAT_OFF_EOF_ACK, &next, sizeof(next)) != 0)
-        return 0;
+    rr = vseat_seat_write_field(ZD_VSEAT_OFF_EOF_ACK, &next, sizeof(next));
+    if (rr != 0) return rr < 0 ? rr : -EIO;
     return 1;
 }
 
@@ -2558,6 +2704,51 @@ static int vseat_poll_readable(int fd, int timeout_ms)
     return r > 0 ? 1 : 0;
 }
 
+static long long vseat_monotonic_ms(void)
+{
+    struct zd_vseat_timespec ts;
+    ts.tv_sec = 0;
+    ts.tv_nsec = 0;
+    long r = gate6(__NR_clock_gettime, CLOCK_MONOTONIC,
+                   (long)(uintptr_t)&ts, 0, 0, 0, 0);
+    if (r != 0) return -1;
+    return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000L);
+}
+
+static long vseat_recv_nonblock(int fd, void *buf, size_t count)
+{
+    long r = gate6(__NR_recvfrom, fd, (long)(uintptr_t)buf, (long)count,
+                   MSG_DONTWAIT, 0, 0);
+    if (r == -EAGAIN || r == -EWOULDBLOCK) return -EAGAIN;
+    return r;
+}
+
+/* Wait for one non-blocking recv until an absolute monotonic deadline. A
+ * poll-readable wake can be consumed by another reader/thread before our
+ * recvfrom; MSG_DONTWAIT turns that into EAGAIN and we keep waiting only for
+ * the remaining time instead of blocking forever past VTIME. */
+static long vseat_wait_recv_until(int fd, void *buf, size_t count,
+                                  long long deadline_ms, int *timed_out)
+{
+    *timed_out = 0;
+    for (;;) {
+        long long now = vseat_monotonic_ms();
+        if (now < 0) return -EIO;
+        long long rem = deadline_ms - now;
+        if (rem <= 0) {
+            *timed_out = 1;
+            return -EAGAIN;
+        }
+        int slice = rem > 1000 ? 1000 : (int)rem;
+        int pr = vseat_poll_readable(fd, slice);
+        if (pr < 0) return pr;
+        if (pr == 0) continue;
+        long r = vseat_recv_nonblock(fd, buf, count);
+        if (r == -EAGAIN) continue;
+        return r;
+    }
+}
+
 static long vseat_read_core(int fd, void *buf, size_t count,
                             const ucontext_t *uc)
 {
@@ -2567,7 +2758,9 @@ static long vseat_read_core(int fd, void *buf, size_t count,
     int jc = vseat_check_bg_access(st, 0, uc);
     if (jc != 0) return jc;
     if (count == 0) return 0;
-    if (vseat_seat_eof_pending()) return 0;
+    int ep = vseat_seat_eof_pending();
+    if (ep < 0) return ep;
+    if (ep > 0) return 0;
     uint32_t lflag = 0;
     zmemcpy(&lflag, st + 12, sizeof(lflag));
     if (lflag & ZD_VSEAT_ICANON) {
@@ -2575,28 +2768,36 @@ static long vseat_read_core(int fd, void *buf, size_t count,
          * empty-buffer VEOF event (shared seq/ack), so a guest read that
          * blocks before VEOF arrives still returns 0. */
         for (;;) {
-            if (vseat_seat_eof_pending()) return 0;
+            ep = vseat_seat_eof_pending();
+            if (ep < 0) return ep;
+            if (ep > 0) return 0;
             int pr = vseat_poll_readable(fd, 50);
             if (pr < 0) return pr;
             if (pr == 0) continue;
-            if (vseat_seat_eof_pending()) return 0;
-            return gate6(__NR_read, fd, (long)(uintptr_t)buf, (long)count,
-                         0, 0, 0);
+            ep = vseat_seat_eof_pending();
+            if (ep < 0) return ep;
+            if (ep > 0) return 0;
+            long r = vseat_recv_nonblock(fd, buf, count);
+            if (r == -EAGAIN) continue;
+            return r;
         }
     }
     unsigned char vmin = st[17 + ZD_VSEAT_VMIN];
     unsigned char vtime = st[17 + ZD_VSEAT_VTIME];
     if (vmin == 0 && vtime == 0) {
-        long r = gate6(__NR_recvfrom, fd, (long)(uintptr_t)buf, (long)count,
-                       MSG_DONTWAIT, 0, 0);
-        if (r == -EAGAIN || r == -EWOULDBLOCK) return 0;
+        long r = vseat_recv_nonblock(fd, buf, count);
+        if (r == -EAGAIN) return 0;
         return r;
     }
     if (vmin == 0) {
-        int pr = vseat_poll_readable(fd, (int)vtime * 100);
-        if (pr <= 0) return pr;
-        return gate6(__NR_read, fd, (long)(uintptr_t)buf, (long)count,
-                     0, 0, 0);
+        long long now = vseat_monotonic_ms();
+        if (now < 0) return -EIO;
+        int timed_out = 0;
+        long r = vseat_wait_recv_until(fd, buf, count,
+                                       now + (long long)vtime * 100LL,
+                                       &timed_out);
+        if (r == -EAGAIN && timed_out) return 0;
+        return r;
     }
     size_t target = count < (size_t)vmin ? count : (size_t)vmin;
     if (target == 0) return 0;
@@ -2612,17 +2813,23 @@ static long vseat_read_core(int fd, void *buf, size_t count,
         }
         return (long)got;
     }
-    long first = gate6(__NR_read, fd, (long)(uintptr_t)buf, (long)count,
-                       0, 0, 0);
+    long long now = vseat_monotonic_ms();
+    if (now < 0) return -EIO;
+    int timed_out = 0;
+    long first = vseat_wait_recv_until(fd, buf, count,
+                                       now + (long long)vtime * 100LL,
+                                       &timed_out);
+    if (first == -EAGAIN && timed_out) return 0;
     if (first <= 0) return first;
     size_t got = (size_t)first;
     while (got < target) {
-        int pr = vseat_poll_readable(fd, (int)vtime * 100);
-        if (pr < 0) return got ? (long)got : (long)pr;
-        if (pr == 0) break;
-        long r = gate6(__NR_read, fd,
-                       (long)(uintptr_t)((unsigned char *)buf + got),
-                       (long)(count - got), 0, 0, 0);
+        now = vseat_monotonic_ms();
+        if (now < 0) return got ? (long)got : -EIO;
+        timed_out = 0;
+        long r = vseat_wait_recv_until(
+            fd, (unsigned char *)buf + got, count - got,
+            now + (long long)vtime * 100LL, &timed_out);
+        if (r == -EAGAIN && timed_out) break;
         if (r < 0) return got ? (long)got : r;
         if (r == 0) break;
         got += (size_t)r;
@@ -2638,12 +2845,12 @@ static long vseat_read_core(int fd, void *buf, size_t count,
 static long vseat_handle_read(int fd, void *buf, size_t count,
                               const ucontext_t *uc, int is_readv, long a3)
 {
-    if (!g_vseat.configured || !g_vseat.active || g_vseat.failed ||
-        !vseat_fd_is_seat(fd)) {
+    if (!g_vseat.configured || !vseat_fd_is_seat(fd)) {
         if (is_readv)
             return gate6(__NR_readv, fd, (long)(uintptr_t)buf, a3, 0, 0, 0);
         return gate6(__NR_read, fd, (long)(uintptr_t)buf, (long)count, 0, 0, 0);
     }
+    if (!g_vseat.active || g_vseat.failed) return -EIO;
     if (!is_readv)
         return vseat_read_core(fd, buf, count, uc);
     if (a3 <= 0 || a3 > 1024) return -EINVAL;
@@ -2704,21 +2911,21 @@ static long vseat_handle_read(int fd, void *buf, size_t count,
 static long vseat_handle_write(int fd, const void *buf, size_t count,
                                const ucontext_t *uc, int is_writev, long a3)
 {
-    if (!g_vseat.configured || !g_vseat.active || g_vseat.failed ||
-        !vseat_fd_is_seat(fd)) {
+    if (!g_vseat.configured || !vseat_fd_is_seat(fd)) {
         if (is_writev)
             return gate6(__NR_writev, fd, (long)(uintptr_t)buf, a3, 0, 0, 0);
         return gate6(__NR_write, fd, (long)(uintptr_t)buf, (long)count,
                      0, 0, 0);
     }
+    if (!g_vseat.active || g_vseat.failed) return -EIO;
     unsigned char st[64];
-    if (vseat_seat_read_state(st) == 0) {
-        uint32_t lflag = 0;
-        zmemcpy(&lflag, st + 12, sizeof(lflag));
-        if (lflag & ZD_VSEAT_TOSTOP) {
-            int jc = vseat_check_bg_access(st, 1, uc);
-            if (jc != 0) return jc;
-        }
+    int rr = vseat_seat_read_state(st);
+    if (rr != 0) return rr;
+    uint32_t lflag = 0;
+    zmemcpy(&lflag, st + 12, sizeof(lflag));
+    if (lflag & ZD_VSEAT_TOSTOP) {
+        int jc = vseat_check_bg_access(st, 1, uc);
+        if (jc != 0) return jc;
     }
     if (is_writev)
         return gate6(__NR_writev, fd, (long)(uintptr_t)buf, a3, 0, 0, 0);
@@ -2902,27 +3109,56 @@ static int vseat_guest_norm(int dirfd, const char *path, char *out, size_t cap)
     return 0;
 }
 
+static long vseat_find_seat_stream_fd(void)
+{
+    long dfd = gate6(__NR_openat, AT_FDCWD,
+                     (long)(uintptr_t)"/proc/self/fd",
+                     O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
+    if (dfd < 0) return -1;
+    long found = -1;
+    unsigned char buf[4096] __attribute__((aligned(8)));
+    for (;;) {
+        long n = gate6(ZD_NR_getdents64, dfd, (long)(uintptr_t)buf,
+                       sizeof(buf), 0, 0, 0);
+        if (n < 0) {
+            if (n == -EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        long off = 0;
+        while (off < n) {
+            struct zd_vseat_dirent64 *de =
+                (struct zd_vseat_dirent64 *)(buf + off);
+            if (de->d_reclen == 0 || off + (long)de->d_reclen > n) break;
+            int fd = vseat_parse_pid_name(de->d_name);
+            if (fd >= 0 && (long)fd != dfd && !is_internal_fd(fd) &&
+                vseat_fd_is_seat(fd)) {
+                found = fd;
+                break;
+            }
+            off += de->d_reclen;
+        }
+        if (found >= 0) break;
+    }
+    (void)gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
+    return found;
+}
+
 static long vseat_open_seat_stream(int oflags)
 {
     if (!g_vseat.configured) return -ENOENT;
     if (!g_vseat.active || g_vseat.failed) return -EIO;
     if (oflags & O_DIRECTORY) return -ENOTDIR;
-    int src = -1;
-    for (int fd = 0; fd < ZD_INTERNAL_FD_MIN; fd++) {
-        if (vseat_fd_is_seat(fd)) {
-            src = fd;
-            break;
-        }
-    }
+    long src = vseat_find_seat_stream_fd();
     if (src < 0) return -ENXIO;
     int cmd = (oflags & O_CLOEXEC) ? F_DUPFD_CLOEXEC : F_DUPFD;
-    return gate6(__NR_fcntl, (long)src, (long)cmd, 0, 0, 0, 0);
+    return gate6(__NR_fcntl, src, (long)cmd, 0, 0, 0, 0);
 }
 
 static long vseat_handle_ioctl(int fd, unsigned long request, void *arg,
                                const ucontext_t *uc)
 {
-    if (fd < 0 || fd >= ZD_INTERNAL_FD_MIN || is_internal_fd(fd)) return -EBADF;
+    if (fd < 0 || is_internal_fd(fd)) return -EBADF;
     if (!g_vseat.configured || !vseat_fd_is_seat(fd)) {
         return gate6(__NR_ioctl, (long)fd, (long)request,
                      (long)(uintptr_t)arg, 0, 0, 0);
@@ -2990,7 +3226,10 @@ static long vseat_handle_ioctl(int fd, unsigned long request, void *arg,
         }
         rr = vseat_seat_write_field(ZD_VSEAT_OFF_WINSIZE, &w, sizeof(w));
         if (rr != 0) return rr;
-        if (changed) vseat_send_fg_signal(SIGWINCH);
+        if (changed) {
+            rr = vseat_send_fg_signal(SIGWINCH);
+            if (rr != 0) return rr;
+        }
         return 0;
     }
     case TIOCGPGRP: {
@@ -3008,6 +3247,9 @@ static long vseat_handle_ioctl(int fd, unsigned long request, void *arg,
         int32_t pgid = 0;
         if (zdsv_user_read(&pgid, arg, sizeof(pgid)) != 0) return -EFAULT;
         if (pgid <= 1) return -EINVAL;
+        int status = vseat_pgid_session_status(pgid);
+        if (status == 2) return -EPERM;
+        if (status != 1) return -ESRCH;
         unsigned char st[64];
         int rr = vseat_seat_read_state(st);
         if (rr != 0) return rr;
@@ -5366,7 +5608,7 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
     }
     if (nr == __NR_fstat) {
         int fd = (int)r[0];
-        if (fd < 0 || fd >= ZD_INTERNAL_FD_MIN || is_internal_fd(fd)) {
+        if (fd < 0 || is_internal_fd(fd)) {
             r[0] = (unsigned long)-EBADF;
             return;
         }
