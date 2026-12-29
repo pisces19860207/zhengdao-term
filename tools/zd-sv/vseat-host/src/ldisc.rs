@@ -3,8 +3,8 @@
 // 仅用于 T35 A vseat 原型候选验证，不进入生产 APK／jniLibs。
 
 use crate::seat::{
-    Termios, ECHO, ECHOCTL, ECHOE, ECHOK, ECHOKE, ECHONL, ICANON, ICRNL, IEXTEN, NOFLSH, ONLCR,
-    OPOST, VEOF, VERASE, VINTR, VKILL, VLNEXT, VQUIT, VREPRINT, VSUSP, VWERASE,
+    Termios, ECHO, ECHOCTL, ECHOE, ECHOK, ECHOKE, ECHONL, ICANON, ICRNL, IEXTEN, IUTF8, NOFLSH,
+    ONLCR, OPOST, VEOF, VERASE, VINTR, VKILL, VLNEXT, VQUIT, VREPRINT, VSUSP, VWERASE,
 };
 
 pub const SIGINT: i32 = 2;
@@ -36,6 +36,51 @@ impl Default for LineDiscipline {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn pop_utf8_codepoint(line: &mut Vec<u8>, utf8: bool) -> usize {
+    if line.is_empty() {
+        return 0;
+    }
+    if !utf8 {
+        line.pop();
+        return 1;
+    }
+    let len = line.len();
+    let mut start = len - 1;
+    let mut have = 1usize;
+    while start > 0 && have < 4 && (line[start] & 0xC0) == 0x80 {
+        start -= 1;
+        have += 1;
+    }
+    let lead = line[start];
+    let expected = if lead < 0x80 {
+        1
+    } else if (0xC2..=0xDF).contains(&lead) {
+        2
+    } else if (0xE0..=0xEF).contains(&lead) {
+        3
+    } else if (0xF0..=0xF4).contains(&lead) {
+        4
+    } else {
+        0
+    };
+    if expected == have && expected == len - start && std::str::from_utf8(&line[start..]).is_ok() {
+        line.truncate(start);
+        expected
+    } else {
+        line.pop();
+        1
+    }
+}
+
+fn echo_codepoint_count(line: &[u8], utf8: bool) -> usize {
+    if !utf8 {
+        return line.len();
+    }
+    std::str::from_utf8(line)
+        .map(|s| s.chars().count())
+        .unwrap_or(line.len())
 }
 
 impl LineDiscipline {
@@ -175,15 +220,16 @@ impl LineDiscipline {
                     continue;
                 }
                 if self.is_special(t, b, VERASE) {
-                    if !self.line.is_empty() {
-                        self.line.pop();
+                    let utf8 = (t.iflag & IUTF8) != 0;
+                    if pop_utf8_codepoint(&mut self.line, utf8) != 0 {
                         self.echo_erase_chars(t, 1, &mut out.echo);
                     }
                     continue;
                 }
                 if self.is_special(t, b, VKILL) {
                     if !self.line.is_empty() {
-                        let n = self.line.len();
+                        let utf8 = (t.iflag & IUTF8) != 0;
+                        let n = echo_codepoint_count(&self.line, utf8);
                         if t.is_echo() {
                             if (t.lflag & (ECHOKE | ECHOE)) == (ECHOKE | ECHOE) {
                                 for _ in 0..n {
@@ -198,6 +244,7 @@ impl LineDiscipline {
                     continue;
                 }
                 if (t.lflag & IEXTEN) != 0 && self.is_special(t, b, VWERASE) {
+                    let utf8 = (t.iflag & IUTF8) != 0;
                     let mut erased = 0usize;
                     while let Some(&c) = self.line.last() {
                         if c == b' ' || c == b'\t' {
@@ -211,7 +258,9 @@ impl LineDiscipline {
                         if c == b' ' || c == b'\t' {
                             break;
                         }
-                        self.line.pop();
+                        if pop_utf8_codepoint(&mut self.line, utf8) == 0 {
+                            break;
+                        }
                         erased += 1;
                     }
                     self.echo_erase_chars(t, erased, &mut out.echo);
@@ -294,8 +343,8 @@ pub fn canonical_echo(t: &Termios) -> bool {
 mod tests {
     use super::*;
     use crate::seat::{
-        ECHO, ECHOCTL, ECHOE, ECHOK, ECHOKE, ICANON, ICRNL, IEXTEN, ISIG, ONLCR, VEOF, VERASE,
-        VINTR,
+        ECHO, ECHOCTL, ECHOE, ECHOK, ECHOKE, ICANON, ICRNL, IEXTEN, ISIG, IUTF8, IXOFF, IXON,
+        ONLCR, VEOF, VERASE, VINTR, VKILL, VWERASE,
     };
 
     #[test]
@@ -492,5 +541,77 @@ mod tests {
         assert_ne!(t.lflag & IEXTEN, 0);
         let t2 = termios_with_lflag(t, ECHO | ICANON, 0);
         assert!(!canonical_echo(&t2));
+    }
+
+    #[test]
+    fn iutf8_verase_erases_whole_codepoint_not_bytes_or_graphemes() {
+        let t = Termios::default_linux_tty();
+        assert_ne!(t.iflag & IUTF8, 0);
+        let mut ld = LineDiscipline::new();
+        // CJK (3-byte) codepoint + ASCII.
+        let out = ld.process("A中".as_bytes(), &t);
+        assert!(out.guest_bytes.is_empty());
+        let out = ld.process(&[t.cc[VERASE]], &t);
+        assert_eq!(out.echo, b"\x08 \x08");
+        let out = ld.process(b"\n", &t);
+        assert_eq!(out.guest_bytes, b"A\n");
+        // Emoji (4-byte) codepoint: one VERASE removes all 4 bytes, not 1 byte.
+        let mut ld = LineDiscipline::new();
+        let _ = ld.process("😀".as_bytes(), &t);
+        let _ = ld.process(&[t.cc[VERASE]], &t);
+        let out = ld.process(b"\n", &t);
+        assert_eq!(out.guest_bytes, b"\n");
+        // ZWJ sequence: each erase removes one codepoint, never the whole grapheme.
+        let family = "👩\u{200d}👩";
+        let mut ld = LineDiscipline::new();
+        let _ = ld.process(family.as_bytes(), &t);
+        assert_eq!(ld.pending_len(), family.len());
+        let _ = ld.process(&[t.cc[VERASE]], &t);
+        assert_eq!(ld.pending_len(), family.len() - "👩".len());
+        let _ = ld.process(&[t.cc[VERASE]], &t);
+        assert_eq!(ld.pending_len(), "👩".len());
+        let _ = ld.process(&[t.cc[VERASE]], &t);
+        assert_eq!(ld.pending_len(), 0);
+        // Invalid trailing byte falls back to single-byte erase.
+        let mut ld = LineDiscipline::new();
+        let _ = ld.process(&[b'x', 0xff], &t);
+        let _ = ld.process(&[t.cc[VERASE]], &t);
+        let out = ld.process(b"\n", &t);
+        assert_eq!(out.guest_bytes, b"x\n");
+    }
+
+    #[test]
+    fn iutf8_off_keeps_legacy_byte_erase_and_vwerase_word_utf8() {
+        let mut t = Termios::default_linux_tty();
+        t.iflag &= !IUTF8;
+        let mut ld = LineDiscipline::new();
+        let _ = ld.process("中".as_bytes(), &t);
+        let _ = ld.process(&[t.cc[VERASE]], &t);
+        let out = ld.process(b"\n", &t);
+        assert_eq!(out.guest_bytes.len(), 3);
+        assert_eq!(&out.guest_bytes[..2], &"中".as_bytes()[..2]);
+        assert_eq!(out.guest_bytes[2], b'\n');
+        // WERASE with IUTF8 enabled drops a whole multibyte word.
+        let t = Termios::default_linux_tty();
+        let mut ld = LineDiscipline::new();
+        let _ = ld.process("one 中文😀".as_bytes(), &t);
+        let out = ld.process(&[t.cc[VWERASE]], &t);
+        assert!(out.guest_bytes.is_empty());
+        assert!(!out.echo.is_empty());
+        let out = ld.process(b"\n", &t);
+        assert_eq!(out.guest_bytes, b"one \n");
+    }
+
+    #[test]
+    fn iutf8_vkill_echo_counts_codepoints_and_default_flow_flags_off() {
+        let t = Termios::default_linux_tty();
+        assert_eq!(t.iflag & (IXON | IXOFF), 0);
+        let mut ld = LineDiscipline::new();
+        let _ = ld.process("中文".as_bytes(), &t);
+        let out = ld.process(&[t.cc[VKILL]], &t);
+        // ECHOKE|ECHOE echoes one erase sequence per codepoint (2), not 6 bytes.
+        assert_eq!(out.echo, b"\x08 \x08\x08 \x08");
+        let out = ld.process(b"\n", &t);
+        assert_eq!(out.guest_bytes, b"\n");
     }
 }

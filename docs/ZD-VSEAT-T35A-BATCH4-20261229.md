@@ -2,6 +2,8 @@ DONE
 
 # 虚席 T35 A batch4 独立 review 冻结阻断修复（F1–F9）及复核阻断二次修订报告
 
+> 行号口径（本单基线卫生订正）：本报告 `file:line` 均按本批最终基线 `6d335f705fadac31870dda01cf4b311e997e3ece` 核对订正；后续 parity P0 在独立工作树修改源码后行号会顺延，不改变本报告所述 batch4 行为。
+>
 > 状态说明：首行 `DONE` 表示 F1–F9 修复与独立 reviewer 退回的两项阻断（F5 `Session::resize()` 归属校验、F7 `VMIN>0/VTIME>0` 首字节语义）的代码修复、回归用例、候选契约二次修订、arm64 Android App 域官方真机探针（37/37）、Android arm64 host 单元测试（23/23）、两项本轮新增单文件红→仅恢复单文件→绿变异和仓库门禁均已完成并本地追加提交。任务仍处**候选阶段，未冻结**，须交蓝总管与作者之外的独立 reviewer 复审；本批未 Rust 化、未接生产、未 push、未合 `main`/`proto/zd-sv`、未建 tag；不宣称已支持现代工具链、可替换 proot 或安全沙箱。
 
 ## 1. 工作树、提交链与范围边界
@@ -51,7 +53,7 @@ DONE
 
 ### F2【blocker】EOF/Seat 错误被吞 — 已修复，真机+RUST 单测+单文件变异（首轮记录保留）
 
-- 修复文件：`tools/zd-sv/zd_sv.c:2662-2678`（`vseat_seat_eof_pending` 三态：1 已消费 EOF／0 无／负 errno；read_field 或 write_field 失败均返回 `rr < 0 ? rr : -EIO`）、`:2752-2838`（`vseat_read_core` 入口/canonical 循环/poll 前后全部遇负 errno 返回，不再当无 EOF）、`:2586-2598`（`vseat_send_fg_signal` 读状态/读 fg 失败 fail-closed）、`:2912-2935`（`vseat_handle_write` 顶部状态读取失败直接返回，不跳过 TOSTOP 检查）。
+- 修复文件：`tools/zd-sv/zd_sv.c:2662-2678`（`vseat_seat_eof_pending` 三态：1 已消费 EOF／0 无／负 errno；read_field 或 write_field 失败均返回 `rr < 0 ? rr : -EIO`）、`:2752-2839`（`vseat_read_core` 入口/canonical 循环/poll 前后全部遇负 errno 返回，不再当无 EOF）、`:2586-2599`（`vseat_send_fg_signal` 读状态/读 fg 失败 fail-closed）、`:2912-2934`（`vseat_handle_write` 顶部状态读取失败直接返回，不跳过 TOSTOP 检查）。
 - host：`unix.rs:243-249` `bump_eof_seq` 保留 `?` 传播，`unix.rs:664-689` `feed()` 中 `bump_eof_seq()?` 向调用方传播；`resize()` 同样传播写 winsize/信号错误。
 - 回归：
   - `b4_eof_ack_fault`（`suite.rs:2424`，helper `smoke-vseat.c:1425 mode_eof_ack_fault`）：host 先发布 `eof_seq=1`/`eof_ack=0`（seq 偶）再置页面 `lock=1`，guest 状态读/EOF 字段读可完成，只有 `eof_ack` 写 CAS 失败；要求 guest `read` 在 0..=1000ms 内返回 `-1/errno=16`（EBUSY）、退出码 0，禁止把失败当无 EOF 后挂起。当前 App 域真机 PASS。
@@ -61,7 +63,7 @@ DONE
 
 ### F3【blocker】误伤 fd≥900 普通 guest fd — 已修复，真机验证
 
-- 修复文件：`tools/zd-sv/zd_sv.c:378`（`ZD_INTERNAL_FD_MIN=2048`）、`:959-971`（`is_internal_fd` 精确集合，不按数值阈值拒绝）、`:973-981`（`vseat_fd_is_seat` 以启动时记录 socket `(st_dev, st_ino)` 识别 seat 流，不按 `fd<900` 扫描）、`:3148-3157`（`vseat_open_seat_stream` 按记录的 seat 流 fd 重开）、fstat/ioctl trap 只在 `is_internal_fd(fd)` 时返回 `-EBADF`，其余透传。
+- 修复文件：`tools/zd-sv/zd_sv.c:378`（`ZD_INTERNAL_FD_MIN=2048`）、`:959-968`（`is_internal_fd` 精确集合，不按数值阈值拒绝）、`:973-981`（`vseat_fd_is_seat` 以启动时记录 socket `(st_dev, st_ino)` 识别 seat 流，不按 `fd<900` 扫描）、`:3148-3157`（`vseat_open_seat_stream` 按记录的 seat 流 fd 重开）、fstat/ioctl trap 只在 `is_internal_fd(fd)` 时返回 `-EBADF`，其余透传。
 - 注释清理（非行为变更）：`zd_sv.c:3033` 与 `vseat-host/src/seat.rs:10` 的陈旧 `(>=900)` 注释已改为 `(>=2048)`；保留 `seat.rs:327` 单测 `assert!(BOOTSTRAP_FD < 900)`（这是旧桥 fd 198 的约束，不涉及内部 fd 域阈值）。
 - 真机发现与修正：旧基数 900 会与普通 guest fd 900 冲突（内部 rootfd/seat fd 占用 900），故把内部 fd 分配下限移至 2048；`b4_fd900_passthrough` helper 的 `orig==target` 时先 close 再 dup3 自伤已修正为保留原 fd；内部 fd 精确保护、close/dup/fcntl/close_range/getdents 过滤保持不变。
 - 回归：`b4_fd900_passthrough`（`suite.rs:2513`，helper `smoke-vseat.c:1447`）在 configured 与 plain 两场景打开 fd 3/900/1000 的 pipe/socket/file，验证 `fstat` 类型、ioctl/FIONREAD 非 `-EBADF`、多 iovec `readv` 读到 `abcdef`；plain 场景 fork 子进程 `setsid` 透传成功；helper 输出 `ZD_VSEAT_B4_FD900_FAILS=0` 与全部 `ZD_VSEAT_OK:fd*` 标记。当前 App 域真机 PASS；`ZD_VSEAT_PROC_FD_SCAN numeric=4 has0=1 has1=1 has2=1 sees198=0 sees_ge900=0 list=0,1,2,4` 证明内部 fd 隐藏。
@@ -70,17 +72,17 @@ DONE
 ### F4【blocker】failed 态 read/write 与契约矛盾 — 选择 A：真 fail-closed
 
 - 口径：配置 seat 且 `!active || failed` 时，seat 流上的 `read`/`readv`/`write`/`writev`、`fstat`/`stat`/`statx`/`readlink`、seat 模拟的 tty ioctl（含 `TCGETS`、`TIOCGSID`、`TIOCSCTTY`、`TIOCGPGRP`）及 `/dev/tty`、`/dev/pts/0` open 一律 `-EIO`；不回落原始 socket。通用 socket ioctl（`FIONBIO`/`FIOASYNC`/`FIOCLEX`/`FIONCLEX`/`FIONREAD`/`TIOCINQ` 等）按候选契约 §4.1 透传，保持现有行为不变；未改成全 `-EIO`。诊断 marker 走独立非 seat socketpair fd 199（`ZD_VSEAT_TEST_DIAG_FD`），其 dev/ino 与 seat 不同，`vseat_fd_is_seat` 不识别为 seat 流。
-- 修复文件：`zd_sv.c:2846-2854`（`vseat_handle_read` failed 返回 `-EIO`）、`:2912-2921`（`vseat_handle_write` 同理）、`:3148-3168`（open/ioctl fail-closed）、fstat/stat/statx/readlink trap 对应失败分支；`unix.rs:480-545`（`BadSeatPage` 独立诊断 fd 199；本轮 canary 插入导致行号顺延）。
+- 修复文件：`zd_sv.c:2846-2854`（`vseat_handle_read` failed 返回 `-EIO`）、`:2912-2921`（`vseat_handle_write` 同理）、`:3148-3157`（重开 fail-closed）、`:3159-3168`（ioctl 入口 fail-closed）、fstat/stat/statx/readlink trap 对应失败分支；`unix.rs:473-497`（`BadSeatPage` 写坏 magic 并建立独立诊断 socketpair）、`:517-556`（发布 `ZD_VSEAT_TEST_DIAG_FD=199` 并在 pre_exec dup2 到 199）。
 - 回归：`b4_seat_lost_rw`（`suite.rs:2470`，helper `smoke-vseat.c:575 mode_seat_fault_check`）追加坏页 `read`/`readv`/`write`/`writev`/`TIOCGSID`/`TIOCSCTTY`/open 等 `-EIO` 检查并输出 `ZD_VSEAT_B4_SEAT_FAULT_OK=1`；当前 App 域真机 PASS（`lost_read_EIO`/`lost_readv_EIO`/`lost_write_EIO`/`lost_writev_EIO` 等全过）。
 - 契约：候选契约 §2/§5/§6 明确 fail-closed 覆盖 read/write/readv/writev 与 seat 模拟的 tty ioctl，仅把独立非 seat 测试诊断 fd 列为夹具例外，不再保留“普通 socket 回落”含混表述；§5 明确通用 socket ioctl 仍按 §4.1 透传。
 
 ### F5【major】TIOCSPGRP / host 信号归属 — 已修复；本轮复核退回项已修正并补回归
 
 - 修复文件：
-  - guest C：`zd_sv.c:2497-2521`（`vseat_make_pid_stat_rel` 构造 `<pid>/stat` 相对路径，修复直接把目录路径 open 的错误）、`:2523-2584`（`vseat_pgid_session_status` 扫描宿主真实 `/proc` raw gate 判定 `0` 无组／`1` 属于当前 guest 会话／`2` 仅他会话或无法确认）、`:2586-2598`（`vseat_send_fg_signal` 发信号前校验归属）、`:3245-3267`（`TIOCSPGRP`：`pgid<=1`→`-EINVAL`；他会话→`-EPERM`；不存在→`-ESRCH`；通过后才写共享页 `fg_pgid`）、`:3212-3233`（`TIOCSWINSZ` 变更后信号校验错误透传）。
-  - host Rust：`unix.rs:385-401`（`proc_has_session_pgrp` 解析 `/proc/<pid>/stat`）、`:413-433`（`spawn_test_canary` 为 fork 子进程 `setpgid(0,0)+pause`，不执行 `/system/bin/sleep` 避免 app 域 SELinux 风险；并注册 SIGWINCH handler `canary_on_winch_exit`，见 `:55-57`，收到泄漏 SIGWINCH 会 `_exit(42)`）、`:654-662`（`check_guest_signal_target`：`pgid<=1`→`Err(-3/-ESRCH)`，非 guest 会话/无法确认→`Err(-1/-EPERM)`）、`:664-689`（`feed()` 每次发信号前 fresh 重读 `fg_pgid` 校验，失败不 `kill`）、`:701-719`（`resize()`：见下）。
+  - guest C：`zd_sv.c:2497-2517`（`vseat_make_pid_stat_rel` 构造 `<pid>/stat` 相对路径，修复直接把目录路径 open 的错误）、`:2523-2584`（`vseat_pgid_session_status` 扫描宿主真实 `/proc` raw gate 判定 `0` 无组／`1` 属于当前 guest 会话／`2` 仅他会话或无法确认）、`:2586-2599`（`vseat_send_fg_signal` 发信号前校验归属）、`:3245-3267`（`TIOCSPGRP`：`pgid<=1`→`-EINVAL`；他会话→`-EPERM`；不存在→`-ESRCH`；通过后才写共享页 `fg_pgid`）、`:3212-3235`（`TIOCSWINSZ` 变更后信号校验错误透传）。
+  - host Rust：`unix.rs:385-408`（`proc_has_session_pgrp` 解析 `/proc/<pid>/stat`）、`:413-428`（`spawn_test_canary` 为 fork 子进程 `setpgid(0,0)+pause`，不执行 `/system/bin/sleep` 避免 app 域 SELinux 风险；并注册 SIGWINCH handler `canary_on_winch_exit`，见 `:55-59`，收到泄漏 SIGWINCH 会 `_exit(42)`）、`:430-432`（`test_kill`）、`:654-662`（`check_guest_signal_target`：`pgid<=1`→`Err(-3/-ESRCH)`，非 guest 会话/无法确认→`Err(-1/-EPERM)`）、`:664-689`（`feed()` 每次发信号前 fresh 重读 `fg_pgid` 校验，失败不 `kill`）、`:701-719`（`resize()`：见下）。
 - **复核阻断 2 修复（`unix.rs:701-719`）**：`Session::resize()` 在 winsize 确实变化时写新 winsize、fresh 读取 `fg_pgid` 后，在 `:712` **无条件**调用 `self.check_guest_signal_target(fresh)?`（不再只在 `fresh > 1` 时调用）；`fresh<=1` 返回 `Err(-3/-ESRCH)`，外来/无法确认返回 `Err(-1/-EPERM)`，校验失败不 `kill`；只有校验通过才 `kill(-fresh, SIGWINCH)`。winsize 未变化时不进入分支，不校验、不 kill（与原契约一致）。首轮报告中“resize 同样校验、0/-7 返回 Err(-3)”而无对应 resize 用例的不实描述已删除并改正。
-- 回归 `b4_signals_ownership`（`suite.rs:2982`，helper `smoke-vseat.c:1816 tiocspgrp-invalid`、`:1866 tiocswinsz-invalid-fg`）：
+- 回归 `b4_signals_ownership`（`suite.rs:2982`，helper `smoke-vseat.c:1844 mode_tiocspgrp_invalid`（dispatch `:2021-2022`）、`:1894 mode_tiocswinsz_invalid_fg`（dispatch `:2024-2025`））：
   - host canary 进程组→`feed` 返回 `Err(-1)` 且 canary 存活；
   - `resize()` 负例（本轮新增，均用不同 rows/cols 进入 winsize 变化分支）：任意大值 `2147480000` 调 `resize(45,121)` 期望 `Err(-1)`（`suite.rs:3016 resize_arbitrary_err`）；`0` 调 `resize(46,122)` 期望 `Err(-3)`（`:3023 resize_zero_err`）；`-7` 调 `resize(47,123)` 期望 `Err(-3)`（`:3027 resize_negative_err`）；每步均断言 canary 仍存活（SIGWINCH handler 使泄漏可直接观察）；
   - 恢复 guest fg 后 `feed(^C)` 正常且 guest 以 signal=2 退出；guest 合法自身 pgid→0，host pid/host pgid→`-EPERM` 或 `-ESRCH`，不存在组→`-ESRCH`；`TIOCSWINSZ` 遇到伪造 canary fg→`-EPERM` 且 canary 存活。当前 App 域真机 PASS；合法 job control 旧用例 `b2_job_control` 等保持 PASS。
@@ -92,13 +94,13 @@ DONE
   - 非 seat 透传：`b4_fd900_passthrough`（`suite.rs:2513`，`smoke-vseat.c:1447`）PASS（含 fork `setsid`、fd 900/1000 fstat/ioctl/readv）。
   - `ECHONL`：`b4_echonl`（`suite.rs:2590`，`smoke-vseat.c:1585`）PASS；输入 `line\n` 按规范返回 5 字节 `line\n`，真机发现原 helper/suite 误期望 8 字节，已校正期望（非放宽实现）。
   - `NOFLSH`：`b4_noflsh`（`suite.rs:2632`，`smoke-vseat.c:1619`）PASS。
-  - `SIGTTIN` 忽略/阻塞：`b4_sigttin_ignore_block`（`suite.rs:2672`，`smoke-vseat.c:1659`）PASS，返回 `-EIO` 不挂起。
+  - `SIGTTIN` 忽略/阻塞：`b4_sigttin_ignore_block`（`suite.rs:2672`，`smoke-vseat.c:1664 mode_sigttin_fail`，dispatch `:1997-2002`）PASS，返回 `-EIO` 不挂起。
   - `readv` 非法 iovcnt（0/-1/1025）、坏 iovec、部分 scatter、坏指针、4096 封顶：`b4_readv_edges`（`suite.rs:2734`，helper `smoke-vseat.c:1689/1716/1738/1755`）四子场景全 PASS。
   - 坏页 `read`/`readv`/`write`/`writev`/`TIOCGSID`/`TIOCSCTTY`/open 等：`b4_seat_lost_rw`（`suite.rs:2470`，`smoke-vseat.c:575`）PASS。
   - `VMIN/VTIME` 并发竞态：`b4_vtime_race`（`suite.rs:2870`，`smoke-vseat.c:1777`）PASS；其 errno/返回解析已改为逐行绑定 `PARENT_RET=`/`CHILD_RET=`，不再只查全局 `" ERRNO=0"`。
   - `VMIN>0/VTIME>0` 首字节语义：`b4_vtime_first_byte`（`suite.rs:2923`，helper `smoke-vseat.c:1821`）本轮新增并 PASS。
   - 信号归属（含 `resize` 0/-7/任意大值负例）：`b4_signals_ownership`（`suite.rs:2982`）PASS。
-  - pre_exec 发布失败/父进程修复：`b4_preexec_publish`（`suite.rs:3156`，`smoke-vseat.c:2027 publish-check`）PASS。
+  - pre_exec 发布失败/父进程修复：`b4_preexec_publish`（`suite.rs:3156`，`smoke-vseat.c:1878 mode_publish_check`，dispatch `:2027-2029`）PASS。
   - host EOF 发布失败：`b4_host_eof_publish_fail`（`suite.rs:3210`）PASS。
 - 契约 `docs/ZD-VSEAT-CONTRACT-CANDIDATE-20261229.md` 已按真机证据把 §4.1–§5 的上述项更新为“已验（批次 4 App 域真机）”，并删除 VMIN/VTIME“四组合已验”的不实表述：明确 `VMIN>0/VTIME>0` 首字节前不受 VTIME 限制、首字节后才启动 VTIME；`VMIN=0/VTIME>0` 从调用开始计时；`VMIN>0/VTIME=0` 阻塞凑 VMIN；`VMIN=0/VTIME=0` 仅代码路径、未单列运行时用例。仍无证据的并发 EOF ack、多 seat、生产 resize 接线、完整 POSIX termios 保持“未验证/不支持”。
 - 测试计数按平台分开：
@@ -124,17 +126,17 @@ DONE
 
 ### F8【minor】pre_exec 发布失败 — 已修复，真机通过
 
-- 修复文件：`unix.rs:269-289`（`write_guest_pid`/`preexec_set_guest_pid(pid, partial)` 每次 `write_field` 失败即返回 `Err`）、`:531-558`（pre_exec 中 setsid 后调用发布，失败经 `io::Error::from_raw_os_error` 使 `Command::spawn` 失败）、`:560-583`（父进程 spawn 成功后**无条件**写回 `guest_pid` 与 `fg_pgid` 并读回校验两者等于子 pid，不一致 kill/reap 子进程并返回 raw errno）。
+- 修复文件：`unix.rs:269-283`（`write_guest_pid`/`preexec_set_guest_pid(pid, partial)` 每次 `write_field` 失败即返回 `Err`）、`:531-558`（pre_exec 中 setsid 后调用发布，失败经 `io::Error::from_raw_os_error` 使 `Command::spawn` 失败）、`:560-583`（父进程 spawn 成功后**无条件**写回 `guest_pid` 与 `fg_pgid` 并读回校验两者等于子 pid，不一致 kill/reap 子进程并返回 raw errno）。
 - 回归 `b4_preexec_publish`（`suite.rs:3156`）：`PartialPreExecPublish` 模式 pre_exec 只发布 `guest_pid`、父进程修复 `fg_pgid`，helper `publish-check` 等待 250ms 后断言 `pid==pgid==sid==TIOCGPGRP` 并输出 `ZD_VSEAT_B4_PUBLISH_OK=1`，suite 断言 snapshot 两者等于 guest pid；`LockedBeforeSpawn` 模式锁页使 pre_exec 发布失败，`spawn()` 返回 raw errno 16（EBUSY）且不启动 guest。当前 App 域真机 PASS。
 
 ### F9【minor】契约边界逐项补齐 — 已写入候选契约并标明未验证/不支持
 
 - 修订文件 `docs/ZD-VSEAT-CONTRACT-CANDIDATE-20261229.md`（仍标候选、未冻结，注明经独立 review 修订及复核阻断二次修订；未改冻结 `docs/ZD-SV-CONTRACT.md`、`FEATURE-LEDGER`、旧 tag、旧 batch3 报告）：
-  - `TCSETSF` 写 termios 与递增 `flush_seq` 为两次独立共享页写、非原子，存在 host 先见新 termios 后见冲刷请求的窗口（`zd_sv.c:3180-3201`；契约 §4.2/§4.4）。
-  - `TIOCSCTTY` 忽略 `arg`，不实现跨会话抢占/force 语义（`zd_sv.c:3279-3296`；契约 §2/§4.1/§4.4）。
-  - `readv(iovcnt=0)` 在 seat fd 返回自定义 `-EINVAL`（与 Linux `readv(0)=0` 不同），负数/`>1024` 同 `-EINVAL`（`zd_sv.c:2856`；契约 §4.1/§4.4）。
+  - `TCSETSF` 写 termios 与递增 `flush_seq` 为两次独立共享页写、非原子，存在 host 先见新 termios 后见冲刷请求的窗口（`zd_sv.c:3179-3200`，其中 TCSETSF 分支 `:3188-3198`；契约 §4.2/§4.4）。
+  - `TIOCSCTTY` 忽略 `arg`，不实现跨会话抢占/force 语义（`zd_sv.c:3279-3297`；契约 §2/§4.1/§4.4）。
+  - `readv(iovcnt=0)` 在 seat fd 返回自定义 `-EINVAL`（与 Linux `readv(0)=0` 不同），负数/`>1024` 同 `-EINVAL`（`zd_sv.c:2857`；契约 §4.1/§4.4）。
   - `/dev/tty`、`/dev/pts/0` 重开忽略 `O_NONBLOCK` 等标志，仅处理 `O_CLOEXEC`/`O_DIRECTORY`（`zd_sv.c:3148-3157`；契约 §2/§4.1/§4.4）。
-  - `munmap` 失败被忽略：`zd_sv.c:2883`/`2907`（readv 暂存释放）、`:3053-3074`（pre_exec/remap 释放）为 best-effort，契约 §4.4 明确不构成资源/安全保证。
+  - `munmap` 失败被忽略：`zd_sv.c:2884`/`2907`（readv 暂存释放）、`:3058`/`:3070`（pre_exec/remap 释放）为 best-effort，契约 §4.4 明确不构成资源/安全保证。
   - 坏页新增 `TIOCGSID`/`TIOCSCTTY`、`read`/`readv`/`write`/`writev`/open 检查已由 `b4_seat_lost_rw` 真机 PASS；并发 EOF ack 仍明确“未验证”；多 seat/多窗口、真实 Android resize 生产接线、完整 POSIX termios、zd_vt 接线/C→Rust/生产接入/T35 D/性能矩阵/16KB 与 x86_64 运行时仍为不支持或未做；不是安全沙箱、不隔离恶意 guest。
   - 非阻断清理：候选契约 §5 已限定为“seat 模拟的 tty ioctl 一律 `-EIO`；通用 socket ioctl 按 §4.1 透传”，保持现有透传行为不变；`zd_sv.c:3033` 与 `seat.rs:10` 的 `(>=900)` 陈旧注释改为 `(>=2048)`。
 

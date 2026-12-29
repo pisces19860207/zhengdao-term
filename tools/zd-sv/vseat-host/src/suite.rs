@@ -4,13 +4,15 @@
 #![cfg(unix)]
 
 use crate::ldisc::{LineDiscipline, OutputPost};
+use crate::output::{TakeResult, DEFAULT_OUTPUT_CAP};
 use crate::seat::{
-    Termios, ECHO, ECHOCTL, ECHOE, ECHOK, ECHOKE, ICANON, IEXTEN, ISIG, ONLCR, OPOST, VEOF, VERASE,
-    VINTR, VKILL, VMIN, VQUIT, VREPRINT, VSUSP, VTIME, VWERASE,
+    Termios, ECHO, ECHOCTL, ECHOE, ECHOK, ECHOKE, ICANON, IEXTEN, ISIG, IUTF8, IXOFF, IXON, ONLCR,
+    OPOST, VEOF, VERASE, VINTR, VKILL, VMIN, VQUIT, VREPRINT, VSUSP, VTIME, VWERASE,
 };
 use crate::unix::{
     describe_exit, read_self_seccomp_filters, spawn_test_canary, test_kill, Session, SessionConfig,
 };
+use std::os::unix::process::ExitStatusExt;
 use std::time::{Duration, Instant};
 
 pub struct BaseConfig {
@@ -65,9 +67,8 @@ fn sanitize(bytes: &[u8]) -> String {
 
 fn contains_bytes(hay: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty()
-        && hay
-            .windows(needle.len().min(hay.len()))
-            .any(|w| w == needle)
+        && hay.len() >= needle.len()
+        && hay.windows(needle.len()).any(|w| w == needle)
 }
 
 fn parse_value_u32(text: &str, prefix: &str) -> Option<u32> {
@@ -3007,32 +3008,26 @@ impl Suite {
                 std::thread::sleep(Duration::from_millis(30));
                 let r_sig = s.feed(&[3]);
                 checks.push(("feed_canary_err", matches!(r_sig, Err(-1))));
-                checks.push(("canary_alive_after_feed", test_kill(cpid, 0) == 0));
+                checks.push(("canary_alive_after_feed", canary.is_alive()));
                 let r_resz = s.resize(44, 120);
                 checks.push(("resize_canary_err", matches!(r_resz, Err(-1))));
-                checks.push(("canary_alive_after_resize", test_kill(cpid, 0) == 0));
+                checks.push(("canary_alive_after_resize", canary.is_alive()));
                 let _ = s.set_fg_pgid_for_test(2147480000);
                 checks.push(("feed_arbitrary_err", matches!(s.feed(&[3]), Err(-1))));
                 checks.push(("resize_arbitrary_err", matches!(s.resize(45, 121), Err(-1))));
-                checks.push((
-                    "canary_alive_after_resize_arbitrary",
-                    test_kill(cpid, 0) == 0,
-                ));
+                checks.push(("canary_alive_after_resize_arbitrary", canary.is_alive()));
                 let _ = s.set_fg_pgid_for_test(0);
                 checks.push(("feed_zero_err", matches!(s.feed(&[3]), Err(-3))));
                 checks.push(("resize_zero_err", matches!(s.resize(46, 122), Err(-3))));
-                checks.push(("canary_alive_after_resize_zero", test_kill(cpid, 0) == 0));
+                checks.push(("canary_alive_after_resize_zero", canary.is_alive()));
                 let _ = s.set_fg_pgid_for_test(-7);
                 checks.push(("feed_negative_err", matches!(s.feed(&[3]), Err(-3))));
                 checks.push(("resize_negative_err", matches!(s.resize(47, 123), Err(-3))));
-                checks.push((
-                    "canary_alive_after_resize_negative",
-                    test_kill(cpid, 0) == 0,
-                ));
+                checks.push(("canary_alive_after_resize_negative", canary.is_alive()));
                 let _ = s.set_fg_pgid_for_test(guest);
                 let r_ok = s.feed(&[3]);
                 checks.push(("feed_valid_ok", matches!(r_ok, Ok(()))));
-                checks.push(("canary_alive_after_all", test_kill(cpid, 0) == 0));
+                checks.push(("canary_alive_after_all", canary.is_alive()));
                 let _ = test_kill(cpid, 9);
                 let _ = canary.wait();
                 let st_exit = s.wait_exit(Duration::from_secs(3));
@@ -3122,7 +3117,7 @@ impl Suite {
                     "ZD_VSEAT_B4_TIOCSWINSZ_INVALID_RET=-1 ERRNO=1",
                     Duration::from_secs(4),
                 );
-                let alive = test_kill(cpid, 0) == 0;
+                let alive = canary.is_alive();
                 let _ = test_kill(cpid, 9);
                 let _ = canary.wait();
                 let st = s.wait_exit(Duration::from_secs(3));
@@ -3234,6 +3229,779 @@ impl Suite {
         self.case("b4_host_eof_publish_fail", ok)
     }
 
+    fn p0_wait_pid_gone(pid: i32, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if pid <= 1 {
+                return false;
+            }
+            if !std::path::Path::new(&format!("/proc/{}", pid)).exists() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    pub fn run_p0_termios_default_utf8_edit(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/tmp/zd_sv_vseat_test", &["p0-termios-default"]) {
+            Ok(mut s) => {
+                let ready = s.wait_for("ZD_VSEAT_P0_TERMIOS_READY=1", Duration::from_secs(4));
+                let snap = s.snapshot_state().ok();
+                let host_iutf8 = snap
+                    .map(|st| (st.termios.iflag & IUTF8) != 0)
+                    .unwrap_or(false);
+                let host_no_flow = snap
+                    .map(|st| (st.termios.iflag & (IXON | IXOFF)) == 0)
+                    .unwrap_or(false);
+                let guest_def = s.wait_for("DEF_OK=1", Duration::from_secs(2))
+                    && s.wait_for("ZD_VSEAT_P0_DEFAULT_RET=0 ERRNO=0", Duration::from_secs(2));
+                let start1 = s.output_len();
+                let mut in1 = Vec::new();
+                in1.extend_from_slice("中".as_bytes());
+                in1.push(0x7f);
+                in1.extend_from_slice(b"A\n");
+                let _ = s.feed(&in1);
+                let edit1 = s.wait_for("ZD_VSEAT_P0_EDIT1_RET=2 HEX=410a", Duration::from_secs(4));
+                let echo1 = s.output_since(start1);
+                let erase1 = echo1
+                    .windows(6)
+                    .any(|w| w == [0xE4, 0xB8, 0xAD, 0x08, 0x20, 0x08]);
+                let start2 = s.output_len();
+                let mut in2 = Vec::new();
+                in2.extend_from_slice("😀".as_bytes());
+                in2.push(0x7f);
+                in2.extend_from_slice(b"B\n");
+                let _ = s.feed(&in2);
+                let edit2 = s.wait_for("ZD_VSEAT_P0_EDIT2_RET=2 HEX=420a", Duration::from_secs(4));
+                let echo2 = s.output_since(start2);
+                let erase2 = echo2
+                    .windows(7)
+                    .any(|w| w == [0xF0, 0x9F, 0x98, 0x80, 0x08, 0x20, 0x08]);
+                let _ = s.feed(b"x\x13y\n");
+                let edit3 = s.wait_for(
+                    "ZD_VSEAT_P0_EDIT3_RET=4 HEX=7813790a",
+                    Duration::from_secs(4),
+                );
+                let helper_ok =
+                    s.wait_for("ZD_VSEAT_P0_TERMIOS_HELPER_OK=1", Duration::from_secs(2));
+                let st = s.wait_exit(Duration::from_secs(3));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let text = sanitize(&s.output_bytes());
+                for (n, v) in [
+                    ("ready", ready),
+                    ("host_iutf8", host_iutf8),
+                    ("host_no_flow", host_no_flow),
+                    ("guest_def", guest_def),
+                    ("edit1", edit1),
+                    ("erase1_single_codepoint_echo", erase1),
+                    ("edit2", edit2),
+                    ("erase2_single_codepoint_echo", erase2),
+                    ("edit3_ctrl_s_as_data", edit3),
+                    ("helper_ok", helper_ok),
+                    ("exit0", st.map(|e| e.success()).unwrap_or(false)),
+                    ("no_fail", !text.contains("ZD_VSEAT_FAIL:")),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL p0_termios_default_utf8_edit:{}", n);
+                        ok = false;
+                    }
+                }
+                if !ok {
+                    for line in text.lines() {
+                        if line.starts_with("ZD_VSEAT_P0_") || line.starts_with("ZD_VSEAT_FAIL") {
+                            println!("ZD_VSEAT_DIAG {}", line);
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                println!(
+                    "ZD_VSEAT_ASSERT_FAIL p0_termios_default_utf8_edit spawn:{}",
+                    e
+                );
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_P0_TERMIOS_DEFAULT_OK");
+        }
+        self.case("p0_termios_default_utf8_edit", ok)
+    }
+
+    pub fn run_p0_tcflush_input_inq(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/tmp/zd_sv_vseat_test", &["p0-tcflush-inq"]) {
+            Ok(mut s) => {
+                let s1 = s.wait_for("ZD_VSEAT_P0_INQ_STAGE=1", Duration::from_secs(4));
+                let _ = s.feed(b"abc");
+                let inq1 = s.wait_for("ZD_VSEAT_P0_INQ1=3", Duration::from_secs(4));
+                let fl1 = s.wait_for(
+                    "ZD_VSEAT_P0_TCFLUSH_IN_RET=0 ERRNO=0",
+                    Duration::from_secs(4),
+                );
+                let inq2 = s.wait_for("ZD_VSEAT_P0_INQ2=0", Duration::from_secs(2));
+                let rd = s.wait_for(
+                    "ZD_VSEAT_P0_READ_AFTER_FLUSH=-1 ERRNO=11",
+                    Duration::from_secs(4),
+                );
+                let s2 = s.wait_for("ZD_VSEAT_P0_INQ_STAGE=2", Duration::from_secs(4));
+                let _ = s.feed(&[4]);
+                let inq3 = s.wait_for("ZD_VSEAT_P0_INQ3=1", Duration::from_secs(4));
+                let fl2 = s.wait_for(
+                    "ZD_VSEAT_P0_TCFLUSH_VEOF_RET=0 ERRNO=0",
+                    Duration::from_secs(4),
+                );
+                let inq4 = s.wait_for("ZD_VSEAT_P0_INQ4=0", Duration::from_secs(2));
+                let s3 = s.wait_for("ZD_VSEAT_P0_INQ_STAGE=3", Duration::from_secs(4));
+                let _ = s.feed(b"ok\n");
+                let inq5 = s.wait_for("ZD_VSEAT_P0_INQ5=3", Duration::from_secs(4));
+                let bad = s.wait_for("ZD_VSEAT_P0_TCFLSH_BAD=-1 ERRNO=22", Duration::from_secs(4));
+                let badp = s.wait_for("ZD_VSEAT_P0_INQ_BADPTR=-1 ERRNO=14", Duration::from_secs(4));
+                let helper_ok = s.wait_for("ZD_VSEAT_P0_INQ_HELPER_OK=1", Duration::from_secs(2));
+                let done = s.wait_for("ZD_VSEAT_P0_INQ_DONE=1", Duration::from_secs(2));
+                let st = s.wait_exit(Duration::from_secs(3));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let text = sanitize(&s.output_bytes());
+                for (n, v) in [
+                    ("stage1", s1),
+                    ("inq1_pending_canonical", inq1),
+                    ("tcflush_in", fl1),
+                    ("inq2_zero", inq2),
+                    ("nonblock_eagain_after_flush", rd),
+                    ("stage2", s2),
+                    ("inq3_veof_unit", inq3),
+                    ("tcflush_veof", fl2),
+                    ("inq4_zero", inq4),
+                    ("stage3", s3),
+                    ("inq5_socket_bytes", inq5),
+                    ("tcflush_bad_einval", bad),
+                    ("inq_badptr_efault", badp),
+                    ("helper_ok", helper_ok),
+                    ("done", done),
+                    ("exit0", st.map(|e| e.success()).unwrap_or(false)),
+                    ("no_fail", !text.contains("ZD_VSEAT_FAIL:")),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL p0_tcflush_input_inq:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL p0_tcflush_input_inq spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_P0_TCFLSH_INQ_OK");
+        }
+        self.case("p0_tcflush_input_inq", ok)
+    }
+
+    pub fn run_p0_tcflush_output(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/tmp/zd_sv_vseat_test", &["p0-tcflush-out"]) {
+            Ok(mut s) => {
+                let ready = s.wait_for("ZD_VSEAT_P0_OUT_READY=1", Duration::from_secs(4));
+                let before = s.wait_for("ZD_VSEAT_P0_OUT_TOKEN_BEFORE", Duration::from_secs(4));
+                let _ = s.feed(b"go\n");
+                let flush1 = s.wait_for(
+                    "ZD_VSEAT_P0_OUT_TCOFLUSH_RET=0 ERRNO=0",
+                    Duration::from_secs(4),
+                );
+                let after = s.wait_for("ZD_VSEAT_P0_OUT_TOKEN_AFTER", Duration::from_secs(4));
+                let token2 = s.wait_for("ZD_VSEAT_P0_OUT_TOKEN2", Duration::from_secs(4));
+                let mid = sanitize(&s.output_bytes());
+                let mid_clear = !mid.contains("ZD_VSEAT_P0_OUT_TOKEN_BEFORE");
+                let _ = s.feed(b"go2\n");
+                let flush2 = s.wait_for(
+                    "ZD_VSEAT_P0_OUT_TCIOFLUSH_RET=0 ERRNO=0",
+                    Duration::from_secs(4),
+                );
+                let after2 = s.wait_for("ZD_VSEAT_P0_OUT_TOKEN_AFTER2", Duration::from_secs(4));
+                let bad = s.wait_for(
+                    "ZD_VSEAT_P0_OUT_TCFLSH_BAD=-1 ERRNO=22",
+                    Duration::from_secs(4),
+                );
+                let done = s.wait_for("ZD_VSEAT_P0_OUT_DONE=1", Duration::from_secs(4));
+                let st = s.wait_exit(Duration::from_secs(3));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let text = sanitize(&s.output_bytes());
+                let clear2 = !text.contains("ZD_VSEAT_P0_OUT_TOKEN_AFTER\n")
+                    && !text.contains("ZD_VSEAT_P0_OUT_TOKEN2\n");
+                for (n, v) in [
+                    ("ready", ready),
+                    ("before", before),
+                    ("flush1", flush1),
+                    ("after", after),
+                    ("token2", token2),
+                    ("mid_clear_drop_old", mid_clear),
+                    ("flush2", flush2),
+                    ("after2", after2),
+                    ("bad_einval", bad),
+                    ("done", done),
+                    ("second_clear", clear2),
+                    ("exit0", st.map(|e| e.success()).unwrap_or(false)),
+                    ("no_fail", !text.contains("ZD_VSEAT_FAIL:")),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL p0_tcflush_output:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL p0_tcflush_output spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_P0_TCFLSH_OUT_OK");
+        }
+        self.case("p0_tcflush_output", ok)
+    }
+
+    pub fn run_p0_tcsbrk_tcdrain(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/tmp/zd_sv_vseat_test", &["p0-tcsbrk"]) {
+            Ok(mut s) => {
+                let ready = s.wait_for("ZD_VSEAT_P0_TCSBRK_READY=1", Duration::from_secs(4));
+                let drain = s.wait_for(
+                    "ZD_VSEAT_P0_TCSBRK_DRAIN_RET=0 ERRNO=0",
+                    Duration::from_secs(4),
+                );
+                let brk = s.wait_for(
+                    "ZD_VSEAT_P0_TCSBRK_BREAK_RET=-1 ERRNO=95",
+                    Duration::from_secs(4),
+                );
+                let sb = s.wait_for(
+                    "ZD_VSEAT_P0_TIOCSBRK_RET=-1 ERRNO=25",
+                    Duration::from_secs(2),
+                );
+                let cb = s.wait_for(
+                    "ZD_VSEAT_P0_TIOCCBRK_RET=-1 ERRNO=25",
+                    Duration::from_secs(2),
+                );
+                let neg = s.wait_for(
+                    "ZD_VSEAT_P0_TCSBRK_NEG_RET=-1 ERRNO=22",
+                    Duration::from_secs(2),
+                );
+                let arg2 = s.wait_for(
+                    "ZD_VSEAT_P0_TCSBRK_ARG2_RET=0 ERRNO=0",
+                    Duration::from_secs(2),
+                );
+                let done = s.wait_for("ZD_VSEAT_P0_TCSBRK_DONE=1", Duration::from_secs(4));
+                let st = s.wait_exit(Duration::from_secs(3));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let text = sanitize(&s.output_bytes());
+                let token = text.contains("ZD_VSEAT_P0_DRAIN_TOKEN");
+                for (n, v) in [
+                    ("ready", ready),
+                    ("drain", drain),
+                    ("break_eopnotsupp", brk),
+                    ("tiocsbrk_enotty", sb),
+                    ("tioccbrk_enotty", cb),
+                    ("neg_einval", neg),
+                    ("arg2_drain", arg2),
+                    ("done", done),
+                    ("drain_token_output_present", token),
+                    ("exit0", st.map(|e| e.success()).unwrap_or(false)),
+                    ("no_fail", !text.contains("ZD_VSEAT_FAIL:")),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL p0_tcsbrk_tcdrain:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL p0_tcsbrk_tcdrain spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_P0_TCSBRK_OK");
+        }
+        self.case("p0_tcsbrk_tcdrain", ok)
+    }
+
+    pub fn run_p0_tcxonc_flow(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/tmp/zd_sv_vseat_test", &["p0-tcxonc"]) {
+            Ok(mut s) => {
+                std::thread::sleep(Duration::from_millis(300));
+                let paused_text = sanitize(&s.output_bytes());
+                let paused = !paused_text.contains("ZD_VSEAT_P0_FLOW_PAUSED_TOKEN");
+                let _ = s.feed(b"go\n");
+                let on = s.wait_for(
+                    "ZD_VSEAT_P0_FLOW_OFF_RET=0 ERRNO=0 ON_RET=0 ON_ERRNO=0",
+                    Duration::from_secs(4),
+                );
+                let ready = s.wait_for("ZD_VSEAT_P0_FLOW_READY=1", Duration::from_secs(4));
+                let resumed = s.wait_for("ZD_VSEAT_P0_FLOW_PAUSED_TOKEN", Duration::from_secs(4));
+                let ioff = s.wait_for(
+                    "ZD_VSEAT_P0_FLOW_TCIOFF=-1 ERRNO=95",
+                    Duration::from_secs(2),
+                );
+                let ion = s.wait_for("ZD_VSEAT_P0_FLOW_TCION=-1 ERRNO=95", Duration::from_secs(2));
+                let bad = s.wait_for("ZD_VSEAT_P0_FLOW_BAD=-1 ERRNO=22", Duration::from_secs(2));
+                let done = s.wait_for("ZD_VSEAT_P0_FLOW_DONE=1", Duration::from_secs(2));
+                let st = s.wait_exit(Duration::from_secs(3));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let text = sanitize(&s.output_bytes());
+                for (n, v) in [
+                    ("ready", ready),
+                    ("tcooff_paused_output", paused),
+                    ("tcoon_resumed", on),
+                    ("paused_token_resumed", resumed),
+                    ("tcioff_eopnotsupp", ioff),
+                    ("tcion_eopnotsupp", ion),
+                    ("bad_einval", bad),
+                    ("done", done),
+                    ("exit0", st.map(|e| e.success()).unwrap_or(false)),
+                    ("no_fail", !text.contains("ZD_VSEAT_FAIL:")),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL p0_tcxonc_flow:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL p0_tcxonc_flow spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_P0_TCXONC_OK");
+        }
+        self.case("p0_tcxonc_flow", ok)
+    }
+
+    pub fn run_p0_nonblock_read(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/tmp/zd_sv_vseat_test", &["p0-nonblock"]) {
+            Ok(mut s) => {
+                let ready = s.wait_for("ZD_VSEAT_P0_NB_READY=1", Duration::from_secs(4));
+                let empty = s.wait_for(
+                    "ZD_VSEAT_P0_NB_EMPTY_RET=-1 ERRNO=11 FAST=1",
+                    Duration::from_secs(2),
+                );
+                let sp = s.wait_for("ZD_VSEAT_P0_NB_STAGE_PARTIAL=1", Duration::from_secs(4));
+                let _ = s.feed(b"abc");
+                let partial = s.wait_for(
+                    "ZD_VSEAT_P0_NB_PARTIAL_INQ=3 RET=-1 ERRNO=11",
+                    Duration::from_secs(4),
+                );
+                let nbf = s.wait_for("ZD_VSEAT_P0_NB_FLUSH_RET=0 ERRNO=0", Duration::from_secs(2));
+                let sl = s.wait_for("ZD_VSEAT_P0_NB_STAGE_LINE=1", Duration::from_secs(4));
+                let _ = s.feed(b"go\n");
+                let line = s.wait_for(
+                    "ZD_VSEAT_P0_NB_LINE_INQ=3 RET=3 ERRNO=0 HEX=676f0a",
+                    Duration::from_secs(4),
+                );
+                let vboth = s.wait_for(
+                    "ZD_VSEAT_P0_NB_VBOTH_RET=-1 ERRNO=11 FAST=1",
+                    Duration::from_secs(2),
+                );
+                let v0t2 = s.wait_for(
+                    "ZD_VSEAT_P0_NB_V0T2_RET=-1 ERRNO=11 FAST=1",
+                    Duration::from_secs(2),
+                );
+                let v0t0 = s.wait_for(
+                    "ZD_VSEAT_P0_NB_V0T0_RET=-1 ERRNO=11 FAST=1",
+                    Duration::from_secs(2),
+                );
+                let bs = s.wait_for("ZD_VSEAT_P0_NB_BLOCK_STAGE=1", Duration::from_secs(4));
+                std::thread::sleep(Duration::from_millis(100));
+                let _ = s.feed(b"Z");
+                let block = s.wait_for(
+                    "ZD_VSEAT_P0_NB_BLOCK_RET=1 ERRNO=0 HEX=5a",
+                    Duration::from_secs(4),
+                );
+                let st = s.wait_exit(Duration::from_secs(3));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let text = sanitize(&s.output_bytes());
+                for (n, v) in [
+                    ("ready", ready),
+                    ("empty_eagain", empty),
+                    ("stage_partial", sp),
+                    ("partial_canonical_eagain", partial),
+                    ("flush_input_before_line", nbf),
+                    ("stage_line", sl),
+                    ("line_nonblock_data", line),
+                    ("vmin1_vtime1_eagain", vboth),
+                    ("vmin0_vtime2_eagain", v0t2),
+                    ("vmin0_vtime0_eagain", v0t0),
+                    ("block_stage", bs),
+                    ("blocking_read_after_clear", block),
+                    ("exit0", st.map(|e| e.success()).unwrap_or(false)),
+                    ("no_fail", !text.contains("ZD_VSEAT_FAIL:")),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL p0_nonblock_read:{}", n);
+                        ok = false;
+                    }
+                }
+                if !ok {
+                    for line in text.lines() {
+                        if line.starts_with("ZD_VSEAT_P0_") || line.starts_with("ZD_VSEAT_FAIL") {
+                            println!("ZD_VSEAT_DIAG {}", line);
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL p0_nonblock_read spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_P0_NONBLOCK_OK");
+        }
+        self.case("p0_nonblock_read", ok)
+    }
+
+    pub fn run_p0_poll_epoll(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/tmp/zd_sv_vseat_test", &["p0-poll-epoll"]) {
+            Ok(mut s) => {
+                let ready = s.wait_for("ZD_VSEAT_P0_POLL_READY=1", Duration::from_secs(4));
+                let empty = s.wait_for(
+                    "ZD_VSEAT_P0_POLL_EMPTY_RET=0 REVENTS=0",
+                    Duration::from_secs(2),
+                );
+                let eempty = s.wait_for(
+                    "ZD_VSEAT_P0_EPOLL_EMPTY_RET=0 CTL=0",
+                    Duration::from_secs(2),
+                );
+                let sp = s.wait_for("ZD_VSEAT_P0_POLL_STAGE_PARTIAL=1", Duration::from_secs(4));
+                let _ = s.feed(b"abc");
+                let pending = s.wait_for(
+                    "ZD_VSEAT_P0_POLL_PENDING_RET=1 REVENTS=1",
+                    Duration::from_secs(4),
+                );
+                let epending = s.wait_for(
+                    "ZD_VSEAT_P0_EPOLL_PENDING_RET=1 EVENTS=1 DATA=12345678",
+                    Duration::from_secs(4),
+                );
+                let after_flush = s.wait_for(
+                    "ZD_VSEAT_P0_POLL_AFTER_INPUT_FLUSH=0",
+                    Duration::from_secs(4),
+                );
+                let sv = s.wait_for("ZD_VSEAT_P0_POLL_STAGE_VEOF=1", Duration::from_secs(4));
+                let fr1 = s.feed(&[4]);
+                let st1 = s.snapshot_state().ok();
+                let t_feed = std::time::Instant::now();
+                let pveof = s.wait_for(
+                    "ZD_VSEAT_P0_POLL_VEOF_RET=1 REVENTS=1",
+                    Duration::from_secs(4),
+                );
+                if !pveof {
+                    let st2 = s.snapshot_state().ok();
+                    println!(
+                        "ZD_VSEAT_DIAG feed1={:?} st1={:?} st2={:?} elapsed={:?}",
+                        fr1,
+                        st1.map(|x| (x.eof_seq, x.eof_ack, x.pending_len)),
+                        st2.map(|x| (x.eof_seq, x.eof_ack, x.pending_len)),
+                        t_feed.elapsed()
+                    );
+                }
+                let rveof = s.wait_for(
+                    "ZD_VSEAT_P0_VEOF_READ_RET=0 ERRNO=0",
+                    Duration::from_secs(4),
+                );
+                let after_veof_p =
+                    s.wait_for("ZD_VSEAT_P0_POLL_AFTER_VEOF=0", Duration::from_secs(2));
+                let after_veof_e =
+                    s.wait_for("ZD_VSEAT_P0_EPOLL_AFTER_VEOF=0", Duration::from_secs(2));
+                let sv2 = s.wait_for("ZD_VSEAT_P0_POLL_STAGE_VEOF2=1", Duration::from_secs(4));
+                let _ = s.feed(&[4]);
+                let eveof = s.wait_for(
+                    "ZD_VSEAT_P0_EPOLL_VEOF_RET=1 EVENTS=1 DATA=12345678",
+                    Duration::from_secs(4),
+                );
+                let rveof2 = s.wait_for(
+                    "ZD_VSEAT_P0_VEOF2_READ_RET=0 ERRNO=0",
+                    Duration::from_secs(4),
+                );
+                let after_veof2 =
+                    s.wait_for("ZD_VSEAT_P0_EPOLL_AFTER_VEOF2=0", Duration::from_secs(2));
+                let epipe = s.wait_for(
+                    "ZD_VSEAT_P0_EPOLL_PIPE_RET=1 EVENTS=1 DATA=abcdef",
+                    Duration::from_secs(4),
+                );
+                let pmixed = s.wait_for(
+                    "ZD_VSEAT_P0_POLL_MIXED_RET=1 SEAT_REVENTS=0 PIPE_REVENTS=1",
+                    Duration::from_secs(4),
+                );
+                let done = s.wait_for("ZD_VSEAT_P0_POLL_DONE=1", Duration::from_secs(2));
+                let st = s.wait_exit(Duration::from_secs(3));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let text = sanitize(&s.output_bytes());
+                for (n, v) in [
+                    ("ready", ready),
+                    ("poll_empty_timeout", empty),
+                    ("epoll_empty_timeout", eempty),
+                    ("stage_partial", sp),
+                    ("poll_pending_readable", pending),
+                    ("epoll_pending_readable", epending),
+                    ("poll_after_input_flush", after_flush),
+                    ("stage_veof", sv),
+                    ("poll_veof_readable", pveof),
+                    ("read_veof_zero", rveof),
+                    ("poll_after_veof_timeout", after_veof_p),
+                    ("epoll_after_veof_timeout", after_veof_e),
+                    ("stage_veof2", sv2),
+                    ("epoll_veof_readable", eveof),
+                    ("read_veof2_zero", rveof2),
+                    ("epoll_after_veof2_timeout", after_veof2),
+                    ("epoll_pipe_mixed", epipe),
+                    ("poll_mixed_seat_pipe", pmixed),
+                    ("done", done),
+                    ("exit0", st.map(|e| e.success()).unwrap_or(false)),
+                    ("no_fail", !text.contains("ZD_VSEAT_FAIL:")),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL p0_poll_epoll:{}", n);
+                        ok = false;
+                    }
+                }
+                if !ok {
+                    for line in text.lines() {
+                        if line.starts_with("ZD_VSEAT_P0_") || line.starts_with("ZD_VSEAT_FAIL") {
+                            println!("ZD_VSEAT_DIAG {}", line);
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL p0_poll_epoll spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_P0_POLL_EPOLL_OK");
+        }
+        self.case("p0_poll_epoll", ok)
+    }
+
+    pub fn run_p0_output_queue(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/tmp/zd_sv_vseat_test", &["p0-output-queue"]) {
+            Ok(mut s) => {
+                let begin = s.wait_for("ZD_VSEAT_P0_OUTQ_BEGIN", Duration::from_secs(4));
+                let _ = s.feed(b"g\n");
+                let done = s.wait_for("ZD_VSEAT_P0_OUTQ_DONE=1", Duration::from_secs(8));
+                let st = s.wait_exit(Duration::from_secs(5));
+                let closed = s.wait_closed(Duration::from_secs(1));
+                let cap = s.output_cap();
+                let len = s.output_len();
+                let eof = s.output_eof();
+                let snap = s.output_bytes();
+                let marker = b"ZD_VSEAT_P0_OUTQ_DONE=1\r\n";
+                let ends = snap.ends_with(marker);
+                let no_begin = !String::from_utf8_lossy(&snap).contains("ZD_VSEAT_P0_OUTQ_BEGIN");
+                let digits_ok = if ends && snap.len() > marker.len() {
+                    let pre = &snap[..snap.len() - marker.len()];
+                    pre.iter().all(|b| (b'0'..=b'9').contains(b))
+                        && pre.windows(2).all(|w| {
+                            let a = w[0] - b'0';
+                            let b = w[1] - b'0';
+                            b == (a + 1) % 10
+                        })
+                } else {
+                    false
+                };
+                let mut take_ok = true;
+                let first_take = s.take_output(4096, 0);
+                match &first_take {
+                    TakeResult::Data(d) => {
+                        if d.len() != 4096 || &snap[..4096] != &d[..] {
+                            take_ok = false;
+                        }
+                    }
+                    _ => take_ok = false,
+                }
+                let rest_len = snap.len().saturating_sub(4096);
+                let rest_take = s.take_output(DEFAULT_OUTPUT_CAP, 0);
+                match &rest_take {
+                    TakeResult::Data(d) => {
+                        if d.len() != rest_len || &snap[4096..] != &d[..] {
+                            take_ok = false;
+                        }
+                    }
+                    _ => take_ok = false,
+                }
+                let eof_take = s.take_output(16, 50) == TakeResult::Eof;
+                let zero_max = s.take_output(0, 50) == TakeResult::Timeout;
+                let text = String::from_utf8_lossy(&snap);
+                for (n, v) in [
+                    ("begin", begin),
+                    ("done_marker", done),
+                    ("exit0", st.map(|e| e.success()).unwrap_or(false)),
+                    ("closed_eof", closed),
+                    ("cap_256k", cap == DEFAULT_OUTPUT_CAP && cap == 262144),
+                    ("len_capped", len == cap),
+                    ("eof_flag", eof),
+                    ("snap_len_cap", snap.len() == cap),
+                    ("ends_with_done", ends),
+                    ("drop_oldest_no_begin", no_begin),
+                    ("tail_pattern_continuous", digits_ok),
+                    ("take_data_prefix_and_rest", take_ok),
+                    ("take_eof_after_drain", eof_take),
+                    ("take_zero_max_timeout_compat", zero_max),
+                    ("no_fail", !text.contains("ZD_VSEAT_FAIL:")),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL p0_output_queue:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL p0_output_queue spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_P0_OUTPUT_QUEUE_OK");
+        }
+        self.case("p0_output_queue", ok)
+    }
+
+    pub fn run_p0_process_group_cleanup(&mut self) -> bool {
+        let mut ok = true;
+        let mut canary = spawn_test_canary().ok();
+        // 1) Normal leader exit: background child in the guest session must be reaped.
+        match self.session("/tmp/zd_sv_vseat_test", &["p0-bg-cleanup", "normal"]) {
+            Ok(mut s) => {
+                let start = s.output_len();
+                let bg = wait_parse_i32(&s, start, "ZD_VSEAT_P0_BG_PID=", Duration::from_secs(4));
+                let gpid = s.guest_pid;
+                let mode = s.wait_for("ZD_VSEAT_P0_BG_MODE_NORMAL=1", Duration::from_secs(4));
+                let st = s.wait_exit(Duration::from_secs(5));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let bg_gone = bg
+                    .map(|p| Self::p0_wait_pid_gone(p, Duration::from_secs(2)))
+                    .unwrap_or(false);
+                let leader_gone = Self::p0_wait_pid_gone(gpid, Duration::from_secs(2));
+                for (n, v) in [
+                    ("normal_bg_pid", bg.is_some()),
+                    ("normal_mode", mode),
+                    ("normal_exit0", st.map(|e| e.success()).unwrap_or(false)),
+                    ("normal_bg_gone", bg_gone),
+                    ("normal_leader_reaped", leader_gone),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL p0_process_group_cleanup:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!(
+                    "ZD_VSEAT_ASSERT_FAIL p0_process_group_cleanup:normal spawn:{}",
+                    e
+                );
+                ok = false;
+            }
+        }
+        // 2) Leader killed by SIGKILL (abnormal exit): background child still reaped.
+        match self.session("/tmp/zd_sv_vseat_test", &["p0-bg-cleanup", "kill"]) {
+            Ok(mut s) => {
+                let start = s.output_len();
+                let bg = wait_parse_i32(&s, start, "ZD_VSEAT_P0_BG_PID=", Duration::from_secs(4));
+                let gpid = s.guest_pid;
+                let mode = s.wait_for("ZD_VSEAT_P0_BG_MODE_KILL=1", Duration::from_secs(4));
+                let st = s.wait_exit(Duration::from_secs(5));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let bg_gone = bg
+                    .map(|p| Self::p0_wait_pid_gone(p, Duration::from_secs(2)))
+                    .unwrap_or(false);
+                let leader_gone = Self::p0_wait_pid_gone(gpid, Duration::from_secs(2));
+                let sigkill = st.map(|e| e.signal() == Some(9)).unwrap_or(false);
+                for (n, v) in [
+                    ("kill_bg_pid", bg.is_some()),
+                    ("kill_mode", mode),
+                    ("kill_leader_sigkill", sigkill),
+                    ("kill_bg_gone", bg_gone),
+                    ("kill_leader_reaped", leader_gone),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL p0_process_group_cleanup:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!(
+                    "ZD_VSEAT_ASSERT_FAIL p0_process_group_cleanup:kill spawn:{}",
+                    e
+                );
+                ok = false;
+            }
+        }
+        // 3) Drop/shutdown while guest leader and background child are alive.
+        match self.session("/tmp/zd_sv_vseat_test", &["p0-bg-cleanup", "stay"]) {
+            Ok(s) => {
+                let start = s.output_len();
+                let bg = wait_parse_i32(&s, start, "ZD_VSEAT_P0_BG_PID=", Duration::from_secs(4));
+                let gpid = s.guest_pid;
+                let mode = s.wait_for("ZD_VSEAT_P0_BG_MODE_STAY=1", Duration::from_secs(4));
+                let bg_alive_before = bg
+                    .map(|p| std::path::Path::new(&format!("/proc/{}", p)).exists())
+                    .unwrap_or(false);
+                drop(s);
+                let bg_gone = bg
+                    .map(|p| Self::p0_wait_pid_gone(p, Duration::from_secs(3)))
+                    .unwrap_or(false);
+                let leader_gone = Self::p0_wait_pid_gone(gpid, Duration::from_secs(3));
+                for (n, v) in [
+                    ("drop_bg_pid", bg.is_some()),
+                    ("drop_mode", mode),
+                    ("drop_bg_alive_before_drop", bg_alive_before),
+                    ("drop_bg_gone_after_drop", bg_gone),
+                    ("drop_leader_reaped_after_drop", leader_gone),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL p0_process_group_cleanup:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!(
+                    "ZD_VSEAT_ASSERT_FAIL p0_process_group_cleanup:drop spawn:{}",
+                    e
+                );
+                ok = false;
+            }
+        }
+        // 4) Non-seat host-session canary must not be killed by group cleanup.
+        let canary_alive = match canary.as_mut() {
+            Some(c) => c.is_alive(),
+            None => false,
+        };
+        if !canary_alive {
+            println!("ZD_VSEAT_ASSERT_FAIL p0_process_group_cleanup:canary_alive");
+            ok = false;
+        }
+        if let Some(mut c) = canary.take() {
+            let cpid = c.id() as i32;
+            let _ = test_kill(cpid, 9);
+            let _ = c.wait();
+        }
+        if ok {
+            println!("ZD_VSEAT_P0_PROCESS_GROUP_OK");
+        }
+        self.case("p0_process_group_cleanup", ok)
+    }
+
     pub fn run(&mut self) -> bool {
         let mut all = true;
         all &= self.run_basic_and_static();
@@ -3273,6 +4041,15 @@ impl Suite {
         all &= self.run_b4_signals_ownership();
         all &= self.run_b4_preexec_publish();
         all &= self.run_b4_host_eof_publish_fail();
+        all &= self.run_p0_termios_default_utf8_edit();
+        all &= self.run_p0_tcflush_input_inq();
+        all &= self.run_p0_tcflush_output();
+        all &= self.run_p0_tcsbrk_tcdrain();
+        all &= self.run_p0_tcxonc_flow();
+        all &= self.run_p0_nonblock_read();
+        all &= self.run_p0_poll_epoll();
+        all &= self.run_p0_output_queue();
+        all &= self.run_p0_process_group_cleanup();
         println!(
             "ZD_VSEAT_SUITE failed_cases={} all_pass={}",
             self.failures,
@@ -3283,12 +4060,14 @@ impl Suite {
             println!("ZD_VSEAT_T35A_B2_OK");
             println!("ZD_VSEAT_T35A_B3_OK");
             println!("ZD_VSEAT_T35A_B4_OK");
+            println!("ZD_VSEAT_T35A_PARITY_P0_OK");
             true
         } else {
             println!("ZD_VSEAT_T35A_BATCH1_FAIL=1");
             println!("ZD_VSEAT_T35A_B2_FAIL=1");
             println!("ZD_VSEAT_T35A_B3_FAIL=1");
             println!("ZD_VSEAT_T35A_B4_FAIL=1");
+            println!("ZD_VSEAT_T35A_PARITY_P0_FAIL=1");
             false
         }
     }

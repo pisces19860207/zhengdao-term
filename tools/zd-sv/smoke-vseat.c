@@ -21,6 +21,8 @@
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
+#include <poll.h>
+#include <sys/epoll.h>
 
 extern char **environ;
 
@@ -38,6 +40,59 @@ extern char **environ;
 #define TIOCSPTLCK 0x40045431UL
 #define FIONBIO 0x5421UL
 #define FIONREAD 0x541BUL
+#ifndef TCFLSH
+#define TCFLSH 0x540BUL
+#endif
+#ifndef TCSBRK
+#define TCSBRK 0x5409UL
+#endif
+#ifndef TCXONC
+#define TCXONC 0x540AUL
+#endif
+#ifndef TIOCSBRK
+#define TIOCSBRK 0x5427UL
+#endif
+#ifndef TIOCCBRK
+#define TIOCCBRK 0x5428UL
+#endif
+#define P0_IUTF8 0x4000U
+#define P0_IXON 0x400U
+#define P0_IXOFF 0x1000U
+#ifndef __NR_nanosleep
+#if defined(__aarch64__)
+#define __NR_nanosleep 101
+#else
+#define __NR_nanosleep 35
+#endif
+#endif
+#ifndef __NR_ppoll
+#if defined(__aarch64__)
+#define __NR_ppoll 73
+#else
+#define __NR_ppoll 271
+#endif
+#endif
+#ifndef __NR_epoll_create1
+#if defined(__aarch64__)
+#define __NR_epoll_create1 20
+#else
+#define __NR_epoll_create1 291
+#endif
+#endif
+#ifndef __NR_epoll_ctl
+#if defined(__aarch64__)
+#define __NR_epoll_ctl 21
+#else
+#define __NR_epoll_ctl 233
+#endif
+#endif
+#ifndef __NR_epoll_pwait
+#if defined(__aarch64__)
+#define __NR_epoll_pwait 22
+#else
+#define __NR_epoll_pwait 281
+#endif
+#endif
 
 #define ZD_S_IFMT 0170000U
 #define ZD_S_IFCHR 0020000U
@@ -1907,6 +1962,547 @@ static int mode_tiocswinsz_invalid_fg(void) {
     return (r == -1 && (e == EPERM || e == ESRCH)) ? 0 : 1;
 }
 
+/* ===== T35 A parity P0 guest helpers ===== */
+static void p0_sleep_ms(int ms) {
+    struct timespec ts;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+    (void)syscall(__NR_nanosleep, (long)&ts, 0L, 0L, 0L, 0L, 0L);
+}
+static long long p0_now_ms(void) {
+    struct timespec ts;
+    ts.tv_sec = 0;
+    ts.tv_nsec = 0;
+    if (syscall(__NR_clock_gettime, (long)CLOCK_MONOTONIC, (long)&ts, 0L, 0L,
+                0L, 0L) != 0)
+        return -1;
+    return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000L);
+}
+static void p0_hex(char *out, size_t cap, const unsigned char *b, size_t n) {
+    static const char hd[] = "0123456789abcdef";
+    size_t o = 0;
+    if (cap == 0) return;
+    for (size_t i = 0; i < n && o + 2 < cap; i++) {
+        out[o++] = hd[(b[i] >> 4) & 0xf];
+        out[o++] = hd[b[i] & 0xf];
+    }
+    out[o] = '\0';
+}
+static long p0_inq(int *out) {
+    int v = -1;
+    long r = x_ioctl(0, FIONREAD, &v);
+    if (out) *out = v;
+    return r;
+}
+static int p0_wait_inq_at_least(int want, int timeout_ms) {
+    int last = -1;
+    long long dl = p0_now_ms() + (long long)timeout_ms;
+    for (;;) {
+        if (p0_inq(&last) == 0 && last >= want) return last;
+        if (p0_now_ms() >= dl) return last;
+        p0_sleep_ms(10);
+    }
+}
+static long p0_set_vmin_vtime(int vmin, int vtime, int canon) {
+    struct zd_termios t;
+    memset(&t, 0, sizeof(t));
+    if (x_ioctl(0, TCGETS, &t) != 0) return -1;
+    if (canon) t.lflag |= ZD_VSEAT_ICANON;
+    else t.lflag &= ~(ZD_VSEAT_ICANON | ZD_VSEAT_ECHO);
+    t.cc[ZD_VSEAT_VTIME] = (uint8_t)vtime;
+    t.cc[ZD_VSEAT_VMIN] = (uint8_t)vmin;
+    return x_ioctl(0, TCSETS, &t);
+}
+
+static int mode_p0_termios_default(void) {
+    struct zd_termios t;
+    memset(&t, 0, sizeof(t));
+    errno = 0;
+    long r = x_ioctl(0, TCGETS, &t);
+    int e = errno;
+    int defok = (r == 0) && ((t.iflag & P0_IUTF8) != 0) &&
+                ((t.iflag & (P0_IXON | P0_IXOFF)) == 0);
+    printf("ZD_VSEAT_P0_DEFAULT_RET=%ld ERRNO=%d IFLAG=%x DEF_OK=%d\n", r, e,
+           t.iflag, defok);
+    printf("ZD_VSEAT_P0_TERMIOS_READY=1\n");
+    fflush(stdout);
+    unsigned char b[64];
+    char hx[192];
+    long n1 = x_read(0, b, sizeof(b));
+    p0_hex(hx, sizeof(hx), b, n1 > 0 ? (size_t)n1 : 0);
+    printf("ZD_VSEAT_P0_EDIT1_RET=%ld HEX=%s\n", n1, hx);
+    int ok1 = n1 == 2 && b[0] == 'A' && b[1] == '\n';
+    fflush(stdout);
+    long n2 = x_read(0, b, sizeof(b));
+    p0_hex(hx, sizeof(hx), b, n2 > 0 ? (size_t)n2 : 0);
+    printf("ZD_VSEAT_P0_EDIT2_RET=%ld HEX=%s\n", n2, hx);
+    int ok2 = n2 == 2 && b[0] == 'B' && b[1] == '\n';
+    fflush(stdout);
+    long n3 = x_read(0, b, sizeof(b));
+    p0_hex(hx, sizeof(hx), b, n3 > 0 ? (size_t)n3 : 0);
+    printf("ZD_VSEAT_P0_EDIT3_RET=%ld HEX=%s\n", n3, hx);
+    int ok3 = n3 == 4 && b[0] == 'x' && b[1] == 0x13 && b[2] == 'y' &&
+              b[3] == '\n';
+    int ok = defok && ok1 && ok2 && ok3;
+    printf("ZD_VSEAT_P0_TERMIOS_HELPER_OK=%d\n", ok);
+    fflush(stdout);
+    return ok ? 0 : 1;
+}
+
+static int mode_p0_tcflush_inq(void) {
+    printf("ZD_VSEAT_P0_INQ_STAGE=1\n");
+    fflush(stdout);
+    int i1 = p0_wait_inq_at_least(3, 3000);
+    printf("ZD_VSEAT_P0_INQ1=%d\n", i1);
+    errno = 0;
+    long fr = x_ioctl(0, TCFLSH, (void *)0L);
+    int fe = errno;
+    printf("ZD_VSEAT_P0_TCFLUSH_IN_RET=%ld ERRNO=%d\n", fr, fe);
+    int i2 = -1;
+    (void)p0_inq(&i2);
+    printf("ZD_VSEAT_P0_INQ2=%d\n", i2);
+    long fl = x_fcntl(0, F_GETFL, 0);
+    (void)x_fcntl(0, F_SETFL, fl | O_NONBLOCK);
+    unsigned char b[16];
+    errno = 0;
+    long rr = x_read(0, b, sizeof(b));
+    int re = errno;
+    printf("ZD_VSEAT_P0_READ_AFTER_FLUSH=%ld ERRNO=%d\n", rr, re);
+    (void)x_fcntl(0, F_SETFL, fl);
+    fflush(stdout);
+    printf("ZD_VSEAT_P0_INQ_STAGE=2\n");
+    fflush(stdout);
+    int i3 = p0_wait_inq_at_least(1, 3000);
+    printf("ZD_VSEAT_P0_INQ3=%d\n", i3);
+    errno = 0;
+    long fr2 = x_ioctl(0, TCFLSH, (void *)0L);
+    int fe2 = errno;
+    printf("ZD_VSEAT_P0_TCFLUSH_VEOF_RET=%ld ERRNO=%d\n", fr2, fe2);
+    int i4 = -1;
+    (void)p0_inq(&i4);
+    printf("ZD_VSEAT_P0_INQ4=%d\n", i4);
+    fflush(stdout);
+    printf("ZD_VSEAT_P0_INQ_STAGE=3\n");
+    fflush(stdout);
+    int i5 = p0_wait_inq_at_least(3, 3000);
+    printf("ZD_VSEAT_P0_INQ5=%d\n", i5);
+    errno = 0;
+    long br = x_ioctl(0, TCFLSH, (void *)3L);
+    int be = errno;
+    printf("ZD_VSEAT_P0_TCFLSH_BAD=%ld ERRNO=%d\n", br, be);
+    errno = 0;
+    long bp = x_ioctl(0, FIONREAD, (void *)1L);
+    int bpe = errno;
+    printf("ZD_VSEAT_P0_INQ_BADPTR=%ld ERRNO=%d\n", bp, bpe);
+    printf("ZD_VSEAT_P0_INQ_DONE=1\n");
+    fflush(stdout);
+    int ok = i1 == 3 && fr == 0 && fe == 0 && i2 == 0 && rr == -1 &&
+             re == EAGAIN && i3 == 1 && fr2 == 0 && i4 == 0 && i5 == 3 &&
+             br == -1 && be == EINVAL && bp == -1 && bpe == EFAULT;
+    printf("ZD_VSEAT_P0_INQ_HELPER_OK=%d\n", ok);
+    fflush(stdout);
+    return ok ? 0 : 1;
+}
+
+static int mode_p0_tcflush_out(void) {
+    printf("ZD_VSEAT_P0_OUT_READY=1\n");
+    fflush(stdout);
+    printf("ZD_VSEAT_P0_OUT_TOKEN_BEFORE\n");
+    fflush(stdout);
+    unsigned char b[32];
+    (void)x_read(0, b, sizeof(b));
+    errno = 0;
+    long fr = x_ioctl(0, TCFLSH, (void *)1L);
+    int fe = errno;
+    printf("ZD_VSEAT_P0_OUT_TCOFLUSH_RET=%ld ERRNO=%d\n", fr, fe);
+    printf("ZD_VSEAT_P0_OUT_TOKEN_AFTER\n");
+    printf("ZD_VSEAT_P0_OUT_TOKEN2\n");
+    fflush(stdout);
+    memset(b, 0, sizeof(b));
+    (void)x_read(0, b, sizeof(b));
+    errno = 0;
+    long fr2 = x_ioctl(0, TCFLSH, (void *)2L);
+    int fe2 = errno;
+    printf("ZD_VSEAT_P0_OUT_TCIOFLUSH_RET=%ld ERRNO=%d\n", fr2, fe2);
+    printf("ZD_VSEAT_P0_OUT_TOKEN_AFTER2\n");
+    errno = 0;
+    long br = x_ioctl(0, TCFLSH, (void *)7L);
+    int be = errno;
+    printf("ZD_VSEAT_P0_OUT_TCFLSH_BAD=%ld ERRNO=%d\n", br, be);
+    printf("ZD_VSEAT_P0_OUT_DONE=1\n");
+    fflush(stdout);
+    int ok = fr == 0 && fe == 0 && fr2 == 0 && fe2 == 0 && br == -1 &&
+             be == EINVAL;
+    return ok ? 0 : 1;
+}
+
+static int mode_p0_tcsbrk(void) {
+    printf("ZD_VSEAT_P0_TCSBRK_READY=1\n");
+    fflush(stdout);
+    const char *tok = "ZD_VSEAT_P0_DRAIN_TOKEN\n";
+    (void)x_write(1, tok, strlen(tok));
+    errno = 0;
+    long d = x_ioctl(0, TCSBRK, (void *)1L);
+    int de = errno;
+    printf("ZD_VSEAT_P0_TCSBRK_DRAIN_RET=%ld ERRNO=%d\n", d, de);
+    errno = 0;
+    long b0 = x_ioctl(0, TCSBRK, (void *)0L);
+    int b0e = errno;
+    printf("ZD_VSEAT_P0_TCSBRK_BREAK_RET=%ld ERRNO=%d\n", b0, b0e);
+    errno = 0;
+    long sb = x_ioctl(0, TIOCSBRK, (void *)0L);
+    int sbe = errno;
+    printf("ZD_VSEAT_P0_TIOCSBRK_RET=%ld ERRNO=%d\n", sb, sbe);
+    errno = 0;
+    long cb = x_ioctl(0, TIOCCBRK, (void *)0L);
+    int cbe = errno;
+    printf("ZD_VSEAT_P0_TIOCCBRK_RET=%ld ERRNO=%d\n", cb, cbe);
+    errno = 0;
+    long neg = x_ioctl(0, TCSBRK, (void *)-1L);
+    int nege = errno;
+    printf("ZD_VSEAT_P0_TCSBRK_NEG_RET=%ld ERRNO=%d\n", neg, nege);
+    errno = 0;
+    long d2 = x_ioctl(0, TCSBRK, (void *)2L);
+    int d2e = errno;
+    printf("ZD_VSEAT_P0_TCSBRK_ARG2_RET=%ld ERRNO=%d\n", d2, d2e);
+    printf("ZD_VSEAT_P0_TCSBRK_DONE=1\n");
+    fflush(stdout);
+    int ok = d == 0 && de == 0 && b0 == -1 && b0e == EOPNOTSUPP &&
+             sb == -1 && sbe == ENOTTY && cb == -1 && cbe == ENOTTY &&
+             neg == -1 && nege == EINVAL && d2 == 0 && d2e == 0;
+    return ok ? 0 : 1;
+}
+
+static int mode_p0_tcxonc(void) {
+    printf("ZD_VSEAT_P0_FLOW_READY=1\n");
+    fflush(stdout);
+    errno = 0;
+    long off = x_ioctl(0, TCXONC, (void *)0L);
+    int offe = errno;
+    /* Give the host reader a bounded chance to observe output_flow=1 before
+     * the paused token enters the seat stream. */
+    p0_sleep_ms(50);
+    const char *tok = "ZD_VSEAT_P0_FLOW_PAUSED_TOKEN\n";
+    (void)x_write(1, tok, strlen(tok));
+    unsigned char b[32];
+    (void)x_read(0, b, sizeof(b));
+    errno = 0;
+    long on = x_ioctl(0, TCXONC, (void *)1L);
+    int one = errno;
+    printf("ZD_VSEAT_P0_FLOW_OFF_RET=%ld ERRNO=%d ON_RET=%ld ON_ERRNO=%d\n",
+           off, offe, on, one);
+    printf("ZD_VSEAT_P0_FLOW_PAUSED_TOKEN\n");
+    errno = 0;
+    long ioff = x_ioctl(0, TCXONC, (void *)2L);
+    int ioffe = errno;
+    printf("ZD_VSEAT_P0_FLOW_TCIOFF=%ld ERRNO=%d\n", ioff, ioffe);
+    errno = 0;
+    long ion = x_ioctl(0, TCXONC, (void *)3L);
+    int ione = errno;
+    printf("ZD_VSEAT_P0_FLOW_TCION=%ld ERRNO=%d\n", ion, ione);
+    errno = 0;
+    long bad = x_ioctl(0, TCXONC, (void *)9L);
+    int bade = errno;
+    printf("ZD_VSEAT_P0_FLOW_BAD=%ld ERRNO=%d\n", bad, bade);
+    printf("ZD_VSEAT_P0_FLOW_DONE=1\n");
+    fflush(stdout);
+    int ok = off == 0 && offe == 0 && on == 0 && one == 0 &&
+             ioff == -1 && ioffe == EOPNOTSUPP && ion == -1 &&
+             ione == EOPNOTSUPP && bad == -1 && bade == EINVAL;
+    return ok ? 0 : 1;
+}
+
+static int mode_p0_nonblock(void) {
+    printf("ZD_VSEAT_P0_NB_READY=1\n");
+    fflush(stdout);
+    long flags = x_fcntl(0, F_GETFL, 0);
+    if (flags < 0) return 1;
+    (void)x_fcntl(0, F_SETFL, flags | O_NONBLOCK);
+    unsigned char b[64];
+    char hx[192];
+    long long t0 = p0_now_ms();
+    errno = 0;
+    long r = x_read(0, b, sizeof(b));
+    int e = errno;
+    long long dt = p0_now_ms() - t0;
+    printf("ZD_VSEAT_P0_NB_EMPTY_RET=%ld ERRNO=%d FAST=%d\n", r, e,
+           dt < 500 ? 1 : 0);
+    fflush(stdout);
+    printf("ZD_VSEAT_P0_NB_STAGE_PARTIAL=1\n");
+    fflush(stdout);
+    int piq = p0_wait_inq_at_least(3, 3000);
+    errno = 0;
+    long pr = x_read(0, b, sizeof(b));
+    int pe = errno;
+    printf("ZD_VSEAT_P0_NB_PARTIAL_INQ=%d RET=%ld ERRNO=%d\n", piq, pr, pe);
+    fflush(stdout);
+    errno = 0;
+    long nbf = x_ioctl(0, TCFLSH, (void *)0L);
+    int nbfe = errno;
+    printf("ZD_VSEAT_P0_NB_FLUSH_RET=%ld ERRNO=%d\n", nbf, nbfe);
+    fflush(stdout);
+    printf("ZD_VSEAT_P0_NB_STAGE_LINE=1\n");
+    fflush(stdout);
+    int liq = p0_wait_inq_at_least(3, 3000);
+    memset(b, 0, sizeof(b));
+    errno = 0;
+    long lr = x_read(0, b, sizeof(b));
+    int le = errno;
+    p0_hex(hx, sizeof(hx), b, lr > 0 ? (size_t)lr : 0);
+    printf("ZD_VSEAT_P0_NB_LINE_INQ=%d RET=%ld ERRNO=%d HEX=%s\n", liq, lr, le,
+           hx);
+    fflush(stdout);
+    (void)p0_set_vmin_vtime(1, 1, 0);
+    t0 = p0_now_ms();
+    errno = 0;
+    r = x_read(0, b, sizeof(b));
+    e = errno;
+    dt = p0_now_ms() - t0;
+    printf("ZD_VSEAT_P0_NB_VBOTH_RET=%ld ERRNO=%d FAST=%d\n", r, e,
+           dt < 500 ? 1 : 0);
+    (void)p0_set_vmin_vtime(0, 2, 0);
+    t0 = p0_now_ms();
+    errno = 0;
+    r = x_read(0, b, sizeof(b));
+    e = errno;
+    dt = p0_now_ms() - t0;
+    printf("ZD_VSEAT_P0_NB_V0T2_RET=%ld ERRNO=%d FAST=%d\n", r, e,
+           dt < 500 ? 1 : 0);
+    (void)p0_set_vmin_vtime(0, 0, 0);
+    t0 = p0_now_ms();
+    errno = 0;
+    r = x_read(0, b, sizeof(b));
+    e = errno;
+    dt = p0_now_ms() - t0;
+    printf("ZD_VSEAT_P0_NB_V0T0_RET=%ld ERRNO=%d FAST=%d\n", r, e,
+           dt < 500 ? 1 : 0);
+    (void)p0_set_vmin_vtime(1, 0, 0);
+    (void)x_fcntl(0, F_SETFL, flags & ~O_NONBLOCK);
+    printf("ZD_VSEAT_P0_NB_BLOCK_STAGE=1\n");
+    fflush(stdout);
+    memset(b, 0, sizeof(b));
+    errno = 0;
+    long br = x_read(0, b, sizeof(b));
+    int be = errno;
+    p0_hex(hx, sizeof(hx), b, br > 0 ? (size_t)br : 0);
+    printf("ZD_VSEAT_P0_NB_BLOCK_RET=%ld ERRNO=%d HEX=%s\n", br, be, hx);
+    fflush(stdout);
+    return (br == 1 && be == 0 && b[0] == 'Z') ? 0 : 1;
+}
+
+#if defined(__x86_64__)
+struct p0_epoll_event {
+    uint32_t events;
+    uint64_t data;
+} __attribute__((packed));
+_Static_assert(sizeof(struct p0_epoll_event) == 12, "epoll_event packed");
+#else
+struct p0_epoll_event {
+    uint32_t events;
+    uint32_t pad;
+    uint64_t data;
+};
+_Static_assert(sizeof(struct p0_epoll_event) == 16,
+               "epoll_event arm64 kernel ABI");
+#endif
+
+static long p0_ppoll_one(int fd, short events, int timeout_ms, short *revents) {
+    struct pollfd p;
+    p.fd = fd;
+    p.events = events;
+    p.revents = 0;
+    struct timespec ts;
+    ts.tv_sec = timeout_ms / 1000;
+    ts.tv_nsec = (long)(timeout_ms % 1000) * 1000000L;
+    errno = 0;
+    long r = syscall(__NR_ppoll, (long)&p, 1L, (long)&ts, 0L, 0L, 0L);
+    if (revents) *revents = p.revents;
+    return r;
+}
+static long p0_ppoll_mixed(struct pollfd *p, int n, int timeout_ms) {
+    struct timespec ts;
+    ts.tv_sec = timeout_ms / 1000;
+    ts.tv_nsec = (long)(timeout_ms % 1000) * 1000000L;
+    errno = 0;
+    return syscall(__NR_ppoll, (long)p, (long)n, (long)&ts, 0L, 0L, 0L);
+}
+static long p0_epoll_wait(int ep, struct p0_epoll_event *ev, int max,
+                          int timeout_ms) {
+    errno = 0;
+    return syscall(__NR_epoll_pwait, (long)ep, (long)ev, (long)max,
+                   (long)timeout_ms, 0L, 0L);
+}
+
+static int mode_p0_poll_epoll(void) {
+    printf("ZD_VSEAT_P0_POLL_READY=1\n");
+    fflush(stdout);
+    short rev = 0;
+    long r = p0_ppoll_one(0, POLLIN, 0, &rev);
+    printf("ZD_VSEAT_P0_POLL_EMPTY_RET=%ld REVENTS=%d\n", r, rev);
+    long ep = syscall(__NR_epoll_create1, 0L, 0L, 0L, 0L, 0L, 0L);
+    if (ep < 0) {
+        printf("ZD_VSEAT_P0_EPOLL_CREATE_FAIL errno=%d\n", errno);
+        fflush(stdout);
+        return 1;
+    }
+    struct p0_epoll_event cev;
+    memset(&cev, 0, sizeof(cev));
+    cev.events = EPOLLIN;
+    cev.data = 0x12345678ULL;
+    long cr = syscall(__NR_epoll_ctl, ep, (long)EPOLL_CTL_ADD, 0L,
+                      (long)&cev, 0L, 0L);
+    struct p0_epoll_event ev;
+    memset(&ev, 0, sizeof(ev));
+    long er = p0_epoll_wait((int)ep, &ev, 1, 0);
+    printf("ZD_VSEAT_P0_EPOLL_EMPTY_RET=%ld CTL=%ld\n", er, cr);
+    fflush(stdout);
+    printf("ZD_VSEAT_P0_POLL_STAGE_PARTIAL=1\n");
+    fflush(stdout);
+    long pr = 0;
+    rev = 0;
+    long long dl = p0_now_ms() + 3000;
+    do {
+        pr = p0_ppoll_one(0, POLLIN, 50, &rev);
+    } while (pr == 0 && p0_now_ms() < dl);
+    printf("ZD_VSEAT_P0_POLL_PENDING_RET=%ld REVENTS=%d\n", pr, rev);
+    memset(&ev, 0, sizeof(ev));
+    er = p0_epoll_wait((int)ep, &ev, 1, 0);
+    printf("ZD_VSEAT_P0_EPOLL_PENDING_RET=%ld EVENTS=%x DATA=%llx\n", er,
+           ev.events, (unsigned long long)ev.data);
+    (void)x_ioctl(0, TCFLSH, (void *)0L);
+    rev = 0;
+    r = p0_ppoll_one(0, POLLIN, 0, &rev);
+    printf("ZD_VSEAT_P0_POLL_AFTER_INPUT_FLUSH=%ld\n", r);
+    fflush(stdout);
+    printf("ZD_VSEAT_P0_POLL_STAGE_VEOF=1\n");
+    fflush(stdout);
+    pr = 0;
+    rev = 0;
+    dl = p0_now_ms() + 3000;
+    do {
+        pr = p0_ppoll_one(0, POLLIN, 50, &rev);
+    } while (pr == 0 && p0_now_ms() < dl);
+    printf("ZD_VSEAT_P0_POLL_VEOF_RET=%ld REVENTS=%d\n", pr, rev);
+    unsigned char b[16];
+    errno = 0;
+    long rr = x_read(0, b, sizeof(b));
+    int re = errno;
+    printf("ZD_VSEAT_P0_VEOF_READ_RET=%ld ERRNO=%d\n", rr, re);
+    rev = 0;
+    r = p0_ppoll_one(0, POLLIN, 0, &rev);
+    printf("ZD_VSEAT_P0_POLL_AFTER_VEOF=%ld\n", r);
+    memset(&ev, 0, sizeof(ev));
+    er = p0_epoll_wait((int)ep, &ev, 1, 0);
+    printf("ZD_VSEAT_P0_EPOLL_AFTER_VEOF=%ld\n", er);
+    fflush(stdout);
+    printf("ZD_VSEAT_P0_POLL_STAGE_VEOF2=1\n");
+    fflush(stdout);
+    er = 0;
+    memset(&ev, 0, sizeof(ev));
+    dl = p0_now_ms() + 3000;
+    do {
+        memset(&ev, 0, sizeof(ev));
+        er = p0_epoll_wait((int)ep, &ev, 1, 50);
+    } while (er == 0 && p0_now_ms() < dl);
+    printf("ZD_VSEAT_P0_EPOLL_VEOF_RET=%ld EVENTS=%x DATA=%llx\n", er,
+           ev.events, (unsigned long long)ev.data);
+    errno = 0;
+    rr = x_read(0, b, sizeof(b));
+    re = errno;
+    printf("ZD_VSEAT_P0_VEOF2_READ_RET=%ld ERRNO=%d\n", rr, re);
+    memset(&ev, 0, sizeof(ev));
+    er = p0_epoll_wait((int)ep, &ev, 1, 0);
+    printf("ZD_VSEAT_P0_EPOLL_AFTER_VEOF2=%ld\n", er);
+    int pp[2] = {-1, -1};
+    int made = 0;
+    if (pipe(pp) == 0) {
+        (void)write(pp[1], "P", 1);
+        struct p0_epoll_event pev;
+        memset(&pev, 0, sizeof(pev));
+        pev.events = EPOLLIN;
+        pev.data = 0xABCDEFULL;
+        (void)syscall(__NR_epoll_ctl, ep, (long)EPOLL_CTL_ADD, (long)pp[0],
+                      (long)&pev, 0L, 0L);
+        memset(&ev, 0, sizeof(ev));
+        er = p0_epoll_wait((int)ep, &ev, 1, 0);
+        printf("ZD_VSEAT_P0_EPOLL_PIPE_RET=%ld EVENTS=%x DATA=%llx\n", er,
+               ev.events, (unsigned long long)ev.data);
+        struct pollfd mp[2];
+        memset(mp, 0, sizeof(mp));
+        mp[0].fd = 0;
+        mp[0].events = POLLIN;
+        mp[1].fd = pp[0];
+        mp[1].events = POLLIN;
+        long mr = p0_ppoll_mixed(mp, 2, 0);
+        printf("ZD_VSEAT_P0_POLL_MIXED_RET=%ld SEAT_REVENTS=%d PIPE_REVENTS=%d\n",
+               mr, mp[0].revents, mp[1].revents);
+        made = 1;
+    }
+    printf("ZD_VSEAT_P0_POLL_DONE=1\n");
+    fflush(stdout);
+    (void)x_close((int)ep);
+    if (made) {
+        x_close(pp[0]);
+        x_close(pp[1]);
+    }
+    return 0;
+}
+
+static int mode_p0_output_queue(void) {
+    printf("ZD_VSEAT_P0_OUTQ_BEGIN\n");
+    fflush(stdout);
+    unsigned char b[16];
+    (void)x_read(0, b, sizeof(b));
+    unsigned char chunk[4096];
+    const size_t total = 400u * 1024u;
+    size_t off = 0;
+    while (off < total) {
+        size_t n = sizeof(chunk);
+        if (n > total - off) n = total - off;
+        for (size_t i = 0; i < n; i++)
+            chunk[i] = (unsigned char)('0' + ((off + i) % 10u));
+        long wr = x_write(1, chunk, n);
+        if (wr != (long)n) {
+            printf("ZD_VSEAT_FAIL:outq_write off=%zu wr=%ld errno=%d\n", off, wr,
+                   errno);
+            fflush(stdout);
+            return 1;
+        }
+        off += n;
+    }
+    printf("ZD_VSEAT_P0_OUTQ_DONE=1\n");
+    fflush(stdout);
+    return 0;
+}
+
+static int mode_p0_bg_cleanup(const char *which) {
+    pid_t bg = fork();
+    if (bg < 0) {
+        printf("ZD_VSEAT_FAIL:p0_bg_fork errno=%d\n", errno);
+        fflush(stdout);
+        return 1;
+    }
+    if (bg == 0) {
+        for (;;) pause();
+        _exit(0);
+    }
+    printf("ZD_VSEAT_P0_BG_PID=%d\n", (int)bg);
+    if (strcmp(which, "normal") == 0) {
+        printf("ZD_VSEAT_P0_BG_MODE_NORMAL=1\n");
+        fflush(stdout);
+        _exit(0);
+    }
+    if (strcmp(which, "kill") == 0) {
+        printf("ZD_VSEAT_P0_BG_MODE_KILL=1\n");
+        fflush(stdout);
+        (void)kill((int)getpid(), SIGKILL);
+        _exit(1);
+    }
+    printf("ZD_VSEAT_P0_BG_MODE_STAY=1\n");
+    fflush(stdout);
+    for (;;) pause();
+    return 0;
+}
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     if (argc < 2) {
@@ -2026,6 +2622,33 @@ int main(int argc, char **argv) {
     }
     if (strcmp(mode, "publish-check") == 0) {
         return mode_publish_check();
+    }
+    if (strcmp(mode, "p0-termios-default") == 0) {
+        return mode_p0_termios_default();
+    }
+    if (strcmp(mode, "p0-tcflush-inq") == 0) {
+        return mode_p0_tcflush_inq();
+    }
+    if (strcmp(mode, "p0-tcflush-out") == 0) {
+        return mode_p0_tcflush_out();
+    }
+    if (strcmp(mode, "p0-tcsbrk") == 0) {
+        return mode_p0_tcsbrk();
+    }
+    if (strcmp(mode, "p0-tcxonc") == 0) {
+        return mode_p0_tcxonc();
+    }
+    if (strcmp(mode, "p0-nonblock") == 0) {
+        return mode_p0_nonblock();
+    }
+    if (strcmp(mode, "p0-poll-epoll") == 0) {
+        return mode_p0_poll_epoll();
+    }
+    if (strcmp(mode, "p0-output-queue") == 0) {
+        return mode_p0_output_queue();
+    }
+    if (strcmp(mode, "p0-bg-cleanup") == 0) {
+        return mode_p0_bg_cleanup(argc > 2 ? argv[2] : "normal");
     }
     printf("ZD_VSEAT_FAIL:unknown_mode=%s\n", mode);
     return 2;

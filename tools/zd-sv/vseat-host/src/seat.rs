@@ -28,6 +28,13 @@ pub const OFF_HOST_PID: usize = 120;
 pub const OFF_GUEST_PID: usize = 124;
 pub const OFF_EOF_SEQ: usize = 128;
 pub const OFF_EOF_ACK: usize = 132;
+pub const OFF_OUTPUT_FLUSH_SEQ: usize = 136;
+pub const OFF_OUTPUT_FLUSH_ACK: usize = 140;
+pub const OFF_DRAIN_SEQ: usize = 144;
+pub const OFF_DRAIN_ACK: usize = 148;
+pub const OFF_OUTPUT_FLOW: usize = 152;
+pub const OFF_PENDING_LEN: usize = 156;
+pub const CONTROL_END: usize = 160;
 pub const EOF_FIELDS_SIZE: usize = 8;
 pub const TERMIOS_SIZE: usize = 36;
 pub const WINSIZE_SIZE: usize = 8;
@@ -53,6 +60,8 @@ pub const VEOL2: usize = 16;
 
 pub const ICRNL: u32 = 0x100;
 pub const IXON: u32 = 0x400;
+pub const IXOFF: u32 = 0x1000;
+pub const IUTF8: u32 = 0x4000;
 pub const OPOST: u32 = 0x1;
 pub const ONLCR: u32 = 0x4;
 pub const ISIG: u32 = 0x1;
@@ -126,7 +135,8 @@ impl Termios {
         cc[VWERASE] = 23;
         cc[VLNEXT] = 22;
         Termios {
-            iflag: ICRNL | IXON,
+            // Align with production rust/pty/src/pty.rs: IUTF8 on, IXON/IXOFF off.
+            iflag: ICRNL | IUTF8,
             oflag: OPOST | ONLCR,
             cflag: B38400 | CS8 | CREAD,
             lflag: ISIG | ICANON | ECHO | ECHOE | ECHOK | ECHOCTL | ECHOKE | IEXTEN,
@@ -183,6 +193,12 @@ pub struct SeatState {
     pub guest_pid: i32,
     pub eof_seq: u32,
     pub eof_ack: u32,
+    pub output_flush_seq: u32,
+    pub output_flush_ack: u32,
+    pub drain_seq: u32,
+    pub drain_ack: u32,
+    pub output_flow: u32,
+    pub pending_len: u32,
 }
 
 impl SeatState {
@@ -201,6 +217,12 @@ impl SeatState {
             guest_pid,
             eof_seq: 0,
             eof_ack: 0,
+            output_flush_seq: 0,
+            output_flush_ack: 0,
+            drain_seq: 0,
+            drain_ack: 0,
+            output_flow: 0,
+            pending_len: 0,
         }
     }
 }
@@ -219,6 +241,14 @@ pub fn encode_page(state: &SeatState) -> [u8; PAGE_SIZE] {
     page[OFF_GUEST_PID..OFF_GUEST_PID + 4].copy_from_slice(&state.guest_pid.to_le_bytes());
     page[OFF_EOF_SEQ..OFF_EOF_SEQ + 4].copy_from_slice(&state.eof_seq.to_le_bytes());
     page[OFF_EOF_ACK..OFF_EOF_ACK + 4].copy_from_slice(&state.eof_ack.to_le_bytes());
+    page[OFF_OUTPUT_FLUSH_SEQ..OFF_OUTPUT_FLUSH_SEQ + 4]
+        .copy_from_slice(&state.output_flush_seq.to_le_bytes());
+    page[OFF_OUTPUT_FLUSH_ACK..OFF_OUTPUT_FLUSH_ACK + 4]
+        .copy_from_slice(&state.output_flush_ack.to_le_bytes());
+    page[OFF_DRAIN_SEQ..OFF_DRAIN_SEQ + 4].copy_from_slice(&state.drain_seq.to_le_bytes());
+    page[OFF_DRAIN_ACK..OFF_DRAIN_ACK + 4].copy_from_slice(&state.drain_ack.to_le_bytes());
+    page[OFF_OUTPUT_FLOW..OFF_OUTPUT_FLOW + 4].copy_from_slice(&state.output_flow.to_le_bytes());
+    page[OFF_PENDING_LEN..OFF_PENDING_LEN + 4].copy_from_slice(&state.pending_len.to_le_bytes());
     page
 }
 
@@ -248,6 +278,24 @@ pub fn decode_page(page: &[u8; PAGE_SIZE]) -> Option<SeatState> {
         guest_pid: rd_i32(OFF_GUEST_PID),
         eof_seq: u32::from_le_bytes(page[OFF_EOF_SEQ..OFF_EOF_SEQ + 4].try_into().ok()?),
         eof_ack: u32::from_le_bytes(page[OFF_EOF_ACK..OFF_EOF_ACK + 4].try_into().ok()?),
+        output_flush_seq: u32::from_le_bytes(
+            page[OFF_OUTPUT_FLUSH_SEQ..OFF_OUTPUT_FLUSH_SEQ + 4]
+                .try_into()
+                .ok()?,
+        ),
+        output_flush_ack: u32::from_le_bytes(
+            page[OFF_OUTPUT_FLUSH_ACK..OFF_OUTPUT_FLUSH_ACK + 4]
+                .try_into()
+                .ok()?,
+        ),
+        drain_seq: u32::from_le_bytes(page[OFF_DRAIN_SEQ..OFF_DRAIN_SEQ + 4].try_into().ok()?),
+        drain_ack: u32::from_le_bytes(page[OFF_DRAIN_ACK..OFF_DRAIN_ACK + 4].try_into().ok()?),
+        output_flow: u32::from_le_bytes(
+            page[OFF_OUTPUT_FLOW..OFF_OUTPUT_FLOW + 4].try_into().ok()?,
+        ),
+        pending_len: u32::from_le_bytes(
+            page[OFF_PENDING_LEN..OFF_PENDING_LEN + 4].try_into().ok()?,
+        ),
     })
 }
 
@@ -270,9 +318,16 @@ mod tests {
         assert_eq!(OFF_GUEST_PID, 124);
         assert_eq!(OFF_EOF_SEQ, 128);
         assert_eq!(OFF_EOF_ACK, 132);
+        assert_eq!(OFF_OUTPUT_FLUSH_SEQ, 136);
+        assert_eq!(OFF_OUTPUT_FLUSH_ACK, 140);
+        assert_eq!(OFF_DRAIN_SEQ, 144);
+        assert_eq!(OFF_DRAIN_ACK, 148);
+        assert_eq!(OFF_OUTPUT_FLOW, 152);
+        assert_eq!(OFF_PENDING_LEN, 156);
+        assert_eq!(CONTROL_END, 160);
         assert_eq!(TERMIOS_SIZE, 36);
         assert_eq!(WINSIZE_SIZE, 8);
-        const { assert!(OFF_GUEST_PID + 4 <= PAGE_SIZE) };
+        const { assert!(OFF_PENDING_LEN + 4 <= PAGE_SIZE) };
     }
 
     #[test]
@@ -303,6 +358,12 @@ mod tests {
             guest_pid: 101,
             eof_seq: 2,
             eof_ack: 1,
+            output_flush_seq: 3,
+            output_flush_ack: 2,
+            drain_seq: 5,
+            drain_ack: 4,
+            output_flow: 1,
+            pending_len: 9,
         };
         let page = encode_page(&st);
         assert_eq!(decode_page(&page), Some(st));
@@ -326,5 +387,18 @@ mod tests {
         const {
             assert!(BOOTSTRAP_FD < 900);
         }
+    }
+
+    #[test]
+    fn default_termios_matches_production_iutf8_and_flow_flags() {
+        let t = Termios::default_linux_tty();
+        assert_ne!(t.iflag & IUTF8, 0);
+        assert_eq!(t.iflag & IXON, 0);
+        assert_eq!(t.iflag & IXOFF, 0);
+        assert_ne!(t.iflag & ICRNL, 0);
+        let b = t.to_bytes();
+        let rd = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        assert_eq!(rd & IUTF8, IUTF8);
+        assert_eq!(rd & (IXON | IXOFF), 0);
     }
 }

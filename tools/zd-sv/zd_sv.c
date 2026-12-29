@@ -306,6 +306,24 @@
 #ifndef AT_EMPTY_PATH
 #define AT_EMPTY_PATH 0x1000
 #endif
+#ifndef TCFLSH
+#define TCFLSH 0x540BUL
+#endif
+#ifndef TCSBRK
+#define TCSBRK 0x5409UL
+#endif
+#ifndef TCXONC
+#define TCXONC 0x540AUL
+#endif
+#ifndef TIOCINQ
+#define TIOCINQ 0x541BUL
+#endif
+#ifndef TCOOFF
+#define TCOOFF 0
+#define TCOON 1
+#define TCIOFF 2
+#define TCION 3
+#endif
 #ifndef AT_EACCESS
 #define AT_EACCESS 0x200
 #endif
@@ -2620,6 +2638,67 @@ static int vseat_seat_read_field(size_t off, void *dst, size_t len)
     return -EIO;
 }
 
+static long long vseat_monotonic_ms(void);
+
+static int vseat_seat_u32_get(size_t off, uint32_t *out)
+{
+    uint32_t v = 0;
+    int rr = vseat_seat_read_field(off, &v, sizeof(v));
+    if (rr != 0) return rr;
+    *out = v;
+    return 0;
+}
+
+static int vseat_seat_u32_set(size_t off, uint32_t v)
+{
+    return vseat_seat_write_field(off, &v, sizeof(v));
+}
+
+static int vseat_seat_eof_raw(uint32_t *seq, uint32_t *ack)
+{
+    uint8_t raw[ZD_VSEAT_EOF_FIELDS_SIZE];
+    int rr = vseat_seat_read_field(ZD_VSEAT_OFF_EOF_SEQ, raw, sizeof(raw));
+    if (rr != 0) return rr < 0 ? rr : -EIO;
+    zmemcpy(seq, raw, sizeof(*seq));
+    zmemcpy(ack, raw + 4, sizeof(*ack));
+    return 0;
+}
+
+/* 1 = shared page shows readable input (canonical pending bytes or an
+ * unconsumed empty-buffer VEOF event), 0 = none, negative errno = fail closed. */
+static int vseat_seat_shared_readable(void)
+{
+    uint32_t pending = 0;
+    int rr = vseat_seat_u32_get(ZD_VSEAT_OFF_PENDING_LEN, &pending);
+    if (rr != 0) return rr;
+    if (pending != 0) return 1;
+    uint32_t seq = 0, ack = 0;
+    rr = vseat_seat_eof_raw(&seq, &ack);
+    if (rr != 0) return rr;
+    return seq != ack ? 1 : 0;
+}
+
+static int vseat_wait_ack(size_t seq_off, size_t ack_off, uint32_t want,
+                          int timeout_ms)
+{
+    long long deadline = vseat_monotonic_ms();
+    if (deadline < 0) return -EIO;
+    deadline += (long long)timeout_ms;
+    for (;;) {
+        uint32_t ack = 0;
+        int rr = vseat_seat_u32_get(ack_off, &ack);
+        if (rr != 0) return rr;
+        if (ack == want) return 0;
+        long long now = vseat_monotonic_ms();
+        if (now < 0) return -EIO;
+        if (now >= deadline) return -EIO;
+        struct { long tv_sec; long tv_nsec; } ts;
+        ts.tv_sec = 0;
+        ts.tv_nsec = 2 * 1000000L;
+        (void)gate6(__NR_nanosleep, (long)(uintptr_t)&ts, 0, 0, 0, 0, 0);
+    }
+}
+
 static int vseat_current_pgid(void)
 {
     long pg = gate6(__NR_getpgid, 0, 0, 0, 0, 0, 0);
@@ -2749,6 +2828,523 @@ static long vseat_wait_recv_until(int fd, void *buf, size_t count,
     }
 }
 
+#ifndef POLLIN
+#define POLLIN 0x0001
+#define POLLPRI 0x0002
+#define POLLOUT 0x0004
+#define POLLERR 0x0008
+#define POLLHUP 0x0010
+#define POLLRDNORM 0x0040
+#define POLLWRNORM 0x0100
+#define POLLRDHUP 0x2000
+#endif
+#define ZD_EPOLLIN 0x001u
+#define ZD_EPOLLPRI 0x002u
+#define ZD_EPOLLOUT 0x004u
+#define ZD_EPOLLERR 0x008u
+#define ZD_EPOLLHUP 0x010u
+#define ZD_EPOLLRDHUP 0x2000u
+#define ZD_VSEAT_MAX_POLL_FDS 4096
+#define ZD_VSEAT_MAX_EPOLL_ENTRIES 128
+#if defined(__x86_64__)
+#define ZD_VSEAT_EPOLL_EVENT_SIZE 12u
+struct zd_vseat_epoll_event {
+    uint32_t events;
+    uint64_t data;
+} __attribute__((packed));
+#else
+/* Linux arm64 (and most non-x86_64) keeps 4 bytes of padding between
+ * events and data; x86_64 is the packed-12 exception in the kernel UAPI. */
+#define ZD_VSEAT_EPOLL_EVENT_SIZE 16u
+struct zd_vseat_epoll_event {
+    uint32_t events;
+    uint32_t pad;
+    uint64_t data;
+};
+#endif
+_Static_assert(sizeof(struct zd_vseat_epoll_event) == ZD_VSEAT_EPOLL_EVENT_SIZE,
+               "epoll_event kernel UAPI ABI");
+
+struct zd_vseat_epoll_entry {
+    int fd;
+    uint32_t events;
+    uint64_t data;
+};
+
+static int vseat_fd_nonblock(int fd)
+{
+    long fl = gate6(__NR_fcntl, fd, F_GETFL, 0, 0, 0, 0);
+    return fl >= 0 && (fl & O_NONBLOCK) ? 1 : 0;
+}
+
+/* TIOCINQ/FIONREAD for a seat fd: bytes queued in the kernel socket receive
+ * buffer (host feed data) + canonical pending bytes published in the seat
+ * shared page + one readable unit for an unconsumed empty-buffer VEOF. */
+static long vseat_tiocin_q(int fd, void *arg)
+{
+    if (!arg) return -EFAULT;
+    int avail = 0;
+    long r = gate6(__NR_ioctl, fd, FIONREAD,
+                   (long)(uintptr_t)&avail, 0, 0, 0);
+    if (r < 0) return r;
+    if (avail < 0) avail = 0;
+    uint32_t pending = 0;
+    int rr = vseat_seat_u32_get(ZD_VSEAT_OFF_PENDING_LEN, &pending);
+    if (rr != 0) return rr;
+    uint32_t seq = 0, ack = 0;
+    rr = vseat_seat_eof_raw(&seq, &ack);
+    if (rr != 0) return rr;
+    unsigned long long total = (unsigned long long)avail +
+                               (unsigned long long)pending +
+                               (seq != ack ? 1ULL : 0ULL);
+    int out = total > 0x7fffffffull ? 0x7fffffff : (int)total;
+    if (zdsv_user_write(arg, &out, sizeof(out)) != 0) return -EFAULT;
+    return 0;
+}
+
+static long vseat_discard_guest_input(int fd)
+{
+    unsigned char tmp[512];
+    for (;;) {
+        long r = gate6(__NR_recvfrom, fd, (long)(uintptr_t)tmp,
+                       (long)sizeof(tmp), MSG_DONTWAIT, 0, 0);
+        if (r > 0) continue;
+        if (r == 0) return 0;
+        if (r == -EAGAIN || r == -EWOULDBLOCK || r == -EINTR) return 0;
+        return r;
+    }
+}
+
+static short vseat_epoll_to_poll(uint32_t ev)
+{
+    short p = 0;
+    if (ev & ZD_EPOLLIN) p |= POLLIN;
+    if (ev & ZD_EPOLLPRI) p |= POLLPRI;
+    if (ev & ZD_EPOLLOUT) p |= POLLOUT;
+    if (ev & ZD_EPOLLRDHUP) p |= POLLRDHUP;
+    return p;
+}
+
+static uint32_t vseat_poll_to_epoll(short revents, uint32_t want)
+{
+    uint32_t ev = 0;
+    if ((revents & (POLLIN | POLLRDNORM)) && (want & ZD_EPOLLIN))
+        ev |= ZD_EPOLLIN;
+    if ((revents & POLLPRI) && (want & ZD_EPOLLPRI))
+        ev |= ZD_EPOLLPRI;
+    if ((revents & (POLLOUT | POLLWRNORM)) && (want & ZD_EPOLLOUT))
+        ev |= ZD_EPOLLOUT;
+    if (revents & POLLERR) ev |= ZD_EPOLLERR;
+    if (revents & POLLHUP) ev |= ZD_EPOLLHUP;
+    if ((revents & (POLLRDHUP | POLLHUP)) && (want & ZD_EPOLLRDHUP))
+        ev |= ZD_EPOLLRDHUP;
+    return ev;
+}
+
+static long vseat_handle_ppoll_syscall(long fds_u, long nfds_l, long tmo_u,
+                                       long sig_u, long sigsize, int *handled)
+{
+    *handled = 0;
+    if (!g_vseat.configured) return 0;
+    if (nfds_l <= 0 || nfds_l > ZD_VSEAT_MAX_POLL_FDS) return 0;
+    size_t nfds = (size_t)nfds_l;
+    size_t bytes = nfds * sizeof(struct zd_vseat_pollfd);
+    size_t map_len = (bytes + ZD_VSEAT_PAGE_SIZE - 1) & ~(size_t)(ZD_VSEAT_PAGE_SIZE - 1);
+    long mp = gate6(__NR_mmap, 0, (long)map_len, PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mp < 0 && mp > -4096) return 0;
+    struct zd_vseat_pollfd *arr = (struct zd_vseat_pollfd *)(uintptr_t)mp;
+    if (zdsv_user_read(arr, (const void *)(uintptr_t)fds_u, bytes) != 0) {
+        (void)gate6(__NR_munmap, mp, (long)map_len, 0, 0, 0, 0);
+        return 0;
+    }
+    int have_seat = 0;
+    int want_shared = 0;
+    for (size_t i = 0; i < nfds; i++) {
+        arr[i].revents = 0;
+        if (arr[i].fd >= 0 && vseat_fd_is_seat(arr[i].fd)) {
+            have_seat = 1;
+            if (arr[i].events & (POLLIN | POLLRDNORM)) want_shared = 1;
+        }
+    }
+    if (!have_seat) {
+        (void)gate6(__NR_munmap, mp, (long)map_len, 0, 0, 0, 0);
+        return 0;
+    }
+    *handled = 1;
+    if (!g_vseat.active || g_vseat.failed) {
+        (void)gate6(__NR_munmap, mp, (long)map_len, 0, 0, 0, 0);
+        return -EIO;
+    }
+    struct zd_vseat_timespec tspec;
+    long long deadline = -1;
+    if (tmo_u) {
+        if (zdsv_user_read(&tspec, (const void *)(uintptr_t)tmo_u,
+                           sizeof(tspec)) != 0) {
+            (void)gate6(__NR_munmap, mp, (long)map_len, 0, 0, 0, 0);
+            return -EFAULT;
+        }
+        if (tspec.tv_sec < 0 || tspec.tv_nsec < 0 ||
+            tspec.tv_nsec >= 1000000000L) {
+            (void)gate6(__NR_munmap, mp, (long)map_len, 0, 0, 0, 0);
+            return -EINVAL;
+        }
+        long long now = vseat_monotonic_ms();
+        if (now < 0) {
+            (void)gate6(__NR_munmap, mp, (long)map_len, 0, 0, 0, 0);
+            return -EIO;
+        }
+        long long sec = tspec.tv_sec > 1000000000L ? 1000000000L : tspec.tv_sec;
+        long long ms = sec * 1000LL + (tspec.tv_nsec + 999999L) / 1000000L;
+        deadline = now + ms;
+    }
+    unsigned long setv = 0;
+    int use_sig = 0;
+    if (sig_u) {
+        if (sigsize != (long)sizeof(setv)) {
+            (void)gate6(__NR_munmap, mp, (long)map_len, 0, 0, 0, 0);
+            return -EINVAL;
+        }
+        if (zdsv_user_read(&setv, (const void *)(uintptr_t)sig_u,
+                           sizeof(setv)) != 0) {
+            (void)gate6(__NR_munmap, mp, (long)map_len, 0, 0, 0, 0);
+            return -EFAULT;
+        }
+        setv &= ~(1UL << (SIGSYS - 1));
+        use_sig = 1;
+    }
+    long res = 0;
+    for (;;) {
+        int shared = 0;
+        if (want_shared) {
+            shared = vseat_seat_shared_readable();
+            if (shared < 0) {
+                res = shared;
+                break;
+            }
+        }
+        long long now = vseat_monotonic_ms();
+        if (now < 0) {
+            res = -EIO;
+            break;
+        }
+        int slice = 0;
+        if (deadline < 0) {
+            slice = shared > 0 ? 0 : 10;
+        } else {
+            long long rem = deadline - now;
+            if (rem <= 0) slice = 0;
+            else if (shared > 0) slice = 0;
+            else slice = rem > 10 ? 10 : (int)rem;
+        }
+        for (size_t i = 0; i < nfds; i++) arr[i].revents = 0;
+        struct zd_vseat_timespec st;
+        st.tv_sec = slice / 1000;
+        st.tv_nsec = (long)(slice % 1000) * 1000000L;
+        long kr = gate6(__NR_ppoll, (long)(uintptr_t)arr, nfds_l,
+                        (long)(uintptr_t)&st,
+                        use_sig ? (long)(uintptr_t)&setv : 0,
+                        use_sig ? (long)sizeof(setv) : 0, 0);
+        if (kr < 0) {
+            res = kr;
+            break;
+        }
+        long ready = 0;
+        for (size_t i = 0; i < nfds; i++) {
+            if (arr[i].fd >= 0 && vseat_fd_is_seat(arr[i].fd) &&
+                (arr[i].events & (POLLIN | POLLRDNORM))) {
+                if (shared > 0) arr[i].revents |= POLLIN;
+                if (arr[i].revents & (POLLHUP | POLLERR))
+                    arr[i].revents |= POLLIN;
+            }
+            if (arr[i].revents != 0) ready++;
+        }
+        if (ready > 0) {
+            res = ready;
+            break;
+        }
+        long long after = vseat_monotonic_ms();
+        if (after < 0) {
+            res = -EIO;
+            break;
+        }
+        if (deadline >= 0 && after >= deadline) {
+            res = 0;
+            break;
+        }
+    }
+    if (res >= 0) {
+        if (zdsv_user_write((void *)(uintptr_t)fds_u, arr, bytes) != 0)
+            res = -EFAULT;
+    }
+    (void)gate6(__NR_munmap, mp, (long)map_len, 0, 0, 0, 0);
+    return res;
+}
+
+static int vseat_epoll_read_fdinfo(int epfd, struct zd_vseat_epoll_entry *ents,
+                                   int cap, int *count)
+{
+    *count = 0;
+    if (epfd < 0) return -1;
+    char path[48];
+    static const char pfx[] = "/proc/self/fdinfo/";
+    size_t o = 0;
+    for (size_t i = 0; i < sizeof(pfx) - 1u; i++) path[o++] = pfx[i];
+    char digits[16];
+    int nd = 0;
+    unsigned int v = (unsigned int)epfd;
+    do {
+        digits[nd++] = (char)('0' + (v % 10u));
+        v /= 10u;
+    } while (v != 0u && nd < (int)sizeof(digits));
+    while (nd > 0) path[o++] = digits[--nd];
+    path[o] = '\0';
+    long fd = gate6(__NR_openat, AT_FDCWD, (long)(uintptr_t)path,
+                    O_RDONLY | O_CLOEXEC, 0, 0, 0);
+    if (fd < 0) return -1;
+    long mp = gate6(__NR_mmap, 0, ZD_VSEAT_PAGE_SIZE, PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mp < 0 && mp > -4096) {
+        (void)gate6(__NR_close, fd, 0, 0, 0, 0, 0);
+        return -1;
+    }
+    char *buf = (char *)(uintptr_t)mp;
+    size_t off = 0;
+    for (;;) {
+        if (off >= ZD_VSEAT_PAGE_SIZE - 1u) break;
+        long n = gate6(__NR_read, fd, (long)(uintptr_t)(buf + off),
+                       (long)(ZD_VSEAT_PAGE_SIZE - 1u - off), 0, 0, 0);
+        if (n < 0) {
+            if (n == -EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        off += (size_t)n;
+    }
+    (void)gate6(__NR_close, fd, 0, 0, 0, 0, 0);
+    buf[off] = '\0';
+    int found = 0;
+    char *p = buf;
+    while (*p && found < cap) {
+        char *line_end = p;
+        while (*line_end && *line_end != '\n') line_end++;
+        /* Locate "tfd:" within this line. */
+        char *q = p;
+        while (q + 4 <= line_end && !(q[0] == 't' && q[1] == 'f' && q[2] == 'd' && q[3] == ':'))
+            q++;
+        if (q + 4 <= line_end) {
+            q += 4;
+            while (q < line_end && *q == ' ') q++;
+            int tfd = 0;
+            int any = 0;
+            while (q < line_end && *q >= '0' && *q <= '9') {
+                tfd = tfd * 10 + (*q - '0');
+                any = 1;
+                q++;
+            }
+            char *evp = q;
+            while (evp + 7 <= line_end &&
+                   !(evp[0] == 'e' && evp[1] == 'v' && evp[2] == 'e' && evp[3] == 'n' &&
+                     evp[4] == 't' && evp[5] == 's' && evp[6] == ':'))
+                evp++;
+            if (any && evp + 7 <= line_end) {
+                evp += 7;
+                while (evp < line_end && *evp == ' ') evp++;
+                uint32_t ev = 0;
+                int evany = 0;
+                while (evp < line_end) {
+                    int c = *evp;
+                    int d;
+                    if (c >= '0' && c <= '9') d = c - '0';
+                    else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+                    else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+                    else break;
+                    ev = (ev << 4) | (uint32_t)d;
+                    evany = 1;
+                    evp++;
+                }
+                char *dp = evp;
+                while (dp + 5 <= line_end &&
+                       !(dp[0] == 'd' && dp[1] == 'a' && dp[2] == 't' && dp[3] == 'a' && dp[4] == ':'))
+                    dp++;
+                if (evany && dp + 5 <= line_end) {
+                    dp += 5;
+                    while (dp < line_end && *dp == ' ') dp++;
+                    uint64_t data = 0;
+                    int dany = 0;
+                    while (dp < line_end) {
+                        int c = *dp;
+                        int d;
+                        if (c >= '0' && c <= '9') d = c - '0';
+                        else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+                        else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+                        else break;
+                        data = (data << 4) | (uint64_t)d;
+                        dany = 1;
+                        dp++;
+                    }
+                    if (dany) {
+                        ents[found].fd = tfd;
+                        ents[found].events = ev;
+                        ents[found].data = data;
+                        found++;
+                    }
+                }
+            }
+        }
+        if (!*line_end) break;
+        p = line_end + 1;
+    }
+    (void)gate6(__NR_munmap, mp, ZD_VSEAT_PAGE_SIZE, 0, 0, 0, 0);
+    *count = found;
+    return found > 0 ? 0 : -1;
+}
+
+static long vseat_handle_epoll_syscall(long epfd_l, long events_u,
+                                       long maxevents_l, long timeout_arg,
+                                       long sig_u, long sigsize, int is_pwait2,
+                                       int *handled)
+{
+    *handled = 0;
+    if (!g_vseat.configured) return 0;
+    int epfd = (int)epfd_l;
+    if (epfd < 0 || is_internal_fd(epfd)) return 0;
+    struct zd_vseat_epoll_entry ents[ZD_VSEAT_MAX_EPOLL_ENTRIES];
+    int nent = 0;
+    if (vseat_epoll_read_fdinfo(epfd, ents, ZD_VSEAT_MAX_EPOLL_ENTRIES, &nent) != 0)
+        return 0;
+    int have_seat = 0;
+    int any_seat_in = 0;
+    for (int i = 0; i < nent; i++) {
+        if (ents[i].fd >= 0 && vseat_fd_is_seat(ents[i].fd)) {
+            have_seat = 1;
+            if (ents[i].events & ZD_EPOLLIN) any_seat_in = 1;
+        }
+    }
+    if (!have_seat) return 0;
+    *handled = 1;
+    if (!g_vseat.active || g_vseat.failed) return -EIO;
+    if (maxevents_l <= 0) return -EINVAL;
+    size_t maxevents = maxevents_l > 1000000L ? 1000000u : (size_t)maxevents_l;
+    if (!events_u) return -EFAULT;
+    long long deadline = -1;
+    if (is_pwait2) {
+        if (timeout_arg) {
+            struct zd_vseat_timespec ts;
+            if (zdsv_user_read(&ts, (const void *)(uintptr_t)timeout_arg,
+                               sizeof(ts)) != 0)
+                return -EFAULT;
+            if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000L)
+                return -EINVAL;
+            long long now = vseat_monotonic_ms();
+            if (now < 0) return -EIO;
+            long long sec = ts.tv_sec > 1000000000L ? 1000000000L : ts.tv_sec;
+            deadline = now + sec * 1000LL +
+                       (ts.tv_nsec + 999999L) / 1000000L;
+        }
+    } else {
+        int tms = (int)timeout_arg;
+        if (tms >= 0) {
+            long long now = vseat_monotonic_ms();
+            if (now < 0) return -EIO;
+            deadline = now + (long long)tms;
+        }
+    }
+    unsigned long setv = 0;
+    int use_sig = 0;
+    if (sig_u) {
+        if (sigsize != (long)sizeof(setv)) return -EINVAL;
+        if (zdsv_user_read(&setv, (const void *)(uintptr_t)sig_u,
+                           sizeof(setv)) != 0)
+            return -EFAULT;
+        setv &= ~(1UL << (SIGSYS - 1));
+        use_sig = 1;
+    }
+    struct zd_vseat_pollfd pfds[ZD_VSEAT_MAX_EPOLL_ENTRIES];
+    for (int i = 0; i < nent; i++) {
+        pfds[i].fd = ents[i].fd;
+        pfds[i].events = ents[i].fd >= 0 && vseat_fd_is_seat(ents[i].fd)
+                             ? (short)(vseat_epoll_to_poll(ents[i].events) |
+                                       (ents[i].events & ZD_EPOLLIN
+                                            ? (POLLIN | POLLRDNORM)
+                                            : 0) |
+                                       POLLHUP | POLLERR)
+                             : vseat_epoll_to_poll(ents[i].events);
+        pfds[i].revents = 0;
+    }
+    long res = 0;
+    for (;;) {
+        int shared = 0;
+        if (any_seat_in) {
+            shared = vseat_seat_shared_readable();
+            if (shared < 0) { res = shared; break; }
+        }
+        long long now = vseat_monotonic_ms();
+        if (now < 0) { res = -EIO; break; }
+        int slice = 0;
+        if (deadline < 0) slice = shared > 0 ? 0 : 10;
+        else {
+            long long rem = deadline - now;
+            if (rem <= 0) slice = 0;
+            else if (shared > 0) slice = 0;
+            else slice = rem > 10 ? 10 : (int)rem;
+        }
+        for (int i = 0; i < nent; i++) pfds[i].revents = 0;
+        struct zd_vseat_timespec st;
+        st.tv_sec = slice / 1000;
+        st.tv_nsec = (long)(slice % 1000) * 1000000L;
+        long kr = gate6(__NR_ppoll, (long)(uintptr_t)pfds, (long)nent,
+                        (long)(uintptr_t)&st,
+                        use_sig ? (long)(uintptr_t)&setv : 0,
+                        use_sig ? (long)sizeof(setv) : 0, 0);
+        if (kr < 0) { res = kr; break; }
+        int ready = 0;
+        for (int i = 0; i < nent; i++) {
+            if (pfds[i].fd >= 0 && vseat_fd_is_seat(pfds[i].fd) &&
+                (ents[i].events & ZD_EPOLLIN)) {
+                if (shared > 0) pfds[i].revents |= POLLIN;
+                if (pfds[i].revents & (POLLHUP | POLLERR))
+                    pfds[i].revents |= POLLIN;
+            }
+            if (pfds[i].revents != 0) ready++;
+        }
+        if (ready > 0) { res = ready; break; }
+        long long after = vseat_monotonic_ms();
+        if (after < 0) { res = -EIO; break; }
+        if (deadline >= 0 && after >= deadline) { res = 0; break; }
+    }
+    if (res > 0) {
+        size_t cap = maxevents < (size_t)ZD_VSEAT_MAX_EPOLL_ENTRIES
+                         ? maxevents
+                         : (size_t)ZD_VSEAT_MAX_EPOLL_ENTRIES;
+        struct zd_vseat_epoll_event out[ZD_VSEAT_MAX_EPOLL_ENTRIES];
+        size_t cnt = 0;
+        for (int i = 0; i < nent && cnt < cap; i++) {
+            if (pfds[i].revents == 0) continue;
+            uint32_t ev = vseat_poll_to_epoll(pfds[i].revents, ents[i].events);
+            if (ev == 0) continue;
+            out[cnt].events = ev;
+#if !defined(__x86_64__)
+            out[cnt].pad = 0;
+#endif
+            out[cnt].data = ents[i].data;
+            cnt++;
+        }
+        if (cnt > 0) {
+            if (zdsv_user_write((void *)(uintptr_t)events_u, out,
+                                cnt * sizeof(out[0])) != 0)
+                res = -EFAULT;
+            else
+                res = (long)cnt;
+        } else {
+            res = 0;
+        }
+    } else if (res == 0) {
+        res = 0;
+    }
+    return res;
+}
+
 static long vseat_read_core(int fd, void *buf, size_t count,
                             const ucontext_t *uc)
 {
@@ -2761,9 +3357,15 @@ static long vseat_read_core(int fd, void *buf, size_t count,
     int ep = vseat_seat_eof_pending();
     if (ep < 0) return ep;
     if (ep > 0) return 0;
+    int nonblock = vseat_fd_nonblock(fd);
     uint32_t lflag = 0;
     zmemcpy(&lflag, st + 12, sizeof(lflag));
     if (lflag & ZD_VSEAT_ICANON) {
+        if (nonblock) {
+            long r = vseat_recv_nonblock(fd, buf, count);
+            if (r == -EAGAIN) return -EAGAIN;
+            return r;
+        }
         /* Canonical reads wait for either socket data or a host-published
          * empty-buffer VEOF event (shared seq/ack), so a guest read that
          * blocks before VEOF arrives still returns 0. */
@@ -2784,6 +3386,13 @@ static long vseat_read_core(int fd, void *buf, size_t count,
     }
     unsigned char vmin = st[17 + ZD_VSEAT_VMIN];
     unsigned char vtime = st[17 + ZD_VSEAT_VTIME];
+    if (nonblock) {
+        /* O_NONBLOCK overrides every VMIN/VTIME wait: return queued bytes or
+         * -EAGAIN immediately, never enter the blocking first-byte/timer paths. */
+        long r = vseat_recv_nonblock(fd, buf, count);
+        if (r == -EAGAIN) return -EAGAIN;
+        return r;
+    }
     if (vmin == 0 && vtime == 0) {
         long r = vseat_recv_nonblock(fd, buf, count);
         if (r == -EAGAIN) return 0;
@@ -3311,11 +3920,77 @@ static long vseat_handle_ioctl(int fd, unsigned long request, void *arg,
         }
         return 0;
     }
+    case FIONREAD: {
+        /* FIONREAD == TIOCINQ (0x541B) on Linux/arm64. */
+        if (seat_failed) return -EIO;
+        return vseat_tiocin_q(fd, arg);
+    }
+    case TCFLSH: {
+        if (seat_failed) return -EIO;
+        int sel = (int)(long)arg;
+        if (sel < 0 || sel > 2) return -EINVAL;
+        int rr = 0;
+        if (sel == 0 || sel == 2) {
+            long dr = vseat_discard_guest_input(fd);
+            if (dr < 0) return dr;
+            uint32_t fseq = 0;
+            rr = vseat_seat_u32_get(ZD_VSEAT_OFF_FLUSH_SEQ, &fseq);
+            if (rr != 0) return rr;
+            rr = vseat_seat_u32_set(ZD_VSEAT_OFF_FLUSH_SEQ, fseq + 1u);
+            if (rr != 0) return rr;
+            rr = vseat_seat_u32_set(ZD_VSEAT_OFF_PENDING_LEN, 0u);
+            if (rr != 0) return rr;
+            uint32_t es = 0, ea = 0;
+            rr = vseat_seat_eof_raw(&es, &ea);
+            if (rr != 0) return rr;
+            if (es != ea) {
+                rr = vseat_seat_u32_set(ZD_VSEAT_OFF_EOF_ACK, es);
+                if (rr != 0) return rr;
+            }
+        }
+        if (sel == 1 || sel == 2) {
+            uint32_t oseq = 0;
+            rr = vseat_seat_u32_get(ZD_VSEAT_OFF_OUTPUT_FLUSH_SEQ, &oseq);
+            if (rr != 0) return rr;
+            uint32_t want = oseq + 1u;
+            rr = vseat_seat_u32_set(ZD_VSEAT_OFF_OUTPUT_FLUSH_SEQ, want);
+            if (rr != 0) return rr;
+            rr = vseat_wait_ack(ZD_VSEAT_OFF_OUTPUT_FLUSH_SEQ,
+                                ZD_VSEAT_OFF_OUTPUT_FLUSH_ACK, want, 500);
+            if (rr != 0) return rr;
+        }
+        return 0;
+    }
+    case TCSBRK: {
+        if (seat_failed) return -EIO;
+        long n = (long)arg;
+        if (n < 0) return -EINVAL;
+        if (n == 0) return -EOPNOTSUPP;
+        uint32_t dseq = 0;
+        int rr = vseat_seat_u32_get(ZD_VSEAT_OFF_DRAIN_SEQ, &dseq);
+        if (rr != 0) return rr;
+        uint32_t want = dseq + 1u;
+        rr = vseat_seat_u32_set(ZD_VSEAT_OFF_DRAIN_SEQ, want);
+        if (rr != 0) return rr;
+        return vseat_wait_ack(ZD_VSEAT_OFF_DRAIN_SEQ,
+                              ZD_VSEAT_OFF_DRAIN_ACK, want, 500);
+    }
+    case TCXONC: {
+        if (seat_failed) return -EIO;
+        int cmd = (int)(long)arg;
+        if (cmd == TCOOFF) {
+            return vseat_seat_u32_set(ZD_VSEAT_OFF_OUTPUT_FLOW, 1u);
+        }
+        if (cmd == TCOON) {
+            return vseat_seat_u32_set(ZD_VSEAT_OFF_OUTPUT_FLOW, 0u);
+        }
+        if (cmd == TCIOFF || cmd == TCION) return -EOPNOTSUPP;
+        return -EINVAL;
+    }
     case FIONBIO:
     case FIOASYNC:
     case FIOCLEX:
     case FIONCLEX:
-    case FIONREAD:
         return gate6(__NR_ioctl, (long)fd, (long)request,
                      (long)(uintptr_t)arg, 0, 0, 0);
     default:
@@ -6468,6 +7143,33 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
         // rootfd/bindfd. Fail closed with ENOSYS so callers use checked paths.
         r[0] = (unsigned long)-ENOSYS;
         return;
+    }
+
+    // T35 A parity P0: seat-aware poll/epoll. For fd arrays / epoll sets that
+    // contain the seat socket, synthesize POLLIN/EPOLLIN from shared-page
+    // canonical pending bytes and empty-buffer VEOF (seq != ack) instead of
+    // relying only on the socket's own readiness; arrays without a seat fd
+    // fall through to the original path below unchanged.
+    if (g_vseat.configured && nr == __NR_ppoll) {
+        int vh = 0;
+        long vr = vseat_handle_ppoll_syscall((long)r[0], (long)r[1],
+                                             (long)r[2], (long)r[3],
+                                             (long)r[4], &vh);
+        if (vh) {
+            r[0] = (unsigned long)vr;
+            return;
+        }
+    }
+    if (g_vseat.configured &&
+        (nr == __NR_epoll_pwait || nr == __NR_epoll_pwait2)) {
+        int vh = 0;
+        long vr = vseat_handle_epoll_syscall(
+            (long)r[0], (long)r[1], (long)r[2], (long)r[3], (long)r[4],
+            (long)r[5], nr == __NR_epoll_pwait2, &vh);
+        if (vh) {
+            r[0] = (unsigned long)vr;
+            return;
+        }
     }
 
     // Temporary signal masks supplied to these syscalls are copied and have

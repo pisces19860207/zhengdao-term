@@ -4,6 +4,7 @@
 #![cfg(unix)]
 
 use crate::ldisc::{LineDiscipline, OutputPost, SIGWINCH};
+use crate::output::{OutputQueue, TakeResult, DEFAULT_OUTPUT_CAP};
 use crate::seat::{
     decode_page, encode_page, SeatState, Termios, Winsize, BOOTSTRAP_FD, FD_ENV, PAGE_SIZE,
     TERMIOS_SIZE, WINSIZE_SIZE,
@@ -25,8 +26,30 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+#[repr(C)]
+struct PollFd {
+    fd: c_int,
+    events: i16,
+    revents: i16,
+}
+
+#[repr(C, align(8))]
+struct SigInfo {
+    _raw: [u8; 128],
+}
+
+const POLLIN: i16 = 0x1;
+const POLLERR: i16 = 0x8;
+const POLLHUP: i16 = 0x10;
+const MSG_PEEK: c_int = 2;
+const MSG_DONTWAIT: c_int = 0x40;
+const SIGKILL: c_int = 9;
+const P_PID: c_int = 1;
+const WEXITED: c_int = 4;
+const WNOWAIT: c_int = 0x0100_0000;
+
 mod ffi {
-    use super::{c_char, c_int, c_void};
+    use super::{c_char, c_int, c_void, PollFd, SigInfo};
     extern "C" {
         #[link_name = "memfd_create"]
         pub fn memfd_create(name: *const c_char, flags: u32) -> c_int;
@@ -47,6 +70,9 @@ mod ffi {
         pub fn fork() -> c_int;
         pub fn pause() -> c_int;
         pub fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+        pub fn waitid(idtype: c_int, id: u32, infop: *mut SigInfo, options: c_int) -> c_int;
+        pub fn poll(fds: *mut PollFd, nfds: u64, timeout: c_int) -> c_int;
+        pub fn recv(fd: c_int, buf: *mut c_void, len: usize, flags: c_int) -> isize;
         pub fn signal(signum: c_int, handler: usize) -> usize;
         pub fn _exit(status: c_int) -> !;
     }
@@ -62,14 +88,51 @@ extern "C" fn canary_on_winch_exit(_sig: c_int) {
 /// Android app domain without depending on /system/bin/sleep SELinux rules).
 pub struct TestCanary {
     pid: i32,
+    reaped: bool,
 }
+
+const WNOHANG: c_int = 1;
+const ECHILD: i32 = 10;
 
 impl TestCanary {
     pub fn id(&self) -> u32 {
         self.pid as u32
     }
 
+    /// True only while the canary is a live process. A zombie is reaped by
+    /// waitpid(WNOHANG) and reported dead, so kill(pid, 0) == 0 cannot mask a
+    /// dead/zombie canary as "alive".
+    pub fn is_alive(&mut self) -> bool {
+        if self.reaped {
+            return false;
+        }
+        let mut status: c_int = 0;
+        loop {
+            let r = unsafe { ffi::waitpid(self.pid, &mut status, WNOHANG) };
+            if r == 0 {
+                return true;
+            }
+            if r == self.pid {
+                self.reaped = true;
+                return false;
+            }
+            if r < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                if e.raw_os_error() == Some(ECHILD) {
+                    self.reaped = true;
+                }
+                return false;
+            }
+        }
+    }
+
     pub fn wait(&mut self) -> io::Result<()> {
+        if self.reaped {
+            return Ok(());
+        }
         let mut status: c_int = 0;
         loop {
             let r = unsafe { ffi::waitpid(self.pid, &mut status, 0) };
@@ -78,8 +141,13 @@ impl TestCanary {
                 if e.kind() == io::ErrorKind::Interrupted {
                     continue;
                 }
+                if e.raw_os_error() == Some(ECHILD) {
+                    self.reaped = true;
+                    return Ok(());
+                }
                 return Err(e);
             }
+            self.reaped = true;
             return Ok(());
         }
     }
@@ -218,23 +286,30 @@ impl SharedSeat {
     }
 
     pub fn read_state(&self) -> Result<SeatState, i32> {
-        // One seqlock read covers offsets OFF_TERMIOS .. OFF_EOF_ACK+4 (72 bytes).
-        let mut buf = [0u8; 72];
+        // One seqlock read covers OFF_TERMIOS .. OFF_PENDING_LEN+4 (96 bytes).
+        let mut buf = [0u8; 96];
         self.read_field(crate::seat::OFF_TERMIOS, &mut buf)?;
         let mut tb = [0u8; TERMIOS_SIZE];
         tb.copy_from_slice(&buf[0..TERMIOS_SIZE]);
         let mut wb = [0u8; WINSIZE_SIZE];
         wb.copy_from_slice(&buf[40..48]);
         let rd_i32 = |o: usize| i32::from_le_bytes(buf[o..o + 4].try_into().unwrap());
+        let rd_u32 = |o: usize| u32::from_le_bytes(buf[o..o + 4].try_into().unwrap());
         Ok(SeatState {
             termios: Termios::from_bytes(&tb),
             winsize: Winsize::from_bytes(&wb),
             fg_pgid: rd_i32(48),
-            flush_seq: u32::from_le_bytes(buf[52..56].try_into().unwrap()),
+            flush_seq: rd_u32(52),
             host_pid: rd_i32(56),
             guest_pid: rd_i32(60),
-            eof_seq: u32::from_le_bytes(buf[64..68].try_into().unwrap()),
-            eof_ack: u32::from_le_bytes(buf[68..72].try_into().unwrap()),
+            eof_seq: rd_u32(64),
+            eof_ack: rd_u32(68),
+            output_flush_seq: rd_u32(72),
+            output_flush_ack: rd_u32(76),
+            drain_seq: rd_u32(80),
+            drain_ack: rd_u32(84),
+            output_flow: rd_u32(88),
+            pending_len: rd_u32(92),
         })
     }
 
@@ -268,6 +343,18 @@ impl SharedSeat {
 
     pub fn write_guest_pid(&self, pid: i32) -> Result<(), i32> {
         self.write_field(crate::seat::OFF_GUEST_PID, &pid.to_le_bytes())
+    }
+
+    pub fn write_output_flush_ack(&self, seq: u32) -> Result<(), i32> {
+        self.write_field(crate::seat::OFF_OUTPUT_FLUSH_ACK, &seq.to_le_bytes())
+    }
+
+    pub fn write_drain_ack(&self, seq: u32) -> Result<(), i32> {
+        self.write_field(crate::seat::OFF_DRAIN_ACK, &seq.to_le_bytes())
+    }
+
+    pub fn write_pending_len(&self, len: u32) -> Result<(), i32> {
+        self.write_field(crate::seat::OFF_PENDING_LEN, &len.to_le_bytes())
     }
 
     /// Runs in the forked child before exec: only async-signal-safe atomics/volatile
@@ -337,21 +424,26 @@ pub struct SessionConfig {
     pub extra_env: Vec<(String, String)>,
 }
 
-struct OutputBuf {
-    data: Vec<u8>,
-    closed: bool,
+#[derive(Default)]
+struct ExitCell {
+    status: Option<ExitStatus>,
+    done: bool,
 }
 
 pub struct Session {
     seat: Arc<SharedSeat>,
     master: UnixStream,
-    child: Child,
     ldisc: LineDiscipline,
     echo_post: OutputPost,
-    output: Arc<(Mutex<OutputBuf>, Condvar)>,
+    output: Arc<OutputQueue>,
     reader: Option<JoinHandle<()>>,
     diag_reader: Option<JoinHandle<()>>,
+    reaper: Option<JoinHandle<()>>,
+    exit_state: Arc<(Mutex<ExitCell>, Condvar)>,
     exit_status: Option<ExitStatus>,
+    shutdown_done: bool,
+    pending_published: usize,
+    flush_seq_seen: u32,
     pub guest_pid: i32,
     pub host_pid: i32,
 }
@@ -363,13 +455,6 @@ enum SpawnMode {
     PartialPreExecPublish,
     LockedBeforeSpawn,
     NoVseat,
-}
-
-fn append_to_output(output: &Arc<(Mutex<OutputBuf>, Condvar)>, bytes: &[u8]) {
-    let (lock, cvar) = &**output;
-    let mut g = lock.lock().unwrap();
-    g.data.extend_from_slice(bytes);
-    cvar.notify_all();
 }
 
 fn parse_proc_stat_pgrp_sid(text: &str) -> Option<(i32, i32)> {
@@ -407,6 +492,180 @@ fn proc_has_session_pgrp(pgid: i32, session: i32) -> bool {
     false
 }
 
+#[derive(Clone, Copy)]
+struct ProcEntry {
+    pid: i32,
+    pgrp: i32,
+    state: u8,
+}
+
+fn parse_proc_stat_state_pgrp_sid(text: &str) -> Option<(u8, i32, i32)> {
+    let close = text.rfind(')')?;
+    let mut parts = text[close + 1..].split_whitespace();
+    let state = parts.next()?.bytes().next()?;
+    let _ppid = parts.next()?;
+    let pgrp = parts.next()?.parse::<i32>().ok()?;
+    let sid = parts.next()?.parse::<i32>().ok()?;
+    Some((state, pgrp, sid))
+}
+
+fn session_members(session: i32, host_pid: i32) -> Vec<ProcEntry> {
+    let mut out = Vec::new();
+    if session <= 1 || session == host_pid {
+        return out;
+    }
+    let dir = match std::fs::read_dir("/proc") {
+        Ok(d) => d,
+        Err(_) => return out,
+    };
+    for ent in dir.flatten() {
+        let name = ent.file_name();
+        let name = name.to_string_lossy();
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let pid = match name.parse::<i32>() {
+            Ok(p) if p > 1 && p != host_pid => p,
+            _ => continue,
+        };
+        let path = format!("/proc/{}/stat", pid);
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(_) => continue,
+        };
+        if let Some((state, pgrp, sid)) = parse_proc_stat_state_pgrp_sid(&text) {
+            if sid == session {
+                out.push(ProcEntry { pid, pgrp, state });
+            }
+        }
+    }
+    out
+}
+
+/// Kill only processes proven (via /proc stat) to belong to this guest's
+/// session `guest_pid` (created by setsid in pre_exec), never host/App/canary
+/// or unrelated groups. Returns true if any member was observed.
+fn signal_guest_session_kill(guest_pid: i32, host_pid: i32) -> bool {
+    if guest_pid <= 1 || guest_pid == host_pid {
+        return false;
+    }
+    let members = session_members(guest_pid, host_pid);
+    if members.is_empty() {
+        // Only fall back to the leader pid if its /proc entry still exists
+        // (it has not been reaped, so its pid cannot have been recycled).
+        if std::path::Path::new(&format!("/proc/{}", guest_pid)).exists() {
+            unsafe {
+                let _ = ffi::kill(guest_pid, SIGKILL);
+            }
+            return true;
+        }
+        return false;
+    }
+    let mut pgrps: Vec<i32> = Vec::new();
+    for m in &members {
+        if m.pgrp > 1 && !pgrps.contains(&m.pgrp) {
+            pgrps.push(m.pgrp);
+        }
+    }
+    for pg in pgrps {
+        unsafe {
+            let _ = ffi::kill(-pg, SIGKILL);
+        }
+    }
+    for m in &members {
+        if m.state != b'Z' && m.state != b'X' {
+            unsafe {
+                let _ = ffi::kill(m.pid, SIGKILL);
+            }
+        }
+    }
+    true
+}
+
+/// Kill and wait until no live member (and no orphan zombie besides
+/// `ignore_pid`, the unreaped leader held by waitid WNOWAIT) remains in the
+/// guest session, bounded by `budget`.
+fn sweep_guest_session(guest_pid: i32, host_pid: i32, ignore_pid: Option<i32>, budget: Duration) {
+    if guest_pid <= 1 || guest_pid == host_pid {
+        return;
+    }
+    let deadline = Instant::now() + budget;
+    loop {
+        let members = session_members(guest_pid, host_pid);
+        let relevant: Vec<ProcEntry> = members
+            .into_iter()
+            .filter(|m| Some(m.pid) != ignore_pid)
+            .collect();
+        if relevant.is_empty() {
+            return;
+        }
+        let live: Vec<ProcEntry> = relevant
+            .iter()
+            .copied()
+            .filter(|m| m.state != b'Z' && m.state != b'X')
+            .collect();
+        if live.is_empty() {
+            // Orphan zombies are reaped by init/subreaper shortly; wait bounded.
+            if Instant::now() >= deadline {
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        signal_guest_session_kill(guest_pid, host_pid);
+        if Instant::now() >= deadline {
+            return;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn reaper_loop(
+    mut child: Child,
+    guest_pid: i32,
+    host_pid: i32,
+    exit_state: Arc<(Mutex<ExitCell>, Condvar)>,
+) {
+    if guest_pid > 1 && guest_pid != host_pid {
+        let mut info = SigInfo { _raw: [0u8; 128] };
+        loop {
+            let r = unsafe {
+                ffi::waitid(
+                    P_PID,
+                    guest_pid as u32,
+                    &mut info as *mut SigInfo,
+                    WEXITED | WNOWAIT,
+                )
+            };
+            if r == 0 {
+                break;
+            }
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        // Leader is zombie (still holds pid/pgid); clean the rest of its
+        // session before reaping so PID/PGID cannot be recycled in between.
+        sweep_guest_session(
+            guest_pid,
+            host_pid,
+            Some(guest_pid),
+            Duration::from_millis(2000),
+        );
+    }
+    let status = child.wait().ok();
+    if status.is_some() {
+        sweep_guest_session(guest_pid, host_pid, None, Duration::from_millis(500));
+    }
+    let (lock, cv) = &*exit_state;
+    let mut g = lock.lock().unwrap_or_else(|p| p.into_inner());
+    g.status = status;
+    g.done = true;
+    cv.notify_all();
+}
+
 /// Spawn a host-side canary process in its own process group within the host
 /// session (not the guest session), used by signal-ownership tests. The child
 /// only calls async-signal-safe setpgid/pause after fork.
@@ -424,7 +683,7 @@ pub fn spawn_test_canary() -> io::Result<TestCanary> {
             }
         }
     }
-    Ok(TestCanary { pid })
+    Ok(TestCanary { pid, reaped: false })
 }
 
 pub fn test_kill(pid: i32, sig: i32) -> i32 {
@@ -577,18 +836,30 @@ impl Session {
             Ok(())
         })();
         if let Err(e) = repair {
+            if guest_pid > 1 && guest_pid != host_pid {
+                unsafe {
+                    let _ = ffi::kill(-guest_pid, SIGKILL);
+                    let _ = ffi::kill(guest_pid, SIGKILL);
+                }
+            }
             let _ = child.kill();
             let _ = child.wait();
+            sweep_guest_session(guest_pid, host_pid, None, Duration::from_millis(500));
             return Err(io::Error::from_raw_os_error(-e));
         }
-        let output = Arc::new((
-            Mutex::new(OutputBuf {
-                data: Vec::new(),
-                closed: false,
-            }),
-            Condvar::new(),
-        ));
-        let master_read = master.try_clone()?;
+        let output = Arc::new(OutputQueue::new(DEFAULT_OUTPUT_CAP));
+        let exit_state: Arc<(Mutex<ExitCell>, Condvar)> =
+            Arc::new((Mutex::new(ExitCell::default()), Condvar::new()));
+        let master_read = match master.try_clone() {
+            Ok(m) => m,
+            Err(e) => {
+                signal_guest_session_kill(guest_pid, host_pid);
+                let _ = child.kill();
+                let _ = child.wait();
+                sweep_guest_session(guest_pid, host_pid, None, Duration::from_millis(500));
+                return Err(e);
+            }
+        };
         let output_reader = Arc::clone(&output);
         let seat_reader = Arc::clone(&seat);
         let reader = thread::spawn(move || {
@@ -601,23 +872,44 @@ impl Session {
                 loop {
                     match dr.read(&mut buf) {
                         Ok(0) => break,
-                        Ok(n) => append_to_output(&output_diag, &buf[..n]),
+                        Ok(n) => output_diag.push(&buf[..n]),
                         Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                         Err(_) => break,
                     }
                 }
             })
         });
+        let exit_for_reaper = Arc::clone(&exit_state);
+        let reaper = match thread::Builder::new()
+            .name("vseat-reaper".into())
+            .spawn(move || reaper_loop(child, guest_pid, host_pid, exit_for_reaper))
+        {
+            Ok(h) => h,
+            Err(e) => {
+                signal_guest_session_kill(guest_pid, host_pid);
+                let _ = master.shutdown(std::net::Shutdown::Both);
+                if let Some(h) = diag_reader {
+                    let _ = h.join();
+                }
+                let _ = reader.join();
+                sweep_guest_session(guest_pid, host_pid, None, Duration::from_millis(500));
+                return Err(e);
+            }
+        };
         Ok(Session {
             seat,
             master,
-            child,
             ldisc: LineDiscipline::new(),
             echo_post: OutputPost::new(),
             output,
             reader: Some(reader),
             diag_reader,
+            reaper: Some(reaper),
+            exit_state,
             exit_status: None,
+            shutdown_done: false,
+            pending_published: 0,
+            flush_seq_seen: 0,
             guest_pid,
             host_pid,
         })
@@ -663,11 +955,22 @@ impl Session {
 
     pub fn feed(&mut self, bytes: &[u8]) -> Result<(), i32> {
         let st = self.seat.read_state()?;
+        if st.flush_seq != self.flush_seq_seen {
+            self.flush_seq_seen = st.flush_seq;
+            // Guest TCFLSH/TCSETSF discarded the canonical line; force the
+            // next pending_len publish even if the new length equals the old.
+            self.pending_published = 0;
+        }
         self.ldisc.note_flush_seq(st.flush_seq);
         let out = self.ldisc.process(bytes, &st.termios);
         if !out.echo.is_empty() {
             let translated = self.echo_post.translate(&out.echo, &st.termios);
-            append_to_output(&self.output, &translated);
+            self.output.push(&translated);
+        }
+        let pending = self.ldisc.pending_len();
+        if pending != self.pending_published {
+            self.seat.write_pending_len(pending as u32)?;
+            self.pending_published = pending;
         }
         if !out.guest_bytes.is_empty() {
             self.master
@@ -719,22 +1022,35 @@ impl Session {
     }
 
     pub fn output_bytes(&self) -> Vec<u8> {
-        let (lock, _) = &*self.output;
-        lock.lock().unwrap().data.clone()
+        self.output.snapshot()
     }
 
     pub fn output_len(&self) -> usize {
-        let (lock, _) = &*self.output;
-        lock.lock().unwrap().data.len()
+        self.output.len()
+    }
+
+    pub fn output_cap(&self) -> usize {
+        self.output.cap()
+    }
+
+    pub fn output_eof(&self) -> bool {
+        self.output.is_eof()
+    }
+
+    pub fn take_output(&self, max: usize, timeout_ms: i32) -> TakeResult {
+        self.output.take(max, timeout_ms)
+    }
+
+    pub fn try_take_output(&self, max: usize) -> Vec<u8> {
+        self.output.try_take(max)
     }
 
     pub fn output_since(&self, start: usize) -> Vec<u8> {
-        let (lock, _) = &*self.output;
-        let g = lock.lock().unwrap();
-        if start >= g.data.len() {
+        let snap = self.output.snapshot();
+        if start >= snap.len() {
             Vec::new()
         } else {
-            g.data[start..].to_vec()
+            snap[start..].to_vec()
         }
     }
 
@@ -744,10 +1060,9 @@ impl Session {
 
     pub fn wait_for_any(&self, needles: &[&str], timeout: Duration) -> Option<usize> {
         let deadline = Instant::now() + timeout;
-        let (lock, cvar) = &*self.output;
-        let mut g = lock.lock().unwrap();
         loop {
-            let text = String::from_utf8_lossy(&g.data);
+            let snap = self.output.snapshot();
+            let text = String::from_utf8_lossy(&snap);
             for (i, n) in needles.iter().enumerate() {
                 if text.contains(n) {
                     return Some(i);
@@ -757,8 +1072,8 @@ impl Session {
             if now >= deadline {
                 return None;
             }
-            let (ng, _) = cvar.wait_timeout(g, deadline - now).unwrap();
-            g = ng;
+            let left = deadline - now;
+            std::thread::sleep(left.min(Duration::from_millis(10)));
         }
     }
 
@@ -768,11 +1083,10 @@ impl Session {
 
     pub fn wait_for_after(&self, start: usize, needle: &str, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
-        let (lock, cvar) = &*self.output;
-        let mut g = lock.lock().unwrap();
         loop {
-            if g.data.len() > start {
-                let slice = String::from_utf8_lossy(&g.data[start..]);
+            let snap = self.output.snapshot();
+            if snap.len() > start {
+                let slice = String::from_utf8_lossy(&snap[start..]);
                 if slice.contains(needle) {
                     return true;
                 }
@@ -781,26 +1095,32 @@ impl Session {
             if now >= deadline {
                 return false;
             }
-            let (ng, _) = cvar.wait_timeout(g, deadline - now).unwrap();
-            g = ng;
+            let left = deadline - now;
+            std::thread::sleep(left.min(Duration::from_millis(10)));
         }
     }
 
     pub fn wait_closed(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
-        let (lock, cvar) = &*self.output;
-        let mut g = lock.lock().unwrap();
         loop {
-            if g.closed {
+            if self.output.is_eof() {
                 return true;
             }
             let now = Instant::now();
             if now >= deadline {
                 return false;
             }
-            let (ng, _) = cvar.wait_timeout(g, deadline - now).unwrap();
-            g = ng;
+            let left = deadline - now;
+            std::thread::sleep(left.min(Duration::from_millis(5)));
         }
+    }
+
+    fn exit_done(&self) -> bool {
+        self.exit_state
+            .0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .done
     }
 
     pub fn wait_exit(&mut self, timeout: Duration) -> Option<ExitStatus> {
@@ -808,68 +1128,49 @@ impl Session {
             return Some(st);
         }
         let deadline = Instant::now() + timeout;
+        let (lock, cv) = &*self.exit_state;
+        let mut g = lock.lock().unwrap_or_else(|p| p.into_inner());
         loop {
-            match self.child.try_wait() {
-                Ok(Some(st)) => {
-                    self.exit_status = Some(st);
-                    if let Some(h) = self.diag_reader.take() {
-                        let _ = h.join();
-                    }
-                    return Some(st);
+            if g.done {
+                let st = g.status;
+                self.exit_status = st;
+                drop(g);
+                if let Some(h) = self.diag_reader.take() {
+                    let _ = h.join();
                 }
-                Ok(None) => {}
-                Err(_) => return None,
+                return st;
             }
-            if Instant::now() >= deadline {
+            let now = Instant::now();
+            if now >= deadline {
                 return None;
             }
-            thread::sleep(Duration::from_millis(10));
+            let left = deadline - now;
+            let (ng, _) = cv.wait_timeout(g, left).unwrap_or_else(|p| p.into_inner());
+            g = ng;
         }
     }
 
     pub fn exit_status(&self) -> Option<ExitStatus> {
-        self.exit_status
-    }
-}
-
-fn reader_loop(
-    mut stream: UnixStream,
-    seat: Arc<SharedSeat>,
-    output: Arc<(Mutex<OutputBuf>, Condvar)>,
-    mirror_stdout: bool,
-) {
-    let mut post = OutputPost::new();
-    let mut buf = [0u8; 4096];
-    loop {
-        match stream.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                let t = seat.read_termios();
-                let translated = post.translate(&buf[..n], &t);
-                if mirror_stdout {
-                    let mut out = io::stdout();
-                    let _ = out.write_all(&translated);
-                    let _ = out.flush();
-                }
-                append_to_output(&output, &translated);
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
+        if self.exit_status.is_some() {
+            return self.exit_status;
+        }
+        let g = self.exit_state.0.lock().unwrap_or_else(|p| p.into_inner());
+        if g.done {
+            g.status
+        } else {
+            None
         }
     }
-    let (lock, cvar) = &*output;
-    let mut g = lock.lock().unwrap();
-    g.closed = true;
-    cvar.notify_all();
-}
 
-impl Drop for Session {
-    fn drop(&mut self) {
-        if self.exit_status.is_none() {
-            if let Ok(None) = self.child.try_wait() {
-                let _ = self.child.kill();
-                let _ = self.child.wait();
-            }
+    /// Kill the whole guest process group/session, reap the leader and join
+    /// reader/diag/reaper threads. Idempotent; called by explicit shutdown and Drop.
+    pub fn shutdown(&mut self) {
+        if self.shutdown_done {
+            return;
+        }
+        self.shutdown_done = true;
+        if !self.exit_done() {
+            signal_guest_session_kill(self.guest_pid, self.host_pid);
         }
         let _ = self.master.shutdown(std::net::Shutdown::Both);
         if let Some(h) = self.reader.take() {
@@ -878,6 +1179,168 @@ impl Drop for Session {
         if let Some(h) = self.diag_reader.take() {
             let _ = h.join();
         }
+        if let Some(h) = self.reaper.take() {
+            let _ = h.join();
+        }
+        if self.exit_status.is_none() {
+            let g = self.exit_state.0.lock().unwrap_or_else(|p| p.into_inner());
+            if g.done {
+                self.exit_status = g.status;
+            }
+        }
+    }
+}
+
+fn discard_socket_fd(fd: RawFd) {
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = unsafe { ffi::recv(fd, buf.as_mut_ptr() as *mut c_void, buf.len(), MSG_DONTWAIT) };
+        if n <= 0 {
+            break;
+        }
+    }
+}
+
+fn drain_socket_to_output(
+    fd: RawFd,
+    post: &mut OutputPost,
+    seat: &SharedSeat,
+    output: &OutputQueue,
+    mirror_stdout: bool,
+) {
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = unsafe { ffi::recv(fd, buf.as_mut_ptr() as *mut c_void, buf.len(), MSG_DONTWAIT) };
+        if n <= 0 {
+            break;
+        }
+        let t = seat.read_termios();
+        let translated = post.translate(&buf[..n as usize], &t);
+        if mirror_stdout {
+            let mut out = io::stdout();
+            let _ = out.write_all(&translated);
+            let _ = out.flush();
+        }
+        output.push(&translated);
+    }
+}
+
+fn reader_loop(
+    mut stream: UnixStream,
+    seat: Arc<SharedSeat>,
+    output: Arc<OutputQueue>,
+    mirror_stdout: bool,
+) {
+    let fd = stream.as_raw_fd();
+    let mut post = OutputPost::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        if let Ok(st) = seat.read_state() {
+            if st.output_flush_seq != st.output_flush_ack {
+                output.clear();
+                discard_socket_fd(fd);
+                if seat.write_output_flush_ack(st.output_flush_seq).is_err() {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                continue;
+            }
+            if st.drain_seq != st.drain_ack {
+                drain_socket_to_output(fd, &mut post, &seat, &output, mirror_stdout);
+                if seat.write_drain_ack(st.drain_seq).is_err() {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                continue;
+            }
+            if st.output_flow != 0 {
+                // TCXONC(TCOOFF): keep queued/socket output unread, but notice
+                // peer close/HUP so Drop or guest exit cannot hang.
+                let mut pfd = PollFd {
+                    fd,
+                    events: POLLIN | POLLHUP | POLLERR,
+                    revents: 0,
+                };
+                let pr = unsafe { ffi::poll(&mut pfd as *mut PollFd, 1, 0) };
+                if pr > 0 && (pfd.revents & (POLLHUP | POLLERR)) != 0 {
+                    break;
+                }
+                let mut peek = [0u8; 1];
+                let n = unsafe {
+                    ffi::recv(
+                        fd,
+                        peek.as_mut_ptr() as *mut c_void,
+                        1,
+                        MSG_PEEK | MSG_DONTWAIT,
+                    )
+                };
+                if n == 0 {
+                    break;
+                }
+                if n < 0 {
+                    let e = io::Error::last_os_error().raw_os_error();
+                    if e != Some(11) && e != Some(4) {
+                        break;
+                    }
+                }
+                thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+        }
+        let mut pfd = PollFd {
+            fd,
+            events: POLLIN | POLLHUP | POLLERR,
+            revents: 0,
+        };
+        let pr = unsafe { ffi::poll(&mut pfd as *mut PollFd, 1, 20) };
+        if pr < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        if pr == 0 {
+            continue;
+        }
+        // Re-check control state after poll before consuming data: TCOOFF or
+        // TCOFLUSH/TCSBRK requested while data became readable must win.
+        let st2 = seat.read_state().ok();
+        if let Some(st2) = &st2 {
+            if st2.output_flush_seq != st2.output_flush_ack
+                || st2.drain_seq != st2.drain_ack
+                || st2.output_flow != 0
+            {
+                continue;
+            }
+        }
+        if (pfd.revents & POLLIN) != 0 {
+            match stream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let t = st2
+                        .as_ref()
+                        .map(|s| s.termios)
+                        .unwrap_or_else(|| seat.read_termios());
+                    let translated = post.translate(&buf[..n], &t);
+                    if mirror_stdout {
+                        let mut out = io::stdout();
+                        let _ = out.write_all(&translated);
+                        let _ = out.flush();
+                    }
+                    output.push(&translated);
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        } else if (pfd.revents & (POLLHUP | POLLERR)) != 0 {
+            break;
+        }
+    }
+    output.mark_eof();
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -919,6 +1382,29 @@ mod tests {
         let seat = SharedSeat::create("/tmp/zd_vseat_test_seat_bump").unwrap();
         seat.fault_lock_page_for_test();
         assert_eq!(seat.bump_eof_seq(), Err(-16));
+    }
+
+    #[test]
+    fn canary_is_alive_reaps_zombie_as_dead() {
+        let mut canary = spawn_test_canary().expect("spawn canary");
+        assert!(canary.is_alive());
+        let pid = canary.id() as i32;
+        assert_eq!(test_kill(pid, 9), 0);
+        // Poll briefly for exit; zombie must be reported dead via WNOHANG reap.
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let mut alive = true;
+        while Instant::now() < deadline {
+            if !canary.is_alive() {
+                alive = false;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive, "zombie/live canary was not reported dead");
+        assert!(!canary.is_alive());
+        canary
+            .wait()
+            .expect("wait after WNOHANG reap is idempotent");
     }
 
     #[test]
