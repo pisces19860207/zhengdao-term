@@ -2412,13 +2412,17 @@ static long identity_getsockopt(unsigned long *r)
                     (long)(uintptr_t)buf, (long)(uintptr_t)&out_len, 0);
     if (rr != 0) return rr;
     if (out_len < 0 || out_len > (int)sizeof(buf)) return -EINVAL;
-    if (identity_fd_is_unix((int)r[0]) &&
-        out_len >= (int)sizeof(struct ucred)) {
-        struct ucred uc;
-        memcpy(&uc, buf, sizeof(uc));
-        uc.uid = 0;
-        uc.gid = 0;
-        memcpy(buf, &uc, sizeof(uc));
+    if (identity_fd_is_unix((int)r[0])) {
+        // Linux copies min(optlen, sizeof(struct ucred)) bytes: bytes 0..3
+        // are pid, bytes 4..11 are uid/gid. Keep pid and clear every returned
+        // uid/gid byte, including short buffers (e.g. optlen 5..11).
+        int clear_start = (int)offsetof(struct ucred, uid);
+        int clear_end = out_len < (int)sizeof(struct ucred)
+                            ? out_len
+                            : (int)sizeof(struct ucred);
+        if (clear_end > clear_start) {
+            memset(buf + clear_start, 0, (size_t)(clear_end - clear_start));
+        }
     }
     if (out_len > 0 &&
         zdsv_user_write((void *)(uintptr_t)r[3], buf, (size_t)out_len) != 0) {

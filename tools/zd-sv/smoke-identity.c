@@ -259,6 +259,7 @@ static int run_fake(unsigned int expected_uid)
         // SO_PEERCRED and non-peercred getsockopt behavior.
         int sv[2] = {-1, -1};
         struct ucred cr;
+        pid_t expected_pid = 0;
         check("socketpair_ok", socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
         if (sv[0] >= 0 && sv[1] >= 0) {
             memset(&cr, 0xff, sizeof(cr));
@@ -268,6 +269,7 @@ static int run_fake(unsigned int expected_uid)
             check("fake_peercred_zero_uid_gid_pid",
                   rc == 0 && clen == sizeof(cr) &&
                   cr.uid == 0 && cr.gid == 0 && cr.pid > 0);
+            if (rc == 0) expected_pid = cr.pid;
             memset(&cr, 0xff, sizeof(cr));
             clen = (socklen_t)sizeof(cr);
             rc = syscall(__NR_getsockopt, sv[1], SOL_SOCKET, SO_PEERCRED,
@@ -297,6 +299,53 @@ static int run_fake(unsigned int expected_uid)
             check("fake_peercred_short_len_no_uid_leak",
                   rc == 0 && small == 4 && cr.pid > 0 &&
                   cr.uid == 0xffffffffu && cr.gid == 0xffffffffu);
+
+            // optlen=8: kernel copies pid + uid only; gid tail stays sentinel.
+            errno = 0;
+            memset(&cr, 0xff, sizeof(cr));
+            socklen_t len8 = 8;
+            rc = syscall(__NR_getsockopt, sv[0], SOL_SOCKET, SO_PEERCRED,
+                         &cr, &len8);
+            check("fake_peercred_len8_uid_zero_gid_sentinel",
+                  rc == 0 && len8 == 8 && expected_pid > 0 &&
+                  cr.pid == expected_pid && cr.uid == 0 &&
+                  cr.gid == 0xffffffffu);
+
+            // optlen=5: only pid + first uid byte are returned; that uid byte
+            // must be zero while unwritten tail bytes keep the sentinel.
+            unsigned char raw5[12];
+            memset(raw5, 0xa5, sizeof(raw5));
+            socklen_t len5 = 5;
+            int pid5 = 0;
+            int tail5_ok = 1;
+            rc = syscall(__NR_getsockopt, sv[0], SOL_SOCKET, SO_PEERCRED,
+                         raw5, &len5);
+            if (rc == 0) memcpy(&pid5, raw5, sizeof(pid5));
+            for (int k = 5; k < (int)sizeof(raw5); k++) {
+                if (raw5[k] != 0xa5) tail5_ok = 0;
+            }
+            check("fake_peercred_len5_uid_prefix_zero_tail_sentinel",
+                  rc == 0 && len5 == 5 && expected_pid > 0 &&
+                  pid5 == (int)expected_pid && raw5[4] == 0 && tail5_ok);
+
+            // optlen=11: pid + full uid + low 3 gid bytes returned; all
+            // returned uid/gid bytes must be zero, last gid byte untouched.
+            unsigned char raw11[12];
+            memset(raw11, 0x5a, sizeof(raw11));
+            socklen_t len11 = 11;
+            int pid11 = 0;
+            int mid11_ok = 1;
+            rc = syscall(__NR_getsockopt, sv[0], SOL_SOCKET, SO_PEERCRED,
+                         raw11, &len11);
+            if (rc == 0) memcpy(&pid11, raw11, sizeof(pid11));
+            for (int k = 4; k < 11; k++) {
+                if (raw11[k] != 0) mid11_ok = 0;
+            }
+            check("fake_peercred_len11_uid_gid_zero_tail_sentinel",
+                  rc == 0 && len11 == 11 && expected_pid > 0 &&
+                  pid11 == (int)expected_pid && mid11_ok &&
+                  raw11[11] == 0x5a);
+
             errno = 0;
             rc = syscall(__NR_getsockopt, sv[0], SOL_SOCKET, SO_PEERCRED,
                          NULL, &small);
