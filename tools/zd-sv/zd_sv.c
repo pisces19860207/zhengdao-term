@@ -375,7 +375,7 @@
 #define ZD_MAX_BASE_MAPS 512
 #define ZD_MAX_RECLAIM_KEEP 8
 #define ZD_ELF_SPAN_MAX (1ULL << 30)
-#define ZD_INTERNAL_FD_MIN 900
+#define ZD_INTERNAL_FD_MIN 2048
 #define ZD_MAX_TIMERS 64
 #define ZD_MAX_EXEC_VEC 16384
 /* Logical per-vector limit: 16382 non-NULL items, matching the historical

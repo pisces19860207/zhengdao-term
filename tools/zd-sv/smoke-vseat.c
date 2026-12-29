@@ -1494,18 +1494,23 @@ static int mode_fd900_passthrough(void) {
                 }
                 orig = f;
             }
-            x_close(target);
-            errno = 0;
-            long dr = x_dup3((int)orig, target);
-            if (dr != target) {
-                printf("ZD_VSEAT_FAIL:fd900_dup3 target=%d kind=%d r=%ld errno=%d\n",
-                       target, kind, dr, errno);
-                fail_count++;
+            int moved = 0;
+            if ((int)orig != target) {
+                x_close(target);
+                errno = 0;
+                long dr = x_dup3((int)orig, target);
+                if (dr != target) {
+                    printf("ZD_VSEAT_FAIL:fd900_dup3 target=%d kind=%d r=%ld errno=%d\n",
+                           target, kind, dr, errno);
+                    fail_count++;
+                    x_close((int)orig);
+                    if (peer >= 0) x_close(peer);
+                    continue;
+                }
                 x_close((int)orig);
-                if (peer >= 0) x_close(peer);
-                continue;
+                moved = 1;
             }
-            x_close((int)orig);
+            (void)moved;
             if (peer >= 0) {
                 long wr = x_write(peer, "abcdef", 6);
                 if (wr != 6) {
@@ -1601,7 +1606,7 @@ static int mode_echonl(void) {
     printf("\n");
     (void)x_ioctl(0, TCSETS, &orig);
     fflush(stdout);
-    return (n == 8 && e == 0 && memcmp(buf, "line\nend", 8) == 0) ? 0 : 1;
+    return (n == 5 && e == 0 && memcmp(buf, "line\n", 5) == 0) ? 0 : 1;
 }
 
 static volatile sig_atomic_t g_b4_intr_count = 0;

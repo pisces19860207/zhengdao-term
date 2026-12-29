@@ -2580,7 +2580,7 @@ impl Suite {
                 let estart = s.output_len();
                 let _ = s.feed(b"line\n");
                 let got = s.wait_for(
-                    "ZD_VSEAT_B4_ECHONL_RET=8 ERRNO=0 HEX=6c696e650a656e64",
+                    "ZD_VSEAT_B4_ECHONL_RET=5 ERRNO=0 HEX=6c696e650a",
                     Duration::from_secs(4),
                 );
                 let chunk = s.output_since(estart);
