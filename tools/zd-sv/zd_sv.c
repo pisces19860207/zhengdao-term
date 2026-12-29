@@ -414,6 +414,12 @@
 #ifndef TIOCSPGRP
 #define TIOCSPGRP 0x5410u
 #endif
+#ifndef TIOCSCTTY
+#define TIOCSCTTY 0x540eu
+#endif
+#ifndef TIOCGSID
+#define TIOCGSID 0x5429u
+#endif
 #ifndef TIOCGPTN
 #define TIOCGPTN 0x80045430u
 #endif
@@ -2516,7 +2522,12 @@ static int vseat_seat_eof_pending(void)
     zmemcpy(&seq, raw, sizeof(seq));
     zmemcpy(&ack, raw + 4, sizeof(ack));
     if (seq == ack) return 0;
-    (void)vseat_seat_write_field(ZD_VSEAT_OFF_EOF_ACK, &seq, sizeof(seq));
+    /* Consume exactly one published empty-buffer VEOF event per read(0)==0.
+     * Advancing ack by one (not jumping to seq) preserves N queued EOF
+     * events as N zero-length reads instead of coalescing them. */
+    uint32_t next = ack + 1u;
+    if (vseat_seat_write_field(ZD_VSEAT_OFF_EOF_ACK, &next, sizeof(next)) != 0)
+        return 0;
     return 1;
 }
 
@@ -2547,25 +2558,9 @@ static int vseat_poll_readable(int fd, int timeout_ms)
     return r > 0 ? 1 : 0;
 }
 
-static long vseat_handle_read(int fd, void *buf, size_t count,
-                              const ucontext_t *uc, int is_readv, long a3)
+static long vseat_read_core(int fd, void *buf, size_t count,
+                            const ucontext_t *uc)
 {
-    if (!g_vseat.configured || !g_vseat.active || g_vseat.failed ||
-        !vseat_fd_is_seat(fd)) {
-        if (is_readv)
-            return gate6(__NR_readv, fd, (long)(uintptr_t)buf, a3, 0, 0, 0);
-        return gate6(__NR_read, fd, (long)(uintptr_t)buf, (long)count, 0, 0, 0);
-    }
-    if (is_readv) {
-        if (a3 <= 0 || a3 > 1024) {
-            return gate6(__NR_readv, fd, (long)(uintptr_t)buf, a3, 0, 0, 0);
-        }
-        if (a3 == 1) {
-            struct iovec iov;
-            if (zdsv_user_read(&iov, buf, sizeof(iov)) != 0) return -EFAULT;
-            return vseat_handle_read(fd, iov.iov_base, iov.iov_len, uc, 0, 0);
-        }
-    }
     unsigned char st[64];
     int rr = vseat_seat_read_state(st);
     if (rr != 0) return rr;
@@ -2575,9 +2570,6 @@ static long vseat_handle_read(int fd, void *buf, size_t count,
     if (vseat_seat_eof_pending()) return 0;
     uint32_t lflag = 0;
     zmemcpy(&lflag, st + 12, sizeof(lflag));
-    if (is_readv) {
-        return gate6(__NR_readv, fd, (long)(uintptr_t)buf, a3, 0, 0, 0);
-    }
     if (lflag & ZD_VSEAT_ICANON) {
         /* Canonical reads wait for either socket data or a host-published
          * empty-buffer VEOF event (shared seq/ack), so a guest read that
@@ -2636,6 +2628,77 @@ static long vseat_handle_read(int fd, void *buf, size_t count,
         got += (size_t)r;
     }
     return (long)got;
+}
+
+/* Multi-iovec readv on the seat is one read of the summed length, scattered
+ * over guest iovecs. Use a bounded 4 KiB staging buffer and cap the bytes
+ * returned by one multi-iovec readv to that size (short reads are valid for a
+ * terminal stream); canonical/VMIN/VTIME/VEOF all run through vseat_read_core. */
+#define ZD_VSEAT_READV_SCRATCH 4096u
+static long vseat_handle_read(int fd, void *buf, size_t count,
+                              const ucontext_t *uc, int is_readv, long a3)
+{
+    if (!g_vseat.configured || !g_vseat.active || g_vseat.failed ||
+        !vseat_fd_is_seat(fd)) {
+        if (is_readv)
+            return gate6(__NR_readv, fd, (long)(uintptr_t)buf, a3, 0, 0, 0);
+        return gate6(__NR_read, fd, (long)(uintptr_t)buf, (long)count, 0, 0, 0);
+    }
+    if (!is_readv)
+        return vseat_read_core(fd, buf, count, uc);
+    if (a3 <= 0 || a3 > 1024) return -EINVAL;
+    const unsigned char *uvec = (const unsigned char *)buf;
+    if (a3 == 1) {
+        struct iovec iov;
+        if (zdsv_user_read(&iov, uvec, sizeof(iov)) != 0) return -EFAULT;
+        return vseat_read_core(fd, iov.iov_base, iov.iov_len, uc);
+    }
+    size_t total = 0;
+    for (long i = 0; i < a3; i++) {
+        struct iovec iov;
+        if (zdsv_user_read(&iov, uvec + (size_t)i * sizeof(iov),
+                           sizeof(iov)) != 0)
+            return -EFAULT;
+        if (iov.iov_len >= ZD_VSEAT_READV_SCRATCH - total)
+            total = ZD_VSEAT_READV_SCRATCH;
+        else
+            total += iov.iov_len;
+    }
+    if (total == 0) return vseat_read_core(fd, NULL, 0, uc);
+    /* Heap-allocate the staging buffer: a 4 KiB stack array in this SIGSYS
+     * handler overflows small child stacks (e.g. glibc posix_spawn). */
+    long sm = gate6(__NR_mmap, 0, (long)ZD_VSEAT_READV_SCRATCH,
+                    PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (sm < 0 && sm > -4096) return sm;
+    unsigned char *scratch = (unsigned char *)(uintptr_t)sm;
+    long n = vseat_read_core(fd, scratch, total, uc);
+    if (n <= 0) {
+        (void)gate6(__NR_munmap, (long)(uintptr_t)scratch,
+                    (long)ZD_VSEAT_READV_SCRATCH, 0, 0, 0, 0);
+        return n;
+    }
+    size_t remaining = (size_t)n;
+    size_t off = 0;
+    long ret = n;
+    for (long i = 0; i < a3 && remaining > 0; i++) {
+        struct iovec iov;
+        if (zdsv_user_read(&iov, uvec + (size_t)i * sizeof(iov),
+                           sizeof(iov)) != 0) {
+            ret = -EFAULT;
+            break;
+        }
+        size_t take = iov.iov_len < remaining ? iov.iov_len : remaining;
+        if (take != 0 &&
+            zdsv_user_write(iov.iov_base, scratch + off, take) != 0) {
+            ret = -EFAULT;
+            break;
+        }
+        off += take;
+        remaining -= take;
+    }
+    (void)gate6(__NR_munmap, (long)(uintptr_t)scratch,
+                (long)ZD_VSEAT_READV_SCRATCH, 0, 0, 0, 0);
+    return ret;
 }
 
 static long vseat_handle_write(int fd, const void *buf, size_t count,
@@ -2958,6 +3021,36 @@ static long vseat_handle_ioctl(int fd, unsigned long request, void *arg,
         }
         return vseat_seat_write_field(ZD_VSEAT_OFF_FG_PGID, &pgid,
                                      sizeof(pgid));
+    }
+    case TIOCGSID: {
+        if (seat_failed) return -EIO;
+        if (!arg) return -EFAULT;
+        int32_t sid = 0;
+        int rr = vseat_seat_read_field(ZD_VSEAT_OFF_GUEST_PID, &sid,
+                                       sizeof(sid));
+        if (rr != 0) return rr;
+        if (sid <= 1) return -EIO;
+        if (zdsv_user_write(arg, &sid, sizeof(sid)) != 0) return -EFAULT;
+        return 0;
+    }
+    case TIOCSCTTY: {
+        /* Minimal single-seat control-terminal contract: the initial guest
+         * process is the seat session leader (host setsid), so only that
+         * leader may idempotently claim the seat as its controlling tty.
+         * Descendants in the same session get -EPERM; no new sessions or
+         * cross-session stealing are supported. arg is ignored. */
+        if (seat_failed) return -EIO;
+        int32_t seat_sid = 0;
+        int rr = vseat_seat_read_field(ZD_VSEAT_OFF_GUEST_PID, &seat_sid,
+                                       sizeof(seat_sid));
+        if (rr != 0) return rr;
+        long pid = gate6(__NR_getpid, 0, 0, 0, 0, 0, 0);
+        long pgid = vseat_current_pgid();
+        long sid = gate6(__NR_getsid, 0, 0, 0, 0, 0, 0);
+        if (seat_sid <= 1 || pid != (long)seat_sid ||
+            pgid != (long)seat_sid || sid != (long)seat_sid)
+            return -EPERM;
+        return 0;
     }
     case TIOCGPTN: {
         if (seat_failed) return -EIO;
@@ -5300,6 +5393,19 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             (int)r[0], r[1], (void *)(uintptr_t)r[2], uc);
         return;
     }
+#ifdef __NR_setsid
+    if (nr == __NR_setsid) {
+        if (!g_vseat.configured) {
+            ret = gate6(__NR_setsid, 0, 0, 0, 0, 0, 0);
+            r[0] = (unsigned long)ret;
+            return;
+        }
+        /* Single-seat/single-session boundary: guest code may not create a
+         * new kernel session and escape the seat's session ownership. */
+        r[0] = (unsigned long)-EPERM;
+        return;
+    }
+#endif
     if (nr == __NR_read) {
         r[0] = (unsigned long)vseat_handle_read(
             (int)r[0], (void *)(uintptr_t)r[1], (size_t)r[2], uc, 0, 0);
@@ -7637,6 +7743,9 @@ static int install_filter(void)
         __NR_fsetxattr, __NR_fremovexattr,
         __NR_close, __NR_close_range, __NR_dup, __NR_dup3, __NR_fcntl,
         __NR_fstat, __NR_ioctl,
+#ifdef __NR_setsid
+        __NR_setsid,
+#endif
         __NR_read, __NR_readv, __NR_write, __NR_writev,
         ZD_NR_getdents64,
         __NR_exit, __NR_exit_group, __NR_timer_create, __NR_timer_delete,

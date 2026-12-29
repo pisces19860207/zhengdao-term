@@ -598,7 +598,11 @@ public class MainActivity extends Activity {
                 "ZD_VSEAT_B2_SIGTTOU_TOSTOP_OK",
                 "ZD_VSEAT_B2_BG_TCSETPGRP_OK",
                 "ZD_VSEAT_B2_TUI_WATCH_OK",
-                "ZD_VSEAT_B2_TUI_LESS_OK"
+                "ZD_VSEAT_B2_TUI_LESS_OK",
+                "ZD_VSEAT_T35A_B3_OK",
+                "ZD_VSEAT_B3_SESSION_CTTY_OK",
+                "ZD_VSEAT_B3_VEOF_MULTI_OK",
+                "ZD_VSEAT_B3_READV_SEMANTICS_OK"
         };
         boolean ok = finished && rc == 0;
         for (String m : markers) {
@@ -610,9 +614,11 @@ public class MainActivity extends Activity {
         if (ok) {
             write("ZD_VSEAT_T35A_BATCH1_HARD_GATE_OK\n");
             write("ZD_VSEAT_T35A_B2_HARD_GATE_OK\n");
+            write("ZD_VSEAT_T35A_B3_HARD_GATE_OK\n");
         } else {
             write("ZD_VSEAT_T35A_BATCH1_HARD_GATE_FAIL=1\n");
             write("ZD_VSEAT_T35A_B2_HARD_GATE_FAIL=1\n");
+            write("ZD_VSEAT_T35A_B3_HARD_GATE_FAIL=1\n");
         }
         return ok;
     }

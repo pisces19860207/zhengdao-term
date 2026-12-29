@@ -40,7 +40,7 @@ mod ffi {
         ) -> *mut c_void;
         pub fn munmap(addr: *mut c_void, len: usize) -> c_int;
         pub fn dup2(oldfd: c_int, newfd: c_int) -> c_int;
-        pub fn setpgid(pid: c_int, pgid: c_int) -> c_int;
+        pub fn setsid() -> c_int;
         pub fn kill(pid: c_int, sig: c_int) -> c_int;
         pub fn getpid() -> c_int;
     }
@@ -356,11 +356,15 @@ impl Session {
         // async-signal-safe libc funcs and publishes the child pid to the shared page.
         unsafe {
             cmd.pre_exec(move || {
-                let pid = ffi::getpid();
-                seat_for_pre.preexec_set_guest_pid(pid);
-                if ffi::setpgid(0, 0) != 0 {
+                // T35 A batch 3: the guest launcher becomes a dedicated session
+                // and process-group leader (sid == pgid == pid == guest_pid), aligning
+                // the virtual seat's control-terminal owner with zd_pty's setsid+pts
+                // launch without implementing a kernel tty stack.
+                if ffi::setsid() < 0 {
                     return Err(io::Error::last_os_error());
                 }
+                let pid = ffi::getpid();
+                seat_for_pre.preexec_set_guest_pid(pid);
                 for fd in 0..3 {
                     if ffi::dup2(slave_fd, fd) < 0 {
                         return Err(io::Error::last_os_error());

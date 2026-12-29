@@ -2026,6 +2026,350 @@ impl Suite {
         ok
     }
 
+    pub fn run_b3_session_ctty(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/tmp/zd_sv_vseat_test", &["session-ctty"]) {
+            Ok(mut s) => {
+                let st = s.wait_exit(Duration::from_secs(8));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let bytes = s.output_bytes();
+                dump_transcript("b3_session_ctty", &bytes);
+                let text = sanitize(&bytes);
+                let pid = parse_value_i32(&text, "ZD_VSEAT_B3_SESSION_PID=").unwrap_or(-1);
+                let pgid = parse_value_i32(&text, "ZD_VSEAT_B3_SESSION_PGID=").unwrap_or(-1);
+                let sid = parse_value_i32(&text, "ZD_VSEAT_B3_SESSION_SID=").unwrap_or(-1);
+                let sid_pid =
+                    parse_value_i32(&text, "ZD_VSEAT_B3_SESSION_GETSID_PID=").unwrap_or(-1);
+                let raw_sid =
+                    parse_value_i32(&text, "ZD_VSEAT_B3_SESSION_TIOCGSID_RAW_RET=").unwrap_or(-1);
+                let libc_sid =
+                    parse_value_i32(&text, "ZD_VSEAT_B3_SESSION_TCGETSID_LIBC=").unwrap_or(-1);
+                let fg_pgid = parse_value_i32(&text, "ZD_VSEAT_B3_SESSION_FG_PGID=").unwrap_or(-1);
+                let child_pid =
+                    parse_value_i32(&text, "ZD_VSEAT_B3_SESSION_CHILD_PID=").unwrap_or(-1);
+                let child_sid =
+                    parse_value_i32(&text, "ZD_VSEAT_B3_SESSION_CHILD_SID=").unwrap_or(-1);
+                let child_pgid =
+                    parse_value_i32(&text, "ZD_VSEAT_B3_SESSION_CHILD_PGID=").unwrap_or(-1);
+                let mut checks: Vec<(&str, bool)> = vec![
+                    ("pid_gt1", pid > 1),
+                    (
+                        "pid_pgid_sid_getsid",
+                        pid > 1 && pid == pgid && pid == sid && pid == sid_pid,
+                    ),
+                    (
+                        "self_setsid_eperm",
+                        text.contains("ZD_VSEAT_B3_SESSION_SELF_SETSID_RET=-1 ERRNO=1"),
+                    ),
+                    (
+                        "self_tiocsctty_ok",
+                        text.contains("ZD_VSEAT_B3_SESSION_TIOCSCTTY_SELF_RET=0 ERRNO=0"),
+                    ),
+                    (
+                        "tiocgsid_raw",
+                        raw_sid == 0 && text.contains(&format!("SID={} ERRNO=0", pid)),
+                    ),
+                    ("tcgetsid_libc", libc_sid == pid),
+                    (
+                        "dev_tty_reopen",
+                        text.contains("ZD_VSEAT_B3_SESSION_DEVT_TTY_FD=")
+                            && text.contains(&format!("OK=1 SID={}", pid)),
+                    ),
+                    ("fg_pgrp", fg_pgid == pid),
+                    (
+                        "fg_report_ok",
+                        text.contains("ZD_VSEAT_OK:fg_pgrp_is_session_leader"),
+                    ),
+                    (
+                        "child_same_session",
+                        child_pid > 1 && child_pid != pid && child_sid == pid,
+                    ),
+                    ("child_inherits_parent_pgrp", child_pgid == pid),
+                    (
+                        "child_setsid_eperm",
+                        text.contains("ZD_VSEAT_B3_SESSION_CHILD_SETSID_RET=-1 ERRNO=1"),
+                    ),
+                    (
+                        "child_tiocsctty_eperm",
+                        text.contains("ZD_VSEAT_B3_SESSION_CHILD_TIOCSCTTY_RET=-1 ERRNO=1"),
+                    ),
+                    ("no_helper_fail", !text.contains("ZD_VSEAT_FAIL:")),
+                    (
+                        "helper_ok",
+                        text.contains("ZD_VSEAT_B3_SESSION_CTTY_HELPER_OK=1"),
+                    ),
+                    ("exit0", st.map(|e| e.success()).unwrap_or(false)),
+                ];
+                for name in [
+                    "session_leader_sid_pgid_pid",
+                    "setsid_denied_EPERM",
+                    "setsid_leaves_sid",
+                    "tiocsctty_leader_idempotent",
+                    "tiocgsid_matches_session",
+                    "tcgetsid_libc_matches_session",
+                    "dev_tty_reopen_session_identity",
+                    "session_child_reaped",
+                    "session_parent_fg_unchanged_after_child",
+                ] {
+                    checks.push((name, text.contains(&format!("ZD_VSEAT_OK:{}", name))));
+                }
+                for (n, v) in &checks {
+                    if !*v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b3_session_ctty:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b3_session_ctty spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_B3_SESSION_CTTY_OK");
+        }
+        self.case("b3_session_ctty", ok)
+    }
+
+    pub fn run_b3_veof_multi(&mut self) -> bool {
+        let mut ok = true;
+        match self.session("/bin/bash", &["-i"]) {
+            Ok(mut s) => {
+                let _ = s.wait_for_any(&["# ", "$ ", "bash-"], Duration::from_secs(5));
+                let mut checks: Vec<(&str, bool)> = Vec::new();
+                let start = s.output_len();
+                let _ = s.feed(b"/tmp/zd_sv_vseat_test veof-multi\n");
+                checks.push((
+                    "helper_ready",
+                    s.wait_for_after(
+                        start,
+                        "ZD_VSEAT_B3_VEOF_MULTI_READY=1",
+                        Duration::from_secs(4),
+                    ),
+                ));
+                let _ = s.feed(&[4, 4]);
+                let first = s.wait_for_after(
+                    start,
+                    "ZD_VSEAT_B3_VEOF_MULTI_FIRST_RET=0 ERRNO=0",
+                    Duration::from_secs(3),
+                );
+                let second = s.wait_for_after(
+                    start,
+                    "ZD_VSEAT_B3_VEOF_MULTI_SECOND_RET=0 ERRNO=0",
+                    Duration::from_secs(3),
+                );
+                checks.push(("first_empty_eof", first));
+                checks.push(("second_empty_eof_not_coalesced", second));
+                let _ = s.feed(b"tail\n");
+                checks.push((
+                    "tail_after_two_eof",
+                    s.wait_for_after(
+                        start,
+                        "ZD_VSEAT_B3_VEOF_MULTI_TAIL_RET=5 ERRNO=0 TAIL=7461696c0a",
+                        Duration::from_secs(4),
+                    ),
+                ));
+                checks.push((
+                    "helper_ok",
+                    s.wait_for("ZD_VSEAT_B3_VEOF_MULTI_HELPER_OK=1", Duration::from_secs(4)),
+                ));
+                let _ = s.feed(b"exit\n");
+                let st = s.wait_exit(Duration::from_secs(5));
+                let _ = s.wait_closed(Duration::from_millis(300));
+                let bytes = s.output_bytes();
+                dump_transcript("b3_veof_multi", &bytes);
+                checks.push(("exit0", st.map(|e| e.success()).unwrap_or(false)));
+                for (n, v) in &checks {
+                    if !*v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b3_veof_multi:{}", n);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b3_veof_multi spawn:{}", e);
+                ok = false;
+            }
+        }
+        if ok {
+            println!("ZD_VSEAT_B3_VEOF_MULTI_OK");
+        }
+        self.case("b3_veof_multi", ok)
+    }
+
+    pub fn run_b3_readv_semantics(&mut self) -> bool {
+        let mut ok = true;
+
+        // 1) non-canonical VMIN=2 VTIME=0 across two iovecs: wait for both bytes.
+        let mut min_ok = true;
+        match self.session("/bin/bash", &["-i"]) {
+            Ok(mut s) => {
+                let _ = s.wait_for_any(&["# ", "$ ", "bash-"], Duration::from_secs(5));
+                let start = s.output_len();
+                let _ = s.feed(b"/tmp/zd_sv_vseat_test readv-min\n");
+                let ready = s.wait_for_after(
+                    start,
+                    "ZD_VSEAT_B3_READV_MIN_READY=1",
+                    Duration::from_secs(4),
+                );
+                let rstart = s.output_len();
+                let _ = s.feed(b"x");
+                std::thread::sleep(Duration::from_millis(180));
+                let early =
+                    sanitize(&s.output_since(rstart)).contains("ZD_VSEAT_B3_READV_MIN_RET=");
+                let _ = s.feed(b"y");
+                let got2 = s.wait_for_after(
+                    rstart,
+                    "ZD_VSEAT_B3_READV_MIN_RET=2 ERRNO=0 A0=78 B0=79",
+                    Duration::from_secs(4),
+                );
+                let chunk = sanitize(&s.output_since(rstart));
+                println!(
+                    "ZD_VSEAT_B3_READV_MIN ready={} waited={} ret2={}",
+                    ready, !early, got2
+                );
+                for (n, v) in [
+                    ("ready", ready),
+                    ("vmin_waits_for_second_byte", !early),
+                    ("scatter_2_bytes", got2),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b3_readv_semantics:min:{}", n);
+                        min_ok = false;
+                    }
+                }
+                let _ = chunk;
+                let _ = s.feed(b"exit\n");
+                let _ = s.wait_exit(Duration::from_secs(4));
+                let _ = s.wait_closed(Duration::from_millis(200));
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b3_readv_semantics:min spawn:{}", e);
+                min_ok = false;
+            }
+        }
+        if !min_ok {
+            ok = false;
+        }
+
+        // 2) non-canonical VMIN=0 VTIME=1 across two iovecs: ~100ms timeout -> 0.
+        let mut timeout_ok = true;
+        match self.session("/bin/bash", &["-i"]) {
+            Ok(mut s) => {
+                let _ = s.wait_for_any(&["# ", "$ ", "bash-"], Duration::from_secs(5));
+                let start = s.output_len();
+                let _ = s.feed(b"/tmp/zd_sv_vseat_test readv-timeout\n");
+                let ready = s.wait_for_after(
+                    start,
+                    "ZD_VSEAT_B3_READV_TIMEOUT_READY=1",
+                    Duration::from_secs(4),
+                );
+                let t0 = Instant::now();
+                let got = s.wait_for_after(
+                    start,
+                    "ZD_VSEAT_B3_READV_TIMEOUT_RET=0 ERRNO=0",
+                    Duration::from_millis(900),
+                );
+                let elapsed_ms = t0.elapsed().as_millis() as u64;
+                let fast = elapsed_ms >= 60 && elapsed_ms <= 700;
+                println!(
+                    "ZD_VSEAT_B3_READV_TIMEOUT ready={} ret0={} elapsed_ms={}",
+                    ready, got, elapsed_ms
+                );
+                for (n, v) in [
+                    ("ready", ready),
+                    ("vtime_returns_zero", got),
+                    ("timeout_window", fast),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b3_readv_semantics:timeout:{}", n);
+                        timeout_ok = false;
+                    }
+                }
+                // If the old/bypassed path blocked, dropping s kills the child.
+                let _ = s.feed(b"exit\n");
+                let _ = s.wait_exit(Duration::from_millis(800));
+                let _ = s.wait_closed(Duration::from_millis(200));
+            }
+            Err(e) => {
+                println!(
+                    "ZD_VSEAT_ASSERT_FAIL b3_readv_semantics:timeout spawn:{}",
+                    e
+                );
+                timeout_ok = false;
+            }
+        }
+        if !timeout_ok {
+            ok = false;
+        }
+
+        // 3) canonical multi-iovec readv: empty-buffer VEOF while blocked, then partial line+VEOF.
+        let mut eof_ok = true;
+        match self.session("/bin/bash", &["-i"]) {
+            Ok(mut s) => {
+                let _ = s.wait_for_any(&["# ", "$ ", "bash-"], Duration::from_secs(5));
+                let start = s.output_len();
+                let _ = s.feed(b"/tmp/zd_sv_vseat_test readv-eof\n");
+                let ready_empty = s.wait_for_after(
+                    start,
+                    "ZD_VSEAT_B3_READV_EOF_READY=empty",
+                    Duration::from_secs(4),
+                );
+                std::thread::sleep(Duration::from_millis(120));
+                let _ = s.feed(&[4]);
+                let n0 = s.wait_for_after(
+                    start,
+                    "ZD_VSEAT_B3_READV_EOF_RET=0 ERRNO=0",
+                    Duration::from_secs(2),
+                );
+                let ready_partial = s.wait_for_after(
+                    start,
+                    "ZD_VSEAT_B3_READV_EOF_READY=partial",
+                    Duration::from_secs(2),
+                );
+                let pstart = s.output_len();
+                let _ = s.feed(b"ab");
+                std::thread::sleep(Duration::from_millis(60));
+                let _ = s.feed(&[4]);
+                let n1 = s.wait_for_after(
+                    pstart,
+                    "ZD_VSEAT_B3_READV_EOF_PARTIAL_RET=2 ERRNO=0 A0=61 B0=62",
+                    Duration::from_secs(3),
+                );
+                println!(
+                    "ZD_VSEAT_B3_READV_EOF ready_empty={} eof0={} ready_partial={} partial2={}",
+                    ready_empty, n0, ready_partial, n1
+                );
+                for (n, v) in [
+                    ("ready_empty", ready_empty),
+                    ("blocked_readv_woken_by_veof", n0),
+                    ("ready_partial", ready_partial),
+                    ("partial_scatter_2", n1),
+                ] {
+                    if !v {
+                        println!("ZD_VSEAT_ASSERT_FAIL b3_readv_semantics:eof:{}", n);
+                        eof_ok = false;
+                    }
+                }
+                let _ = s.feed(b"exit\n");
+                let _ = s.wait_exit(Duration::from_secs(4));
+                let _ = s.wait_closed(Duration::from_millis(200));
+            }
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL b3_readv_semantics:eof spawn:{}", e);
+                eof_ok = false;
+            }
+        }
+        if !eof_ok {
+            ok = false;
+        }
+
+        if ok {
+            println!("ZD_VSEAT_B3_READV_SEMANTICS_OK");
+        }
+        self.case("b3_readv_semantics", ok)
+    }
+
     pub fn run(&mut self) -> bool {
         let mut all = true;
         all &= self.run_basic_and_static();
@@ -2050,6 +2394,9 @@ impl Suite {
         all &= self.run_bg_tcsetpgrp();
         all &= self.run_tui_watch();
         all &= self.run_tui_less();
+        all &= self.run_b3_session_ctty();
+        all &= self.run_b3_veof_multi();
+        all &= self.run_b3_readv_semantics();
         println!(
             "ZD_VSEAT_SUITE failed_cases={} all_pass={}",
             self.failures,
@@ -2058,10 +2405,12 @@ impl Suite {
         if all && self.failures == 0 {
             println!("ZD_VSEAT_T35A_BATCH1_OK");
             println!("ZD_VSEAT_T35A_B2_OK");
+            println!("ZD_VSEAT_T35A_B3_OK");
             true
         } else {
             println!("ZD_VSEAT_T35A_BATCH1_FAIL=1");
             println!("ZD_VSEAT_T35A_B2_FAIL=1");
+            println!("ZD_VSEAT_T35A_B3_FAIL=1");
             false
         }
     }

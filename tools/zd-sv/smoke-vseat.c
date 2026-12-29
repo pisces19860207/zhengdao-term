@@ -14,6 +14,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <time.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -26,6 +30,8 @@ extern char **environ;
 #define TIOCSWINSZ 0x5414UL
 #define TIOCGPGRP 0x540FUL
 #define TIOCSPGRP 0x5410UL
+#define TIOCSCTTY 0x540EUL
+#define TIOCGSID 0x5429UL
 #define TIOCGPTN 0x80045430UL
 #define TIOCSPTLCK 0x40045431UL
 #define FIONBIO 0x5421UL
@@ -1079,6 +1085,252 @@ static int mode_bg_tcsetpgrp(void) {
     }
 }
 
+/* ===== T35 A batch 3: session/ctty and multi-iovec readv boundary helpers ===== */
+static long x_setsid(void) {
+    errno = 0;
+    return syscall(__NR_setsid, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+static long x_getsid(int pid) {
+    errno = 0;
+    return syscall(__NR_getsid, (long)pid, 0L, 0L, 0L, 0L, 0L);
+}
+
+static long x_getpgid(int pid) {
+    errno = 0;
+    return syscall(__NR_getpgid, (long)pid, 0L, 0L, 0L, 0L, 0L);
+}
+
+static long x_readv(int fd, struct iovec *iov, int cnt) {
+    errno = 0;
+    return syscall(__NR_readv, (long)fd, (long)(uintptr_t)iov, (long)cnt,
+                   0L, 0L, 0L);
+}
+
+static long x_read(int fd, void *buf, size_t count) {
+    errno = 0;
+    return syscall(__NR_read, (long)fd, (long)(uintptr_t)buf, (long)count,
+                   0L, 0L, 0L);
+}
+
+static int mode_session_ctty(void) {
+    int before = fail_count;
+    int pid = (int)getpid();
+    long pgid = x_getpgid(0);
+    long sid = x_getsid(0);
+    long sid_pid = x_getsid(pid);
+    printf("ZD_VSEAT_B3_SESSION_PID=%d\n", pid);
+    printf("ZD_VSEAT_B3_SESSION_PGID=%ld\n", pgid);
+    printf("ZD_VSEAT_B3_SESSION_SID=%ld\n", sid);
+    printf("ZD_VSEAT_B3_SESSION_GETSID_PID=%ld\n", sid_pid);
+    report("session_leader_sid_pgid_pid",
+           pid > 1 && pgid == (long)pid && sid == (long)pid &&
+               sid_pid == (long)pid,
+           sid, pgid);
+
+    errno = 0;
+    long sr = x_setsid();
+    int sr_err = errno;
+    printf("ZD_VSEAT_B3_SESSION_SELF_SETSID_RET=%ld ERRNO=%d\n", sr, sr_err);
+    report("setsid_denied_EPERM", sr == -1 && sr_err == EPERM, sr, sr_err);
+    report("setsid_leaves_sid", x_getsid(0) == (long)pid, x_getsid(0), pid);
+
+    errno = 0;
+    long cr = x_ioctl(0, TIOCSCTTY, NULL);
+    int cr_err = errno;
+    printf("ZD_VSEAT_B3_SESSION_TIOCSCTTY_SELF_RET=%ld ERRNO=%d\n", cr, cr_err);
+    report("tiocsctty_leader_idempotent", cr == 0, cr, cr_err);
+
+    int raw_sid = -1;
+    errno = 0;
+    long gr = x_ioctl(0, TIOCGSID, &raw_sid);
+    int gr_err = errno;
+    printf("ZD_VSEAT_B3_SESSION_TIOCGSID_RAW_RET=%ld SID=%d ERRNO=%d\n",
+           gr, raw_sid, gr_err);
+    report("tiocgsid_matches_session",
+           gr == 0 && raw_sid == pid, gr, raw_sid);
+    pid_t libc_sid = tcgetsid(0);
+    printf("ZD_VSEAT_B3_SESSION_TCGETSID_LIBC=%d\n", (int)libc_sid);
+    report("tcgetsid_libc_matches_session", (int)libc_sid == pid, libc_sid, pid);
+
+    long tfd = x_openat(AT_FDCWD, "/dev/tty", O_RDWR | O_CLOEXEC, 0);
+    int tty_ok = 0, tty_sid = -1;
+    struct zd_termios tt;
+    memset(&tt, 0, sizeof(tt));
+    if (tfd >= 0) {
+        long tr = x_ioctl((int)tfd, TCGETS, &tt);
+        long ts = x_ioctl((int)tfd, TIOCGSID, &tty_sid);
+        tty_ok = tr == 0 && ts == 0 && tty_sid == pid;
+        x_close((int)tfd);
+    }
+    printf("ZD_VSEAT_B3_SESSION_DEVT_TTY_FD=%ld OK=%d SID=%d\n",
+           tfd, tty_ok ? 1 : 0, tty_sid);
+    report("dev_tty_reopen_session_identity", tty_ok, tfd, tty_sid);
+
+    int pgrp = -1;
+    errno = 0;
+    long pr = x_ioctl(0, TIOCGPGRP, &pgrp);
+    printf("ZD_VSEAT_B3_SESSION_FG_PGID=%d\n", pgrp);
+    report("fg_pgrp_is_session_leader", pr == 0 && pgrp == pid, pr, pgrp);
+
+    pid_t child = fork();
+    if (child == 0) {
+        int cpid = (int)getpid();
+        long csid = x_getsid(0);
+        long cpgid = x_getpgid(0);
+        printf("ZD_VSEAT_B3_SESSION_CHILD_PID=%d\n", cpid);
+        printf("ZD_VSEAT_B3_SESSION_CHILD_SID=%ld\n", csid);
+        printf("ZD_VSEAT_B3_SESSION_CHILD_PGID=%ld\n", cpgid);
+        errno = 0;
+        long csr = x_setsid();
+        int csr_err = errno;
+        printf("ZD_VSEAT_B3_SESSION_CHILD_SETSID_RET=%ld ERRNO=%d\n",
+               csr, csr_err);
+        errno = 0;
+        long ccr = x_ioctl(0, TIOCSCTTY, NULL);
+        int ccr_err = errno;
+        printf("ZD_VSEAT_B3_SESSION_CHILD_TIOCSCTTY_RET=%ld ERRNO=%d\n",
+               ccr, ccr_err);
+        fflush(stdout);
+        _exit(0);
+    }
+    if (child < 0) {
+        report("session_fork", 0, child, errno);
+    } else {
+        int wstatus = 0;
+        pid_t wr = waitpid(child, &wstatus, 0);
+        report("session_child_reaped",
+               wr == child && WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0,
+               wr, wstatus);
+        int fg2 = -1;
+        long r2 = x_ioctl(0, TIOCGPGRP, &fg2);
+        report("session_parent_fg_unchanged_after_child",
+               r2 == 0 && fg2 == pid && x_getsid(0) == (long)pid,
+               r2, fg2);
+    }
+
+    printf("ZD_VSEAT_B3_SESSION_CTTY_HELPER_OK=%d\n",
+           fail_count == before ? 1 : 0);
+    fflush(stdout);
+    return fail_count == before ? 0 : 1;
+}
+
+static int readv_set_mode(struct zd_termios *orig, int canonical,
+                          unsigned char vmin, unsigned char vtime) {
+    memset(orig, 0, sizeof(*orig));
+    if (x_ioctl(0, TCGETS, orig) != 0) return -1;
+    struct zd_termios t = *orig;
+    t.lflag &= ~ZD_VSEAT_ECHO;
+    if (canonical)
+        t.lflag |= ZD_VSEAT_ICANON;
+    else
+        t.lflag &= ~ZD_VSEAT_ICANON;
+    t.cc[ZD_VSEAT_VMIN] = vmin;
+    t.cc[ZD_VSEAT_VTIME] = vtime;
+    return (int)x_ioctl(0, TCSETS, &t);
+}
+
+static int mode_veof_multi(void) {
+    struct zd_termios orig;
+    if (readv_set_mode(&orig, 1, 1, 0) != 0) return 1;
+    unsigned char buf[16];
+    memset(buf, 0, sizeof(buf));
+    printf("ZD_VSEAT_B3_VEOF_MULTI_READY=1\n");
+    fflush(stdout);
+    /* Give the host time to publish both empty-buffer VEOF events before the
+     * first guest read consumes anything. */
+    usleep(300000);
+    errno = 0;
+    long n1 = x_read(0, buf, sizeof(buf));
+    int e1 = errno;
+    printf("ZD_VSEAT_B3_VEOF_MULTI_FIRST_RET=%ld ERRNO=%d\n", n1, e1);
+    fflush(stdout);
+    errno = 0;
+    long n2 = x_read(0, buf, sizeof(buf));
+    int e2 = errno;
+    printf("ZD_VSEAT_B3_VEOF_MULTI_SECOND_RET=%ld ERRNO=%d\n", n2, e2);
+    fflush(stdout);
+    memset(buf, 0, sizeof(buf));
+    errno = 0;
+    long n3 = x_read(0, buf, sizeof(buf));
+    int e3 = errno;
+    printf("ZD_VSEAT_B3_VEOF_MULTI_TAIL_RET=%ld ERRNO=%d TAIL=", n3, e3);
+    for (long i = 0; i < (n3 > 0 ? n3 : 0); i++)
+        printf("%02x", (unsigned)buf[i]);
+    printf("\n");
+    (void)x_ioctl(0, TCSETS, &orig);
+    fflush(stdout);
+    int ok = n1 == 0 && e1 == 0 && n2 == 0 && e2 == 0 && n3 == 5 &&
+             e3 == 0 && memcmp(buf, "tail\n", 5) == 0;
+    printf("ZD_VSEAT_B3_VEOF_MULTI_HELPER_OK=%d\n", ok ? 1 : 0);
+    fflush(stdout);
+    return ok ? 0 : 1;
+}
+
+static int mode_readv_min(void) {
+    struct zd_termios orig;
+    if (readv_set_mode(&orig, 0, 2, 0) != 0) return 1;
+    unsigned char a[4] = {0}, b[4] = {0};
+    struct iovec iov[2] = {{a, 1}, {b, 3}};
+    printf("ZD_VSEAT_B3_READV_MIN_READY=1\n");
+    fflush(stdout);
+    errno = 0;
+    long n = x_readv(0, iov, 2);
+    int e = errno;
+    printf("ZD_VSEAT_B3_READV_MIN_RET=%ld ERRNO=%d A0=%02x B0=%02x B1=%02x\n",
+           n, e, (unsigned)a[0], (unsigned)b[0], (unsigned)b[1]);
+    (void)x_ioctl(0, TCSETS, &orig);
+    fflush(stdout);
+    return (n == 2 && e == 0 && a[0] == 0x78 && b[0] == 0x79) ? 0 : 1;
+}
+
+static int mode_readv_timeout(void) {
+    struct zd_termios orig;
+    if (readv_set_mode(&orig, 0, 0, 1) != 0) return 1;
+    unsigned char a[2] = {0}, b[2] = {0};
+    struct iovec iov[2] = {{a, 1}, {b, 1}};
+    printf("ZD_VSEAT_B3_READV_TIMEOUT_READY=1\n");
+    fflush(stdout);
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    errno = 0;
+    long n = x_readv(0, iov, 2);
+    int e = errno;
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    long ms = (t1.tv_sec - t0.tv_sec) * 1000L +
+              (t1.tv_nsec - t0.tv_nsec) / 1000000L;
+    printf("ZD_VSEAT_B3_READV_TIMEOUT_RET=%ld ERRNO=%d MS=%ld\n", n, e, ms);
+    (void)x_ioctl(0, TCSETS, &orig);
+    fflush(stdout);
+    return (n == 0 && e == 0) ? 0 : 1;
+}
+
+static int mode_readv_eof(void) {
+    struct zd_termios orig;
+    if (readv_set_mode(&orig, 1, 1, 0) != 0) return 1;
+    unsigned char a[2] = {0}, b[2] = {0};
+    struct iovec iov[2] = {{a, 1}, {b, 1}};
+    printf("ZD_VSEAT_B3_READV_EOF_READY=empty\n");
+    fflush(stdout);
+    errno = 0;
+    long n0 = x_readv(0, iov, 2);
+    int e0 = errno;
+    printf("ZD_VSEAT_B3_READV_EOF_RET=%ld ERRNO=%d\n", n0, e0);
+    memset(a, 0, sizeof(a));
+    memset(b, 0, sizeof(b));
+    printf("ZD_VSEAT_B3_READV_EOF_READY=partial\n");
+    fflush(stdout);
+    errno = 0;
+    long n1 = x_readv(0, iov, 2);
+    int e1 = errno;
+    printf("ZD_VSEAT_B3_READV_EOF_PARTIAL_RET=%ld ERRNO=%d A0=%02x B0=%02x\n",
+           n1, e1, (unsigned)a[0], (unsigned)b[0]);
+    (void)x_ioctl(0, TCSETS, &orig);
+    fflush(stdout);
+    return (n0 == 0 && e0 == 0 && n1 == 2 && e1 == 0 &&
+            a[0] == 'a' && b[0] == 'b') ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     if (argc < 2) {
@@ -1138,6 +1390,21 @@ int main(int argc, char **argv) {
     }
     if (strcmp(mode, "bg-tcsetpgrp") == 0) {
         return mode_bg_tcsetpgrp();
+    }
+    if (strcmp(mode, "session-ctty") == 0) {
+        return mode_session_ctty();
+    }
+    if (strcmp(mode, "readv-min") == 0) {
+        return mode_readv_min();
+    }
+    if (strcmp(mode, "readv-timeout") == 0) {
+        return mode_readv_timeout();
+    }
+    if (strcmp(mode, "readv-eof") == 0) {
+        return mode_readv_eof();
+    }
+    if (strcmp(mode, "veof-multi") == 0) {
+        return mode_veof_multi();
     }
     printf("ZD_VSEAT_FAIL:unknown_mode=%s\n", mode);
     return 2;
