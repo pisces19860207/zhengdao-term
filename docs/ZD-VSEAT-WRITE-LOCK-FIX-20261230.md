@@ -10,6 +10,8 @@ DONE
 - 未触碰基线：`proto/zd-sv=4924734ea839f4bf3537fcb586a603f49b1c83f9`、`main=a7e99299a6f271711e0e21faa8defad78c5cf2ec`、冻结 tag `d5e7ffc`、主 checkout 既有脏项、`app/**`、`rust/session/**`、`rust/proot/**`、`libzd_proot.so`/`ProotBinaries.PINNED`、版本号、生产默认（仍 `ENGINE_LEGACY`）。
 - 本报告只证明「阻断 1 修复 + 背压证据」完成；不表示完整虚席生产接线、App 开关/APK、E4 A/B 或可切生产默认；仍需作者外独立复审，不自行宣布可合并。
 
+> **勘误（2026-12-30 追加，作者外独立复审退回整改）**：`2ac0199` 时点，唯一 Kotlin 调用方 `terminal-core/src/main/kotlin/com/example/zhengdao/zd/terminal/TerminalSession.kt` 的 `ZdTermHostWriter` 仍执行 `if (written <= 0) return`，未适配「`0` = 队列满背压可重试 / 正数 = 部分接受」的新契约；背压时写线程退出，当前 `buffer` 未接受余量被丢弃，后续输入不再消费。**因此下文 §2 所称「调用方保留未接受余下字节重试」在 `2ac0199` 时点不成立**（作者外复审阻断 1）。该调用方契约已由本分支后续提交 `70156787286628c792f7f449039d0cd301565928` 补齐（`HostWritePump` 抽离 + `ZdTermHostWriter` 接入 + 9 项 JVM 行为单测），详见 `docs/ZD-VSEAT-WRITE-CONSUMER-FIX-20261230.md`。以下 §1–§7 保留为 `2ac0199` 时点的历史记录，不删除原结论/评审记录；§2/§5/§6 相关处另附就地说明。
+
 ## 1. 原阻断与修复方案
 
 原问题：`sessionHostWrite` 的虚席分支在 `SharedHost` 互斥锁内调用 `VseatHost::write_input → PaneManager::write_input → Session::feed → master.write_all`。master 是阻塞 `UnixStream::pair()`，guest 不读输入或 socket 缓冲满时 `write_all` 在持锁状态下无限阻塞，连带阻塞 `sessionHostDestroy`、读/等待线程及后续 JNI。
@@ -44,6 +46,7 @@ DONE
 ## 2. 输入与错误契约
 
 - **接受语义**：`sessionHostWrite` 的虚席返回值 `jint` 为本次调用行规程/有界队列**实际接受的字节数**（`>0` 可为部分前缀，`0` 表示队列满背压，调用方保留未接受余下字节重试；不静默丢弃）。行规程/echo/终端状态处理保持原有逻辑；字节顺序在队列 FIFO 与单 writer 下保持；恢复读取后按序送达，无丢失/重复（见 §4 SHA-256 测试）。
+  - **就地勘误**：以上为**本轮确定的 JNI 侧契约**；但 `2ac0199` 时点 Kotlin 调用方 `ZdTermHostWriter` 仍是 `if (written <= 0) return`，并未「保留未接受余下字节重试」。调用方适配见 `docs/ZD-VSEAT-WRITE-CONSUMER-FIX-20261230.md`（提交 `70156787286628c792f7f449039d0cd301565928`）。
 - **销毁/关闭/过期句柄**：后端已摘除或队列已关闭返回 `-5`/无效句柄等既有错误，经 `session_api.rs` 映射为原 JNI 异常/错误，不返回假成功；`destroy/close/shutdown` 幂等。
 - **异步写失败**：writer 在已接受字节之后若后续 `send` 失败，会把错误记录到 `InputQueueState.failed`、清空未写出的 pending 并拒绝后续 `try_feed_input`/`feed`；此前调用已返回的“已接受计数”无法回滚，调用方后续写会得到错误并在输出/退出路径感知。此为本轮明确的残余语义，不宣称端到端事务回滚。
 - **Legacy**：仍为锁内 dup fd、锁外阻塞写，默认引擎与既有行为不变。
@@ -110,7 +113,7 @@ adb -s AD3J023824001723 shell '/data/local/tmp/zdjni-vseat-write-lock-test --tes
 | 安全门禁 | `python tools/check-security-gates.py` | **通过**（Manifest 导出面、原生产物来源、PROVENANCE/PINNED/JNI 源码指纹、Kotlin 宿主边界、密钥与 CI 权限） |
 | zd-sv 声明头门禁 | Git bash `bash tools/zd-sv/check-declarations.sh` | **通过：ZD_SV_DECLARATIONS_OK files=40** |
 | `git diff --check` | 工作树根目录 | 通过 |
-| Gradle 全量单测/lint/APK/E4 | — | 本单只改 Rust/默认关闭候选接线，未改 Kotlin/App；未重跑全量 Gradle 单测、lint、APK、E4，**NOT_RUN**（前序 253c9f3 记录见旧报告） |
+| Gradle 全量单测/lint/APK/E4 | — | 本单只改 Rust/默认关闭候选接线，未改 Kotlin/App；未重跑全量 Gradle 单测、lint、APK、E4，**NOT_RUN**（前序 253c9f3 记录见旧报告）。**追加（消费者修复单）**：已跑 `:terminal-core:testDebugUnitTest`（436 tests / 0 failures / 0 errors / 94 skipped）与 `:app:testDebugUnitTest`（167 tests / 0 failures / 0 errors / 1 skipped），新增 `HostWritePumpTest` 9/9；详见 `docs/ZD-VSEAT-WRITE-CONSUMER-FIX-20261230.md` §4 |
 
 ### `.so` / PROVENANCE / PINNED
 
@@ -130,6 +133,7 @@ adb -s AD3J023824001723 shell '/data/local/tmp/zdjni-vseat-write-lock-test --tes
 4. 异步 writer 在已返回接受计数后若 `send` 失败，错误通过 `failed` 状态向后续写/阻塞 feed 传播，但此前接受计数无法回滚（见 §2 契约）；未测试设备磁盘满等极端错误注入。
 5. 未在设备侧单独交叉运行 `vseat-host` crate 单测（主机 45/45 已过；zd_jni Android 32 项含适配路径）。
 6. 作者外独立复审：本报告不替代复审结论，待复审。
+7. **（追加勘误）** `2ac0199` 时点 Kotlin 调用方尚未适配 `0` 背压/部分接受契约（见顶部勘误）；该缺口已由 `docs/ZD-VSEAT-WRITE-CONSUMER-FIX-20261230.md` 补齐，仍需作者外复审复核后再谈接入续作/合并。
 
 ## 7. 清洁回执
 
