@@ -44,6 +44,7 @@ pub enum PaneError {
     DuplicatePaneId,
     CapacityExceeded,
     CannotCloseMain,
+    ManagerClosed,
     Backend(i32),
 }
 
@@ -54,6 +55,7 @@ impl fmt::Display for PaneError {
             PaneError::DuplicatePaneId => write!(f, "duplicate pane id"),
             PaneError::CapacityExceeded => write!(f, "pane capacity exceeded"),
             PaneError::CannotCloseMain => write!(f, "cannot close main pane"),
+            PaneError::ManagerClosed => write!(f, "pane manager closed"),
             PaneError::Backend(rc) => write!(f, "pane backend error {}", rc),
         }
     }
@@ -66,6 +68,21 @@ pub struct PaneSpawnSpec {
     pub pane_id: PaneId,
     pub rows: u16,
     pub cols: u16,
+}
+
+/// Explicit command override for `restart_pane` (maps to `guest_path` +
+/// `guest_args` in the `unix::Session` backend; vseat launcher/preload/rootfs
+/// transport fields remain owned by the manager config clone).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneCommand {
+    pub cmd: String,
+    pub args: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaneSpawnInfo {
+    pub pane_id: PaneId,
+    pub pid: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +102,11 @@ pub struct PaneSnapshot {
 pub trait PaneBackend: Sized {
     type Config;
 
-    fn spawn(config: &Self::Config, spec: &PaneSpawnSpec) -> Result<Self, PaneError>;
+    fn spawn(
+        config: &Self::Config,
+        spec: &PaneSpawnSpec,
+        command: Option<&PaneCommand>,
+    ) -> Result<Self, PaneError>;
     fn feed(&mut self, bytes: &[u8]) -> Result<(), PaneError>;
     fn resize(&mut self, rows: u16, cols: u16) -> Result<(), PaneError>;
     fn output_bytes(&self) -> Vec<u8>;
@@ -124,7 +145,7 @@ impl<B: PaneBackend> PaneManager<B> {
             rows,
             cols,
         };
-        let backend = B::spawn(&config, &spec)?;
+        let backend = B::spawn(&config, &spec, None)?;
         Ok(Self {
             config,
             panes: vec![PaneSlot {
@@ -163,10 +184,17 @@ impl<B: PaneBackend> PaneManager<B> {
     /// Create the split pane (second and only allowed extra pane). Focus moves
     /// to the new split pane, matching production split-pane behavior.
     pub fn split_pane(&mut self, rows: u16, cols: u16) -> Result<PaneId, PaneError> {
+        if self.shutdown_done {
+            return Err(PaneError::ManagerClosed);
+        }
         if self.panes.len() >= MAX_PANES {
             return Err(PaneError::CapacityExceeded);
         }
-        let id = PaneId(self.next_id);
+        // Reserve/validate the next ID before spawning anything: an ID
+        // exhaustion error must not spawn a backend or mutate manager state.
+        let raw_id = self.next_id;
+        let next_id = raw_id.checked_add(1).ok_or(PaneError::CapacityExceeded)?;
+        let id = PaneId(raw_id);
         if self.panes.iter().any(|p| p.id == id) {
             return Err(PaneError::DuplicatePaneId);
         }
@@ -175,11 +203,8 @@ impl<B: PaneBackend> PaneManager<B> {
             rows,
             cols,
         };
-        let backend = B::spawn(&self.config, &spec)?;
-        self.next_id = self
-            .next_id
-            .checked_add(1)
-            .ok_or(PaneError::CapacityExceeded)?;
+        let backend = B::spawn(&self.config, &spec, None)?;
+        self.next_id = next_id;
         self.panes.push(PaneSlot {
             id,
             backend,
@@ -188,6 +213,40 @@ impl<B: PaneBackend> PaneManager<B> {
         });
         self.focus = Some(id);
         Ok(id)
+    }
+
+    /// Restart an existing pane with a new guest command, preserving its
+    /// pane ID, geometry, focus and slot position. The old backend is shut
+    /// down (kill session/process group + reap + join) before the new guest is
+    /// spawned, matching production `SessionHost::restart_pane`: on spawn
+    /// failure the old process is already cleaned and the slot remains present
+    /// in an exited state so a later retry can reuse the same pane ID.
+    pub fn restart_pane(
+        &mut self,
+        id: PaneId,
+        cmd: &str,
+        args: &[String],
+    ) -> Result<PaneSpawnInfo, PaneError> {
+        if self.shutdown_done {
+            return Err(PaneError::ManagerClosed);
+        }
+        let idx = self.index_of(id).ok_or(PaneError::PaneNotFound)?;
+        let rows = self.panes[idx].rows;
+        let cols = self.panes[idx].cols;
+        self.panes[idx].backend.shutdown();
+        let spec = PaneSpawnSpec {
+            pane_id: id,
+            rows,
+            cols,
+        };
+        let command = PaneCommand {
+            cmd: cmd.to_string(),
+            args: args.to_vec(),
+        };
+        let backend = B::spawn(&self.config, &spec, Some(&command))?;
+        let pid = backend.guest_pid();
+        self.panes[idx].backend = backend;
+        Ok(PaneSpawnInfo { pane_id: id, pid })
     }
 
     /// Close a split pane only. The main pane cannot be closed individually
@@ -259,12 +318,12 @@ impl<B: PaneBackend> PaneManager<B> {
         Ok(slot.backend.take_output(max, timeout_ms))
     }
 
-    pub fn try_take_output(&self, id: PaneId, max: usize) -> Result<Vec<u8>, PaneError> {
+    /// Non-blocking per-pane output read with explicit result semantics:
+    /// `Data(bytes)`, `Timeout` (no data yet, not EOF) or `Eof` (drained and
+    /// peer closed). Keeps `take_output`'s `TakeResult` contract visible.
+    pub fn try_take_output(&self, id: PaneId, max: usize) -> Result<TakeResult, PaneError> {
         let slot = self.slot_of(id)?;
-        match slot.backend.take_output(max, 0) {
-            TakeResult::Data(d) => Ok(d),
-            TakeResult::Timeout | TakeResult::Eof => Ok(Vec::new()),
-        }
+        Ok(slot.backend.take_output(max, 0))
     }
 
     pub fn output_bytes(&self, id: PaneId) -> Result<Vec<u8>, PaneError> {
@@ -348,12 +407,14 @@ mod tests {
     use super::*;
     use crate::output::OutputQueue;
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicI32, Ordering};
     use std::sync::{Arc, Mutex};
 
     #[derive(Clone)]
     struct FakeConfig {
         log: Arc<Mutex<Vec<String>>>,
-        fail_spawn_pane: Option<u32>,
+        fail_spawn_pane: Arc<Mutex<Option<u32>>>,
+        next_restart_pid: Arc<AtomicI32>,
     }
 
     struct FakePane {
@@ -376,12 +437,19 @@ mod tests {
     impl PaneBackend for FakePane {
         type Config = FakeConfig;
 
-        fn spawn(config: &Self::Config, spec: &PaneSpawnSpec) -> Result<Self, PaneError> {
-            if config.fail_spawn_pane == Some(spec.pane_id.raw()) {
+        fn spawn(
+            config: &Self::Config,
+            spec: &PaneSpawnSpec,
+            command: Option<&PaneCommand>,
+        ) -> Result<Self, PaneError> {
+            if *config.fail_spawn_pane.lock().unwrap() == Some(spec.pane_id.raw()) {
                 return Err(PaneError::Backend(-11));
             }
+            let cmd_suffix = command
+                .map(|c| format!(":cmd={}:{}", c.cmd, c.args.join(",")))
+                .unwrap_or_default();
             config.log.lock().unwrap().push(format!(
-                "spawn:{}{}:{}x{}",
+                "spawn:{}{}:{}x{}{}",
                 spec.pane_id.raw(),
                 if spec.pane_id == PaneId::MAIN {
                     ":main"
@@ -389,11 +457,17 @@ mod tests {
                     ":split"
                 },
                 spec.rows,
-                spec.cols
+                spec.cols,
+                cmd_suffix
             ));
+            let pid = if command.is_some() {
+                config.next_restart_pid.fetch_add(1, Ordering::SeqCst)
+            } else {
+                1000 + spec.pane_id.raw() as i32
+            };
             Ok(Self {
                 id: spec.pane_id,
-                pid: 1000 + spec.pane_id.raw() as i32,
+                pid,
                 output: OutputQueue::new(4096),
                 alive: true,
                 exit: None,
@@ -479,8 +553,13 @@ mod tests {
     fn cfg() -> FakeConfig {
         FakeConfig {
             log: Arc::new(Mutex::new(Vec::new())),
-            fail_spawn_pane: None,
+            fail_spawn_pane: Arc::new(Mutex::new(None)),
+            next_restart_pid: Arc::new(AtomicI32::new(5000)),
         }
+    }
+
+    fn set_fail_spawn_pane(c: &FakeConfig, pane: Option<u32>) {
+        *c.fail_spawn_pane.lock().unwrap() = pane;
     }
 
     #[test]
@@ -574,32 +653,248 @@ mod tests {
             m.take_output(PaneId(99), 8, 0),
             Err(PaneError::PaneNotFound)
         );
+        assert_eq!(
+            m.try_take_output(PaneId(99), 8),
+            Err(PaneError::PaneNotFound)
+        );
+        assert_eq!(
+            m.restart_pane(PaneId(99), "/bin/x", &[]),
+            Err(PaneError::PaneNotFound)
+        );
         assert_eq!(m.snapshot(PaneId(99)), Err(PaneError::PaneNotFound));
         let split = m.split_pane(12, 80).unwrap();
         assert_eq!(m.split_pane(12, 80), Err(PaneError::CapacityExceeded));
         m.close_pane(split).unwrap();
         assert_eq!(m.close_pane(split), Err(PaneError::PaneNotFound));
         assert_eq!(m.focus_pane(split), Err(PaneError::PaneNotFound));
+        assert_eq!(
+            m.restart_pane(split, "/bin/x", &[]),
+            Err(PaneError::PaneNotFound)
+        );
     }
 
     #[test]
     fn split_spawn_failure_keeps_main_and_focus_intact() {
-        let c = FakeConfig {
-            log: Arc::new(Mutex::new(Vec::new())),
-            fail_spawn_pane: Some(2),
-        };
+        let c = cfg();
+        set_fail_spawn_pane(&c, Some(2));
         let mut m = PaneManager::<FakePane>::new(c.clone(), 24, 80).unwrap();
         assert_eq!(m.split_pane(12, 80), Err(PaneError::Backend(-11)));
         assert_eq!(m.pane_count(), 1);
         assert_eq!(m.focused(), Some(PaneId::MAIN));
         assert!(m.snapshot(PaneId::MAIN).unwrap().alive);
-        // Retry after fault clears uses next fresh split id.
-        let c2 = FakeConfig {
-            log: Arc::clone(&c.log),
-            fail_spawn_pane: None,
-        };
-        let mut m2 = PaneManager::<FakePane>::new(c2, 24, 80).unwrap();
-        assert_eq!(m2.split_pane(12, 80).unwrap(), PaneId(2));
+        // Failed spawn must not advance next_id.
+        assert_eq!(m.next_id, 2);
+        // Retry on the same manager after fault clears uses the same fresh ID.
+        set_fail_spawn_pane(&c, None);
+        let split = m.split_pane(12, 80).unwrap();
+        assert_eq!(split, PaneId(2));
+        assert_eq!(m.pane_count(), 2);
+        assert_eq!(m.focused(), Some(split));
+        assert_eq!(m.snapshot(PaneId::MAIN).unwrap().guest_pid, 1001);
+        assert_eq!(m.snapshot(split).unwrap().guest_pid, 1002);
+        let log = c.log.lock().unwrap().clone();
+        assert_eq!(
+            log.iter()
+                .filter(|e| e.as_str() == "spawn:2:split:12x80")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn shutdown_rejects_new_split_and_restart_without_spawning() {
+        let c = cfg();
+        let mut m = PaneManager::<FakePane>::new(c.clone(), 24, 80).unwrap();
+        let split = m.split_pane(12, 80).unwrap();
+        m.shutdown();
+        assert_eq!(m.pane_count(), 0);
+        assert_eq!(m.focused(), None);
+        let log_len = c.log.lock().unwrap().len();
+        assert_eq!(m.split_pane(12, 80), Err(PaneError::ManagerClosed));
+        assert_eq!(
+            m.restart_pane(PaneId::MAIN, "/bin/true", &[]),
+            Err(PaneError::ManagerClosed)
+        );
+        assert_eq!(
+            m.restart_pane(split, "/bin/true", &[]),
+            Err(PaneError::ManagerClosed)
+        );
+        assert_eq!(m.pane_count(), 0);
+        assert_eq!(m.focused(), None);
+        assert_eq!(c.log.lock().unwrap().len(), log_len);
+        // Repeated shutdown stays idempotent and cannot spawn anything else.
+        m.shutdown();
+        let log = c.log.lock().unwrap().clone();
+        assert_eq!(log.iter().filter(|e| e.as_str() == "shutdown:1").count(), 1);
+        assert_eq!(log.iter().filter(|e| e.as_str() == "shutdown:2").count(), 1);
+        assert_eq!(log.iter().filter(|e| e.starts_with("spawn:")).count(), 2);
+    }
+
+    #[test]
+    fn try_take_output_distinguishes_timeout_data_and_eof() {
+        let c = cfg();
+        let mut m = PaneManager::<FakePane>::new(c, 24, 80).unwrap();
+        assert_eq!(m.try_take_output(PaneId::MAIN, 64), Ok(TakeResult::Timeout));
+        m.write_input(PaneId::MAIN, b"hello").unwrap();
+        let out = m.try_take_output(PaneId::MAIN, 64).unwrap();
+        match out {
+            TakeResult::Data(bytes) => {
+                assert!(String::from_utf8_lossy(&bytes).contains("ECHO[1]hello"));
+            }
+            other => panic!("expected Data, got {:?}", other),
+        }
+        assert_eq!(m.try_take_output(PaneId::MAIN, 64), Ok(TakeResult::Timeout));
+        m.pane_mut(PaneId::MAIN).unwrap().output.mark_eof();
+        assert_eq!(m.try_take_output(PaneId::MAIN, 64), Ok(TakeResult::Eof));
+    }
+
+    #[test]
+    fn next_id_overflow_is_rejected_before_spawn_without_mutation() {
+        let c = cfg();
+        let mut m = PaneManager::<FakePane>::new(c.clone(), 24, 80).unwrap();
+        m.next_id = u32::MAX;
+        let log_len = c.log.lock().unwrap().len();
+        assert_eq!(m.split_pane(12, 80), Err(PaneError::CapacityExceeded));
+        assert_eq!(m.next_id, u32::MAX);
+        assert_eq!(m.pane_count(), 1);
+        assert_eq!(m.focused(), Some(PaneId::MAIN));
+        assert_eq!(c.log.lock().unwrap().len(), log_len);
+        assert!(m.snapshot(PaneId::MAIN).unwrap().alive);
+    }
+
+    #[test]
+    fn restart_pane_preserves_identity_geometry_focus_and_replaces_backend() {
+        let c = cfg();
+        let mut m = PaneManager::<FakePane>::new(c.clone(), 24, 80).unwrap();
+        let split = m.split_pane(12, 100).unwrap();
+        m.resize_pane(PaneId::MAIN, 30, 90).unwrap();
+        let old_main_pid = m.snapshot(PaneId::MAIN).unwrap().guest_pid;
+        let old_split_pid = m.snapshot(split).unwrap().guest_pid;
+        // Focus main, restart main while split remains focused target after
+        // switching back, then restart split while main keeps focus.
+        m.focus_pane(PaneId::MAIN).unwrap();
+        let main_info = m
+            .restart_pane(
+                PaneId::MAIN,
+                "/bin/alt",
+                &["one".to_string(), "two".to_string()],
+            )
+            .unwrap();
+        assert_eq!(main_info.pane_id, PaneId::MAIN);
+        assert_ne!(main_info.pid, old_main_pid);
+        let main_snap = m.snapshot(PaneId::MAIN).unwrap();
+        assert!(main_snap.alive);
+        assert_eq!(main_snap.guest_pid, main_info.pid);
+        assert_eq!((main_snap.rows, main_snap.cols), (30, 90));
+        assert!(main_snap.focused);
+        assert_eq!(m.focused(), Some(PaneId::MAIN));
+        assert_eq!(m.pane_count(), 2);
+        assert_eq!(m.next_id, 3);
+        let split_snap = m.snapshot(split).unwrap();
+        assert!(split_snap.alive);
+        assert_eq!(split_snap.guest_pid, old_split_pid);
+        assert_eq!((split_snap.rows, split_snap.cols), (12, 100));
+        assert!(!split_snap.focused);
+
+        // Repeated restart of main yields another fresh backend/pid and keeps
+        // geometry/focus.
+        let main_info2 = m.restart_pane(PaneId::MAIN, "/bin/alt2", &[]).unwrap();
+        assert_eq!(main_info2.pane_id, PaneId::MAIN);
+        assert_ne!(main_info2.pid, main_info.pid);
+        assert_eq!(m.snapshot(PaneId::MAIN).unwrap().guest_pid, main_info2.pid);
+        assert_eq!(
+            (
+                m.snapshot(PaneId::MAIN).unwrap().rows,
+                m.snapshot(PaneId::MAIN).unwrap().cols
+            ),
+            (30, 90)
+        );
+        assert_eq!(m.focused(), Some(PaneId::MAIN));
+
+        // Focus split, restart split: geometry and focus stay, main untouched.
+        m.focus_pane(split).unwrap();
+        let split_info = m.restart_pane(split, "/bin/split-alt", &[]).unwrap();
+        assert_eq!(split_info.pane_id, split);
+        assert_ne!(split_info.pid, old_split_pid);
+        let split_snap2 = m.snapshot(split).unwrap();
+        assert!(split_snap2.alive);
+        assert_eq!(split_snap2.guest_pid, split_info.pid);
+        assert_eq!((split_snap2.rows, split_snap2.cols), (12, 100));
+        assert!(split_snap2.focused);
+        assert_eq!(m.focused(), Some(split));
+        let main_snap2 = m.snapshot(PaneId::MAIN).unwrap();
+        assert!(main_snap2.alive);
+        assert_eq!(main_snap2.guest_pid, main_info2.pid);
+        assert!(!main_snap2.focused);
+
+        // Restarting split while main is focused must not steal focus.
+        m.focus_pane(PaneId::MAIN).unwrap();
+        let split_info2 = m.restart_pane(split, "/bin/split-alt2", &[]).unwrap();
+        assert_ne!(split_info2.pid, split_info.pid);
+        assert_eq!(m.focused(), Some(PaneId::MAIN));
+        assert!(m.snapshot(PaneId::MAIN).unwrap().focused);
+        assert!(!m.snapshot(split).unwrap().focused);
+        let log = c.log.lock().unwrap().clone();
+        assert!(log
+            .iter()
+            .any(|e| { e == "spawn:1:main:30x90:cmd=/bin/alt:one,two" }));
+        assert!(log.iter().any(|e| e == "shutdown:1"));
+        assert!(log.iter().any(|e| e == "shutdown:2"));
+    }
+
+    #[test]
+    fn restart_pane_failure_keeps_dead_slot_and_allows_same_id_retry() {
+        let c = cfg();
+        let mut m = PaneManager::<FakePane>::new(c.clone(), 24, 80).unwrap();
+        m.resize_pane(PaneId::MAIN, 30, 90).unwrap();
+        let split = m.split_pane(12, 100).unwrap();
+        m.focus_pane(split).unwrap();
+        let old_main_pid = m.snapshot(PaneId::MAIN).unwrap().guest_pid;
+        set_fail_spawn_pane(&c, Some(PaneId::MAIN.raw()));
+        assert_eq!(
+            m.restart_pane(PaneId::MAIN, "/bin/fail", &[]),
+            Err(PaneError::Backend(-11))
+        );
+        let main_snap = m.snapshot(PaneId::MAIN).unwrap();
+        assert!(!main_snap.alive);
+        assert_eq!(main_snap.exit.unwrap().signal, Some(9));
+        assert_eq!(main_snap.guest_pid, old_main_pid);
+        assert_eq!((main_snap.rows, main_snap.cols), (30, 90));
+        assert!(!main_snap.focused);
+        assert_eq!(m.focused(), Some(split));
+        assert_eq!(m.pane_count(), 2);
+        assert!(m.snapshot(split).unwrap().alive);
+        assert_eq!(m.snapshot(split).unwrap().guest_pid, 1002);
+        let log = c.log.lock().unwrap().clone();
+        assert_eq!(log.iter().filter(|e| e.as_str() == "shutdown:1").count(), 1);
+        assert_eq!(log.iter().filter(|e| e.starts_with("spawn:1:")).count(), 1);
+        assert!(log.iter().any(|e| e == "spawn:1:main:24x80"));
+        // Retry on the SAME manager after fault clears reuses same id/slot.
+        set_fail_spawn_pane(&c, None);
+        let info = m.restart_pane(PaneId::MAIN, "/bin/recover", &[]).unwrap();
+        assert_eq!(info.pane_id, PaneId::MAIN);
+        assert_ne!(info.pid, old_main_pid);
+        let recovered = m.snapshot(PaneId::MAIN).unwrap();
+        assert!(recovered.alive);
+        assert_eq!(recovered.guest_pid, info.pid);
+        assert_eq!((recovered.rows, recovered.cols), (30, 90));
+        assert_eq!(m.focused(), Some(split));
+        assert_eq!(m.next_id, 3);
+
+        // Failure on split keeps main alive and preserves split slot geometry.
+        set_fail_spawn_pane(&c, Some(split.raw()));
+        let split_old_pid = m.snapshot(split).unwrap().guest_pid;
+        assert_eq!(
+            m.restart_pane(split, "/bin/split-fail", &[]),
+            Err(PaneError::Backend(-11))
+        );
+        let split_snap = m.snapshot(split).unwrap();
+        assert!(!split_snap.alive);
+        assert_eq!(split_snap.guest_pid, split_old_pid);
+        assert_eq!((split_snap.rows, split_snap.cols), (12, 100));
+        assert_eq!(m.focused(), Some(split));
+        assert!(m.snapshot(PaneId::MAIN).unwrap().alive);
+        assert_eq!(m.snapshot(PaneId::MAIN).unwrap().guest_pid, info.pid);
     }
 
     #[test]

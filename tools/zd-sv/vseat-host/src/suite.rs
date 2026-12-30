@@ -79,6 +79,29 @@ fn p0s_assert(ok: &mut bool, case: &str, name: &str, cond: bool) {
     }
 }
 
+/// True only for a live/non-zombie process whose session id matches `sid`.
+/// `/proc/<pid>` existence alone cannot distinguish a zombie from a running
+/// descendant, so alive checks must parse `/proc/<pid>/stat`.
+fn p0s_proc_running_in_session(pid: i32, sid: i32) -> bool {
+    if pid <= 1 || sid <= 1 {
+        return false;
+    }
+    let text = match std::fs::read_to_string(format!("/proc/{}/stat", pid)) {
+        Ok(t) => t,
+        Err(_) => return false,
+    };
+    let close = match text.rfind(')') {
+        Some(c) => c,
+        None => return false,
+    };
+    let mut parts = text[close + 1..].split_whitespace();
+    let state = parts.next().and_then(|s| s.bytes().next());
+    let _ppid = parts.next();
+    let _pgrp = parts.next();
+    let psid = parts.next().and_then(|s| s.parse::<i32>().ok());
+    matches!(state, Some(b'R' | b'S' | b'D' | b'T' | b't')) && psid == Some(sid)
+}
+
 fn p0s_zombie_children_of_self() -> usize {
     let self_pid = std::process::id() as i32;
     let mut n = 0usize;
@@ -3993,7 +4016,7 @@ impl Suite {
                 let gpid = s.guest_pid;
                 let mode = s.wait_for("ZD_VSEAT_P0_BG_MODE_STAY=1", Duration::from_secs(4));
                 let bg_alive_before = bg
-                    .map(|p| std::path::Path::new(&format!("/proc/{}", p)).exists())
+                    .map(|p| p0s_proc_running_in_session(p, gpid))
                     .unwrap_or(false);
                 drop(s);
                 let bg_gone = bg
@@ -4295,7 +4318,7 @@ impl Suite {
         let split_leader_gone = Self::p0_wait_pid_gone(split_pid, Duration::from_secs(3));
         let main_alive_after_kill = m.snapshot(main).map(|s| s.alive).unwrap_or(false);
         let main_bg_alive = main_bg
-            .map(|p| std::path::Path::new(&format!("/proc/{}", p)).exists())
+            .map(|p| p0s_proc_running_in_session(p, main_pid))
             .unwrap_or(false);
         let split_bg_gone = split_bg
             .map(|p| Self::p0_wait_pid_gone(p, Duration::from_secs(3)))
@@ -4320,7 +4343,7 @@ impl Suite {
         let close_split_ok = m.close_pane(split).is_ok();
         let main_still_alive = m.snapshot(main).map(|s| s.alive).unwrap_or(false);
         let main_bg_still_alive = main_bg
-            .map(|p| std::path::Path::new(&format!("/proc/{}", p)).exists())
+            .map(|p| p0s_proc_running_in_session(p, main_pid))
             .unwrap_or(false);
         let _ = m.write_input(main, b"PING MAIN_ALIVE\n");
         let main_answers = m
@@ -4379,7 +4402,7 @@ impl Suite {
             .map(|p| Self::p0_wait_pid_gone(p, Duration::from_secs(3)))
             .unwrap_or(false);
         let main_bg_survived_second_close = main_bg
-            .map(|p| std::path::Path::new(&format!("/proc/{}", p)).exists())
+            .map(|p| p0s_proc_running_in_session(p, main_pid))
             .unwrap_or(false);
         p0s_assert(
             &mut ok,
@@ -4542,6 +4565,472 @@ impl Suite {
         self.case(case, ok)
     }
 
+    pub fn run_p0s_closeout_guards(&mut self) -> bool {
+        let case = "p0s_closeout_guards";
+        let mut ok = true;
+        let cfg = cfg_for(&self.base, "/tmp/zd_sv_vseat_test", &["p0s-pane"]);
+        let mut m = match PaneManager::<Session>::new(cfg, 24, 80) {
+            Ok(m) => m,
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL {}:main_spawn:{}", case, e);
+                return self.case(case, false);
+            }
+        };
+        let main = PaneId::MAIN;
+        let main_ready = m
+            .wait_output_contains(main, "P0S_READY=1", Duration::from_secs(5))
+            .unwrap_or(false);
+        p0s_assert(&mut ok, case, "main_ready", main_ready);
+        let split = match m.split_pane(12, 100) {
+            Ok(id) => id,
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL {}:split_spawn:{}", case, e);
+                m.shutdown();
+                return self.case(case, false);
+            }
+        };
+        let split_ready = m
+            .wait_output_contains(split, "P0S_READY=1", Duration::from_secs(5))
+            .unwrap_or(false);
+        p0s_assert(&mut ok, case, "split_ready", split_ready);
+        let main_pid = m.snapshot(main).map(|s| s.guest_pid).unwrap_or(-1);
+        let split_pid = m.snapshot(split).map(|s| s.guest_pid).unwrap_or(-1);
+
+        // Guest-tampered fg_pgid: resize must fail closed (-ESRCH/-3) and
+        // leave both PaneManager snapshot and seat winsize unchanged.
+        let tamper = m
+            .pane(main)
+            .ok()
+            .map(|s| s.set_fg_pgid_for_test(0).is_ok())
+            .unwrap_or(false);
+        let tampered_resize = m.resize_pane(main, 33, 101);
+        let snap_after_fail = m.snapshot(main).ok();
+        let seat_after_fail = m.pane(main).ok().and_then(|s| s.snapshot_state().ok());
+        p0s_assert(&mut ok, case, "tamper_fg_pgid_set", tamper);
+        p0s_assert(
+            &mut ok,
+            case,
+            "tampered_resize_rejected",
+            matches!(tampered_resize, Err(PaneError::Backend(-3))),
+        );
+        p0s_assert(
+            &mut ok,
+            case,
+            "snapshot_geometry_unchanged_after_failed_resize",
+            matches!(snap_after_fail, Some(ref s) if s.alive && s.rows == 24 && s.cols == 80),
+        );
+        p0s_assert(
+            &mut ok,
+            case,
+            "seat_winsize_unchanged_after_failed_resize",
+            matches!(seat_after_fail, Some(ref st) if st.winsize.rows == 24 && st.winsize.cols == 80 && st.fg_pgid == 0),
+        );
+        let restore_fg = m
+            .pane(main)
+            .ok()
+            .map(|s| s.set_fg_pgid_for_test(main_pid).is_ok())
+            .unwrap_or(false);
+        let resize_ok = m.resize_pane(main, 33, 101).is_ok();
+        let snap_after_ok = m.snapshot(main).ok();
+        let seat_after_ok = m.pane(main).ok().and_then(|s| s.snapshot_state().ok());
+        p0s_assert(
+            &mut ok,
+            case,
+            "restore_fg_and_resize_ok",
+            restore_fg && resize_ok,
+        );
+        p0s_assert(
+            &mut ok,
+            case,
+            "snapshot_and_seat_updated_consistently",
+            matches!(snap_after_ok, Some(ref s) if s.rows == 33 && s.cols == 101)
+                && matches!(seat_after_ok, Some(ref st) if st.winsize.rows == 33 && st.winsize.cols == 101 && st.fg_pgid == main_pid),
+        );
+
+        // try_take_output explicit Timeout/Data distinction on a live pane.
+        let mut drained = true;
+        for _ in 0..32 {
+            match m.take_output(split, 4096, 0) {
+                Ok(TakeResult::Data(_)) => continue,
+                Ok(TakeResult::Timeout) => break,
+                _ => {
+                    drained = false;
+                    break;
+                }
+            }
+        }
+        let try_timeout = matches!(m.try_take_output(split, 64), Ok(TakeResult::Timeout));
+        let _ = m.write_input(split, b"PING TRYTAKE\n");
+        let try_data = m
+            .wait_output_contains(split, "TRYTAKE", Duration::from_secs(5))
+            .unwrap_or(false)
+            && matches!(
+                m.try_take_output(split, 4096),
+                Ok(TakeResult::Data(ref b)) if String::from_utf8_lossy(b).contains("TRYTAKE")
+            );
+        p0s_assert(
+            &mut ok,
+            case,
+            "try_take_timeout_explicit",
+            drained && try_timeout,
+        );
+        p0s_assert(&mut ok, case, "try_take_data_explicit", try_data);
+
+        // Shutdown must reject new split/restart deterministically without
+        // spawning anything, remain idempotent and reap both panes.
+        m.shutdown();
+        m.shutdown();
+        let shutdown_split = matches!(m.split_pane(12, 80), Err(PaneError::ManagerClosed));
+        let shutdown_restart = matches!(
+            m.restart_pane(main, "/tmp/zd_sv_vseat_test", &["p0s-pane".to_string()]),
+            Err(PaneError::ManagerClosed)
+        );
+        let shutdown_take = matches!(m.try_take_output(main, 8), Err(PaneError::PaneNotFound));
+        let main_gone = Self::p0_wait_pid_gone(main_pid, Duration::from_secs(3));
+        let split_gone = Self::p0_wait_pid_gone(split_pid, Duration::from_secs(3));
+        p0s_assert(&mut ok, case, "shutdown_rejects_split", shutdown_split);
+        p0s_assert(&mut ok, case, "shutdown_rejects_restart", shutdown_restart);
+        p0s_assert(&mut ok, case, "shutdown_take_not_found", shutdown_take);
+        p0s_assert(
+            &mut ok,
+            case,
+            "shutdown_idempotent_and_empty",
+            m.pane_count() == 0 && m.focused().is_none(),
+        );
+        p0s_assert(
+            &mut ok,
+            case,
+            "shutdown_reaped_guests",
+            main_gone && split_gone,
+        );
+        if ok {
+            println!("ZD_VSEAT_P0S_CLOSEOUT_GUARDS_OK");
+        }
+        self.case(case, ok)
+    }
+
+    pub fn run_p0s_restart_pane(&mut self) -> bool {
+        let case = "p0s_restart_pane";
+        let mut ok = true;
+        let guest = "/tmp/zd_sv_vseat_test";
+        let cfg = cfg_for(&self.base, guest, &["p0s-pane"]);
+        let mut m = match PaneManager::<Session>::new(cfg, 24, 80) {
+            Ok(m) => m,
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL {}:main_spawn:{}", case, e);
+                return self.case(case, false);
+            }
+        };
+        let main = PaneId::MAIN;
+        let main_ready = m
+            .wait_output_contains(main, "P0S_READY=1", Duration::from_secs(5))
+            .unwrap_or(false);
+        p0s_assert(&mut ok, case, "main_ready", main_ready);
+        let split = match m.split_pane(12, 100) {
+            Ok(id) => id,
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL {}:split_spawn:{}", case, e);
+                m.shutdown();
+                return self.case(case, false);
+            }
+        };
+        let split_ready = m
+            .wait_output_contains(split, "P0S_READY=1", Duration::from_secs(5))
+            .unwrap_or(false);
+        p0s_assert(&mut ok, case, "split_ready", split_ready);
+        let main_pid0 = m.snapshot(main).map(|s| s.guest_pid).unwrap_or(-1);
+        let split_pid0 = m.snapshot(split).map(|s| s.guest_pid).unwrap_or(-1);
+        let main_seat0 = m.pane(main).ok().map(|s| std::sync::Arc::clone(s.seat()));
+        let split_seat0 = m.pane(split).ok().map(|s| std::sync::Arc::clone(s.seat()));
+        let _ = m.resize_pane(main, 30, 90);
+        let _ = m.focus_pane(main);
+        // Background child in old main guest session must be cleaned by restart.
+        let main_start = m.output_bytes(main).map(|v| v.len()).unwrap_or(0);
+        let _ = m.write_input(main, b"SPAWN_BG\n");
+        let old_main_bg = m
+            .pane(main)
+            .ok()
+            .and_then(|s| wait_parse_i32(s, main_start, "P0S_BG=", Duration::from_secs(5)));
+
+        // Restart main with a different guest command: same id/geometry/focus,
+        // new guest+seat, old leader/background cleaned, split untouched.
+        let main_info = match m.restart_pane(main, guest, &["p0s-pane-alt".to_string()]) {
+            Ok(info) => info,
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL {}:restart_main:{}", case, e);
+                m.shutdown();
+                return self.case(case, false);
+            }
+        };
+        let main_pid1 = main_info.pid;
+        let alt_ready = m
+            .wait_output_contains(main, "P0S_ALT_READY=1", Duration::from_secs(5))
+            .unwrap_or(false);
+        let _ = m.write_input(main, b"SIZE\n");
+        let main_size_alt = m
+            .wait_output_contains(main, "P0S_ALT_SIZE=30:90", Duration::from_secs(5))
+            .unwrap_or(false);
+        let _ = m.write_input(main, b"PING RESTART_MAIN\n");
+        let main_pong = m
+            .wait_output_contains(main, "P0S_ALT_PONG=", Duration::from_secs(5))
+            .unwrap_or(false)
+            && m.wait_output_contains(main, "RESTART_MAIN", Duration::from_secs(5))
+                .unwrap_or(false);
+        let old_main_gone = Self::p0_wait_pid_gone(main_pid0, Duration::from_secs(3));
+        let old_main_bg_gone = old_main_bg
+            .map(|p| Self::p0_wait_pid_gone(p, Duration::from_secs(3)))
+            .unwrap_or(false);
+        let main_snap1 = m.snapshot(main).ok();
+        let split_snap1 = m.snapshot(split).ok();
+        let main_seat_replaced = match (&main_seat0, m.pane(main)) {
+            (Some(old), Ok(newp)) => !std::sync::Arc::ptr_eq(old, newp.seat()),
+            _ => false,
+        };
+        let main_new_seat_pid = m
+            .pane(main)
+            .ok()
+            .and_then(|s| s.snapshot_state().ok())
+            .map(|st| st.guest_pid == main_pid1)
+            .unwrap_or(false);
+        let split_seat_unchanged = match (&split_seat0, m.pane(split)) {
+            (Some(old), Ok(cur)) => std::sync::Arc::ptr_eq(old, cur.seat()),
+            _ => false,
+        };
+        p0s_assert(
+            &mut ok,
+            case,
+            "restart_main_identity_geometry_focus",
+            main_info.pane_id == main
+                && main_pid1 > 1
+                && main_pid1 != main_pid0
+                && matches!(main_snap1, Some(ref s) if s.alive && s.guest_pid == main_pid1 && s.rows == 30 && s.cols == 90 && s.focused)
+                && m.focused() == Some(main),
+        );
+        p0s_assert(
+            &mut ok,
+            case,
+            "restart_main_new_guest_and_seat",
+            alt_ready && main_size_alt && main_pong && main_seat_replaced && main_new_seat_pid,
+        );
+        p0s_assert(
+            &mut ok,
+            case,
+            "restart_main_cleans_old_guest_and_bg",
+            old_main_gone && old_main_bg.is_some() && old_main_bg_gone,
+        );
+        p0s_assert(
+            &mut ok,
+            case,
+            "restart_main_keeps_split_untouched",
+            matches!(split_snap1, Some(ref s) if s.alive && s.guest_pid == split_pid0 && s.rows == 12 && s.cols == 100 && !s.focused)
+                && split_seat_unchanged
+                && m.pane_count() == 2,
+        );
+
+        // Repeated restart of main restores the original p0s-pane command.
+        let main_info2 = match m.restart_pane(main, guest, &["p0s-pane".to_string()]) {
+            Ok(info) => info,
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL {}:restart_main_again:{}", case, e);
+                m.shutdown();
+                return self.case(case, false);
+            }
+        };
+        let main_pid2 = main_info2.pid;
+        let repeat_ready = m
+            .wait_output_contains(main, "P0S_READY=1", Duration::from_secs(5))
+            .unwrap_or(false);
+        let _ = m.write_input(main, b"SIZE\n");
+        let repeat_size = m
+            .wait_output_contains(main, "P0S_SIZE=30:90", Duration::from_secs(5))
+            .unwrap_or(false);
+        let _ = m.write_input(main, b"PING SECOND_MAIN\n");
+        let repeat_pong = m
+            .wait_output_contains(main, "P0S_PONG=", Duration::from_secs(5))
+            .unwrap_or(false)
+            && m.wait_output_contains(main, "SECOND_MAIN", Duration::from_secs(5))
+                .unwrap_or(false);
+        let main_pid1_gone = Self::p0_wait_pid_gone(main_pid1, Duration::from_secs(3));
+        let main_snap2 = m.snapshot(main).ok();
+        let main_seat1 = m.pane(main).ok().map(|s| std::sync::Arc::clone(s.seat()));
+        p0s_assert(
+            &mut ok,
+            case,
+            "restart_main_repeat_same_geometry_focus",
+            main_info2.pane_id == main
+                && main_pid2 > 1
+                && main_pid2 != main_pid1
+                && repeat_ready
+                && repeat_size
+                && repeat_pong
+                && main_pid1_gone
+                && matches!(main_snap2, Some(ref s) if s.alive && s.guest_pid == main_pid2 && s.rows == 30 && s.cols == 90 && s.focused)
+                && m.focused() == Some(main),
+        );
+        let split_still_alive_after_main_restarts = m
+            .snapshot(split)
+            .map(|s| s.alive && s.guest_pid == split_pid0)
+            .unwrap_or(false);
+        p0s_assert(
+            &mut ok,
+            case,
+            "split_still_same_after_main_restarts",
+            split_still_alive_after_main_restarts,
+        );
+
+        // Focus split, restart split with alt command: preserves id/geometry/
+        // focus, cleans old split session, leaves main/seat untouched.
+        let _ = m.focus_pane(split);
+        let split_info = match m.restart_pane(split, guest, &["p0s-pane-alt".to_string()]) {
+            Ok(info) => info,
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL {}:restart_split:{}", case, e);
+                m.shutdown();
+                return self.case(case, false);
+            }
+        };
+        let split_pid1 = split_info.pid;
+        let split_alt_ready = m
+            .wait_output_contains(split, "P0S_ALT_READY=1", Duration::from_secs(5))
+            .unwrap_or(false);
+        let _ = m.write_input(split, b"SIZE\n");
+        let split_size_alt = m
+            .wait_output_contains(split, "P0S_ALT_SIZE=12:100", Duration::from_secs(5))
+            .unwrap_or(false);
+        let _ = m.write_input(split, b"PING SPLIT_RESTART\n");
+        let split_pong = m
+            .wait_output_contains(split, "P0S_ALT_PONG=", Duration::from_secs(5))
+            .unwrap_or(false)
+            && m.wait_output_contains(split, "SPLIT_RESTART", Duration::from_secs(5))
+                .unwrap_or(false);
+        let old_split_gone = Self::p0_wait_pid_gone(split_pid0, Duration::from_secs(3));
+        let split_snap2 = m.snapshot(split).ok();
+        let split_seat_replaced = match (&split_seat0, m.pane(split)) {
+            (Some(old), Ok(newp)) => !std::sync::Arc::ptr_eq(old, newp.seat()),
+            _ => false,
+        };
+        let main_seat_same_after_split_restart = match (&main_seat1, m.pane(main)) {
+            (Some(old), Ok(cur)) => std::sync::Arc::ptr_eq(old, cur.seat()),
+            _ => false,
+        };
+        let split_new_seat_pid = m
+            .pane(split)
+            .ok()
+            .and_then(|s| s.snapshot_state().ok())
+            .map(|st| st.guest_pid == split_pid1)
+            .unwrap_or(false);
+        let _ = m.write_input(main, b"PING MAIN_AFTER_SPLIT\n");
+        let main_answers_after_split_restart = m
+            .wait_output_contains(main, "MAIN_AFTER_SPLIT", Duration::from_secs(5))
+            .unwrap_or(false);
+        p0s_assert(
+            &mut ok,
+            case,
+            "restart_split_identity_geometry_focus",
+            split_info.pane_id == split
+                && split_pid1 > 1
+                && split_pid1 != split_pid0
+                && matches!(split_snap2, Some(ref s) if s.alive && s.guest_pid == split_pid1 && s.rows == 12 && s.cols == 100 && s.focused)
+                && m.focused() == Some(split)
+                && split_alt_ready
+                && split_size_alt
+                && split_pong,
+        );
+        p0s_assert(
+            &mut ok,
+            case,
+            "restart_split_cleans_old_guest_and_replaces_seat",
+            old_split_gone && split_seat_replaced && split_new_seat_pid,
+        );
+        p0s_assert(
+            &mut ok,
+            case,
+            "restart_split_keeps_main_untouched",
+            main_seat_same_after_split_restart
+                && main_answers_after_split_restart
+                && m.snapshot(main)
+                    .map(|s| s.alive && s.guest_pid == main_pid2 && !s.focused)
+                    .unwrap_or(false),
+        );
+
+        // Invalid/closed/single-pane relations.
+        let nonexistent_restart = matches!(
+            m.restart_pane(PaneId(99), guest, &["p0s-pane".to_string()]),
+            Err(PaneError::PaneNotFound)
+        );
+        let close_split = m.close_pane(split).is_ok();
+        let closed_split_restart = matches!(
+            m.restart_pane(split, guest, &["p0s-pane".to_string()]),
+            Err(PaneError::PaneNotFound)
+        );
+        let focus_main_after_close = m.focused() == Some(main);
+        p0s_assert(
+            &mut ok,
+            case,
+            "restart_nonexistent_rejected",
+            nonexistent_restart,
+        );
+        p0s_assert(
+            &mut ok,
+            case,
+            "restart_closed_split_rejected_and_focus_main",
+            close_split && closed_split_restart && focus_main_after_close,
+        );
+        let main_info3 = match m.restart_pane(main, guest, &["p0s-pane".to_string()]) {
+            Ok(info) => info,
+            Err(e) => {
+                println!("ZD_VSEAT_ASSERT_FAIL {}:restart_main_only_pane:{}", case, e);
+                m.shutdown();
+                return self.case(case, false);
+            }
+        };
+        let main_pid3 = main_info3.pid;
+        let only_ready = m
+            .wait_output_contains(main, "P0S_READY=1", Duration::from_secs(5))
+            .unwrap_or(false);
+        let main_pid2_gone = Self::p0_wait_pid_gone(main_pid2, Duration::from_secs(3));
+        p0s_assert(
+            &mut ok,
+            case,
+            "restart_only_main_preserves_focus_geometry",
+            only_ready
+                && main_pid3 != main_pid2
+                && main_pid2_gone
+                && m.pane_count() == 1
+                && m.focused() == Some(main)
+                && m.snapshot(main)
+                    .map(|s| s.alive && s.rows == 30 && s.cols == 90 && s.focused)
+                    .unwrap_or(false),
+        );
+
+        // Shutdown closes everything; post-shutdown split/restart fail closed.
+        m.shutdown();
+        m.shutdown();
+        let shutdown_restart = matches!(
+            m.restart_pane(main, guest, &["p0s-pane".to_string()]),
+            Err(PaneError::ManagerClosed)
+        );
+        let shutdown_split = matches!(m.split_pane(12, 80), Err(PaneError::ManagerClosed));
+        let main_pid3_gone = Self::p0_wait_pid_gone(main_pid3, Duration::from_secs(3));
+        let split_pid1_gone = Self::p0_wait_pid_gone(split_pid1, Duration::from_secs(3));
+        p0s_assert(
+            &mut ok,
+            case,
+            "shutdown_rejects_restart_and_split",
+            shutdown_restart && shutdown_split && m.pane_count() == 0 && m.focused().is_none(),
+        );
+        p0s_assert(
+            &mut ok,
+            case,
+            "restart_and_close_leave_no_residual_procs",
+            main_pid3_gone && split_pid1_gone,
+        );
+        if ok {
+            println!("ZD_VSEAT_P0S_RESTART_OK");
+        }
+        self.case(case, ok)
+    }
+
     pub fn run(&mut self) -> bool {
         let mut all = true;
         all &= self.run_basic_and_static();
@@ -4593,6 +5082,8 @@ impl Suite {
         all &= self.run_p0s_split_dual_seat_isolation();
         all &= self.run_p0s_split_close_group_lifecycle();
         all &= self.run_p0s_split_invalid_ops_fail_closed();
+        all &= self.run_p0s_closeout_guards();
+        all &= self.run_p0s_restart_pane();
         println!(
             "ZD_VSEAT_SUITE failed_cases={} all_pass={}",
             self.failures,
@@ -4605,6 +5096,7 @@ impl Suite {
             println!("ZD_VSEAT_T35A_B4_OK");
             println!("ZD_VSEAT_T35A_PARITY_P0_OK");
             println!("ZD_VSEAT_T35A_P0S_SPLIT_OK");
+            println!("ZD_VSEAT_T35A_P0S_CLOSEOUT_OK");
             true
         } else {
             println!("ZD_VSEAT_T35A_BATCH1_FAIL=1");
@@ -4613,6 +5105,7 @@ impl Suite {
             println!("ZD_VSEAT_T35A_B4_FAIL=1");
             println!("ZD_VSEAT_T35A_PARITY_P0_FAIL=1");
             println!("ZD_VSEAT_T35A_P0S_SPLIT_FAIL=1");
+            println!("ZD_VSEAT_T35A_P0S_CLOSEOUT_FAIL=1");
             false
         }
     }

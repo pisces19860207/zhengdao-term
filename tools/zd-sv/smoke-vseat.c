@@ -2594,6 +2594,74 @@ static int mode_p0s_pane(void) {
     return 0;
 }
 
+static int mode_p0s_pane_alt(void) {
+    printf("P0S_ALT_READY=1 pid=%d\n", (int)getpid());
+    fflush(stdout);
+    char line[512];
+    size_t len = 0;
+    for (;;) {
+        char ch = 0;
+        long n = x_read(0, &ch, 1);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        if (ch == '\r') continue;
+        if (ch != '\n') {
+            if (len + 1 < sizeof(line)) line[len++] = ch;
+            continue;
+        }
+        line[len] = 0;
+        len = 0;
+        if (strcmp(line, "QUIT") == 0) {
+            printf("P0S_ALT_QUIT=1\n");
+            fflush(stdout);
+            break;
+        }
+        if (strcmp(line, "SIZE") == 0) {
+            struct zd_winsize w;
+            long r = x_ioctl(0, TIOCGWINSZ, &w);
+            if (r == 0) {
+                printf("P0S_ALT_SIZE=%u:%u\n", (unsigned)w.ws_row, (unsigned)w.ws_col);
+            } else {
+                printf("P0S_ALT_SIZE_FAIL errno=%d\n", errno);
+            }
+            fflush(stdout);
+            continue;
+        }
+        if (strcmp(line, "SPAWN_BG") == 0) {
+            pid_t bg = fork();
+            if (bg < 0) {
+                printf("P0S_ALT_BG_FAIL errno=%d\n", errno);
+            } else if (bg == 0) {
+                for (;;) pause();
+                _exit(0);
+            } else {
+                printf("P0S_ALT_BG=%d\n", (int)bg);
+            }
+            fflush(stdout);
+            continue;
+        }
+        if (strcmp(line, "KILL_SELF") == 0) {
+            printf("P0S_ALT_KILLING_SELF=1\n");
+            fflush(stdout);
+            (void)kill((int)getpid(), SIGKILL);
+            _exit(1);
+        }
+        if (strcmp(line, "EXIT0") == 0) {
+            printf("P0S_ALT_EXIT0=1\n");
+            fflush(stdout);
+            return 0;
+        }
+        if (strncmp(line, "PING ", 5) == 0) {
+            printf("P0S_ALT_PONG=%d:%s\n", (int)getpid(), line + 5);
+            fflush(stdout);
+            continue;
+        }
+        printf("P0S_ALT_UNKNOWN=%s\n", line);
+        fflush(stdout);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     if (argc < 2) {
@@ -2743,6 +2811,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(mode, "p0s-pane") == 0) {
         return mode_p0s_pane();
+    }
+    if (strcmp(mode, "p0s-pane-alt") == 0) {
+        return mode_p0s_pane_alt();
     }
     printf("ZD_VSEAT_FAIL:unknown_mode=%s\n", mode);
     return 2;

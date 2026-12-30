@@ -5,7 +5,7 @@
 
 use crate::ldisc::{LineDiscipline, OutputPost, SIGWINCH};
 use crate::output::{OutputQueue, TakeResult, DEFAULT_OUTPUT_CAP};
-use crate::panes::{PaneBackend, PaneError, PaneExit, PaneId, PaneSpawnSpec};
+use crate::panes::{PaneBackend, PaneCommand, PaneError, PaneExit, PaneId, PaneSpawnSpec};
 use crate::seat::{
     decode_page, encode_page, SeatState, Termios, Winsize, BOOTSTRAP_FD, FD_ENV, PAGE_SIZE,
     TERMIOS_SIZE, WINSIZE_SIZE,
@@ -897,6 +897,20 @@ impl Session {
         let exit_for_reaper = Arc::clone(&exit_state);
         let child_slot = Arc::new(Mutex::new(Some(child)));
         let reaper = if mode == SpawnMode::ReaperThreadFail {
+            // Test-only synchronization: let the injected-failure test wait
+            // until the guest has launched its background descendant before
+            // forcing reaper thread creation to fail.
+            if let Some(ready) = cfg
+                .extra_env
+                .iter()
+                .find(|(k, _)| k == "ZD_VSEAT_REAPER_FAIL_READY")
+                .map(|(_, v)| PathBuf::from(v))
+            {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !ready.exists() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
             Err(io::Error::new(
                 io::ErrorKind::Other,
                 "injected reaper thread spawn failure",
@@ -1051,11 +1065,30 @@ impl Session {
             ypixel: st.winsize.ypixel,
         };
         if new_w != st.winsize {
+            // Validate the guest signal target BEFORE mutating seat winsize:
+            // if guest-tampered fg_pgid is invalid, fail closed without
+            // leaving the seat geometry diverged from PaneManager's snapshot.
+            self.check_guest_signal_target(st.fg_pgid)?;
             self.seat.write_winsize(&new_w)?;
-            let fresh = self.seat.read_state()?.fg_pgid;
-            self.check_guest_signal_target(fresh)?;
+            let fresh = match self.seat.read_state() {
+                Ok(state) => state.fg_pgid,
+                Err(rc) => {
+                    // Roll back geometry on post-write read failure as well,
+                    // so a failed resize never leaves seat winsize diverged
+                    // from PaneManager's slot snapshot.
+                    let _ = self.seat.write_winsize(&st.winsize);
+                    return Err(rc);
+                }
+            };
+            if let Err(rc) = self.check_guest_signal_target(fresh) {
+                // Defensive rollback if fg_pgid changed between precheck and
+                // write; keep fail-closed and preserve the old geometry.
+                let _ = self.seat.write_winsize(&st.winsize);
+                return Err(rc);
+            }
             let rc = unsafe { ffi::kill(-fresh, SIGWINCH) };
             if rc < 0 {
+                let _ = self.seat.write_winsize(&st.winsize);
                 return Err(-(io::Error::last_os_error().raw_os_error().unwrap_or(5)));
             }
         }
@@ -1082,8 +1115,8 @@ impl Session {
         self.output.take(max, timeout_ms)
     }
 
-    pub fn try_take_output(&self, max: usize) -> Vec<u8> {
-        self.output.try_take(max)
+    pub fn try_take_output(&self, max: usize) -> TakeResult {
+        self.output.take(max, 0)
     }
 
     pub fn output_since(&self, start: usize) -> Vec<u8> {
@@ -1250,9 +1283,17 @@ fn pane_seat_file(base: &str, id: PaneId) -> String {
 impl PaneBackend for Session {
     type Config = SessionConfig;
 
-    fn spawn(config: &Self::Config, spec: &PaneSpawnSpec) -> Result<Self, PaneError> {
+    fn spawn(
+        config: &Self::Config,
+        spec: &PaneSpawnSpec,
+        command: Option<&PaneCommand>,
+    ) -> Result<Self, PaneError> {
         let mut cfg = config.clone();
         cfg.seat_file = pane_seat_file(&config.seat_file, spec.pane_id);
+        if let Some(command) = command {
+            cfg.guest_path = command.cmd.clone();
+            cfg.guest_args = command.args.clone();
+        }
         let mut session = Session::spawn_inner(&cfg, false, SpawnMode::Normal)
             .map_err(|e| PaneError::Backend(e.raw_os_error().unwrap_or(-5)))?;
         if let Err(rc) = session.resize(spec.rows, spec.cols) {
@@ -1477,6 +1518,7 @@ pub fn read_self_seccomp_filters() -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::panes::PaneManager;
     use std::sync::Arc;
 
     #[test]
@@ -1556,6 +1598,249 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn resize_rejects_tampered_fg_pgid_and_preserves_geometry() {
+        let shell = if cfg!(target_os = "android") {
+            "/system/bin/sh"
+        } else {
+            "/bin/sh"
+        };
+        let cfg = SessionConfig {
+            launcher: shell.to_string(),
+            preload: String::new(),
+            root: String::new(),
+            binds: String::new(),
+            host_root: String::new(),
+            seat_file: format!("/tmp/zd_vseat_resize_{}.bin", std::process::id()),
+            guest_path: "-c".to_string(),
+            guest_args: vec!["sleep 30".to_string()],
+            extra_env: Vec::new(),
+        };
+        let mut session = Session::spawn(&cfg, false).expect("spawn session");
+        session.resize(20, 70).expect("initial resize");
+        let before = session.snapshot_state().expect("snapshot");
+        assert_eq!((before.winsize.rows, before.winsize.cols), (20, 70));
+        session.set_fg_pgid_for_test(0).expect("tamper fg_pgid");
+        assert_eq!(session.resize(33, 101), Err(-3));
+        let after = session.snapshot_state().expect("snapshot after fail");
+        assert_eq!((after.winsize.rows, after.winsize.cols), (20, 70));
+        assert_eq!(after.winsize.xpixel, before.winsize.xpixel);
+        assert_eq!(after.winsize.ypixel, before.winsize.ypixel);
+        assert_eq!(after.fg_pgid, 0);
+        // Remaining fail-closed, then restore legitimate ownership and resize.
+        session
+            .set_fg_pgid_for_test(session.guest_pid)
+            .expect("restore fg_pgid");
+        session.resize(33, 101).expect("resize after restore");
+        let restored = session.snapshot_state().expect("snapshot after restore");
+        assert_eq!((restored.winsize.rows, restored.winsize.cols), (33, 101));
+        session.shutdown();
+    }
+
+    #[test]
+    fn reaper_spawn_failure_cleans_guest_session_descendants() {
+        fn proc_stat_sid(pid: i32) -> Option<i32> {
+            let text = std::fs::read_to_string(format!("/proc/{}/stat", pid)).ok()?;
+            let close = text.rfind(')')?;
+            let mut parts = text[close + 1..].split_whitespace();
+            let _state = parts.next()?;
+            let _ppid = parts.next()?;
+            let _pgrp = parts.next()?;
+            parts.next()?.parse::<i32>().ok()
+        }
+        fn proc_alive_in_session(pid: i32, sid: i32) -> bool {
+            let text = match std::fs::read_to_string(format!("/proc/{}/stat", pid)) {
+                Ok(t) => t,
+                Err(_) => return false,
+            };
+            let close = match text.rfind(')') {
+                Some(c) => c,
+                None => return false,
+            };
+            let mut parts = text[close + 1..].split_whitespace();
+            let state = parts.next().and_then(|s| s.bytes().next());
+            let _ppid = parts.next();
+            let _pgrp = parts.next();
+            let psid = parts.next().and_then(|s| s.parse::<i32>().ok());
+            matches!(state, Some(b'R' | b'S' | b'D' | b'T' | b't')) && psid == Some(sid)
+        }
+        fn environ_contains(token: &str) -> bool {
+            let dir = match std::fs::read_dir("/proc") {
+                Ok(d) => d,
+                Err(_) => return false,
+            };
+            for ent in dir.flatten() {
+                let name = ent.file_name();
+                let name = name.to_string_lossy();
+                if name.is_empty() || !name.bytes().all(|b| b.is_ascii_digit()) {
+                    continue;
+                }
+                if let Ok(env) = std::fs::read(format!("/proc/{}/environ", name)) {
+                    if env
+                        .split(|b| *b == 0)
+                        .any(|entry| entry.starts_with(token.as_bytes()))
+                    {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let token = format!("ZD_REAPER_DESC_{}_{}", std::process::id(), stamp);
+        let base = std::env::temp_dir().join(format!(
+            "zd_vseat_reaper_desc_{}_{}",
+            std::process::id(),
+            stamp
+        ));
+        let ready_path = base.with_extension("ready");
+        let pid_path = base.with_extension("pid");
+        let _ = std::fs::remove_file(&ready_path);
+        let _ = std::fs::remove_file(&pid_path);
+        let shell = if cfg!(target_os = "android") {
+            "/system/bin/sh"
+        } else {
+            "/bin/sh"
+        };
+        let script = format!("sleep 30 & echo $! > {}; wait", pid_path.to_string_lossy());
+        let cfg = SessionConfig {
+            launcher: shell.to_string(),
+            preload: String::new(),
+            root: String::new(),
+            binds: String::new(),
+            host_root: String::new(),
+            seat_file: format!("/tmp/zd_vseat_reaper_desc_{}.bin", std::process::id()),
+            guest_path: "-c".to_string(),
+            guest_args: vec![script],
+            extra_env: vec![
+                (
+                    "ZD_VSEAT_REAPER_FAIL_READY".to_string(),
+                    ready_path.to_string_lossy().into_owned(),
+                ),
+                ("ZD_VSEAT_REAPER_DESC_MARK".to_string(), token.clone()),
+            ],
+        };
+        let spawn_thread = std::thread::spawn(move || {
+            Session::spawn_with_reaper_thread_failure(&cfg, false)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let bg_pid = loop {
+            if let Ok(text) = std::fs::read_to_string(&pid_path) {
+                if let Ok(pid) = text.trim().parse::<i32>() {
+                    break pid;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "guest did not launch background descendant before deadline"
+            );
+            thread::sleep(Duration::from_millis(10));
+        };
+        let sid = proc_stat_sid(bg_pid).expect("bg descendant stat");
+        assert!(sid > 1);
+        assert!(
+            proc_alive_in_session(bg_pid, sid),
+            "background descendant should be alive before injected failure"
+        );
+        assert!(
+            environ_contains(&format!("ZD_VSEAT_REAPER_DESC_MARK={}", token)),
+            "descendant environment marker should be present before failure"
+        );
+        std::fs::write(&ready_path, b"go").expect("release reaper failure hook");
+        let result = spawn_thread.join().expect("spawn thread panicked");
+        let err = result.expect_err("injected reaper failure must fail spawn");
+        assert!(err.contains("injected reaper thread"));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let still_alive = proc_alive_in_session(bg_pid, sid);
+            let marker_left = environ_contains(&format!("ZD_VSEAT_REAPER_DESC_MARK={}", token));
+            if !still_alive && !marker_left {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "reaper spawn failure left descendant pid={} alive={} marker={}",
+                bg_pid,
+                still_alive,
+                marker_left
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        let _ = std::fs::remove_file(&ready_path);
+        let _ = std::fs::remove_file(&pid_path);
+    }
+
+    #[test]
+    fn real_session_restart_failure_keeps_dead_slot_and_retries() {
+        fn wait_proc_gone(pid: i32) -> bool {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                if !std::path::Path::new(&format!("/proc/{}", pid)).exists() {
+                    return true;
+                }
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let shell = if cfg!(target_os = "android") {
+            "/system/bin/sh"
+        } else {
+            "/bin/sh"
+        };
+        let cfg = SessionConfig {
+            launcher: shell.to_string(),
+            preload: String::new(),
+            root: String::new(),
+            binds: String::new(),
+            host_root: String::new(),
+            seat_file: format!("/tmp/zd_vseat_restart_real_{}.bin", std::process::id()),
+            guest_path: "-c".to_string(),
+            guest_args: vec!["sleep 30".to_string()],
+            extra_env: Vec::new(),
+        };
+        let mut m = PaneManager::<Session>::new(cfg, 24, 80).expect("manager spawn");
+        let main = PaneId::MAIN;
+        let pid0 = m.snapshot(main).expect("snapshot").guest_pid;
+        assert!(m.resize_pane(main, 30, 90).is_ok());
+        // NUL in an argv string makes Command::spawn fail before any child is
+        // created, exercising the real backend spawn-failure branch after the
+        // old pane was shut down.
+        let err = m.restart_pane(main, "bad\0cmd", &[]);
+        assert_eq!(err, Err(PaneError::Backend(-5)));
+        let snap = m.snapshot(main).expect("dead slot snapshot");
+        assert!(!snap.alive);
+        assert_eq!(snap.exit.and_then(|e| e.signal), Some(9));
+        assert_eq!(snap.guest_pid, pid0);
+        assert_eq!((snap.rows, snap.cols), (30, 90));
+        assert!(snap.focused);
+        assert_eq!(m.focused(), Some(main));
+        assert_eq!(m.pane_count(), 1);
+        assert!(
+            wait_proc_gone(pid0),
+            "old leader must be reaped before spawn failure returns"
+        );
+        // Retry on the same manager after the transient failure.
+        let info = m
+            .restart_pane(main, "-c", &["sleep 30".to_string()])
+            .expect("retry restart");
+        assert_eq!(info.pane_id, main);
+        assert_ne!(info.pid, pid0);
+        let snap2 = m.snapshot(main).expect("recovered snapshot");
+        assert!(snap2.alive);
+        assert_eq!(snap2.guest_pid, info.pid);
+        assert_eq!((snap2.rows, snap2.cols), (30, 90));
+        assert_eq!(m.focused(), Some(main));
+        m.shutdown();
+        assert!(wait_proc_gone(info.pid), "restarted leader must be reaped");
     }
 
     #[test]
