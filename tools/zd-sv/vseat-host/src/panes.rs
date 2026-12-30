@@ -108,6 +108,12 @@ pub trait PaneBackend: Sized {
         command: Option<&PaneCommand>,
     ) -> Result<Self, PaneError>;
     fn feed(&mut self, bytes: &[u8]) -> Result<(), PaneError>;
+    /// Try to accept input without unbounded blocking. Default preserves old
+    /// all-or-nothing backends (`FakePane` and other blocking test doubles).
+    fn try_feed(&mut self, bytes: &[u8]) -> Result<usize, PaneError> {
+        self.feed(bytes)?;
+        Ok(bytes.len())
+    }
     fn resize(&mut self, rows: u16, cols: u16) -> Result<(), PaneError>;
     fn output_bytes(&self) -> Vec<u8>;
     fn take_output(&self, max: usize, timeout_ms: i32) -> TakeResult;
@@ -298,6 +304,13 @@ impl<B: PaneBackend> PaneManager<B> {
     pub fn write_input(&mut self, id: PaneId, bytes: &[u8]) -> Result<(), PaneError> {
         let slot = self.slot_mut(id)?;
         slot.backend.feed(bytes)
+    }
+
+    /// Bounded input acceptance used by the vseat JNI adapter: returns the
+    /// accepted prefix length; `0` means queue backpressure.
+    pub fn try_write_input(&mut self, id: PaneId, bytes: &[u8]) -> Result<usize, PaneError> {
+        let slot = self.slot_mut(id)?;
+        slot.backend.try_feed(bytes)
     }
 
     pub fn resize_pane(&mut self, id: PaneId, rows: u16, cols: u16) -> Result<(), PaneError> {

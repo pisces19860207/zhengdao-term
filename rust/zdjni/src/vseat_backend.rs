@@ -275,8 +275,9 @@ impl<B: PaneBackend> VseatHost<B> {
         if bytes.is_empty() {
             return Ok(0);
         }
-        self.manager.write_input(PaneId(pane_id), bytes)?;
-        Ok(bytes.len())
+        // Bounded non-blocking acceptance: 0 means queue backpressure, a
+        // smaller-than-requested count means only that prefix was accepted.
+        self.manager.try_write_input(PaneId(pane_id), bytes)
     }
 
     pub fn poll_output(&self, pane_id: u32, max: usize) -> Result<TakeResult, PaneError> {

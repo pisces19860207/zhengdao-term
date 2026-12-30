@@ -254,6 +254,25 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostSplit(
     }
 }
 
+fn close_session_pane(handle: jlong, pane: u32) -> Result<(), ZdError> {
+    let shared = lookup_host(handle)?;
+    let mut guard = lock_shared(&shared);
+    let backend = guard
+        .as_mut()
+        .ok_or_else(|| ZdError::invalid_handle(handle))?;
+    match backend {
+        HostBackend::Legacy(host) => {
+            host.close_pane(pane)
+                .map_err(|e| ZdError::internal(e.to_string()))?;
+        }
+        HostBackend::Vseat(host) => {
+            host.close_pane(pane)
+                .map_err(|e| vseat_error("close_pane", e))?;
+        }
+    }
+    Ok(())
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostClosePane(
     mut env: JNIEnv,
@@ -262,22 +281,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostClosePan
     pane_id: jint,
 ) -> jint {
     let result = guard(|| -> Result<jint, ZdError> {
-        let shared = lookup_host(handle)?;
-        let pane = pane_id.max(0) as u32;
-        let mut guard = lock_shared(&shared);
-        let backend = guard
-            .as_mut()
-            .ok_or_else(|| ZdError::invalid_handle(handle))?;
-        match backend {
-            HostBackend::Legacy(host) => {
-                host.close_pane(pane)
-                    .map_err(|e| ZdError::internal(e.to_string()))?;
-            }
-            HostBackend::Vseat(host) => {
-                host.close_pane(pane)
-                    .map_err(|e| vseat_error("close_pane", e))?;
-            }
-        }
+        close_session_pane(handle, pane_id.max(0) as u32)?;
         Ok(0)
     });
     match result {
@@ -366,6 +370,60 @@ enum WriteStep {
     Done(jint),
 }
 
+/// Shared write dispatcher for the JNI entry point and Rust tests.
+///
+/// Legacy: duplicate the pane write fd under the host lock, then perform the
+/// original blocking fd write outside the lock (unchanged).
+///
+/// Vseat: while holding the host lock only run the bounded line-discipline
+/// step and append guest stdin bytes to the per-pane bounded input queue; an
+/// independent writer thread drains that queue with `MSG_DONTWAIT`. The return
+/// value is the number of input bytes actually accepted into the queue:
+/// `0` means queue-full backpressure (caller may retry), a value smaller than
+/// `bytes.len()` means partial acceptance of that prefix. The lock is never
+/// held across a master socket write, so a non-reading guest cannot block
+/// destroy, output/exit polling or later JNI calls.
+fn write_session_bytes(handle: jlong, pane_id: jint, bytes: &[u8]) -> Result<jint, ZdError> {
+    if bytes.is_empty() {
+        return Ok(0);
+    }
+    let pane = pane_id.max(0) as u32;
+    let shared = lookup_host(handle)?;
+    let step = {
+        let mut guard = lock_shared(&shared);
+        let backend = guard
+            .as_mut()
+            .ok_or_else(|| ZdError::invalid_handle(handle))?;
+        match backend {
+            HostBackend::Legacy(host) => {
+                let dup_fd = host
+                    .dup_write_fd(pane)
+                    .map_err(|e| ZdError::io(e.to_string()))?;
+                if dup_fd < 0 {
+                    return Err(ZdError::io(format!("非法写 fd={dup_fd}")));
+                }
+                // SAFETY: dup_write_fd 返回的是本次调用新复制的有效 fd 所有权。
+                let owned = unsafe { OwnedFd::from_raw_fd(dup_fd) };
+                WriteStep::Legacy(owned)
+            }
+            HostBackend::Vseat(host) => {
+                let accepted = host
+                    .write_input(pane, bytes)
+                    .map_err(|e| vseat_error("write", e))?;
+                WriteStep::Done(accepted as jint)
+            }
+        }
+    };
+    match step {
+        WriteStep::Done(n) => Ok(n),
+        WriteStep::Legacy(owned) => {
+            let written = zd_session::host::write_to_fd(owned.as_raw_fd(), bytes)
+                .map_err(|e| ZdError::io(e.to_string()))?;
+            Ok(written as jint)
+        }
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostWrite(
     mut env: JNIEnv,
@@ -399,43 +457,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostWrite(
         env.get_byte_array_region(&data, offset, &mut raw)
             .map_err(|e| ZdError::internal(format!("读 ByteArray 失败: {e}")))?;
         let bytes: Vec<u8> = raw.into_iter().map(|b| b as u8).collect();
-        let pane = pane_id.max(0) as u32;
-        let shared = lookup_host(handle)?;
-        // 旧 SessionHost 只在句柄锁内 dup 一份写 fd，阻塞写放到锁外；虚席后端
-        // 的 feed 本身为非阻塞写/行规程入队，在适配器锁内完成并返回实际消费字节。
-        let step = {
-            let mut guard = lock_shared(&shared);
-            let backend = guard
-                .as_mut()
-                .ok_or_else(|| ZdError::invalid_handle(handle))?;
-            match backend {
-                HostBackend::Legacy(host) => {
-                    let dup_fd = host
-                        .dup_write_fd(pane)
-                        .map_err(|e| ZdError::io(e.to_string()))?;
-                    if dup_fd < 0 {
-                        return Err(ZdError::io(format!("非法写 fd={dup_fd}")));
-                    }
-                    // SAFETY: dup_write_fd 返回的是本次调用新复制的有效 fd 所有权。
-                    let owned = unsafe { OwnedFd::from_raw_fd(dup_fd) };
-                    WriteStep::Legacy(owned)
-                }
-                HostBackend::Vseat(host) => {
-                    let written = host
-                        .write_input(pane, &bytes)
-                        .map_err(|e| vseat_error("write", e))?;
-                    WriteStep::Done(written as jint)
-                }
-            }
-        };
-        match step {
-            WriteStep::Done(n) => Ok(n),
-            WriteStep::Legacy(owned) => {
-                let written = zd_session::host::write_to_fd(owned.as_raw_fd(), &bytes)
-                    .map_err(|e| ZdError::io(e.to_string()))?;
-                Ok(written as jint)
-            }
-        }
+        write_session_bytes(handle, pane_id, &bytes)
     });
     match result {
         Ok(v) => v,
@@ -692,24 +714,712 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostPid(
     .unwrap_or(-1)
 }
 
+fn destroy_session_handle(handle: jlong) -> Result<(), ZdError> {
+    let shared = hosts().with(handle, |slot| slot.clone());
+    hosts().remove(handle);
+    if let Some(shared) = shared {
+        // 先取走后端再在锁外析构：即使读/等待线程仍持有 SharedHost，
+        // 也会立即执行 shutdown/join 清理子进程组，不被引用续命拖延。
+        let doomed = {
+            let mut guard = lock_shared(&shared);
+            guard.take()
+        };
+        drop(doomed);
+    }
+    Ok(())
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostDestroy(
     _env: JNIEnv,
     _clazz: JClass,
     handle: jlong,
 ) {
-    let _ = guard(|| -> Result<(), ZdError> {
-        let shared = hosts().with(handle, |slot| slot.clone());
-        hosts().remove(handle);
-        if let Some(shared) = shared {
-            // 先取走后端再在锁外析构：即使读/等待线程仍持有 SharedHost，
-            // 也会立即执行 shutdown/join 清理子进程组，不被引用续命拖延。
-            let doomed = {
-                let mut guard = lock_shared(&shared);
-                guard.take()
-            };
-            drop(doomed);
+    let _ = guard(|| -> Result<(), ZdError> { destroy_session_handle(handle) });
+}
+
+#[cfg(all(test, target_os = "android"))]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    use std::thread;
+    use zd_vseat_host::panes::PaneSpawnInfo;
+    use zd_vseat_host::unix::{Session, SessionConfig};
+
+    /// 预注册的有界时间：任何单次候选 `sessionHostWrite` 调用都必须在 500ms 内返回。
+    const PREDECLARED_WRITE_CALL_BOUND: Duration = Duration::from_millis(500);
+    /// 预注册的有界时间：并发/背压状态下 destroy 与 close 必须在 2s 内完成。
+    const PREDECLARED_DESTROY_BOUND: Duration = Duration::from_secs(2);
+    const PREDECLARED_RECOVERY_TIMEOUT: Duration = Duration::from_secs(8);
+    const PAYLOAD_LEN: usize = 1024 * 1024;
+    const PAYLOAD_SHA256: &str = "4bda33b5c6e7e6dfed61cbe7f0c5135b7a84b0d15d5b5eed42b07b7764025115";
+
+    // Guest fd0/1/2 in this host-level real Session harness are the direct
+    // socketpair slave (no /dev/tty); stty ioctl fails with ENOTTY, so scripts
+    // stay in the default canonical line discipline and inputs are printable
+    // 1024-byte lines. That is enough to fill master socket + bounded queue
+    // without invoking line-overflow or control-character semantics.
+    const ECHO_SCRIPT: &str =
+        "printf 'READY-M\\n'; \
+         while IFS= read -r line; do printf 'M:%s\\n' \"$line\"; [ \"$line\" = quit ] && exit 0; done";
+    const SLEEP_SCRIPT: &str = "printf 'READY-S\\n'; sleep 300";
+    const SLEEP_MAIN_SCRIPT: &str = "printf 'READY-MS\\n'; sleep 300";
+    const DESTROY_SCRIPT: &str = "printf 'READY-D\\n'; sleep 300";
+
+    fn line_chunk(fill: u8) -> Vec<u8> {
+        let mut out = Vec::with_capacity(64 * 1024);
+        for _ in 0..64 {
+            out.extend(std::iter::repeat(fill).take(1023));
+            out.push(b'\n');
         }
-        Ok(())
-    });
+        out
+    }
+
+    fn recovery_payload() -> Vec<u8> {
+        let mut out = Vec::with_capacity(PAYLOAD_LEN);
+        let mut line_no = 0usize;
+        while out.len() < PAYLOAD_LEN {
+            for j in 0..1023 {
+                if out.len() >= PAYLOAD_LEN {
+                    break;
+                }
+                out.push(b'A' + ((line_no + j) % 26) as u8);
+            }
+            if out.len() < PAYLOAD_LEN {
+                out.push(b'\n');
+            }
+            line_no += 1;
+        }
+        out
+    }
+
+    static NEXT_TEST_DIR: AtomicUsize = AtomicUsize::new(0);
+
+    struct TestHost {
+        handle: jlong,
+        dir: PathBuf,
+        main_pid: i32,
+        destroyed: bool,
+    }
+
+    impl TestHost {
+        fn spawn(script: &str) -> Self {
+            let n = NEXT_TEST_DIR.fetch_add(1, Ordering::SeqCst);
+            let dir = PathBuf::from("/data/local/tmp").join(format!(
+                "zd-vseat-wl-{}-{}",
+                std::process::id(),
+                n
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("mkdir test dir");
+            let seat = dir.join("seat.bin");
+            let cfg = SessionConfig {
+                launcher: "/system/bin/env".to_string(),
+                preload: "/system/lib64/liblog.so".to_string(),
+                root: "/data/local/tmp/zd-vseat-root".to_string(),
+                binds: "/data/local/tmp:/data/local/tmp".to_string(),
+                host_root: String::new(),
+                seat_file: seat.to_string_lossy().into_owned(),
+                guest_path: "/system/bin/sh".to_string(),
+                guest_args: vec!["-c".to_string(), script.to_string()],
+                extra_env: Vec::new(),
+            };
+            let (host, spawned) =
+                VseatHost::<Session>::new(cfg, 24, 80, 9, 18).expect("spawn real vseat session");
+            let shared: SharedHost = Arc::new(Mutex::new(Some(HostBackend::Vseat(host))));
+            let handle = hosts().insert(shared);
+            Self {
+                handle,
+                dir,
+                main_pid: spawned.pid,
+                destroyed: false,
+            }
+        }
+
+        fn with_vseat<R>(&self, f: impl FnOnce(&mut VseatHost<VseatSession>) -> R) -> R {
+            let shared = lookup_host(self.handle).expect("test handle lookup");
+            let mut guard = lock_shared(&shared);
+            match guard.as_mut().expect("test backend") {
+                HostBackend::Vseat(host) => f(host),
+                HostBackend::Legacy(_) => panic!("test expects vseat backend"),
+            }
+        }
+
+        fn split(&self) -> PaneSpawnInfo {
+            self.with_vseat(|host| host.split_pane().expect("split pane"))
+        }
+
+        fn restart(&self, pane: u32, script: &str) -> PaneSpawnInfo {
+            self.with_vseat(|host| {
+                host.restart_pane(
+                    pane,
+                    "/system/bin/sh",
+                    &["-c".to_string(), script.to_string()],
+                )
+                .expect("restart pane")
+            })
+        }
+
+        fn drain_available(&self, pane: u32, out: &mut Vec<u8>) {
+            loop {
+                match self.with_vseat(|host| host.poll_output(pane, 4096)) {
+                    Ok(TakeResult::Data(bytes)) => out.extend_from_slice(&bytes),
+                    Ok(TakeResult::Timeout) | Ok(TakeResult::Eof) => break,
+                    Err(_) => break,
+                }
+            }
+        }
+
+        fn read_until_contains(&self, pane: u32, needle: &[u8], timeout: Duration) -> Vec<u8> {
+            let deadline = Instant::now() + timeout;
+            let mut all = Vec::new();
+            let mut eof = false;
+            loop {
+                let step = self.with_vseat(|host| host.poll_output(pane, 4096));
+                match step {
+                    Ok(TakeResult::Data(bytes)) => all.extend_from_slice(&bytes),
+                    Ok(TakeResult::Timeout) => {}
+                    Ok(TakeResult::Eof) => eof = true,
+                    Err(e) => panic!("poll output pane {pane} failed: {e}"),
+                }
+                if all.windows(needle.len()).any(|w| w == needle) {
+                    return all;
+                }
+                if eof {
+                    panic!(
+                        "pane {pane} EOF before marker {:?}; got {:?}",
+                        String::from_utf8_lossy(needle),
+                        String::from_utf8_lossy(&all)
+                    );
+                }
+                if Instant::now() >= deadline {
+                    panic!(
+                        "timeout waiting pane {pane} marker {:?}; got {:?}",
+                        String::from_utf8_lossy(needle),
+                        String::from_utf8_lossy(&all)
+                    );
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        fn destroy_now(&mut self) -> Duration {
+            assert!(!self.destroyed, "test host already destroyed");
+            let started = Instant::now();
+            destroy_session_handle(self.handle).expect("destroy handle");
+            let elapsed = started.elapsed();
+            self.destroyed = true;
+            elapsed
+        }
+    }
+
+    impl Drop for TestHost {
+        fn drop(&mut self) {
+            if !self.destroyed {
+                let _ = destroy_session_handle(self.handle);
+            }
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn wait_pid_gone(pid: i32, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if !Path::new(&format!("/proc/{pid}")).exists() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn count_writer_threads(pid: i32) -> usize {
+        let name = format!("vseat-w-{pid}");
+        let Ok(entries) = fs::read_dir("/proc/self/task") else {
+            return 0;
+        };
+        entries
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                fs::read_to_string(e.path().join("comm"))
+                    .map(|s| s.trim() == name)
+                    .unwrap_or(false)
+            })
+            .count()
+    }
+
+    struct FloodStats {
+        calls: usize,
+        attempted: usize,
+        zero: usize,
+        partial: usize,
+        max_call: Duration,
+        backpressure_seen: bool,
+    }
+
+    impl FloodStats {
+        fn new() -> Self {
+            Self {
+                calls: 0,
+                attempted: 0,
+                zero: 0,
+                partial: 0,
+                max_call: Duration::ZERO,
+                backpressure_seen: false,
+            }
+        }
+
+        fn record(&mut self, res: jint, requested: usize, elapsed: Duration) {
+            assert!(
+                elapsed <= PREDECLARED_WRITE_CALL_BOUND,
+                "sessionHostWrite blocked for {elapsed:?} (> {PREDECLARED_WRITE_CALL_BOUND:?}) requested={requested}"
+            );
+            assert!(
+                res >= 0 && (res as usize) <= requested,
+                "invalid accepted count res={res} requested={requested}"
+            );
+            self.calls += 1;
+            self.attempted += requested;
+            if elapsed > self.max_call {
+                self.max_call = elapsed;
+            }
+            if res == 0 {
+                self.zero += 1;
+                self.backpressure_seen = true;
+            } else if (res as usize) < requested {
+                self.partial += 1;
+                self.backpressure_seen = true;
+            }
+        }
+    }
+
+    fn flood_until_backpressure(
+        handle: jlong,
+        pane: u32,
+        chunk: &[u8],
+        min_attempted: usize,
+    ) -> FloodStats {
+        let mut stats = FloodStats::new();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while stats.attempted < min_attempted || !stats.backpressure_seen {
+            let started = Instant::now();
+            let res = write_session_bytes(handle, pane as jint, chunk).expect("write during flood");
+            stats.record(res, chunk.len(), started.elapsed());
+            assert!(
+                Instant::now() < deadline || stats.backpressure_seen,
+                "guest sleeping but no backpressure observed after attempted={} calls={}",
+                stats.attempted,
+                stats.calls
+            );
+        }
+        stats
+    }
+
+    #[test]
+    fn legacy_backend_write_destroy_regression() {
+        let spec = LaunchSpec {
+            cmd: "/system/bin/sh".to_string(),
+            cwd: "/data/local/tmp".to_string(),
+            args: vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                "printf 'LREADY\\n'; while IFS= read -r line; do printf 'L:%s\\n' \"$line\"; done"
+                    .to_string(),
+            ],
+            env: Vec::new(),
+            cell_width: 9,
+            cell_height: 18,
+        };
+        let (host, spawned) = SessionHost::new(spec, 80, 24).expect("spawn legacy SessionHost");
+        let pid = spawned.pid;
+        let handle = hosts().insert(Arc::new(Mutex::new(Some(HostBackend::Legacy(host)))));
+        struct HandleCleanup(jlong);
+        impl Drop for HandleCleanup {
+            fn drop(&mut self) {
+                let _ = destroy_session_handle(self.0);
+            }
+        }
+        let _cleanup = HandleCleanup(handle);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut output = Vec::new();
+        loop {
+            let queue = {
+                let shared = lookup_host(handle).expect("legacy handle");
+                let guard = lock_shared(&shared);
+                match guard.as_ref().expect("legacy backend") {
+                    HostBackend::Legacy(host) => host.output_queue(1).expect("legacy queue"),
+                    HostBackend::Vseat(_) => panic!("legacy test got vseat backend"),
+                }
+            };
+            match queue.take(4096, 100) {
+                TakeResult::Data(bytes) => output.extend_from_slice(&bytes),
+                TakeResult::Timeout => {}
+                TakeResult::Eof => {}
+            }
+            if output.windows(b"LREADY".len()).any(|w| w == b"LREADY") {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "legacy guest did not emit LREADY: {:?}",
+                String::from_utf8_lossy(&output)
+            );
+        }
+        let started = Instant::now();
+        let written = write_session_bytes(handle, 1, b"ping\n").expect("legacy write");
+        let write_elapsed = started.elapsed();
+        assert_eq!(written, 5);
+        assert!(write_elapsed <= PREDECLARED_WRITE_CALL_BOUND);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut output = Vec::new();
+        loop {
+            let queue = {
+                let shared = lookup_host(handle).expect("legacy handle");
+                let guard = lock_shared(&shared);
+                match guard.as_ref().expect("legacy backend") {
+                    HostBackend::Legacy(host) => host.output_queue(1).expect("legacy queue"),
+                    HostBackend::Vseat(_) => panic!("legacy test got vseat backend"),
+                }
+            };
+            match queue.take(4096, 100) {
+                TakeResult::Data(bytes) => output.extend_from_slice(&bytes),
+                TakeResult::Timeout => {}
+                TakeResult::Eof => {}
+            }
+            if output.windows(b"L:ping".len()).any(|w| w == b"L:ping") {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "legacy guest did not echo L:ping: {:?}",
+                String::from_utf8_lossy(&output)
+            );
+        }
+        let started = Instant::now();
+        destroy_session_handle(handle).expect("legacy destroy");
+        let destroy_elapsed = started.elapsed();
+        assert!(destroy_elapsed <= PREDECLARED_DESTROY_BOUND);
+        assert!(wait_pid_gone(pid, Duration::from_secs(1)));
+        assert!(write_session_bytes(handle, 1, b"after").is_err());
+        println!(
+            "LEGACY_OK write_ms={} destroy_ms={} pid={}",
+            write_elapsed.as_millis(),
+            destroy_elapsed.as_millis(),
+            pid
+        );
+    }
+
+    #[test]
+    fn backpressure_then_recovery_preserves_order_and_bounded_write() {
+        let script = "printf 'READY-R\\n'; \
+                      sleep 2; /system/bin/head -c 1048576 | /system/bin/sha256sum";
+        let mut host = TestHost::spawn(script);
+        host.read_until_contains(1, b"READY-R", Duration::from_secs(5));
+        let payload = recovery_payload();
+        let chunk = 64 * 1024usize;
+        let mut stats = FloodStats::new();
+        let mut offset = 0usize;
+        let mut output = Vec::new();
+        // Fill the backlog while the guest is still sleeping; >=1 MiB attempted.
+        while stats.attempted < PAYLOAD_LEN {
+            let req = chunk.min(payload.len() - offset);
+            if req == 0 {
+                break;
+            }
+            let started = Instant::now();
+            let res =
+                write_session_bytes(host.handle, 1, &payload[offset..offset + req]).expect("write");
+            stats.record(res, req, started.elapsed());
+            if res > 0 {
+                offset += res as usize;
+            }
+        }
+        assert!(
+            stats.backpressure_seen,
+            "expected backpressure while guest sleeps; attempted={} accepted={} calls={}",
+            stats.attempted, offset, stats.calls
+        );
+        assert!(
+            stats.zero > 0,
+            "expected queue-full backpressure while guest sleeps; attempted={} accepted={} zero={} partial={}",
+            stats.attempted, offset, stats.zero, stats.partial
+        );
+        let flood_calls = stats.calls;
+        let flood_attempted = stats.attempted;
+        let flood_zero = stats.zero;
+        let flood_partial = stats.partial;
+        let flood_max_call = stats.max_call;
+        // Guest resumes reading after sleep; retry queue-full responses and finish
+        // exactly the same byte stream. Every write call must stay bounded.
+        let recovery_started = Instant::now();
+        let deadline = recovery_started + PREDECLARED_RECOVERY_TIMEOUT;
+        let mut recovery_zero = 0usize;
+        while offset < payload.len() {
+            let req = chunk.min(payload.len() - offset);
+            let started = Instant::now();
+            let res =
+                write_session_bytes(host.handle, 1, &payload[offset..offset + req]).expect("write");
+            stats.record(res, req, started.elapsed());
+            host.drain_available(1, &mut output);
+            if res == 0 {
+                recovery_zero += 1;
+                thread::sleep(Duration::from_millis(5));
+            } else {
+                offset += res as usize;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "recovery timeout offset={offset} recovery_zero={recovery_zero}"
+            );
+        }
+        assert_eq!(offset, PAYLOAD_LEN);
+        let wait_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            host.drain_available(1, &mut output);
+            if output
+                .windows(PAYLOAD_SHA256.len())
+                .any(|w| w == PAYLOAD_SHA256.as_bytes())
+            {
+                break;
+            }
+            if Instant::now() >= wait_deadline {
+                panic!(
+                    "sha256 mismatch/recovery order failure; tail={:?}",
+                    String::from_utf8_lossy(&output[output.len().saturating_sub(512)..])
+                );
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let text = String::from_utf8_lossy(&output);
+        assert!(
+            text.contains(PAYLOAD_SHA256),
+            "sha256 mismatch/recovery order failure: {:?}",
+            String::from_utf8_lossy(&output[output.len().saturating_sub(512)..])
+        );
+        let recovery_elapsed = recovery_started.elapsed();
+        let destroy_elapsed = host.destroy_now();
+        assert!(
+            destroy_elapsed <= PREDECLARED_DESTROY_BOUND,
+            "destroy blocked {destroy_elapsed:?}"
+        );
+        assert_eq!(
+            count_writer_threads(host.main_pid),
+            0,
+            "writer thread leaked after destroy"
+        );
+        assert!(wait_pid_gone(host.main_pid, Duration::from_secs(1)));
+        assert!(write_session_bytes(host.handle, 1, b"after-destroy").is_err());
+        println!(
+            "BACKPRESSURE_RECOVERY_OK flood_calls={} flood_attempted={} flood_zero={} flood_partial={} flood_max_call_ms={} total_calls={} total_attempted={} zero={} partial={} max_call_ms={} recovery_ms={} recovery_zero={} destroy_ms={} pid={} writer_threads_after=0",
+            flood_calls,
+            flood_attempted,
+            flood_zero,
+            flood_partial,
+            flood_max_call.as_millis(),
+            stats.calls,
+            stats.attempted,
+            stats.zero,
+            stats.partial,
+            stats.max_call.as_millis(),
+            recovery_elapsed.as_millis(),
+            recovery_zero,
+            destroy_elapsed.as_millis(),
+            host.main_pid
+        );
+    }
+
+    #[test]
+    fn concurrent_destroy_during_backpressure_bounded_and_clean() {
+        let mut host = TestHost::spawn(DESTROY_SCRIPT);
+        host.read_until_contains(1, b"READY-D", Duration::from_secs(5));
+        let pid = host.main_pid;
+        let chunk = line_chunk(b'Q');
+        let flood = flood_until_backpressure(host.handle, 1, &chunk, PAYLOAD_LEN);
+        assert!(flood.backpressure_seen);
+        assert!(
+            flood.zero > 0,
+            "expected real queue-full backpressure; zero={} partial={}",
+            flood.zero,
+            flood.partial
+        );
+        let handle = host.handle;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_writer = Arc::clone(&stop);
+        let (tx, rx) = mpsc::channel();
+        let writer = thread::spawn(move || {
+            let buf = vec![b'W'; 64 * 1024];
+            let mut calls = 0u64;
+            let mut errors = 0u64;
+            loop {
+                if stop_writer.load(Ordering::SeqCst) {
+                    break;
+                }
+                match write_session_bytes(handle, 1, &buf) {
+                    Ok(_) => calls += 1,
+                    Err(_) => {
+                        errors += 1;
+                        break;
+                    }
+                }
+            }
+            let _ = tx.send((calls, errors));
+        });
+        thread::sleep(Duration::from_millis(10));
+        let destroy_elapsed = host.destroy_now();
+        stop.store(true, Ordering::SeqCst);
+        assert!(
+            destroy_elapsed <= PREDECLARED_DESTROY_BOUND,
+            "destroy under concurrent write blocked {destroy_elapsed:?}"
+        );
+        let (writer_calls, writer_errors) = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("concurrent writer thread did not exit in bound");
+        writer.join().expect("join concurrent writer thread");
+        assert_eq!(count_writer_threads(pid), 0, "writer thread leaked");
+        assert!(wait_pid_gone(pid, Duration::from_secs(1)));
+        assert!(write_session_bytes(host.handle, 1, b"after").is_err());
+        assert!(close_session_pane(host.handle, 1).is_err());
+        destroy_session_handle(host.handle).expect("destroy idempotent");
+        println!(
+            "BACKPRESSURE_DESTROY_OK flood_calls={} flood_attempted={} flood_zero={} flood_partial={} flood_max_call_ms={} destroy_ms={} writer_calls={} writer_errors={} pid={} writer_threads_after=0",
+            flood.calls,
+            flood.attempted,
+            flood.zero,
+            flood.partial,
+            flood.max_call.as_millis(),
+            destroy_elapsed.as_millis(),
+            writer_calls,
+            writer_errors,
+            pid
+        );
+    }
+
+    #[test]
+    fn pane_isolation_split_backpressure_keeps_main_io_and_close_bounded() {
+        let mut host = TestHost::spawn(ECHO_SCRIPT);
+        host.read_until_contains(1, b"READY-M", Duration::from_secs(5));
+        let split = host.split();
+        let split_pane = split.pane_id.raw();
+        let old_split_pid = split.pid;
+        let restarted = host.restart(split_pane, SLEEP_SCRIPT);
+        let split_pid = restarted.pid;
+        assert!(wait_pid_gone(old_split_pid, Duration::from_secs(1)));
+        host.read_until_contains(split_pane, b"READY-S", Duration::from_secs(5));
+        let chunk = line_chunk(b'Q');
+        let flood = flood_until_backpressure(host.handle, split_pane, &chunk, PAYLOAD_LEN);
+        assert!(flood.backpressure_seen);
+        assert!(
+            flood.zero > 0,
+            "expected real queue-full backpressure; zero={} partial={}",
+            flood.zero,
+            flood.partial
+        );
+        let started = Instant::now();
+        let accepted = write_session_bytes(host.handle, 1, b"ping\n").expect("main write");
+        let main_write_elapsed = started.elapsed();
+        assert_eq!(accepted, 5);
+        assert!(
+            main_write_elapsed <= PREDECLARED_WRITE_CALL_BOUND,
+            "main write blocked {main_write_elapsed:?} while split pane backpressured"
+        );
+        host.read_until_contains(1, b"M:ping", Duration::from_secs(2));
+        let started = Instant::now();
+        close_session_pane(host.handle, split_pane).expect("close split");
+        let close_elapsed = started.elapsed();
+        assert!(
+            close_elapsed <= PREDECLARED_DESTROY_BOUND,
+            "close split blocked {close_elapsed:?}"
+        );
+        assert!(wait_pid_gone(split_pid, Duration::from_secs(1)));
+        assert!(write_session_bytes(host.handle, split_pane as jint, b"x").is_err());
+        let accepted =
+            write_session_bytes(host.handle, 1, b"pong\n").expect("main write after close");
+        assert_eq!(accepted, 5);
+        host.read_until_contains(1, b"M:pong", Duration::from_secs(2));
+        let destroy_elapsed = host.destroy_now();
+        assert!(destroy_elapsed <= PREDECLARED_DESTROY_BOUND);
+        assert!(wait_pid_gone(host.main_pid, Duration::from_secs(1)));
+        assert_eq!(count_writer_threads(host.main_pid), 0);
+        println!(
+            "PANE_ISOLATION_SPLIT_OK flood_calls={} flood_attempted={} flood_max_call_ms={} main_write_ms={} close_ms={} destroy_ms={} split_pid={} main_pid={}",
+            flood.calls,
+            flood.attempted,
+            flood.max_call.as_millis(),
+            main_write_elapsed.as_millis(),
+            close_elapsed.as_millis(),
+            destroy_elapsed.as_millis(),
+            split_pid,
+            host.main_pid
+        );
+    }
+
+    #[test]
+    fn pane_isolation_main_backpressure_keeps_split_io_and_close_bounded() {
+        let mut host = TestHost::spawn(SLEEP_MAIN_SCRIPT);
+        host.read_until_contains(1, b"READY-MS", Duration::from_secs(5));
+        let split = host.split();
+        let split_pane = split.pane_id.raw();
+        let restarted = host.restart(split_pane, ECHO_SCRIPT);
+        let split_pid = restarted.pid;
+        host.read_until_contains(split_pane, b"READY-M", Duration::from_secs(5));
+        let chunk = line_chunk(b'Q');
+        let flood = flood_until_backpressure(host.handle, 1, &chunk, PAYLOAD_LEN);
+        assert!(flood.backpressure_seen);
+        assert!(
+            flood.zero > 0,
+            "expected real queue-full backpressure; zero={} partial={}",
+            flood.zero,
+            flood.partial
+        );
+        let started = Instant::now();
+        let accepted =
+            write_session_bytes(host.handle, split_pane as jint, b"ping\n").expect("split write");
+        let split_write_elapsed = started.elapsed();
+        assert_eq!(accepted, 5);
+        assert!(
+            split_write_elapsed <= PREDECLARED_WRITE_CALL_BOUND,
+            "split write blocked {split_write_elapsed:?} while main pane backpressured"
+        );
+        host.read_until_contains(split_pane, b"M:ping", Duration::from_secs(2));
+        let started = Instant::now();
+        let main_again =
+            write_session_bytes(host.handle, 1, &chunk).expect("main write while full");
+        let main_again_elapsed = started.elapsed();
+        assert!(
+            main_again_elapsed <= PREDECLARED_WRITE_CALL_BOUND,
+            "backpressured main write blocked {main_again_elapsed:?}"
+        );
+        assert!(main_again >= 0 && (main_again as usize) <= chunk.len());
+        let started = Instant::now();
+        close_session_pane(host.handle, split_pane).expect("close split");
+        let close_elapsed = started.elapsed();
+        assert!(close_elapsed <= PREDECLARED_DESTROY_BOUND);
+        assert!(wait_pid_gone(split_pid, Duration::from_secs(1)));
+        let destroy_elapsed = host.destroy_now();
+        assert!(
+            destroy_elapsed <= PREDECLARED_DESTROY_BOUND,
+            "destroy blocked {destroy_elapsed:?} with main backpressured"
+        );
+        assert!(wait_pid_gone(host.main_pid, Duration::from_secs(1)));
+        assert_eq!(count_writer_threads(host.main_pid), 0);
+        assert!(write_session_bytes(host.handle, 1, b"after").is_err());
+        println!(
+            "PANE_ISOLATION_MAIN_OK flood_calls={} flood_attempted={} flood_max_call_ms={} split_write_ms={} main_again={} main_again_ms={} close_ms={} destroy_ms={} split_pid={} main_pid={}",
+            flood.calls,
+            flood.attempted,
+            flood.max_call.as_millis(),
+            split_write_elapsed.as_millis(),
+            main_again,
+            main_again_elapsed.as_millis(),
+            close_elapsed.as_millis(),
+            destroy_elapsed.as_millis(),
+            split_pid,
+            host.main_pid
+        );
+    }
 }

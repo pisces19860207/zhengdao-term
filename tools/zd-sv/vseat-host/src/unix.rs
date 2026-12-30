@@ -10,6 +10,7 @@ use crate::seat::{
     decode_page, encode_page, SeatState, Termios, Winsize, BOOTSTRAP_FD, FD_ENV, PAGE_SIZE,
     TERMIOS_SIZE, WINSIZE_SIZE,
 };
+use std::collections::VecDeque;
 use std::ffi::c_char;
 use std::ffi::c_int;
 use std::ffi::c_void;
@@ -40,6 +41,7 @@ struct SigInfo {
 }
 
 const POLLIN: i16 = 0x1;
+const POLLOUT: i16 = 0x4;
 const POLLERR: i16 = 0x8;
 const POLLHUP: i16 = 0x10;
 const MSG_PEEK: c_int = 2;
@@ -74,6 +76,7 @@ mod ffi {
         pub fn waitid(idtype: c_int, id: u32, infop: *mut SigInfo, options: c_int) -> c_int;
         pub fn poll(fds: *mut PollFd, nfds: u64, timeout: c_int) -> c_int;
         pub fn recv(fd: c_int, buf: *mut c_void, len: usize, flags: c_int) -> isize;
+        pub fn send(fd: c_int, buf: *const c_void, len: usize, flags: c_int) -> isize;
         pub fn signal(signum: c_int, handler: usize) -> usize;
         pub fn _exit(status: c_int) -> !;
     }
@@ -426,6 +429,147 @@ pub struct SessionConfig {
     pub extra_env: Vec<(String, String)>,
 }
 
+/// 有界输入队列上限（按 pane 计）：限制行规程已接受但尚未写入 master 的数据。
+pub const INPUT_QUEUE_CAP_BYTES: usize = 64 * 1024;
+const INPUT_WRITE_CHUNK_BYTES: usize = 16 * 1024;
+const INPUT_POLL_TIMEOUT_MS: c_int = 10;
+
+struct InputQueueState {
+    /// 已由行规程处理、尚待 writer 线程写到 master 的 guest stdin 字节。
+    pending: VecDeque<u8>,
+    closed: bool,
+    failed: Option<i32>,
+}
+
+struct InputQueue {
+    state: Mutex<InputQueueState>,
+    ready: Condvar,
+    drained: Condvar,
+}
+
+impl InputQueue {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(InputQueueState {
+                pending: VecDeque::new(),
+                closed: false,
+                failed: None,
+            }),
+            ready: Condvar::new(),
+            drained: Condvar::new(),
+        }
+    }
+}
+
+fn input_queue_lock(queue: &InputQueue) -> std::sync::MutexGuard<'_, InputQueueState> {
+    queue.state.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn input_queue_close(queue: &InputQueue) {
+    let mut st = input_queue_lock(queue);
+    st.closed = true;
+    queue.ready.notify_all();
+    queue.drained.notify_all();
+}
+
+fn input_queue_fail(queue: &InputQueue, code: i32) {
+    let mut st = input_queue_lock(queue);
+    if !st.closed && st.failed.is_none() {
+        st.failed = Some(code);
+    }
+    st.pending.clear();
+    queue.ready.notify_all();
+    queue.drained.notify_all();
+}
+
+fn input_writer_loop(stream: UnixStream, queue: Arc<InputQueue>) {
+    let fd = stream.as_raw_fd();
+    // Keep the cloned stream alive for the loop; writes use MSG_DONTWAIT so a
+    // stalled guest can never park this thread inside the kernel.
+    let _stream = stream;
+    'writer: loop {
+        let chunk = {
+            let mut st = input_queue_lock(&queue);
+            loop {
+                if st.closed || st.failed.is_some() {
+                    break 'writer;
+                }
+                if !st.pending.is_empty() {
+                    break;
+                }
+                let (ng, _) = queue
+                    .ready
+                    .wait_timeout(st, Duration::from_millis(50))
+                    .unwrap_or_else(|p| p.into_inner());
+                st = ng;
+            }
+            let n = st.pending.len().min(INPUT_WRITE_CHUNK_BYTES);
+            st.pending.iter().take(n).copied().collect::<Vec<u8>>()
+        };
+        let mut off = 0usize;
+        while off < chunk.len() {
+            {
+                let st = input_queue_lock(&queue);
+                if st.closed || st.failed.is_some() {
+                    break 'writer;
+                }
+            }
+            let r = unsafe {
+                ffi::send(
+                    fd,
+                    chunk[off..].as_ptr() as *const c_void,
+                    chunk.len() - off,
+                    MSG_DONTWAIT,
+                )
+            };
+            if r > 0 {
+                let n = r as usize;
+                let mut st = input_queue_lock(&queue);
+                let pop = n.min(st.pending.len());
+                st.pending.drain(..pop);
+                let empty = st.pending.is_empty();
+                drop(st);
+                if empty {
+                    queue.drained.notify_all();
+                }
+                off += n;
+                continue;
+            }
+            if r == 0 {
+                input_queue_fail(&queue, -5);
+                break 'writer;
+            }
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            if err.kind() == io::ErrorKind::WouldBlock {
+                let mut pfd = PollFd {
+                    fd,
+                    events: POLLOUT | POLLERR | POLLHUP,
+                    revents: 0,
+                };
+                let pr = unsafe { ffi::poll(&mut pfd as *mut PollFd, 1, INPUT_POLL_TIMEOUT_MS) };
+                if pr < 0 {
+                    let pe = io::Error::last_os_error();
+                    if pe.kind() != io::ErrorKind::Interrupted {
+                        let closed = input_queue_lock(&queue).closed;
+                        if !closed {
+                            let code = pe.raw_os_error().unwrap_or(5).abs();
+                            input_queue_fail(&queue, -code);
+                            break 'writer;
+                        }
+                    }
+                }
+                continue;
+            }
+            let code = err.raw_os_error().unwrap_or(5).abs();
+            input_queue_fail(&queue, -code);
+            break 'writer;
+        }
+    }
+}
+
 #[derive(Default)]
 struct ExitCell {
     status: Option<ExitStatus>,
@@ -444,6 +588,8 @@ pub struct Session {
     exit_state: Arc<(Mutex<ExitCell>, Condvar)>,
     exit_status: Option<ExitStatus>,
     shutdown_done: bool,
+    input: Arc<InputQueue>,
+    writer: Option<JoinHandle<()>>,
     pending_published: usize,
     flush_seq_seen: u32,
     pub guest_pid: i32,
@@ -963,6 +1109,8 @@ impl Session {
             exit_state,
             exit_status: None,
             shutdown_done: false,
+            input: Arc::new(InputQueue::new()),
+            writer: None,
             pending_published: 0,
             flush_seq_seen: 0,
             guest_pid,
@@ -1008,7 +1156,62 @@ impl Session {
         Ok(())
     }
 
-    pub fn feed(&mut self, bytes: &[u8]) -> Result<(), i32> {
+    fn ensure_input_writer(&mut self) -> Result<(), i32> {
+        if self.writer.is_some() {
+            return Ok(());
+        }
+        if self.shutdown_done {
+            return Err(-5);
+        }
+        let stream = self
+            .master
+            .try_clone()
+            .map_err(|e| -(e.raw_os_error().unwrap_or(5).abs()))?;
+        let queue = Arc::clone(&self.input);
+        let name = format!("vseat-w-{}", self.guest_pid);
+        let handle = thread::Builder::new()
+            .name(name)
+            .spawn(move || input_writer_loop(stream, queue))
+            .map_err(|e| -(e.raw_os_error().unwrap_or(11).abs()))?;
+        self.writer = Some(handle);
+        Ok(())
+    }
+
+    /// 非阻塞接受输入：行规程立即处理本次前缀，guest stdin 字节进入每 pane
+    /// 有界队列，由独立 writer 线程用 `MSG_DONTWAIT` 写 master。返回实际接受
+    /// 的字节数（0 表示队列满背压，部分值表示前缀已接受、调用方需重发余下）。
+    pub fn try_feed_input(&mut self, bytes: &[u8]) -> Result<usize, i32> {
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        if self.shutdown_done {
+            return Err(-5);
+        }
+        {
+            let st = input_queue_lock(&self.input);
+            if st.closed {
+                return Err(-5);
+            }
+            if let Some(err) = st.failed {
+                return Err(err);
+            }
+        }
+        self.ensure_input_writer()?;
+        let used = {
+            let st = input_queue_lock(&self.input);
+            if st.closed {
+                return Err(-5);
+            }
+            if let Some(err) = st.failed {
+                return Err(err);
+            }
+            st.pending.len().saturating_add(self.ldisc.pending_len())
+        };
+        if used >= INPUT_QUEUE_CAP_BYTES {
+            return Ok(0);
+        }
+        let take = bytes.len().min(INPUT_QUEUE_CAP_BYTES - used);
+        let slice = &bytes[..take];
         let st = self.seat.read_state()?;
         if st.flush_seq != self.flush_seq_seen {
             self.flush_seq_seen = st.flush_seq;
@@ -1017,7 +1220,7 @@ impl Session {
             self.pending_published = 0;
         }
         self.ldisc.note_flush_seq(st.flush_seq);
-        let out = self.ldisc.process(bytes, &st.termios);
+        let out = self.ldisc.process(slice, &st.termios);
         if !out.echo.is_empty() {
             let translated = self.echo_post.translate(&out.echo, &st.termios);
             self.output.push(&translated);
@@ -1028,9 +1231,16 @@ impl Session {
             self.pending_published = pending;
         }
         if !out.guest_bytes.is_empty() {
-            self.master
-                .write_all(&out.guest_bytes)
-                .map_err(|e| -(e.raw_os_error().unwrap_or(5)))?;
+            let mut q = input_queue_lock(&self.input);
+            if q.closed {
+                return Err(-5);
+            }
+            if let Some(err) = q.failed {
+                return Err(err);
+            }
+            q.pending.extend(out.guest_bytes.iter().copied());
+            drop(q);
+            self.input.ready.notify_one();
         }
         for _ in 0..out.eof_events {
             self.seat.bump_eof_seq()?;
@@ -1043,7 +1253,73 @@ impl Session {
                 return Err(-(io::Error::last_os_error().raw_os_error().unwrap_or(5)));
             }
         }
-        Ok(())
+        Ok(take)
+    }
+
+    /// 阻塞兼容入口（旧 host 探针/测试使用）：循环接受全部输入并等待 writer
+    /// 将已接受字节实际写入 master。JNI 候选路径使用 `try_feed_input`，不在
+    /// 持有 SharedHost 锁期间调用本方法。
+    pub fn feed(&mut self, bytes: &[u8]) -> Result<(), i32> {
+        if bytes.is_empty() {
+            let st = self.seat.read_state()?;
+            if st.flush_seq != self.flush_seq_seen {
+                self.flush_seq_seen = st.flush_seq;
+                self.pending_published = 0;
+            }
+            self.ldisc.note_flush_seq(st.flush_seq);
+            let _out = self.ldisc.process(&[], &st.termios);
+            let pending = self.ldisc.pending_len();
+            if pending != self.pending_published {
+                self.seat.write_pending_len(pending as u32)?;
+                self.pending_published = pending;
+            }
+            return Ok(());
+        }
+        let mut off = 0usize;
+        while off < bytes.len() {
+            let accepted = self.try_feed_input(&bytes[off..])?;
+            if accepted > 0 {
+                off += accepted;
+                continue;
+            }
+            let mut st = input_queue_lock(&self.input);
+            loop {
+                if let Some(err) = st.failed {
+                    return Err(err);
+                }
+                if st.closed || self.shutdown_done {
+                    return Err(-5);
+                }
+                let used = st.pending.len().saturating_add(self.ldisc.pending_len());
+                if used < INPUT_QUEUE_CAP_BYTES {
+                    break;
+                }
+                let (ng, _) = self
+                    .input
+                    .drained
+                    .wait_timeout(st, Duration::from_millis(10))
+                    .unwrap_or_else(|p| p.into_inner());
+                st = ng;
+            }
+        }
+        let mut st = input_queue_lock(&self.input);
+        loop {
+            if let Some(err) = st.failed {
+                return Err(err);
+            }
+            if st.closed || self.shutdown_done {
+                return Err(-5);
+            }
+            if st.pending.is_empty() {
+                return Ok(());
+            }
+            let (ng, _) = self
+                .input
+                .drained
+                .wait_timeout(st, Duration::from_millis(10))
+                .unwrap_or_else(|p| p.into_inner());
+            st = ng;
+        }
     }
 
     pub fn inject_intr(&mut self) -> Result<(), i32> {
@@ -1236,13 +1512,18 @@ impl Session {
         }
     }
 
-    /// Kill the whole guest process group/session, reap the leader and join
-    /// reader/diag/reaper threads. Idempotent; called by explicit shutdown and Drop.
+    /// Kill the whole guest process group/session, stop the input writer,
+    /// reap the leader and join reader/writer/diag/reaper threads. Idempotent;
+    /// called by explicit shutdown and Drop.
     pub fn shutdown(&mut self) {
         if self.shutdown_done {
             return;
         }
         self.shutdown_done = true;
+        input_queue_close(&self.input);
+        if let Some(h) = self.writer.take() {
+            let _ = h.join();
+        }
         if !self.exit_done() {
             signal_guest_session_kill(self.guest_pid, self.host_pid);
         }
@@ -1305,6 +1586,10 @@ impl PaneBackend for Session {
 
     fn feed(&mut self, bytes: &[u8]) -> Result<(), PaneError> {
         Session::feed(self, bytes).map_err(PaneError::Backend)
+    }
+
+    fn try_feed(&mut self, bytes: &[u8]) -> Result<usize, PaneError> {
+        Session::try_feed_input(self, bytes).map_err(PaneError::Backend)
     }
 
     fn resize(&mut self, rows: u16, cols: u16) -> Result<(), PaneError> {
