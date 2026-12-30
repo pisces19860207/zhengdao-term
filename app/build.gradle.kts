@@ -61,6 +61,15 @@ android {
             signingConfig = signingConfigs.getByName("release")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+        create("vseatqa") {
+            // QA 候选包：与生产 0.2.7 并装，独立 applicationId/标签/版本后缀；
+            // 使用 debug 签名与可调试（run-as 供测试取证），不覆盖生产数据。
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".vseatqa"
+            versionNameSuffix = "-qa"
+            signingConfig = signingConfigs.getByName("debug")
+            resValue("string", "app_name", "证道终端 QA")
+        }
     }
 
     // 自研引擎要 execve nativeLibraryDir 里的 libzd_proot.so（loadLibrary 的库也要求在那里），
@@ -85,6 +94,8 @@ android {
         compose = true
         // 壳页要显示版本号，用 BuildConfig.VERSION_NAME 而不是硬编码 —— 版本号只有一处真源。
         buildConfig = true
+        // vseatqa 构建类型用 resValue 覆盖独立应用标签（证道终端 QA）。
+        resValues = true
     }
 
     testOptions {

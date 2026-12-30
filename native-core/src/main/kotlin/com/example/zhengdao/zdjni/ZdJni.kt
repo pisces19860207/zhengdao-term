@@ -147,6 +147,7 @@ object ZdJni {
     external fun sessionHostSetEngine(engine: Int): Int
     external fun sessionHostEngine(): Int
     external fun sessionHostConfigureVseat(launcher: String, preload: String, root: String, binds: String, hostRoot: String, seatFile: String): Int
+    external fun sessionHostConfigureVseatPlan(rootfs: String, home: String, workspace: String, storeRoot: String, nativeDir: String, guestCwd: String, memLimitMb: Int, flags: Int, seatDir: String): Int
     external fun nativeProbe(): String
     external fun nativeWcWidth(ucs: Int): Int
     // <jni-externs:end>

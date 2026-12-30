@@ -68,6 +68,8 @@ pub struct PaneSpawnSpec {
     pub pane_id: PaneId,
     pub rows: u16,
     pub cols: u16,
+    pub cell_width: i32,
+    pub cell_height: i32,
 }
 
 /// Explicit command override for `restart_pane` (maps to `guest_path` +
@@ -115,6 +117,17 @@ pub trait PaneBackend: Sized {
         Ok(bytes.len())
     }
     fn resize(&mut self, rows: u16, cols: u16) -> Result<(), PaneError>;
+    /// Resize plus cell pixel dimensions. Default delegates to `resize` for
+    /// test doubles that do not model pixel geometry.
+    fn resize_with_cells(
+        &mut self,
+        rows: u16,
+        cols: u16,
+        _cell_width: i32,
+        _cell_height: i32,
+    ) -> Result<(), PaneError> {
+        self.resize(rows, cols)
+    }
     fn output_bytes(&self) -> Vec<u8>;
     fn take_output(&self, max: usize, timeout_ms: i32) -> TakeResult;
     fn exit_status(&self) -> Option<PaneExit>;
@@ -140,16 +153,32 @@ pub struct PaneManager<B: PaneBackend> {
     focus: Option<PaneId>,
     next_id: u32,
     shutdown_done: bool,
+    cell_width: i32,
+    cell_height: i32,
 }
 
 impl<B: PaneBackend> PaneManager<B> {
     /// Create the manager and spawn the main pane (ID 1).
     pub fn new(config: B::Config, rows: u16, cols: u16) -> Result<Self, PaneError> {
+        Self::new_with_cells(config, rows, cols, 0, 0)
+    }
+
+    /// Create the manager with cell pixel dimensions for initial winsize
+    /// `xpixel`/`ypixel` propagation.
+    pub fn new_with_cells(
+        config: B::Config,
+        rows: u16,
+        cols: u16,
+        cell_width: i32,
+        cell_height: i32,
+    ) -> Result<Self, PaneError> {
         let main_id = PaneId(MAIN_PANE_ID);
         let spec = PaneSpawnSpec {
             pane_id: main_id,
             rows,
             cols,
+            cell_width,
+            cell_height,
         };
         let backend = B::spawn(&config, &spec, None)?;
         Ok(Self {
@@ -163,6 +192,8 @@ impl<B: PaneBackend> PaneManager<B> {
             focus: Some(main_id),
             next_id: MAIN_PANE_ID + 1,
             shutdown_done: false,
+            cell_width,
+            cell_height,
         })
     }
 
@@ -208,6 +239,8 @@ impl<B: PaneBackend> PaneManager<B> {
             pane_id: id,
             rows,
             cols,
+            cell_width: self.cell_width,
+            cell_height: self.cell_height,
         };
         let backend = B::spawn(&self.config, &spec, None)?;
         self.next_id = next_id;
@@ -244,6 +277,8 @@ impl<B: PaneBackend> PaneManager<B> {
             pane_id: id,
             rows,
             cols,
+            cell_width: self.cell_width,
+            cell_height: self.cell_height,
         };
         let command = PaneCommand {
             cmd: cmd.to_string(),
@@ -314,10 +349,23 @@ impl<B: PaneBackend> PaneManager<B> {
     }
 
     pub fn resize_pane(&mut self, id: PaneId, rows: u16, cols: u16) -> Result<(), PaneError> {
+        self.resize_pane_with_cells(id, rows, cols, self.cell_width, self.cell_height)
+    }
+
+    pub fn resize_pane_with_cells(
+        &mut self,
+        id: PaneId,
+        rows: u16,
+        cols: u16,
+        cell_width: i32,
+        cell_height: i32,
+    ) -> Result<(), PaneError> {
         let slot = self.slot_mut(id)?;
-        slot.backend.resize(rows, cols)?;
+        slot.backend.resize_with_cells(rows, cols, cell_width, cell_height)?;
         slot.rows = rows;
         slot.cols = cols;
+        self.cell_width = cell_width;
+        self.cell_height = cell_height;
         Ok(())
     }
 

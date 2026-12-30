@@ -16,6 +16,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import com.example.zhengdao.termcore.BuildConfig as TermCoreBuildConfig
 import com.example.zhengdao.zd.compose.TerminalCommandLine
 
 /**
@@ -143,6 +144,9 @@ class TerminalSession(
             }
             return
         }
+        if (TermCoreBuildConfig.VSEAT_QA) {
+            throw IllegalStateException("vseat-qa 构建禁用旧内核 PTY 路径，会话必须绑定虚席宿主")
+        }
         if (isRunning && terminalFd > 0) {
             ZdPtyJni.setPtyWindowSize(terminalFd, rows, columns, cellWidthPixels, cellHeightPixels)
         }
@@ -174,7 +178,7 @@ class TerminalSession(
 
             val binding = hostBinding
             if (binding != null) {
-                // 子进程已由 zd_session 宿主启动：这里只接管输出/输入/退出，不再 spawn。
+                // 子进程已由虚席/会话宿主启动：这里只接管输出/输入/退出，不再 spawn。
                 if (binding.pid <= 0) throw IOException("host pane ${binding.paneId} has invalid pid=${binding.pid}")
                 shellPid = binding.pid
                 spawnedPid = binding.pid
@@ -184,6 +188,9 @@ class TerminalSession(
                 startHostWaiterThread(binding)
                 binding.onViewport(columns, rows, cellWidthPixels, cellHeightPixels)
                 return
+            }
+            if (TermCoreBuildConfig.VSEAT_QA) {
+                throw IllegalStateException("vseat-qa 构建禁止旧内核 PTY 子进程路径（hostBinding 为空）")
             }
 
             val pidHolder = IntArray(1)
@@ -338,21 +345,23 @@ class TerminalSession(
         startupError = cause.message ?: cause.javaClass.simpleName
         Logger.logStackTraceWithMessage(client, LOG_TAG, "Failed to initialize terminal session", cause)
         mainHandler.removeCallbacksAndMessages(null)
-        if (pid > 0) {
+        if (pid > 0 && (!TermCoreBuildConfig.VSEAT_QA || hostBinding == null)) {
             try {
                 Os.kill(pid, OsConstants.SIGKILL)
             } catch (_: ErrnoException) {
                 // 子进程可能已自行退出。
             }
-            Thread({
-                try {
-                    ZdPtyJni.waitFor(pid)
-                } catch (_: Throwable) {
-                    // 已回收或 JNI 不可用。
+            if (!TermCoreBuildConfig.VSEAT_QA) {
+                Thread({
+                    try {
+                        ZdPtyJni.waitFor(pid)
+                    } catch (_: Throwable) {
+                        // 已回收或 JNI 不可用。
+                    }
+                }, "ZdTermReaper[$pid]").apply {
+                    isDaemon = true
+                    start()
                 }
-            }, "ZdTermReaper[$pid]").apply {
-                isDaemon = true
-                start()
             }
         }
         cleanupResources(-1)
@@ -394,6 +403,7 @@ class TerminalSession(
         if (!isRunning) return
         // 宿主托管的 pane 由 SessionHostNative.destroy/closePane 按进程组回收，这里不能再按 pid 单杀。
         if (hostBinding != null) return
+        if (TermCoreBuildConfig.VSEAT_QA) return
         try {
             Os.kill(shellPid, OsConstants.SIGKILL)
         } catch (e: ErrnoException) {
@@ -420,7 +430,7 @@ class TerminalSession(
         terminalFdDup = null
         val fd = terminalFd
         terminalFd = 0
-        if (fd > 0) ZdPtyJni.close(fd)
+        if (fd > 0 && !TermCoreBuildConfig.VSEAT_QA) ZdPtyJni.close(fd)
     }
 
     /** 测试可观察的输出旁路；生产路径恒为 null，不影响仿真器写入。 */

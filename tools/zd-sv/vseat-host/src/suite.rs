@@ -42,6 +42,9 @@ fn cfg_for(base: &BaseConfig, guest: &str, args: &[&str]) -> SessionConfig {
         guest_path: guest.to_string(),
         guest_args: args.iter().map(|s| s.to_string()).collect(),
         extra_env: Vec::new(),
+        cwd: "/".to_string(),
+        cell_width: 0,
+        cell_height: 0,
     }
 }
 

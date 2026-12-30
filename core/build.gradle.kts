@@ -30,6 +30,11 @@ android {
         minSdk = 36
     }
 
+    buildTypes {
+        create("vseatqa") {
+        }
+    }
+
     testOptions {
         // 与 :app 同口径：单测里触达 android.util.Log / org.json 的调用返回默认值。
         unitTests.isReturnDefaultValues = true

@@ -87,6 +87,7 @@ pub const BRIDGE_EXPORTS: &[(&str, &str, &str, &str)] = &[
     ("sessionHostSetEngine", "(I)I", "rust/zdjni/src/session_api.rs", "session host（自研会话宿主，候选引擎选择）"),
     ("sessionHostEngine", "()I", "rust/zdjni/src/session_api.rs", "session host（自研会话宿主，当前引擎查询）"),
     ("sessionHostConfigureVseat", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I", "rust/zdjni/src/session_api.rs", "session host（自研会话宿主，虚席候选传输配置）"),
+    ("sessionHostConfigureVseatPlan", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;IILjava/lang/String;)I", "rust/zdjni/src/session_api.rs", "session host（虚径 plan_launch 生产等价启动规划配置）"),
     ("nativeProbe", "()Ljava/lang/String;", "rust/zdjni/src/probe_api.rs", "probe / wcwidth"),
     ("nativeWcWidth", "(I)I", "rust/zdjni/src/term_api.rs", "probe / wcwidth"),
 ];

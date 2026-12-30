@@ -9,15 +9,45 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use zd_session::buffer::TakeResult;
-use zd_session::model::PaneGeometry;
 use zd_vseat_host::panes::{PaneBackend, PaneError, PaneExit, PaneId, PaneManager, PaneSpawnInfo};
 
 pub const ENGINE_LEGACY: u8 = 0;
 pub const ENGINE_VSEAT: u8 = 1;
 
-static ENGINE_MODE: AtomicU8 = AtomicU8::new(ENGINE_LEGACY);
+/// 与 `zd_vseat_host::output::TakeResult` / 旧 `zd_session` 输出队列解耦的
+/// 统一输出读取结果，供 JNI 层在 legacy / vseat / vseat-qa 三种构建下共用。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TakeResult {
+    Data(Vec<u8>),
+    Timeout,
+    Eof,
+}
+
+/// 与旧 `zd_session::model::PaneGeometry` 字段一致的本地几何快照。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneGeometry {
+    pub pane_id: u32,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+fn convert_take_result(result: zd_vseat_host::output::TakeResult) -> TakeResult {
+    match result {
+        zd_vseat_host::output::TakeResult::Data(bytes) => TakeResult::Data(bytes),
+        zd_vseat_host::output::TakeResult::Timeout => TakeResult::Timeout,
+        zd_vseat_host::output::TakeResult::Eof => TakeResult::Eof,
+    }
+}
+
+#[cfg(feature = "vseat-qa")]
+const DEFAULT_ENGINE_MODE: u8 = ENGINE_VSEAT;
+#[cfg(not(feature = "vseat-qa"))]
+const DEFAULT_ENGINE_MODE: u8 = ENGINE_LEGACY;
+
+static ENGINE_MODE: AtomicU8 = AtomicU8::new(DEFAULT_ENGINE_MODE);
 static TRANSPORT: OnceLock<Mutex<Option<VseatTransport>>> = OnceLock::new();
+static PLAN_CONFIG: OnceLock<Mutex<Option<PlanConfig>>> = OnceLock::new();
+static PLAN_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 #[cfg(test)]
 pub(crate) static ENGINE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -77,23 +107,39 @@ impl VseatTransport {
     }
 }
 
+/// 由 `zd_vpath_launch::plan_launch` 生成的虚席启动配置模板。
+/// 每次 `sessionHostCreate` 基于模板复制一份并分配独立 seat 路径。
+#[derive(Clone, Debug)]
+pub struct PlanConfig {
+    pub config: zd_vseat_host::unix::SessionConfig,
+    pub seat_dir: String,
+}
+
 pub fn engine_mode() -> u8 {
     ENGINE_MODE.load(Ordering::SeqCst)
 }
 
-/// 切换后端引擎。默认恒为 `ENGINE_LEGACY`；切到 `ENGINE_VSEAT` 前必须已配置
-/// 合法传输参数且运行在 Unix/Android 上，否则 fail-closed 返回错误。
+/// 切换后端引擎。生产构建默认恒为 `ENGINE_LEGACY`；`vseat-qa` 构建取消
+/// legacy 引擎（编译期强制虚席），任何回退 legacy 的请求都 fail-closed。
 pub fn set_engine_mode(mode: i32) -> Result<(), String> {
     match mode {
         0 => {
-            ENGINE_MODE.store(ENGINE_LEGACY, Ordering::SeqCst);
-            Ok(())
+            #[cfg(feature = "vseat-qa")]
+            {
+                let _ = ENGINE_LEGACY;
+                return Err("legacy engine is disabled in vseat-qa build".to_string());
+            }
+            #[cfg(not(feature = "vseat-qa"))]
+            {
+                ENGINE_MODE.store(ENGINE_LEGACY, Ordering::SeqCst);
+                Ok(())
+            }
         }
         1 => {
             if !cfg!(unix) {
                 return Err("vseat backend is only available on unix targets".to_string());
             }
-            if current_transport().is_none() {
+            if current_transport().is_none() && current_plan().is_none() {
                 return Err("vseat transport is not configured".to_string());
             }
             ENGINE_MODE.store(ENGINE_VSEAT, Ordering::SeqCst);
@@ -104,11 +150,54 @@ pub fn set_engine_mode(mode: i32) -> Result<(), String> {
 }
 
 pub fn configure_transport(transport: VseatTransport) -> Result<(), String> {
-    transport.validate()?;
-    let slot = TRANSPORT.get_or_init(|| Mutex::new(None));
+    #[cfg(feature = "vseat-qa")]
+    {
+        let _ = transport;
+        return Err("manual vseat transport is disabled in vseat-qa build; use sessionHostConfigureVseatPlan".to_string());
+    }
+    #[cfg(not(feature = "vseat-qa"))]
+    {
+        transport.validate()?;
+        let slot = TRANSPORT.get_or_init(|| Mutex::new(None));
+        let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
+        *guard = Some(transport);
+        Ok(())
+    }
+}
+
+pub fn configure_plan(mut plan: PlanConfig) -> Result<(), String> {
+    if plan.seat_dir.is_empty() || plan.seat_dir.contains('\0') {
+        return Err("vseat seat_dir must not be empty or contain NUL".to_string());
+    }
+    plan.config.seat_file = build_seat_file(&plan.seat_dir);
+    let slot = PLAN_CONFIG.get_or_init(|| Mutex::new(None));
     let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
-    *guard = Some(transport);
+    *guard = Some(plan);
     Ok(())
+}
+
+fn build_seat_file(seat_dir: &str) -> String {
+    let seq = PLAN_SEQ.fetch_add(1, Ordering::SeqCst);
+    format!(
+        "{}/vseat-seat-{}-{}.bin",
+        seat_dir.trim_end_matches('/'),
+        std::process::id(),
+        seq
+    )
+}
+
+pub fn current_plan() -> Option<PlanConfig> {
+    PLAN_CONFIG
+        .get()
+        .and_then(|slot| slot.lock().unwrap_or_else(|p| p.into_inner()).clone())
+}
+
+/// 为一次新建会话生成带独立 seat 文件路径的 `SessionConfig`。
+pub fn plan_session_config() -> Result<zd_vseat_host::unix::SessionConfig, String> {
+    let plan = current_plan().ok_or_else(|| "vseat plan is not configured".to_string())?;
+    let mut cfg = plan.config.clone();
+    cfg.seat_file = build_seat_file(&plan.seat_dir);
+    Ok(cfg)
 }
 
 pub fn current_transport() -> Option<VseatTransport> {
@@ -145,7 +234,7 @@ pub fn parse_extra_env(env: &[String]) -> Result<Vec<(String, String)>, String> 
     Ok(out)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "legacy-pty"))]
 pub fn session_config_from_launch(
     transport: &VseatTransport,
     spec: &zd_session::host::LaunchSpec,
@@ -158,6 +247,11 @@ pub fn session_config_from_launch(
         return Err("launch cmd/args contains NUL".to_string());
     }
     let extra_env = parse_extra_env(&spec.env)?;
+    let cwd = if spec.cwd.is_empty() {
+        "/".to_string()
+    } else {
+        spec.cwd.clone()
+    };
     Ok(zd_vseat_host::unix::SessionConfig {
         launcher: transport.launcher.clone(),
         preload: transport.preload.clone(),
@@ -168,6 +262,100 @@ pub fn session_config_from_launch(
         guest_path: spec.cmd.clone(),
         guest_args: spec.args.clone(),
         extra_env,
+        cwd,
+        cell_width: spec.cell_width,
+        cell_height: spec.cell_height,
+    })
+}
+
+/// 将虚径 P0-3 `LaunchPlan` 映射为虚席 `SessionConfig`。
+/// `plan.args[0]` 必须是 launcher 自身，`args[1]` 为 guest program。
+#[cfg(unix)]
+pub fn session_config_from_plan(
+    plan: &zd_vpath_launch::LaunchPlan,
+    seat_file: &str,
+    cell_width: i32,
+    cell_height: i32,
+) -> Result<zd_vseat_host::unix::SessionConfig, String> {
+    if plan.cmd.is_empty() || plan.args.len() < 2 {
+        return Err("launch plan missing launcher/guest program".to_string());
+    }
+    if plan.args[0] != plan.cmd {
+        return Err("launch plan args[0] must equal plan.cmd (launcher itself)".to_string());
+    }
+    if plan.guest_program.is_empty() || plan.args[1] != plan.guest_program {
+        return Err("launch plan guest_program mismatch with args[1]".to_string());
+    }
+    if seat_file.is_empty() || seat_file.contains('\0') {
+        return Err("vseat seat_file must not be empty or contain NUL".to_string());
+    }
+    let launcher = plan.args[0].clone();
+    let guest_path = plan.args[1].clone();
+    let guest_args = plan.args[2..].to_vec();
+    if launcher.contains('\0')
+        || guest_path.contains('\0')
+        || guest_args.iter().any(|a| a.contains('\0'))
+    {
+        return Err("launch plan args contains NUL".to_string());
+    }
+    let preload = plan
+        .env_value("LD_PRELOAD")
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "launch plan missing LD_PRELOAD".to_string())?
+        .to_string();
+    let root = plan
+        .env_value("ZD_SV_ROOT")
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "launch plan missing ZD_SV_ROOT".to_string())?
+        .to_string();
+    let binds = plan
+        .env_value("ZD_SV_BINDS")
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "launch plan missing ZD_SV_BINDS".to_string())?
+        .to_string();
+    let host_root = plan
+        .env_value("ZD_SV_HOST_ROOT")
+        .unwrap_or("")
+        .to_string();
+    const RESERVED: &[&str] = &[
+        "LD_PRELOAD",
+        "ZD_SV_ROOT",
+        "ZD_SV_BINDS",
+        "ZD_SV_HOST_ROOT",
+        "ZD_VSEAT_FD",
+    ];
+    let mut extra_env = Vec::new();
+    for entry in &plan.env {
+        let Some((key, value)) = entry.split_once('=') else {
+            return Err("invalid plan env entry (missing '=')".to_string());
+        };
+        if key.is_empty() || key.contains('\0') || value.contains('\0') {
+            return Err("invalid plan env entry".to_string());
+        }
+        if RESERVED.contains(&key) {
+            continue;
+        }
+        extra_env.push((key.to_string(), value.to_string()));
+    }
+    if plan.cwd.is_empty() || plan.cwd.contains('\0') {
+        return Err("launch plan cwd must not be empty or contain NUL".to_string());
+    }
+    if cell_width < 0 || cell_height < 0 {
+        return Err("cell dimensions must not be negative".to_string());
+    }
+    Ok(zd_vseat_host::unix::SessionConfig {
+        launcher,
+        preload,
+        root,
+        binds,
+        host_root,
+        seat_file: seat_file.to_string(),
+        guest_path,
+        guest_args,
+        extra_env,
+        cwd: plan.cwd.clone(),
+        cell_width,
+        cell_height,
     })
 }
 
@@ -183,12 +371,12 @@ impl<B: PaneBackend> VseatHost<B> {
         config: B::Config,
         rows: u16,
         cols: u16,
-        _cell_width: i32,
-        _cell_height: i32,
+        cell_width: i32,
+        cell_height: i32,
     ) -> Result<(Self, PaneSpawnInfo), PaneError> {
         let rows = rows.max(1);
         let cols = cols.max(1);
-        let manager = PaneManager::new(config, rows, cols)?;
+        let manager = PaneManager::new_with_cells(config, rows, cols, cell_width, cell_height)?;
         let snapshot = manager.snapshot(PaneId::MAIN)?;
         let spawned = PaneSpawnInfo {
             pane_id: PaneId::MAIN,
@@ -226,9 +414,12 @@ impl<B: PaneBackend> VseatHost<B> {
         &mut self,
         cols: u16,
         rows: u16,
-        _cell_width: i32,
-        _cell_height: i32,
+        cell_width: i32,
+        cell_height: i32,
     ) -> Result<Vec<PaneGeometry>, PaneError> {
+        if cell_width < 0 || cell_height < 0 {
+            return Err(PaneError::Backend(-22));
+        }
         let cols = cols.max(1);
         let rows = rows.max(1);
         self.total_cols = cols;
@@ -237,7 +428,8 @@ impl<B: PaneBackend> VseatHost<B> {
         match ids.as_slice() {
             [] => Ok(Vec::new()),
             [main] => {
-                self.manager.resize_pane(*main, rows, cols)?;
+                self.manager
+                    .resize_pane_with_cells(*main, rows, cols, cell_width, cell_height)?;
                 Ok(vec![PaneGeometry {
                     pane_id: main.raw(),
                     cols,
@@ -247,11 +439,19 @@ impl<B: PaneBackend> VseatHost<B> {
             [main, split] => {
                 let (top, bottom) = split_geometry(rows);
                 let old_main = self.manager.snapshot(*main)?;
-                self.manager.resize_pane(*main, top, cols)?;
-                if let Err(err) = self.manager.resize_pane(*split, bottom, cols) {
-                    let _ = self
-                        .manager
-                        .resize_pane(*main, old_main.rows, old_main.cols);
+                self.manager
+                    .resize_pane_with_cells(*main, top, cols, cell_width, cell_height)?;
+                if let Err(err) = self
+                    .manager
+                    .resize_pane_with_cells(*split, bottom, cols, cell_width, cell_height)
+                {
+                    let _ = self.manager.resize_pane_with_cells(
+                        *main,
+                        old_main.rows,
+                        old_main.cols,
+                        cell_width,
+                        cell_height,
+                    );
                     return Err(err);
                 }
                 Ok(vec![
@@ -281,12 +481,9 @@ impl<B: PaneBackend> VseatHost<B> {
     }
 
     pub fn poll_output(&self, pane_id: u32, max: usize) -> Result<TakeResult, PaneError> {
-        let result = self.manager.try_take_output(PaneId(pane_id), max)?;
-        Ok(match result {
-            zd_vseat_host::output::TakeResult::Data(bytes) => TakeResult::Data(bytes),
-            zd_vseat_host::output::TakeResult::Timeout => TakeResult::Timeout,
-            zd_vseat_host::output::TakeResult::Eof => TakeResult::Eof,
-        })
+        self.manager
+            .try_take_output(PaneId(pane_id), max)
+            .map(convert_take_result)
     }
 
     pub fn poll_exit(&mut self, pane_id: u32) -> Result<Option<i32>, PaneError> {
@@ -528,7 +725,7 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "legacy-pty"))]
     #[test]
     fn session_config_from_launch_maps_fields_and_rejects_reserved_env() {
         let transport = VseatTransport::new(
@@ -712,6 +909,9 @@ mod tests {
                     .to_string(),
             ],
             extra_env: vec![("FOO".to_string(), "bar".to_string())],
+            cwd: "/".to_string(),
+            cell_width: 9,
+            cell_height: 18,
         };
         let (mut host, spawned) =
             VseatHost::<Session>::new(cfg, 24, 80, 9, 18).expect("spawn real vseat session");

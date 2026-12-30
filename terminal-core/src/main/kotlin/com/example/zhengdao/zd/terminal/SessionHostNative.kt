@@ -16,6 +16,11 @@ object SessionHostNative {
     const val ENGINE_LEGACY = 0
     const val ENGINE_VSEAT = 1
 
+    /** 最近一次 `configureVseatPlan` 的 JNI 异常文本（仅诊断用；成功时清空）。 */
+    @Volatile
+    var lastPlanError: String? = null
+        private set
+
     data class Spawned(val paneId: Int, val pid: Int)
 
     /**
@@ -33,6 +38,36 @@ object SessionHostNative {
         if (!ZdJni.available) return false
         return runCatching {
             ZdJni.sessionHostConfigureVseat(launcher, preload, root, binds, hostRoot, seatFile) == 0
+        }.getOrDefault(false)
+    }
+
+    /**
+     * 生产等价虚席启动规划：由 Rust `zd_vpath_launch::plan_launch` 生成
+     * `LaunchPlan` 并保存为虚席 SessionConfig 模板。
+     * flags: bit0=ws_shared, bit1=storage_granted, bit2=fake_root。
+     */
+    fun configureVseatPlan(
+        rootfs: String,
+        home: String,
+        workspace: String,
+        storeRoot: String,
+        nativeDir: String,
+        guestCwd: String,
+        memLimitMb: Int,
+        flags: Int,
+        seatDir: String,
+    ): Boolean {
+        if (!ZdJni.available) {
+            lastPlanError = "ZdJni 不可用"
+            return false
+        }
+        lastPlanError = null
+        return runCatching {
+            ZdJni.sessionHostConfigureVseatPlan(
+                rootfs, home, workspace, storeRoot, nativeDir, guestCwd, memLimitMb, flags, seatDir,
+            ) == 0
+        }.onFailure {
+            lastPlanError = it.message ?: it.javaClass.simpleName
         }.getOrDefault(false)
     }
 

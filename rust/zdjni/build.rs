@@ -58,6 +58,7 @@ fn main() {
         "rust/probe/src",
         "rust/session/src",
         "tools/zd-sv/vseat-host/src",
+        "tools/zd-sv/vpath-launch/src",
     ] {
         let path = repo.join(dir);
         println!("cargo:rerun-if-changed={}", path.display());
@@ -72,15 +73,13 @@ fn main() {
             }
         }
     }
-    for file_name in ["Cargo.toml", "Cargo.lock"] {
-        let path = repo
-            .join("tools")
-            .join("zd-sv")
-            .join("vseat-host")
-            .join(file_name);
-        if path.is_file() {
-            println!("cargo:rerun-if-changed={}", path.display());
-            files.push(path);
+    for crate_dir in ["tools/zd-sv/vseat-host", "tools/zd-sv/vpath-launch"] {
+        for file_name in ["Cargo.toml", "Cargo.lock"] {
+            let path = repo.join(crate_dir).join(file_name);
+            if path.is_file() {
+                println!("cargo:rerun-if-changed={}", path.display());
+                files.push(path);
+            }
         }
     }
     println!("cargo:rerun-if-changed=build.rs");

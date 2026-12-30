@@ -46,6 +46,32 @@ android {
         unitTests.isReturnDefaultValues = true
     }
 
+    buildFeatures {
+        // QA 变体用编译期开关 BuildConfig.VSEAT_QA 强制走虚席，生产 debug/release 恒 false。
+        buildConfig = true
+    }
+
+    buildTypes {
+        getByName("debug") {
+            buildConfigField("boolean", "VSEAT_QA", "false")
+        }
+        getByName("release") {
+            buildConfigField("boolean", "VSEAT_QA", "false")
+        }
+        create("vseatqa") {
+            buildConfigField("boolean", "VSEAT_QA", "true")
+        }
+    }
+
+    sourceSets {
+        // 生产 libzd_proot.so 留在 src/main/jniLibs 供 debug/release 使用；QA 仅用
+        // src/vseatqa/jniLibs（libzd_sv.so + libzd_sv_launch.so），不含 libzd_proot.so。
+        getByName("main").jniLibs.setSrcDirs(emptyList<String>())
+        getByName("debug").jniLibs.setSrcDirs(listOf("src/main/jniLibs"))
+        getByName("release").jniLibs.setSrcDirs(listOf("src/main/jniLibs"))
+        getByName("vseatqa").jniLibs.setSrcDirs(listOf("src/vseatqa/jniLibs"))
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11

@@ -35,9 +35,9 @@ mod core_api;
 mod jni_support;
 #[cfg(target_os = "android")]
 mod probe_api;
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", feature = "legacy-pty"))]
 mod prootexec_api;
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", feature = "legacy-pty"))]
 mod pty_api;
 #[cfg(target_os = "android")]
 mod scene_api;

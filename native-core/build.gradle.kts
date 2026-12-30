@@ -31,6 +31,22 @@ android {
         minSdk = 36
     }
 
+    buildTypes {
+        // QA 变体：独立构建类型，使用 src/vseatqa/jniLibs 下的无 PTY libzd_jni.so，
+        // 不包含生产 libzd_jni.so/libzd_proot.so。
+        create("vseatqa") {
+        }
+    }
+
+    sourceSets {
+        // 生产 jniLibs 仍保存在原路径（门禁/AGENTS 固定路径），由 debug/release
+        // 显式纳入；main 置空以便 vseatqa 变体完全替换 libzd_jni.so。
+        getByName("main").jniLibs.setSrcDirs(emptyList<String>())
+        getByName("debug").jniLibs.setSrcDirs(listOf("src/main/jniLibs"))
+        getByName("release").jniLibs.setSrcDirs(listOf("src/main/jniLibs"))
+        getByName("vseatqa").jniLibs.setSrcDirs(listOf("src/vseatqa/jniLibs"))
+    }
+
     testOptions {
         unitTests.isReturnDefaultValues = true
     }

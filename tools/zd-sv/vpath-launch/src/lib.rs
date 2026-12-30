@@ -256,6 +256,95 @@ fn canonical_real_dir(path: &Path, create: bool, what: &str) -> Result<PathBuf, 
         .map_err(|e| LaunchError(format!("规范化{what} {} 失败: {e}", path.display())))
 }
 
+/// 宿主共享存储路径可能由系统软链提供（Android `/sdcard -> /storage/self/primary`
+/// 再落到 `/storage/emulated/0`）。这里只对明确由调用方传入的共享存储宿主根跟随软链，
+/// rootfs 内部目录仍走 `ensure_real_dir` 拒绝软链；最终返回 canonical 真实路径。
+fn canonical_host_storage_dir(path: &Path, what: &str) -> Result<PathBuf, LaunchError> {
+    match fs::metadata(path) {
+        Ok(md) if md.is_dir() => {}
+        Ok(_) => return err(format!("{what} 不是目录: {}", path.display())),
+        Err(e) => return err(format!("读取{what} {} 失败: {e}", path.display())),
+    }
+    fs::canonicalize(path)
+        .map_err(|e| LaunchError(format!("规范化{what} {} 失败: {e}", path.display())))
+}
+
+/// 在 rootfs 内建立 guest 别名软链（例如 `/sdcard -> /storage/emulated/0`，
+/// 或默认工作区与 store 同目录时的 `/opt/zhengdao -> /workspace`）。
+/// zd_sv 启动时拒绝重复的真实 host bind，因此共享同一宿主目录的 guest 视图必须用
+/// guest 内软链表达，而不是重复写进 `ZD_SV_BINDS`。父目录逐级校验为真实目录，
+/// 已有空目录可替换为软链；已有非空目录/普通文件一律拒绝（不删用户数据）。
+#[cfg(unix)]
+fn ensure_guest_symlink(
+    rootfs: &Path,
+    guest: &str,
+    target: &str,
+    what: &str,
+) -> Result<(), LaunchError> {
+    let norm = normalize_guest_path(guest)?;
+    if norm == "/" {
+        return err(format!("{what} guest 路径不能是 /"));
+    }
+    let target_norm = normalize_guest_path(target)?;
+    let path = rootfs.join(norm.trim_start_matches('/'));
+    if let Some(parent) = path.parent() {
+        let parent_rel = parent.strip_prefix(rootfs).map_err(|_| {
+            LaunchError(format!("{what} 父目录不在 rootfs 内: {}", parent.display()))
+        })?;
+        let mut cur = rootfs.to_path_buf();
+        for comp in parent_rel.components() {
+            cur.push(comp);
+            ensure_real_dir(&cur, true, what)?;
+        }
+    }
+    match fs::symlink_metadata(&path) {
+        Ok(md) if md.file_type().is_symlink() => {
+            if fs::read_link(&path).ok().as_deref() == Some(Path::new(target_norm.as_str())) {
+                return Ok(());
+            }
+            fs::remove_file(&path).map_err(|e| {
+                LaunchError(format!("移除旧{what}软链 {} 失败: {e}", path.display()))
+            })?;
+        }
+        Ok(md) if md.file_type().is_dir() && !md.file_type().is_symlink() => {
+            let empty = fs::read_dir(&path)
+                .map(|mut it| it.next().is_none())
+                .unwrap_or(false);
+            if !empty {
+                return err(format!(
+                    "{what} 已存在且是非空目录，拒绝替换为软链: {}",
+                    path.display()
+                ));
+            }
+            fs::remove_dir(&path).map_err(|e| {
+                LaunchError(format!("移除空目录{what} {} 失败: {e}", path.display()))
+            })?;
+        }
+        Ok(_) => {
+            return err(format!(
+                "{what} 已存在且不是目录/软链: {}",
+                path.display()
+            ));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return err(format!("读取{what} {} 失败: {e}", path.display()));
+        }
+    }
+    std::os::unix::fs::symlink(&target_norm, &path)
+        .map_err(|e| LaunchError(format!("创建{what}软链 {} -> {target_norm} 失败: {e}", path.display())))
+}
+
+#[cfg(not(unix))]
+fn ensure_guest_symlink(
+    _rootfs: &Path,
+    _guest: &str,
+    _target: &str,
+    what: &str,
+) -> Result<(), LaunchError> {
+    err(format!("{what} guest 软链别名仅支持 unix 目标"))
+}
+
 #[cfg(unix)]
 fn set_mode(path: &Path, mode: u32) -> Result<(), LaunchError> {
     use std::os::unix::fs::PermissionsExt;
@@ -567,8 +656,20 @@ pub fn plan_launch(
     let shm_dir = rootfs.join("run/zd-shm");
     ensure_real_dir(&shm_dir, true, "rootfs/run")?;
     ensure_tmp_dir_1777(&shm_dir, true, "rootfs/run/zd-shm")?;
-    let store_anchor = rootfs.join(guest_store_root.trim_start_matches('/'));
-    ensure_real_dir(&store_anchor, true, "rootfs guest store 锚点")?;
+    // 默认工作区与 store 根可能是同一宿主目录（`Download/证道`）；zd_sv 拒绝重复
+    // 真实 host bind，因此 `/opt/zhengdao` 用 guest 软链指向 `/workspace`，只保留一条 bind。
+    let same_ws_store = workspace == store_root;
+    if same_ws_store {
+        ensure_guest_symlink(
+            &rootfs,
+            &guest_store_root,
+            DEFAULT_GUEST_WORKSPACE,
+            "guest store 根别名",
+        )?;
+    } else {
+        let store_anchor = rootfs.join(guest_store_root.trim_start_matches('/'));
+        ensure_real_dir(&store_anchor, true, "rootfs guest store 锚点")?;
+    }
     let identity = prepare_identity(&rootfs)?;
 
     #[allow(unused_mut)] let mut warnings: Vec<String> = vec![
@@ -612,12 +713,18 @@ pub fn plan_launch(
 
     let shared = shared_storage_allowed(cfg.storage_granted, cfg.ws_shared);
     if shared {
-        let storage = canonical_real_dir(&cfg.storage_root, false, "共享存储根")?;
-        let sdcard = canonical_real_dir(&cfg.sdcard_root, false, "sdcard 根")?;
+        let storage = canonical_host_storage_dir(&cfg.storage_root, "共享存储根")?;
+        let sdcard = canonical_host_storage_dir(&cfg.sdcard_root, "sdcard 根")?;
         let storage_s = path_string(&storage, "共享存储根")?;
         let sdcard_s = path_string(&sdcard, "sdcard 根")?;
-        add_bind("/storage/emulated/0", storage, "shared storage")?;
-        add_bind("/sdcard", sdcard, "sdcard")?;
+        add_bind("/storage/emulated/0", storage.clone(), "shared storage")?;
+        if sdcard == storage {
+            // Android `/sdcard` 与 `/storage/emulated/0` 是同一宿主目录；zd_sv 拒绝
+            // 重复真实 host bind，用 guest 软链保留 `/sdcard` 视图。
+            ensure_guest_symlink(&rootfs, "/sdcard", "/storage/emulated/0", "sdcard 别名")?;
+        } else {
+            add_bind("/sdcard", sdcard, "sdcard")?;
+        }
         // 生产 `shared_storage_bind_args` 是把宿主 `/storage/emulated/0` 原样绑定；
         // 测试替换宿主根时仍固定 guest 路径，目标软链按生产公式由真实 ws_host 字符串计算。
         let _ = (storage_s, sdcard_s);
@@ -641,7 +748,9 @@ pub fn plan_launch(
     }
 
     add_bind(DEFAULT_GUEST_WORKSPACE, workspace.clone(), "private workspace")?;
-    add_bind(&guest_store_root, store_root.clone(), "guest store root")?;
+    if !same_ws_store {
+        add_bind(&guest_store_root, store_root.clone(), "guest store root")?;
+    }
 
     let binds_spec = binds
         .iter()
@@ -1052,6 +1161,54 @@ mod tests {
         let plan = plan_launch(&cfg, &LaunchRequest::login_shell(0)).unwrap();
         assert!(plan.bind_for_guest("/storage/emulated/0").is_none());
         assert_eq!(plan.binds.len(), 7);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shared_storage_sdcard_symlink_to_same_storage_uses_guest_alias() {
+        let t = TempTree::new("shared-sdlink");
+        let storage = t.base.join("storage-real");
+        fs::create_dir_all(storage.join("工作区")).unwrap();
+        let sdcard_link = t.base.join("sdcard");
+        std::os::unix::fs::symlink(&storage, &sdcard_link).unwrap();
+        let mut cfg = t.cfg.clone();
+        cfg.ws_shared = true;
+        cfg.storage_granted = true;
+        cfg.storage_root = storage;
+        cfg.sdcard_root = sdcard_link;
+        cfg.workspace = cfg.storage_root.join("工作区");
+        let plan = plan_launch(&cfg, &LaunchRequest::login_shell(0)).unwrap();
+        let want = fs::canonicalize(&cfg.storage_root).unwrap();
+        let want_s = want.to_str().unwrap().to_string();
+        assert_eq!(
+            plan.bind_for_guest("/storage/emulated/0").unwrap().host,
+            want_s
+        );
+        // 同一真实 host 不能重复 bind（zd_sv 启动会拒绝）；改用 guest 内软链别名。
+        assert!(plan.bind_for_guest("/sdcard").is_none());
+        assert_eq!(plan.binds.len(), 8);
+        let link = t.cfg.rootfs.join("sdcard");
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_link(&link).unwrap(), PathBuf::from("/storage/emulated/0"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_equal_to_store_root_uses_guest_alias_without_duplicate_host() {
+        let t = TempTree::new("ws-store-alias");
+        let mut cfg = t.cfg.clone();
+        cfg.workspace = cfg.store_root.clone();
+        let plan = plan_launch(&cfg, &LaunchRequest::login_shell(0)).unwrap();
+        assert!(plan.bind_for_guest("/workspace").is_some());
+        assert!(plan.bind_for_guest("/opt/zhengdao").is_none());
+        assert_eq!(plan.binds.len(), 6);
+        let mut hosts: Vec<String> = plan.binds.iter().map(|b| b.host.clone()).collect();
+        hosts.sort();
+        hosts.dedup();
+        assert_eq!(hosts.len(), plan.binds.len());
+        let link = t.cfg.rootfs.join("opt/zhengdao");
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_link(&link).unwrap(), PathBuf::from("/workspace"));
     }
 
     #[test]

@@ -42,6 +42,12 @@ ALLOWED_NATIVE = {
     "native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so",
     "terminal-core/src/main/jniLibs/arm64-v8a/libzd_proot.so",
 }
+# QA 候选变体独立 jniLibs（仅 vseatqa buildType 使用；与生产主 jniLibs 隔离）。
+QA_ALLOWED_NATIVE = {
+    "native-core/src/vseatqa/jniLibs/arm64-v8a/libzd_jni.so",
+    "terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv.so",
+    "terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv_launch.so",
+}
 
 JNI_SOURCE_DIRS = (
     "rust/zdjni/src",
@@ -52,9 +58,10 @@ JNI_SOURCE_DIRS = (
     "rust/probe/src",
     "rust/session/src",
     "tools/zd-sv/vseat-host/src",
+    "tools/zd-sv/vpath-launch/src",
 )
 JNI_CRATES = ("zdjni", "core", "scene3d", "vt", "pty", "probe", "session")
-JNI_EXTRA_CRATE_PATHS = ("tools/zd-sv/vseat-host",)
+JNI_EXTRA_CRATE_PATHS = ("tools/zd-sv/vseat-host", "tools/zd-sv/vpath-launch")
 
 ACTION_VIEW_ALLOWLIST = {
     "app/src/main/kotlin/com/example/zhengdao/ExternalLinkOpener.kt",
@@ -162,14 +169,25 @@ for jni_dir in ROOT.rglob("jniLibs"):
         if p.is_file():
             jni_files[rel(p)] = p
 
-for extra in sorted(set(jni_files) - ALLOWED_NATIVE):
+production_jni = {k: v for k, v in jni_files.items() if "/src/main/jniLibs/" in k}
+qa_jni = {k: v for k, v in jni_files.items() if "/src/vseatqa/jniLibs/" in k}
+other_jni = set(jni_files) - set(production_jni) - set(qa_jni)
+for extra in sorted(other_jni):
+    err("jniLibs 混入非预期目录产物", f"{extra}")
+for extra in sorted(set(production_jni) - ALLOWED_NATIVE):
     err("jniLibs 混入非第一方/非预期产物", f"{extra}（只允许 {sorted(ALLOWED_NATIVE)}）")
-for missing in sorted(ALLOWED_NATIVE - set(jni_files)):
+for missing in sorted(ALLOWED_NATIVE - set(production_jni)):
     err("jniLibs 缺少第一方产物", f"{missing} 不存在")
+for extra in sorted(set(qa_jni) - QA_ALLOWED_NATIVE):
+    err("QA jniLibs 混入非预期产物", f"{extra}（只允许 {sorted(QA_ALLOWED_NATIVE)}）")
+for missing in sorted(QA_ALLOWED_NATIVE - set(qa_jni)):
+    err("QA jniLibs 缺少产物", f"{missing} 不存在")
+if any("libzd_proot.so" in k for k in qa_jni):
+    err("QA jniLibs 含 proot 产物", "vseatqa 变体不得打包 libzd_proot.so")
 
 actual_so: dict[str, tuple[pathlib.Path, int, str]] = {}
-for rel_path in sorted(ALLOWED_NATIVE & set(jni_files)):
-    p = jni_files[rel_path]
+for rel_path in sorted(ALLOWED_NATIVE & set(production_jni)):
+    p = production_jni[rel_path]
     digest = sha256_file(p)
     actual_so[p.name] = (p, p.stat().st_size, digest)
 
@@ -259,8 +277,40 @@ if "libzd_jni.so" in actual_so:
             f"当前 Rust 源码={jni_digest}，入库产物内嵌={[x.decode() for x in found]}（请用 NDK r27 重编并同步 PROVENANCE）",
         )
 
+# QA 变体原生库零 PTY/零 proot 门禁：同源码指纹、含 plan 接口、无 pty/prootExec 导出。
+qa_jni_path = "native-core/src/vseatqa/jniLibs/arm64-v8a/libzd_jni.so"
+if qa_jni_path in qa_jni:
+    qa_data = qa_jni[qa_jni_path].read_bytes()
+    qa_marker = f"zd-jni-source:{jni_digest}".encode("ascii")
+    if qa_marker not in qa_data:
+        found = sorted(set(re.findall(rb"zd-jni-source:[0-9a-f]{64}", qa_data)))
+        err(
+            "QA libzd_jni.so 源码指纹失配",
+            f"当前 Rust 源码={jni_digest}，QA 产物内嵌={[x.decode() for x in found]}",
+        )
+    for forbidden in (
+        b"Java_com_example_zhengdao_zdjni_ZdJni_pty",
+        b"Java_com_example_zhengdao_zdjni_ZdJni_prootExec",
+    ):
+        if forbidden in qa_data:
+            err("QA libzd_jni.so 含禁用符号", forbidden.decode("ascii"))
+    for required in (
+        b"Java_com_example_zhengdao_zdjni_ZdJni_sessionHostConfigureVseatPlan",
+        b"Java_com_example_zhengdao_zdjni_ZdJni_sessionHostCreate",
+    ):
+        if required not in qa_data:
+            err("QA libzd_jni.so 缺必需符号", required.decode("ascii"))
+    for qa_sv in (
+        "terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv.so",
+        "terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv_launch.so",
+    ):
+        if qa_sv not in qa_jni:
+            err("QA 虚径组件缺失", qa_sv)
+
 if actual_so and provenance_rows:
     ok("原生产物：jniLibs 仅两个第一方 aarch64 .so，PROVENANCE/PINNED/JNI 源码指纹一致")
+if qa_jni and qa_jni_path in qa_jni:
+    ok("QA 变体产物：vseatqa jniLibs 仅 libzd_jni/libzd_sv/libzd_sv_launch，无 PTY/prootExec 导出")
 
 # ---------------------------------------------------------------------------
 # 3) Kotlin 生产源宿主边界与显式外部 Intent 入口

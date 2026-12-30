@@ -416,7 +416,7 @@ impl Drop for SharedSeat {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct SessionConfig {
     pub launcher: String,
     pub preload: String,
@@ -427,6 +427,11 @@ pub struct SessionConfig {
     pub guest_path: String,
     pub guest_args: Vec<String>,
     pub extra_env: Vec<(String, String)>,
+    /// 宿主侧 cwd 锚点（`LaunchPlan.cwd`）；子进程 `Command::current_dir` 真正使用。
+    pub cwd: String,
+    /// 单元格像素宽高（用于 winsize 的 xpixel/ypixel；0 表示未知）。
+    pub cell_width: i32,
+    pub cell_height: i32,
 }
 
 /// 有界输入队列上限（按 pane 计）：限制行规程已接受但尚未写入 master 的数据。
@@ -839,6 +844,15 @@ pub fn test_kill(pid: i32, sig: i32) -> i32 {
     unsafe { ffi::kill(pid, sig) }
 }
 
+/// Saturating `cells * cell_pixels` into the 16-bit winsize pixel field.
+fn cell_pixels(cells: u16, cell: i32) -> u16 {
+    if cell <= 0 {
+        return 0;
+    }
+    let product = cells as i64 * cell as i64;
+    product.min(u16::MAX as i64) as u16
+}
+
 impl Session {
     pub fn spawn(cfg: &SessionConfig, mirror_stdout: bool) -> io::Result<Self> {
         Self::spawn_inner(cfg, mirror_stdout, SpawnMode::Normal)
@@ -888,6 +902,18 @@ impl Session {
     }
 
     fn spawn_inner(cfg: &SessionConfig, mirror_stdout: bool, mode: SpawnMode) -> io::Result<Self> {
+        if cfg.cwd.is_empty() || cfg.cwd.contains('\0') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "session cwd must not be empty or contain NUL",
+            ));
+        }
+        if cfg.cell_width < 0 || cfg.cell_height < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "session cell dimensions must not be negative",
+            ));
+        }
         let seat = Arc::new(SharedSeat::create(&cfg.seat_file)?);
         match mode {
             SpawnMode::BadSeatPage => {
@@ -916,6 +942,7 @@ impl Session {
         let mut cmd = Command::new(&cfg.launcher);
         cmd.arg(&cfg.guest_path);
         cmd.args(&cfg.guest_args);
+        cmd.current_dir(&cfg.cwd);
         cmd.stdin(Stdio::null());
         cmd.stdout(Stdio::null());
         cmd.stderr(Stdio::null());
@@ -1340,6 +1367,32 @@ impl Session {
             xpixel: st.winsize.xpixel,
             ypixel: st.winsize.ypixel,
         };
+        self.apply_winsize(st, new_w)
+    }
+
+    /// Resize while propagating cell pixel dimensions to the seat winsize
+    /// (`xpixel = cols * cell_width`, `ypixel = rows * cell_height`).
+    pub fn resize_with_cells(
+        &mut self,
+        rows: u16,
+        cols: u16,
+        cell_width: i32,
+        cell_height: i32,
+    ) -> Result<(), i32> {
+        if cell_width < 0 || cell_height < 0 {
+            return Err(-22);
+        }
+        let st = self.seat.read_state()?;
+        let new_w = Winsize {
+            rows,
+            cols,
+            xpixel: cell_pixels(cols, cell_width),
+            ypixel: cell_pixels(rows, cell_height),
+        };
+        self.apply_winsize(st, new_w)
+    }
+
+    fn apply_winsize(&mut self, st: crate::seat::SeatState, new_w: Winsize) -> Result<(), i32> {
         if new_w != st.winsize {
             // Validate the guest signal target BEFORE mutating seat winsize:
             // if guest-tampered fg_pgid is invalid, fail closed without
@@ -1577,7 +1630,12 @@ impl PaneBackend for Session {
         }
         let mut session = Session::spawn_inner(&cfg, false, SpawnMode::Normal)
             .map_err(|e| PaneError::Backend(e.raw_os_error().unwrap_or(-5)))?;
-        if let Err(rc) = session.resize(spec.rows, spec.cols) {
+        if let Err(rc) = session.resize_with_cells(
+            spec.rows,
+            spec.cols,
+            spec.cell_width,
+            spec.cell_height,
+        ) {
             session.shutdown();
             return Err(PaneError::Backend(rc));
         }
@@ -1594,6 +1652,17 @@ impl PaneBackend for Session {
 
     fn resize(&mut self, rows: u16, cols: u16) -> Result<(), PaneError> {
         Session::resize(self, rows, cols).map_err(PaneError::Backend)
+    }
+
+    fn resize_with_cells(
+        &mut self,
+        rows: u16,
+        cols: u16,
+        cell_width: i32,
+        cell_height: i32,
+    ) -> Result<(), PaneError> {
+        Session::resize_with_cells(self, rows, cols, cell_width, cell_height)
+            .map_err(PaneError::Backend)
     }
 
     fn output_bytes(&self) -> Vec<u8> {
@@ -1867,6 +1936,9 @@ mod tests {
             guest_path: "-c".to_string(),
             guest_args: vec!["sleep 30".to_string()],
             extra_env: Vec::new(),
+            cwd: "/".to_string(),
+            cell_width: 0,
+            cell_height: 0,
         };
         let err = Session::spawn_with_reaper_thread_failure(&cfg, false)
             .err()
@@ -1902,6 +1974,9 @@ mod tests {
             guest_path: "-c".to_string(),
             guest_args: vec!["sleep 30".to_string()],
             extra_env: Vec::new(),
+            cwd: "/".to_string(),
+            cell_width: 0,
+            cell_height: 0,
         };
         let mut session = Session::spawn(&cfg, false).expect("spawn session");
         session.resize(20, 70).expect("initial resize");
@@ -2009,6 +2084,9 @@ mod tests {
                 ),
                 ("ZD_VSEAT_REAPER_DESC_MARK".to_string(), token.clone()),
             ],
+            cwd: "/".to_string(),
+            cell_width: 0,
+            cell_height: 0,
         };
         let spawn_thread = std::thread::spawn(move || {
             Session::spawn_with_reaper_thread_failure(&cfg, false)
@@ -2091,6 +2169,9 @@ mod tests {
             guest_path: "-c".to_string(),
             guest_args: vec!["sleep 30".to_string()],
             extra_env: Vec::new(),
+            cwd: "/".to_string(),
+            cell_width: 0,
+            cell_height: 0,
         };
         let mut m = PaneManager::<Session>::new(cfg, 24, 80).expect("manager spawn");
         let main = PaneId::MAIN;

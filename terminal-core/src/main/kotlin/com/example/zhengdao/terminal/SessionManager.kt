@@ -5,12 +5,16 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.edit
+import com.example.zhengdao.core.AppPrefs
 import com.example.zhengdao.core.RunLog
+import com.example.zhengdao.core.ZhengdaoDirs
+import com.example.zhengdao.termcore.BuildConfig
 import com.example.zhengdao.zd.terminal.SemanticCommandTracker
 import com.example.zhengdao.zd.terminal.SessionHostNative
 import com.example.zhengdao.zd.terminal.TerminalCommandTimeline
 import com.example.zhengdao.zd.terminal.TerminalSession
 import com.example.zhengdao.zd.terminal.TerminalSessionClient
+import java.io.File
 
 /**
  * M2/M3 会话持有者（**全局单会话模型**）：自研 Rust PTY + `zd_vt` 仿真核心 + zd_session 会话宿主
@@ -184,8 +188,60 @@ object SessionManager {
      * 顺序说明：这里算 plan 发生在 [start] 的 `killInternal` **之前**（原先在之后）。
      * 两者互不依赖（plan 只读文件系统状态、kill 只动进程）⇒ 交换无副作用。
      */
-    fun prepareLaunchPlan(context: Context): ProotLauncher.LaunchPlan =
-        ProotLauncher.buildLaunchPlan(context)
+    fun prepareLaunchPlan(context: Context): ProotLauncher.LaunchPlan {
+        if (BuildConfig.VSEAT_QA) return buildQaLaunchPlan(context)
+        return ProotLauncher.buildLaunchPlan(context)
+    }
+
+    /**
+     * QA 变体不执行 proot 的 `runtime.prepare_launch`（QA APK 不含 libzd_proot.so，
+     * 也不使用旧 PTY）。这里只检查真实 Debian rootfs 就绪标记：未就绪返回
+     * `isFallback=true` 供页面拉起既有安装流程，但 [start] 会 fail-closed 拒绝启动，
+     * 绝不回退系统 shell。
+     */
+    private fun buildQaLaunchPlan(context: Context): ProotLauncher.LaunchPlan {
+        val ready = File(context.filesDir, "rootfs/.zhengdao-rootfs-ok").isFile
+        return ProotLauncher.LaunchPlan("", emptyArray(), emptyArray(), isFallback = !ready)
+    }
+
+    private fun startQaVseat(context: Context): Pair<Long, SessionHostNative.Spawned> {
+        val files = context.filesDir
+        val nativeDir = File(context.applicationInfo.nativeLibraryDir)
+        var flags = 4 // fake_root：等价生产 proot -0
+        if (Workspace.isShared(context)) flags = flags or 1
+        if (ProotLauncher.storageGranted(context)) flags = flags or 2
+        val memLimit = AppPrefs.prefs(context).getString("guest_mem_limit_mb", "0")
+            ?.toIntOrNull() ?: 0
+        val configured = SessionHostNative.configureVseatPlan(
+            rootfs = File(files, "rootfs").absolutePath,
+            home = File(files, "home").absolutePath,
+            workspace = Workspace.hostDir(context).absolutePath,
+            storeRoot = ZhengdaoDirs.root(context).absolutePath,
+            nativeDir = nativeDir.absolutePath,
+            guestCwd = "/root",
+            memLimitMb = memLimit,
+            flags = flags,
+            seatDir = File(files, "zd-vseat").absolutePath,
+        )
+        if (!configured) {
+            RunLog.log("QA：sessionHostConfigureVseatPlan 失败（plan_launch/启动规划拒绝）：${SessionHostNative.lastPlanError ?: "未知错误"}")
+            throw IllegalStateException("QA 虚席启动规划失败（plan_launch 未通过）")
+        }
+        if (!SessionHostNative.setEngine(SessionHostNative.ENGINE_VSEAT) ||
+            SessionHostNative.engine() != SessionHostNative.ENGINE_VSEAT
+        ) {
+            RunLog.log("QA：切换虚席引擎失败 engine=${SessionHostNative.engine()}")
+            throw IllegalStateException("QA 虚席引擎不可用")
+        }
+        val created = SessionHostNative.create(
+            "", files.absolutePath, emptyArray(), emptyArray(),
+            INITIAL_ROWS, INITIAL_COLS, INITIAL_CELL_W, INITIAL_CELL_H,
+        ) ?: run {
+            RunLog.log("QA：sessionHostCreate 返回 null（虚席启动失败，无回退）")
+            throw IllegalStateException("QA 虚席会话创建失败")
+        }
+        return created
+    }
 
     /**
      * 起会话。**必须在有 Looper 的线程上（主线程）调用** —— 原因见 [prepareLaunchPlan] 的警告。
@@ -197,16 +253,28 @@ object SessionManager {
         // ⚠️ clearAgent=false：start() 的语义是"给**当前** Agent 起一条干净会话"，
         //    调用方（TerminalActivity 的路由）已经把它登记好了，这里不能抹掉。
         killInternal(context, clearAgent = false)
-        val p = plan ?: ProotLauncher.buildLaunchPlan(context)
         val hostCwd = context.filesDir.absolutePath
-        // P0：会话由自研 Rust 宿主（zd_session）托管——主 pane 立即启动 proot→guest bash，
-        // 分屏是宿主里的第二个 pane。宿主创建失败直接抛错（fail-closed）。
-        val created = SessionHostNative.create(
-            p.cmd, hostCwd, p.args, p.env,
-            INITIAL_ROWS, INITIAL_COLS, INITIAL_CELL_W, INITIAL_CELL_H,
-        ) ?: run {
-            RunLog.log("会话宿主创建失败（zd_session sessionHostCreate 返回 null）")
-            throw IllegalStateException("会话宿主创建失败")
+        val p: ProotLauncher.LaunchPlan
+        val created: Pair<Long, SessionHostNative.Spawned>
+        if (BuildConfig.VSEAT_QA) {
+            val qaPlan = plan ?: buildQaLaunchPlan(context)
+            if (qaPlan.isFallback) {
+                RunLog.log("QA：Debian rootfs 未安装，拒绝回退系统 shell/PTY")
+                throw IllegalStateException("QA 构建需要先安装 Debian rootfs，禁止回退旧 shell")
+            }
+            p = ProotLauncher.LaunchPlan("", emptyArray(), emptyArray(), isFallback = false)
+            created = startQaVseat(context)
+        } else {
+            p = plan ?: ProotLauncher.buildLaunchPlan(context)
+            // P0：会话由自研 Rust 宿主（zd_session）托管——主 pane 立即启动 proot→guest bash，
+            // 分屏是宿主里的第二个 pane。宿主创建失败直接抛错（fail-closed）。
+            created = SessionHostNative.create(
+                p.cmd, hostCwd, p.args, p.env,
+                INITIAL_ROWS, INITIAL_COLS, INITIAL_CELL_W, INITIAL_CELL_H,
+            ) ?: run {
+                RunLog.log("会话宿主创建失败（zd_session sessionHostCreate 返回 null）")
+                throw IllegalStateException("会话宿主创建失败")
+            }
         }
         val handle = created.first
         val spawned = created.second
@@ -239,8 +307,13 @@ object SessionManager {
         // #10：日志**排在**前台服务之前——startForegroundService 抛异常时，
         // 「会话启动」这条必须已经落盘（以前它排在后面，抛了就什么都没有）。
         RunLog.log(
-            "会话启动（zd_session 宿主 + zd_vt + zd_pty）agent=${currentAgentId ?: "-"} " +
-                "isFallback=${p.isFallback} pane=${spawned.paneId} pid=${spawned.pid}"
+            if (BuildConfig.VSEAT_QA) {
+                "会话启动（虚席 QA：zd_vpath_launch + vseat-host + zd_vt）agent=${currentAgentId ?: "-"} " +
+                    "isFallback=false pane=${spawned.paneId} pid=${spawned.pid}"
+            } else {
+                "会话启动（zd_session 宿主 + zd_vt + zd_pty）agent=${currentAgentId ?: "-"} " +
+                    "isFallback=${p.isFallback} pane=${spawned.paneId} pid=${spawned.pid}"
+            }
         )
         SessionService.start(context)
         return p

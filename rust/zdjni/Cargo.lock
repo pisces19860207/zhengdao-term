@@ -1588,6 +1588,7 @@ dependencies = [
  "zd_probe",
  "zd_pty",
  "zd_session",
+ "zd_vpath_launch",
  "zd_vseat_host",
  "zd_vt",
  "zhengdao_core",
@@ -1615,6 +1616,10 @@ dependencies = [
  "libc",
  "zd_pty",
 ]
+
+[[package]]
+name = "zd_vpath_launch"
+version = "0.1.0"
 
 [[package]]
 name = "zd_vseat_host"

@@ -112,6 +112,9 @@ fn main() -> ExitCode {
             guest_path: guest,
             guest_args,
             extra_env: Vec::new(),
+            cwd: "/".to_string(),
+            cell_width: 0,
+            cell_height: 0,
         };
         let mut session = match zd_vseat_host::unix::Session::spawn(&cfg, true) {
             Ok(s) => s,
