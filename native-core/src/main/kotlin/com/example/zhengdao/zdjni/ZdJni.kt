@@ -144,6 +144,9 @@ object ZdJni {
     external fun sessionHostActivePane(handle: Long): Int
     external fun sessionHostPid(handle: Long, paneId: Int): Int
     external fun sessionHostDestroy(handle: Long)
+    external fun sessionHostSetEngine(engine: Int): Int
+    external fun sessionHostEngine(): Int
+    external fun sessionHostConfigureVseat(launcher: String, preload: String, root: String, binds: String, hostRoot: String, seatFile: String): Int
     external fun nativeProbe(): String
     external fun nativeWcWidth(ucs: Int): Int
     // <jni-externs:end>

@@ -13,7 +13,40 @@ import com.example.zhengdao.zdjni.ZdJni
  */
 object SessionHostNative {
 
+    const val ENGINE_LEGACY = 0
+    const val ENGINE_VSEAT = 1
+
     data class Spawned(val paneId: Int, val pid: Int)
+
+    /**
+     * 配置虚席候选传输参数（仅由虚径 P0-3 启动规划库/受控候选入口调用）。
+     * 本调用不会切换默认引擎；引擎默认仍为 [ENGINE_LEGACY]。
+     */
+    fun configureVseat(
+        launcher: String,
+        preload: String,
+        root: String,
+        binds: String,
+        hostRoot: String,
+        seatFile: String,
+    ): Boolean {
+        if (!ZdJni.available) return false
+        return runCatching {
+            ZdJni.sessionHostConfigureVseat(launcher, preload, root, binds, hostRoot, seatFile) == 0
+        }.getOrDefault(false)
+    }
+
+    /** 显式选择后端引擎：0=生产 SessionHost，1=虚席候选（需已配置传输参数）。 */
+    fun setEngine(engine: Int): Boolean {
+        if (!ZdJni.available) return false
+        return runCatching { ZdJni.sessionHostSetEngine(engine) == 0 }.getOrDefault(false)
+    }
+
+    /** 查询当前后端引擎；JNI 不可用时按默认生产引擎返回。 */
+    fun engine(): Int {
+        if (!ZdJni.available) return ENGINE_LEGACY
+        return runCatching { ZdJni.sessionHostEngine() }.getOrDefault(ENGINE_LEGACY)
+    }
 
     /** 创建宿主并启动主 pane；失败返回 null。 */
     fun create(

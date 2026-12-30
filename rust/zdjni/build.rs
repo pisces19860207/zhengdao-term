@@ -57,6 +57,7 @@ fn main() {
         "rust/pty/src",
         "rust/probe/src",
         "rust/session/src",
+        "tools/zd-sv/vseat-host/src",
     ] {
         let path = repo.join(dir);
         println!("cargo:rerun-if-changed={}", path.display());
@@ -69,6 +70,17 @@ fn main() {
                 println!("cargo:rerun-if-changed={}", path.display());
                 files.push(path);
             }
+        }
+    }
+    for file_name in ["Cargo.toml", "Cargo.lock"] {
+        let path = repo
+            .join("tools")
+            .join("zd-sv")
+            .join("vseat-host")
+            .join(file_name);
+        if path.is_file() {
+            println!("cargo:rerun-if-changed={}", path.display());
+            files.push(path);
         }
     }
     println!("cargo:rerun-if-changed=build.rs");

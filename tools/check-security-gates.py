@@ -51,8 +51,10 @@ JNI_SOURCE_DIRS = (
     "rust/pty/src",
     "rust/probe/src",
     "rust/session/src",
+    "tools/zd-sv/vseat-host/src",
 )
 JNI_CRATES = ("zdjni", "core", "scene3d", "vt", "pty", "probe", "session")
+JNI_EXTRA_CRATE_PATHS = ("tools/zd-sv/vseat-host",)
 
 ACTION_VIEW_ALLOWLIST = {
     "app/src/main/kotlin/com/example/zhengdao/ExternalLinkOpener.kt",
@@ -231,6 +233,11 @@ for d in JNI_SOURCE_DIRS:
 for crate in JNI_CRATES:
     for filename in ("Cargo.toml", "Cargo.lock"):
         p = ROOT / "rust" / crate / filename
+        if p.is_file():
+            jni_files_for_digest[rel(p)] = p
+for crate_path in JNI_EXTRA_CRATE_PATHS:
+    for filename in ("Cargo.toml", "Cargo.lock"):
+        p = ROOT / crate_path / filename
         if p.is_file():
             jni_files_for_digest[rel(p)] = p
 
