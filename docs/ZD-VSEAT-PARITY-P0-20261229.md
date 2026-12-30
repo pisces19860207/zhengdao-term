@@ -49,10 +49,10 @@ DONE
   - `signal_guest_session_kill`（`:548-583`）只杀经 `/proc` 证明属于该 guest session 的进程组（`kill(-pg,SIGKILL)`）及存活成员；leader 仍存在时才 fallback 杀 leader；绝不按 host/App/canary/无关组杀。
   - `sweep_guest_session`（`:588-621`）有界循环确认会话内无活成员（忽略 `ignore_pid` 未回收 leader，容忍孤儿僵尸由 init 回收），超时上限明确。
   - `reaper_loop`（`:623-667`）：先 `waitid(P_PID, guest_pid, WEXITED|WNOWAIT)` 等 leader 变僵尸（仍持 pid/pgid，避免 PID/PGID 回收窗口），`sweep_guest_session(..., Some(guest_pid), 2000ms)` 清其余会话进程→`child.wait()` 回收 leader→再 sweep 500ms→发布 exit 状态。
-  - `spawn_inner` 失败路径（`:838-897`）：F8 修复失败、读线程 clone 失败、reaper 线程创建失败均组杀+sweep+回收；正常路径 `shutdown()`（`:1167-1191`）幂等：未 exit 则组杀、关闭 master、join reader/diag/reaper；`Drop for Session`（`:1341-1345`）调用 `shutdown()`。与既有 `b1_crash_reap`、canary 归属用例兼容。
+  - `spawn_inner` 失败路径（`:838-897`）：F8 修复失败、读线程 clone 失败、reaper 线程创建失败均组杀+sweep+回收；正常路径 `shutdown()`（`:1167-1191`）幂等：未 exit 则组杀、关闭 master、join reader/diag/reaper；`Drop for Session`（`:1341-1345`）调用 `shutdown()`。与既有 `b1_crash_reap`、canary 归属用例兼容。（**订正说明 2026-12-30，P0-5 前置欠账**：原文此处“reaper 线程创建失败……回收”不准确：该路径当时把 `child` move 进线程闭包，线程创建失败后无法 `wait()` 回收 leader，leader 会以僵尸留存至 host 退出。该欠账已在本单独立前置提交修复，用 `Arc<Mutex<Option<Child>>>` 保留失败时回收权并补失败注入回归；原始读数保留不改。）
 - 回归：
   - host 单测：`unix.rs:1388 canary_is_alive_reaps_zombie_as_dead`（Android arm64 实跑）。
-  - App 域 `p0_process_group_cleanup`（`suite.rs:3877-4003`，helper `smoke-vseat.c:2478 mode_p0_bg_cleanup`、dispatch `:2650`）：真实多进程后台作业 `p0-bg-cleanup` 覆盖正常 leader 退出（normal）、leader 异常退出（kill/crash）、失败／Drop 路径；断言后台 `sleep` 进程 pid 消失并被 wait/reap，host/App canary 仍存活；末尾可清理测试 canary（`kill(9)`+`wait()`）避免测试遗留。
+  - App 域 `p0_process_group_cleanup`（`suite.rs:3877-4003`，helper `smoke-vseat.c:2478 mode_p0_bg_cleanup`、dispatch `:2650`）：真实多进程后台作业 `p0-bg-cleanup` 覆盖正常 leader 退出（normal）、leader 异常退出（kill/crash）、失败／Drop 路径；断言后台 `sleep` 进程 pid 消失并被 wait/reap，host/App canary 仍存活；末尾可清理测试 canary（`kill(9)`+`wait()`）避免测试遗留。（**订正说明 2026-12-30，P0-5 前置欠账**：原文“失败／Drop 路径”仅指 `p0-bg-cleanup stay` 的 Drop 路径与既有 spawn 失败夹具；当时未覆盖“reaper 线程创建失败后的 leader 回收”。现已在独立前置提交补 `unix.rs` 失败注入与真实子进程无僵尸回归，并在 P0-5 新套件中保留该失败注入断言；原始 App 域读数保留不改。）
   - 真机读数：最终 App 域 `p0_process_group_cleanup=PASS`，日志 marker `ZD_VSEAT_P0_PROCESS_GROUP_OK`；变异与回归均在 46 项全量中通过（见 §6）。
 
 ### 3.2 默认 termios 对齐生产 + IUTF8 码点擦除

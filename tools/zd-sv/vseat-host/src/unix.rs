@@ -455,6 +455,7 @@ enum SpawnMode {
     PartialPreExecPublish,
     LockedBeforeSpawn,
     NoVseat,
+    ReaperThreadFail,
 }
 
 fn parse_proc_stat_pgrp_sid(text: &str) -> Option<(i32, i32)> {
@@ -726,6 +727,18 @@ impl Session {
         Self::spawn_inner(cfg, mirror_stdout, SpawnMode::NoVseat)
     }
 
+    /// Test fixture: inject a failure at the reaper-thread creation boundary
+    /// after the guest has been spawned. The spawn-failure cleanup path must
+    /// kill the guest session, reap the leader and leave no zombie behind.
+    /// This injects the error at the thread::Builder::spawn call boundary; it
+    /// does not exhaust OS thread resources to induce a real EAGAIN.
+    pub fn spawn_with_reaper_thread_failure(
+        cfg: &SessionConfig,
+        mirror_stdout: bool,
+    ) -> io::Result<Self> {
+        Self::spawn_inner(cfg, mirror_stdout, SpawnMode::ReaperThreadFail)
+    }
+
     fn spawn_inner(cfg: &SessionConfig, mirror_stdout: bool, mode: SpawnMode) -> io::Result<Self> {
         let seat = Arc::new(SharedSeat::create(&cfg.seat_file)?);
         match mode {
@@ -880,14 +893,40 @@ impl Session {
             })
         });
         let exit_for_reaper = Arc::clone(&exit_state);
-        let reaper = match thread::Builder::new()
-            .name("vseat-reaper".into())
-            .spawn(move || reaper_loop(child, guest_pid, host_pid, exit_for_reaper))
-        {
+        let child_slot = Arc::new(Mutex::new(Some(child)));
+        let reaper = if mode == SpawnMode::ReaperThreadFail {
+            Err(io::Error::new(
+                io::ErrorKind::Other,
+                "injected reaper thread spawn failure",
+            ))
+        } else {
+            let child_for_reaper = Arc::clone(&child_slot);
+            thread::Builder::new()
+                .name("vseat-reaper".into())
+                .spawn(move || {
+                    let child = child_for_reaper
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .take()
+                        .expect("reaper thread owns the child");
+                    reaper_loop(child, guest_pid, host_pid, exit_for_reaper)
+                })
+        };
+        let reaper = match reaper {
             Ok(h) => h,
             Err(e) => {
                 signal_guest_session_kill(guest_pid, host_pid);
                 let _ = master.shutdown(std::net::Shutdown::Both);
+                // On Builder::spawn failure the closure (and its Arc clone) is
+                // dropped before spawn returns, so the parent still owns the
+                // only Child handle. Reap the leader here instead of leaking a
+                // zombie until host exit.
+                let mut slot = child_slot.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(mut orphan) = slot.take() {
+                    let _ = orphan.kill();
+                    let _ = orphan.wait();
+                }
+                drop(slot);
                 if let Some(h) = diag_reader {
                     let _ = h.join();
                 }
@@ -1382,6 +1421,72 @@ mod tests {
         let seat = SharedSeat::create("/tmp/zd_vseat_test_seat_bump").unwrap();
         seat.fault_lock_page_for_test();
         assert_eq!(seat.bump_eof_seq(), Err(-16));
+    }
+
+    #[test]
+    fn reaper_spawn_failure_kills_and_reaps_leader_no_zombie() {
+        fn zombie_children_of_self() -> usize {
+            let self_pid = std::process::id() as i32;
+            let mut n = 0usize;
+            let dir = match std::fs::read_dir("/proc") {
+                Ok(d) => d,
+                Err(_) => return 0,
+            };
+            for ent in dir.flatten() {
+                let name = ent.file_name();
+                let name = name.to_string_lossy();
+                if name.is_empty() || !name.bytes().all(|b| b.is_ascii_digit()) {
+                    continue;
+                }
+                let text = match std::fs::read_to_string(format!("/proc/{}/stat", name)) {
+                    Ok(t) => t,
+                    Err(_) => continue,
+                };
+                let close = match text.rfind(')') {
+                    Some(c) => c,
+                    None => continue,
+                };
+                let mut parts = text[close + 1..].split_whitespace();
+                let state = parts.next().and_then(|s| s.bytes().next());
+                let ppid = parts.next().and_then(|s| s.parse::<i32>().ok());
+                if state == Some(b'Z') && ppid == Some(self_pid) {
+                    n += 1;
+                }
+            }
+            n
+        }
+        let before = zombie_children_of_self();
+        let shell = if cfg!(target_os = "android") {
+            "/system/bin/sh"
+        } else {
+            "/bin/sh"
+        };
+        let cfg = SessionConfig {
+            launcher: shell.to_string(),
+            preload: String::new(),
+            root: String::new(),
+            binds: String::new(),
+            host_root: String::new(),
+            seat_file: format!("/tmp/zd_vseat_reaper_fail_{}.bin", std::process::id()),
+            guest_path: "-c".to_string(),
+            guest_args: vec!["sleep 30".to_string()],
+            extra_env: Vec::new(),
+        };
+        let err = Session::spawn_with_reaper_thread_failure(&cfg, false)
+            .err()
+            .expect("injected reaper thread failure must fail spawn");
+        assert!(err.to_string().contains("injected reaper thread"));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if zombie_children_of_self() <= before {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "reaper spawn failure leaked a zombie child"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]
