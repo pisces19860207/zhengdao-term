@@ -213,6 +213,22 @@ echo "== vseat host linker: $HOST_LINKER"
 )
 cp "$HOST_CRATE/target/aarch64-linux-android/release/zd_vseat_host" "$OUT/arm64/zd_vseat_host"
 cp "$OUT/arm64/zd_vseat_host" "$OUT/build/apkroot/lib/arm64-v8a/libzd_vseat_host.so"
+
+echo "== build zd_vpath Rust host (first-party, P0-3 prod-launch candidate, arm64)"
+VPATH_HOST_CRATE="$ZDSV_DIR/vpath-host"
+if [ ! -f "$VPATH_HOST_CRATE/Cargo.lock" ]; then
+  echo "找不到 vpath-host Cargo.lock（P0-3 需要锁定依赖）" >&2
+  exit 2
+fi
+(
+  cd "$VPATH_HOST_CRATE"
+  CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$HOST_LINKER" \
+  RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384" \
+  cargo build --locked --release --offline --target aarch64-linux-android
+)
+cp "$VPATH_HOST_CRATE/target/aarch64-linux-android/release/zd_vpath_host" "$OUT/arm64/zd_vpath_host"
+cp "$OUT/arm64/zd_vpath_host" "$OUT/build/apkroot/lib/arm64-v8a/libzd_vpath_host.so"
+
 cp "$OUT/arm64/libzd_sv_launch.so" "$OUT/build/apkroot/lib/arm64-v8a/libzd_sv_launch.so"
 cp "$OUT/x86_64/libzd_sv_launch.so" "$OUT/build/apkroot/lib/x86_64/libzd_sv_launch.so"
 cp "$OUT/arm64/libzd_bench.so" "$OUT/build/apkroot/lib/arm64-v8a/libzd_bench.so"
@@ -241,7 +257,7 @@ if command -v zip >/dev/null 2>&1; then
 else
   (cd "$OUT/build/apkroot" && "$JAR" uf "$(host_path "$OUT/build/unsigned.apk")" \
     classes.dex lib/arm64-v8a/libzd_sv_launch.so lib/arm64-v8a/libzd_bench.so \
-    lib/arm64-v8a/libzd_vseat_host.so \
+    lib/arm64-v8a/libzd_vseat_host.so lib/arm64-v8a/libzd_vpath_host.so \
     lib/x86_64/libzd_sv_launch.so lib/x86_64/libzd_bench.so)
 fi
 "$ZIPALIGN" -f 4 "$(host_path "$OUT/build/unsigned.apk")" "$(host_path "$OUT/build/aligned.apk")"
@@ -254,7 +270,7 @@ fi
 echo "== done"
 ls -l "$OUT/zdsv-probe.apk" \
       "$OUT/arm64/libzd_sv.so" "$OUT/arm64/libzd_sv_launch.so" "$OUT/arm64/libzd_bench.so" \
-      "$OUT/arm64/zd_vseat_host" "$OUT/arm64/zd_sv_vseat_test" \
+      "$OUT/arm64/zd_vseat_host" "$OUT/arm64/zd_vpath_host" "$OUT/arm64/zd_sv_vseat_test" \
       "$OUT/x86_64/libzd_sv.so" "$OUT/x86_64/libzd_sv_launch.so" "$OUT/x86_64/libzd_bench.so" \
       "$OUT/arm64/zd_sv_sigtest" "$OUT/x86_64/zd_sv_sigtest" \
       "$OUT/arm64/zd_sv_hotpath_test" "$OUT/x86_64/zd_sv_hotpath_test" \
@@ -263,7 +279,7 @@ ls -l "$OUT/zdsv-probe.apk" \
       "$OUT/arm64/zd_sv_argv_test" "$OUT/x86_64/zd_sv_argv_test"
 if command -v sha256sum >/dev/null 2>&1; then
   sha256sum "$OUT/arm64/libzd_sv.so" "$OUT/x86_64/libzd_sv.so" \
-            "$OUT/arm64/zd_vseat_host" "$OUT/arm64/zd_sv_vseat_test" \
+            "$OUT/arm64/zd_vseat_host" "$OUT/arm64/zd_vpath_host" "$OUT/arm64/zd_sv_vseat_test" \
             "$OUT/arm64/libzd_bench.so" "$OUT/x86_64/libzd_bench.so" \
             "$OUT/arm64/zd_sv_hotpath_test" "$OUT/x86_64/zd_sv_hotpath_test" \
             "$OUT/arm64/zd_sv_identity_test" "$OUT/x86_64/zd_sv_identity_test" \

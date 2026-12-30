@@ -1,0 +1,25 @@
+[package]
+name = "zd_vpath_host"
+version = "0.1.0"
+edition = "2021"
+description = "证道终端虚径（zd_sv）生产等价会话宿主候选（复用第一方 zd_pty，零新增第三方 crate；默认不接入生产）"
+publish = false
+
+[lib]
+name = "zd_vpath_host"
+path = "src/lib.rs"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "zd_vpath_host"
+path = "src/main.rs"
+
+[dependencies]
+zd_vpath_launch = { path = "../vpath-launch" }
+zd_pty = { path = "../../../rust/pty" }
+libc = "0.2"
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true
