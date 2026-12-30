@@ -244,6 +244,49 @@
 #define __NR_recvmmsg 299
 #endif
 #endif
+#ifndef __NR_getuid
+#if defined(__aarch64__)
+#define __NR_getuid 174
+#define __NR_geteuid 175
+#define __NR_getgid 176
+#define __NR_getegid 177
+#define __NR_getresuid 148
+#define __NR_getresgid 150
+#define __NR_setuid 146
+#define __NR_setgid 144
+#define __NR_setreuid 145
+#define __NR_setregid 143
+#define __NR_setresuid 147
+#define __NR_setresgid 149
+#define __NR_setgroups 159
+#define __NR_capset 91
+#define __NR_sethostname 161
+#define __NR_setdomainname 162
+#define __NR_chroot 51
+#define __NR_getsockopt 209
+#define __NR_fstat 80
+#elif defined(__x86_64__)
+#define __NR_getuid 102
+#define __NR_geteuid 107
+#define __NR_getgid 104
+#define __NR_getegid 108
+#define __NR_getresuid 118
+#define __NR_getresgid 120
+#define __NR_setuid 105
+#define __NR_setgid 106
+#define __NR_setreuid 113
+#define __NR_setregid 114
+#define __NR_setresuid 117
+#define __NR_setresgid 119
+#define __NR_setgroups 116
+#define __NR_capset 126
+#define __NR_sethostname 170
+#define __NR_setdomainname 171
+#define __NR_chroot 161
+#define __NR_getsockopt 55
+#define __NR_fstat 5
+#endif
+#endif
 #ifndef __NR_dup3
 #if defined(__aarch64__)
 #define __NR_dup3 24
@@ -618,6 +661,12 @@ static int g_rootfd = -1;
 static struct bind_ent g_binds[ZD_MAX_BINDS];
 static int g_nbinds;
 static int g_filter_ready;
+// Opt-in fake-root virtual identity (ZD_SV_FAKE_ROOT=1). Disabled by default:
+// when zero, no identity syscall is added to the seccomp trap table and all
+// existing behavior remains unchanged. When enabled, observable identity
+// calls match production zd_proot -0 semantics (static virtual root identity,
+// not a dynamic Linux UID/GID state machine).
+static int g_fake_root;
 // vfork-child -> parent exec completion channel (MAP_SHARED anon page)
 static volatile int *g_exec_notify_page;
 static int g_exec_notify_active;
@@ -674,9 +723,24 @@ static uint64_t g_exec_new_env[ZD_MAX_EXEC_VEC];
 static char *g_exec_shebang_argv[ZD_MAX_SHEBANG_DEPTH + 1][ZD_MAX_EXEC_VEC];
 static char g_root_host[512];
 static void sigsys_handler(int sig, siginfo_t *info, void *uctx);
+static int zgettid(void);
+static int fd_to_host_path(int fd, char *out, size_t cap);
+static int cwd_to_guest_base(char *out, size_t cap);
+static int proc_parse_fd_digits(const char *s, size_t n, int *out_fd);
+static int proc_virtual_link_target_at(int dirfd, const char *comp,
+                                       char *out, size_t cap, int *out_err);
 // Logical guest cwd, used as a fallback when the host getcwd syscall is
 // trapped by an outer (e.g. Android app) seccomp filter and returns -ENOSYS.
 static char g_guest_cwd[ZD_MAX_PATH] = "/";
+// Guest-visible executable path for /proc/self/exe, /proc/thread-self/exe,
+// /proc/<own-pid>/exe and /proc/self/fd/exe. Populated from the resolved guest
+// path on every successful execve and never from the host launcher/loader path.
+static char g_guest_exe[ZD_MAX_PATH];
+// Exec-path capture scratch kept in BSS so the vfork/posix_spawn emulation
+// child does not add large stack frames to do_execve_fd()/resolve_abs_ex().
+// zd_sv serializes in-process exec, so a single pending slot is sufficient.
+static char g_exec_exe_host[ZD_MAX_PATH];
+static char g_exec_exe_guest[ZD_MAX_PATH];
 
 // Opt-in prototype statistics (ZD_SV_STATS=1). Disabled by default so normal
 // paths carry only a predictable branch; counters are best-effort under
@@ -1163,15 +1227,35 @@ static int proc_self_subpath_allowed(const char *sub)
     size_t n = (size_t)(e - p);
     const char *rest = e;
     if (policy_comp_eq(p, n, "status") || policy_comp_eq(p, n, "maps") ||
-        policy_comp_eq(p, n, "comm") || policy_comp_eq(p, n, "task") ||
-        policy_comp_eq(p, n, "root")) {
+        policy_comp_eq(p, n, "comm") ||
+        policy_comp_eq(p, n, "root") || policy_comp_eq(p, n, "exe") ||
+        policy_comp_eq(p, n, "cwd")) {
         return *rest == 0;
+    }
+    if (policy_comp_eq(p, n, "task")) {
+        if (*rest == 0) return 1;
+        if (*rest != '/') return 0;
+        const char *t = rest + 1;
+        const char *te = t;
+        while (*te >= '0' && *te <= '9') te++;
+        int tid = 0;
+        if (te == t || *te != '/' ||
+            !proc_parse_fd_digits(t, (size_t)(te - t), &tid) ||
+            tid != zgettid()) {
+            return 0;
+        }
+        const char *leaf = te + 1;
+        return zscmp(leaf, "exe") == 0 || zscmp(leaf, "cwd") == 0 ||
+               zscmp(leaf, "root") == 0;
     }
     if (policy_comp_eq(p, n, "fd")) {
         if (*rest == 0) return 1;
         if (*rest != '/') return 0;
         const char *q = rest + 1;
         if (!*q) return 0;
+        // /dev/fd/exe resolves through /proc/self/fd/exe to the same virtual
+        // guest executable link handled by proc_virtual_link_target_at().
+        if (zscmp(q, "exe") == 0) return 1;
         for (const char *t = q; *t; t++) {
             if (*t < '0' || *t > '9') return 0;
         }
@@ -1455,8 +1539,23 @@ static int resolve_abs_ex(const char *path, int follow_final, int reject_symlink
             if (final_is_magic && is_internal_fd(final_magic_fd)) {
                 err = -ENOENT; goto fail;
             }
-            long rl = gate6(__NR_readlinkat, cur_fd, (long)(uintptr_t)comp,
-                            (long)(uintptr_t)linkbuf, sizeof(linkbuf) - 1, 0, 0);
+            long rl;
+            {
+                int verr = 0;
+                if (cur_bind && cur_bind->kind == ZD_BIND_PROC &&
+                    proc_virtual_link_target_at(cur_fd, comp, linkbuf,
+                                                sizeof(linkbuf), &verr)) {
+                    if (verr != 0) { err = verr; goto fail; }
+                    size_t vl = zslen(linkbuf);
+                    if (vl == 0 || vl >= sizeof(linkbuf)) {
+                        err = -ENAMETOOLONG; goto fail;
+                    }
+                    rl = (long)vl;
+                } else {
+                    rl = gate6(__NR_readlinkat, cur_fd, (long)(uintptr_t)comp,
+                               (long)(uintptr_t)linkbuf, sizeof(linkbuf) - 1, 0, 0);
+                }
+            }
             if (rl > 0) {
                 if (reject_symlinks) { err = -ELOOP; goto fail; }
                 if (no_magiclinks && cur_bind && cur_bind->kind == ZD_BIND_PROC) {
@@ -1526,8 +1625,23 @@ static int resolve_abs_ex(const char *path, int follow_final, int reject_symlink
         if (mid_is_magic && is_internal_fd(mid_magic_fd)) {
             err = -ENOENT; goto fail;
         }
-        long rl = gate6(__NR_readlinkat, cur_fd, (long)(uintptr_t)comp,
-                        (long)(uintptr_t)linkbuf, sizeof(linkbuf) - 1, 0, 0);
+        long rl;
+        {
+            int verr = 0;
+            if (cur_bind && cur_bind->kind == ZD_BIND_PROC &&
+                proc_virtual_link_target_at(cur_fd, comp, linkbuf,
+                                            sizeof(linkbuf), &verr)) {
+                if (verr != 0) { err = verr; goto fail; }
+                size_t vl = zslen(linkbuf);
+                if (vl == 0 || vl >= sizeof(linkbuf)) {
+                    err = -ENAMETOOLONG; goto fail;
+                }
+                rl = (long)vl;
+            } else {
+                rl = gate6(__NR_readlinkat, cur_fd, (long)(uintptr_t)comp,
+                           (long)(uintptr_t)linkbuf, sizeof(linkbuf) - 1, 0, 0);
+            }
+        }
         if (rl > 0) {
             if (reject_symlinks || (no_magiclinks && cur_bind &&
                                     cur_bind->kind == ZD_BIND_PROC)) {
@@ -1779,6 +1893,84 @@ static int host_path_to_guest(const char *host, char *out, size_t cap)
     return -ENOENT;
 }
 
+// Minimal-stack variant of fd_to_guest_path() used on the exec critical path
+// (including vfork/posix_spawn emulation children, whose stack margin is small).
+// Stores the resolved guest executable path in g_exec_exe_guest.
+static int capture_exec_guest_path(int fd, const char *guest_path)
+{
+    g_exec_exe_guest[0] = 0;
+    if (fd >= 0) {
+        char proc[48];
+        if (zscpy(proc, sizeof(proc), "/proc/self/fd/") == 0) {
+            char num[16];
+            int ni = 0, v = fd;
+            if (v == 0) num[ni++] = '0';
+            while (v > 0 && ni < (int)sizeof(num) - 1) {
+                num[ni++] = (char)('0' + (v % 10));
+                v /= 10;
+            }
+            for (int i = 0; i < ni / 2; i++) {
+                char t = num[i]; num[i] = num[ni - 1 - i]; num[ni - 1 - i] = t;
+            }
+            num[ni] = 0;
+            if (ni > 0 && zscat(proc, sizeof(proc), num) == 0) {
+                long n = gate6(__NR_readlinkat, AT_FDCWD,
+                               (long)(uintptr_t)proc,
+                               (long)(uintptr_t)g_exec_exe_host,
+                               (long)(sizeof(g_exec_exe_host) - 1), 0, 0);
+                if (n > 0 && n < (long)sizeof(g_exec_exe_host)) {
+                    g_exec_exe_host[n] = 0;
+                    size_t rl = zslen(g_root_host);
+                    if (rl > 0 && zsncmp(g_exec_exe_host, g_root_host, rl) == 0 &&
+                        (g_exec_exe_host[rl] == 0 ||
+                         g_exec_exe_host[rl] == '/')) {
+                        (void)zscpy(g_exec_exe_guest, sizeof(g_exec_exe_guest),
+                                    g_exec_exe_host[rl] == 0
+                                        ? "/"
+                                        : g_exec_exe_host + rl);
+                    } else {
+                        int best = -1;
+                        size_t best_len = 0;
+                        for (int i = 0; i < g_nbinds; i++) {
+                            size_t hl = zslen(g_binds[i].host);
+                            if (hl == 0 ||
+                                zsncmp(g_exec_exe_host, g_binds[i].host, hl) != 0)
+                                continue;
+                            if (g_exec_exe_host[hl] != 0 &&
+                                g_exec_exe_host[hl] != '/')
+                                continue;
+                            if (best == -1 || hl > best_len) {
+                                best = i;
+                                best_len = hl;
+                            }
+                        }
+                        if (best >= 0 &&
+                            zscpy(g_exec_exe_guest, sizeof(g_exec_exe_guest),
+                                  g_binds[best].guest) == 0) {
+                            if (g_exec_exe_host[best_len] == '/') {
+                                (void)zscat(g_exec_exe_guest,
+                                            sizeof(g_exec_exe_guest),
+                                            g_exec_exe_host + best_len);
+                            }
+                        } else if (best >= 0) {
+                            g_exec_exe_guest[0] = 0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (g_exec_exe_guest[0] == '/') return 1;
+    g_exec_exe_guest[0] = 0;
+    if (guest_path && guest_path[0] == '/' &&
+        zsncmp(guest_path, "/proc/", 6) != 0 &&
+        zsncmp(guest_path, "/dev/fd", 7) != 0 &&
+        zscpy(g_exec_exe_guest, sizeof(g_exec_exe_guest), guest_path) == 0) {
+        return 1;
+    }
+    return 0;
+}
+
 // Convert a host fd pointing inside the guest rootfs/binds back to a guest
 // path using /proc/self/fd (host path is read directly through the gate).
 static int fd_to_guest_path(int fd, char *out, size_t cap)
@@ -1989,6 +2181,123 @@ static int proc_fd_dir_comp_is_magic(const struct bind_ent *b, int dirfd,
 {
     if (!b || b->kind != ZD_BIND_PROC) return 0;
     return proc_fd_dir_path_comp_is_magic(dirfd, comp, out_fd);
+}
+
+// Resolve the P0-2 virtual proc links for this process only:
+//   /proc/{self|thread-self|<own-pid>}{exe,cwd,root}
+//   /proc/<own-pid>/task/<own-tid>/{exe,cwd,root}
+//   /proc/{self|thread-self|<own-pid>}/fd/exe (also reached via /dev/fd/exe)
+// Returns 1 when comp is recognized (and fills out/out_err), 0 otherwise so
+// callers take the normal host symlink path. Host launcher/loader paths are
+// never returned; a missing guest exe fails closed with -ENOENT.
+static int proc_virtual_link_target_at(int dirfd, const char *comp,
+                                       char *out, size_t cap, int *out_err)
+{
+    if (out_err) *out_err = 0;
+    if (!comp || !*comp) return 0;
+    int is_exe = (zscmp(comp, "exe") == 0);
+    int is_cwd = (zscmp(comp, "cwd") == 0);
+    int is_root = (zscmp(comp, "root") == 0);
+    if (!is_exe && !is_cwd && !is_root) return 0;
+    char hp[256];
+    if (fd_to_host_path(dirfd, hp, sizeof(hp)) != 0) return 0;
+    if (zsncmp(hp, "/proc/", 6) != 0) return 0;
+    const char *p = hp + 6;
+    const char *e = p;
+    while (*e >= '0' && *e <= '9') e++;
+    int pid = 0;
+    if (e == p || !proc_parse_fd_digits(p, (size_t)(e - p), &pid)) return 0;
+    if (pid != zgetpid()) {
+        // Other guest PIDs are out of P0-2 scope; fail closed instead of
+        // letting the resolver follow host /proc/<pid>/exe and leak host paths.
+        if (out_err) *out_err = -ENOENT;
+        return 1;
+    }
+    int is_fd_dir = 0;
+    if (*e == 0) {
+        // /proc/<own-pid>
+    } else if (zscmp(e, "/fd") == 0) {
+        is_fd_dir = 1;
+    } else if (zsncmp(e, "/task/", 6) == 0) {
+        const char *t = e + 6;
+        const char *te = t;
+        while (*te >= '0' && *te <= '9') te++;
+        int tid = 0;
+        if (te == t || *te != 0 ||
+            !proc_parse_fd_digits(t, (size_t)(te - t), &tid)) {
+            return 0;
+        }
+        if (tid != zgettid()) {
+            if (out_err) *out_err = -ENOENT;
+            return 1;
+        }
+    } else {
+        return 0;
+    }
+    if (is_fd_dir && !is_exe) return 0;
+    if (is_root) {
+        if (!out || cap < 2) {
+            if (out_err) *out_err = -ENAMETOOLONG;
+            return 1;
+        }
+        out[0] = '/';
+        out[1] = 0;
+        return 1;
+    }
+    if (is_cwd) {
+        if (!out || cap < 2) {
+            if (out_err) *out_err = -ENAMETOOLONG;
+            return 1;
+        }
+        if (cwd_to_guest_base(out, cap) != 0) {
+            out[0] = '/';
+            out[1] = 0;
+        }
+        return 1;
+    }
+    if (!g_guest_exe[0] || g_guest_exe[0] != '/') {
+        if (out_err) *out_err = -ENOENT;
+        return 1;
+    }
+    if (!out || zscpy(out, cap, g_guest_exe) != 0) {
+        if (out_err) *out_err = -ENAMETOOLONG;
+        return 1;
+    }
+    return 1;
+}
+
+// Write a virtual proc link target to the guest buffer with Linux readlink
+// semantics: return bytes copied without NUL termination, never write past
+// bufsiz, EINVAL for bufsiz == 0, EFAULT for a bad buffer. Returns 1 when the
+// component was a virtual proc leaf, 0 when the caller should use host readlink.
+static __attribute__((noinline)) int proc_virtual_readlink_try(
+    int dirfd, const char *comp, void *ubuf, size_t ubufsz, long *out_ret)
+{
+    char tgt[ZD_MAX_PATH];
+    int verr = 0;
+    if (!proc_virtual_link_target_at(dirfd, comp, tgt, sizeof(tgt), &verr)) {
+        return 0;
+    }
+    if (verr != 0) {
+        *out_ret = verr;
+        return 1;
+    }
+    if (ubufsz == 0) {
+        *out_ret = -EINVAL;
+        return 1;
+    }
+    if (ubuf == NULL) {
+        *out_ret = -EFAULT;
+        return 1;
+    }
+    size_t vlen = zslen(tgt);
+    size_t copy = vlen < ubufsz ? vlen : ubufsz;
+    if (copy && zdsv_user_write(ubuf, tgt, copy) != 0) {
+        *out_ret = -EFAULT;
+        return 1;
+    }
+    *out_ret = (long)copy;
+    return 1;
 }
 
 // Return the logical guest cwd for AT_FDCWD-relative path resolution.
@@ -3998,6 +4307,180 @@ static long vseat_handle_ioctl(int fd, unsigned long request, void *arg,
     }
 }
 
+// ===== opt-in fake-root virtual identity helpers =====
+// Only called from the SIGSYS handler when g_fake_root is enabled (or from
+// the fast stat path, which checks g_fake_root before zeroing). Guest memory
+// is always accessed through zdsv_user_read/write so a bad guest pointer
+// returns -EFAULT instead of raising SIGSEGV in the handler.
+
+static int identity_zero_guest_u32(void *base, size_t off)
+{
+    uintptr_t a = (uintptr_t)base;
+    if (a != 0 && a > UINTPTR_MAX - off) return -EFAULT;
+    uint32_t zero = 0;
+    if (zdsv_user_write((void *)(a + off), &zero, sizeof(zero)) != 0) {
+        return -EFAULT;
+    }
+    return 0;
+}
+
+static long identity_getresx(long p0, long p1, long p2)
+{
+    if (p0 == 0 || p1 == 0 || p2 == 0) return -EFAULT;
+    uint32_t zero = 0;
+    if (zdsv_user_write((void *)(uintptr_t)p0, &zero, sizeof(zero)) != 0 ||
+        zdsv_user_write((void *)(uintptr_t)p1, &zero, sizeof(zero)) != 0 ||
+        zdsv_user_write((void *)(uintptr_t)p2, &zero, sizeof(zero)) != 0) {
+        return -EFAULT;
+    }
+    return 0;
+}
+
+static long identity_fixup_stat_result(long nr, long ret, unsigned long guest_ptr)
+{
+    if (!g_fake_root || ret != 0) return ret;
+    if (nr == __NR_newfstatat) {
+        if (identity_zero_guest_u32((void *)(uintptr_t)guest_ptr,
+                                    offsetof(struct stat, st_uid)) != 0 ||
+            identity_zero_guest_u32((void *)(uintptr_t)guest_ptr,
+                                    offsetof(struct stat, st_gid)) != 0) {
+            return -EFAULT;
+        }
+    } else if (nr == __NR_statx) {
+        if (identity_zero_guest_u32((void *)(uintptr_t)guest_ptr,
+                                    offsetof(struct statx, stx_uid)) != 0 ||
+            identity_zero_guest_u32((void *)(uintptr_t)guest_ptr,
+                                    offsetof(struct statx, stx_gid)) != 0) {
+            return -EFAULT;
+        }
+    }
+    return ret;
+}
+
+static long identity_validate_setgroups(unsigned long size, unsigned long listp)
+{
+    // Production zd_proot -0 treats a well-formed setgroups call as success.
+    // Keep the same success result for valid input, while rejecting malformed
+    // pointers/counts instead of silently accepting them.
+    if (size > 65536UL) return -EINVAL;
+    if (size == 0) return 0;
+    if (listp == 0) return -EFAULT;
+    for (unsigned long i = 0; i < size; i++) {
+        uintptr_t off = (uintptr_t)i * sizeof(uint32_t);
+        if (listp > UINTPTR_MAX - off) return -EFAULT;
+        uint32_t gid = 0;
+        if (zdsv_user_read(&gid, (const void *)(uintptr_t)(listp + off),
+                           sizeof(gid)) != 0) {
+            return -EFAULT;
+        }
+    }
+    return 0;
+}
+
+struct zd_cap_header_local {
+    uint32_t version;
+    int32_t pid;
+};
+struct zd_cap_data_local {
+    uint32_t effective;
+    uint32_t permitted;
+    uint32_t inheritable;
+};
+
+static long identity_validate_capset(unsigned long hdr, unsigned long data)
+{
+    // capset(NULL, NULL) is exercised by the production identity fixture and
+    // must remain a successful no-op. Non-null arguments are only checked for
+    // guest-memory readability; no host capability change is attempted.
+    if (hdr != 0) {
+        struct zd_cap_header_local h;
+        if (zdsv_user_read(&h, (const void *)(uintptr_t)hdr, sizeof(h)) != 0) {
+            return -EFAULT;
+        }
+    }
+    if (data != 0) {
+        struct zd_cap_data_local d[2];
+        if (zdsv_user_read(d, (const void *)(uintptr_t)data, sizeof(d)) != 0) {
+            return -EFAULT;
+        }
+    }
+    return 0;
+}
+
+static int identity_fd_is_unix(int fd)
+{
+    struct sockaddr_storage ss;
+    socklen_t sl = (socklen_t)sizeof(ss);
+    memset(&ss, 0, sizeof(ss));
+    long gr = gate6(__NR_getsockname, fd, (long)(uintptr_t)&ss,
+                    (long)(uintptr_t)&sl, 0, 0, 0);
+    return gr == 0 && sl >= (socklen_t)sizeof(ss.ss_family) &&
+           ss.ss_family == AF_UNIX;
+}
+
+static long identity_getsockopt(unsigned long *r)
+{
+    int level = (int)r[1];
+    int optname = (int)r[2];
+    if (level != SOL_SOCKET || optname != SO_PEERCRED) {
+        // Every other getsockopt is an untouched direct pass-through.
+        return gate6(__NR_getsockopt, (long)r[0], (long)r[1], (long)r[2],
+                     (long)r[3], (long)r[4], 0);
+    }
+    // For SO_PEERCRED, if optlen itself is unreadable let the kernel produce
+    // the exact error for the original call (including EBADF ordering).
+    int in_len = 0;
+    if (r[4] == 0 ||
+        zdsv_user_read(&in_len, (const void *)(uintptr_t)r[4], sizeof(in_len)) != 0) {
+        return gate6(__NR_getsockopt, (long)r[0], (long)r[1], (long)r[2],
+                     (long)r[3], (long)r[4], 0);
+    }
+    if (in_len < 0) return -EINVAL;
+    unsigned char buf[128];
+    memset(buf, 0, sizeof(buf));
+    int out_len = in_len;
+    if (out_len > (int)sizeof(buf)) out_len = (int)sizeof(buf);
+    long rr = gate6(__NR_getsockopt, (long)r[0], level, optname,
+                    (long)(uintptr_t)buf, (long)(uintptr_t)&out_len, 0);
+    if (rr != 0) return rr;
+    if (out_len < 0 || out_len > (int)sizeof(buf)) return -EINVAL;
+    if (identity_fd_is_unix((int)r[0])) {
+        // Linux copies min(optlen, sizeof(struct ucred)) bytes: bytes 0..3
+        // are pid, bytes 4..11 are uid/gid. Keep pid and clear every returned
+        // uid/gid byte, including short buffers (e.g. optlen 5..11).
+        int clear_start = (int)offsetof(struct ucred, uid);
+        int clear_end = out_len < (int)sizeof(struct ucred)
+                            ? out_len
+                            : (int)sizeof(struct ucred);
+        if (clear_end > clear_start) {
+            memset(buf + clear_start, 0, (size_t)(clear_end - clear_start));
+        }
+    }
+    if (out_len > 0 &&
+        zdsv_user_write((void *)(uintptr_t)r[3], buf, (size_t)out_len) != 0) {
+        return -EFAULT;
+    }
+    if (zdsv_user_write((void *)(uintptr_t)r[4], &out_len,
+                        sizeof(out_len)) != 0) {
+        return -EFAULT;
+    }
+    return 0;
+}
+
+static long identity_fstat_guest(int fd, unsigned long ustat)
+{
+    if (fd < 0 || is_internal_fd(fd) || !zfd_alive(fd)) return -EBADF;
+    struct stat st;
+    long rr = gate6(__NR_fstat, fd, (long)(uintptr_t)&st, 0, 0, 0, 0);
+    if (rr != 0) return rr;
+    st.st_uid = 0;
+    st.st_gid = 0;
+    if (zdsv_user_write((void *)(uintptr_t)ustat, &st, sizeof(st)) != 0) {
+        return -EFAULT;
+    }
+    return 0;
+}
+
 // Page-granular copy of a NUL-terminated guest string. Reading up to the next
 // page boundary first avoids faulting on an unmapped page right after a valid
 // string that ends at the end of a mapped page.
@@ -5358,6 +5841,10 @@ static int do_execve_fd(int fd, int close_fd, const char *guest_path,
         }
         interp_mapped = 1;
     }
+    // Resolve the final executed guest file path while fd is still open. Uses
+    // BSS scratch (no extra KB-sized stack frame in a vfork-style child). The
+    // guest /proc/self/exe view must never expose the host launcher path.
+    int have_final_exe = capture_exec_guest_path(fd, guest_path);
     if (has_interp) {
         gate6(__NR_close, ifd, 0, 0, 0, 0, 0);
         ifd = -1;
@@ -5501,6 +5988,9 @@ static int do_execve_fd(int fd, int close_fd, const char *guest_path,
     zd_close_cloexec_fds();
     vseat_seat_remap_after_exec();
     zd_reset_guest_signals();
+    if (have_final_exe && g_exec_exe_guest[0] == '/') {
+        (void)zscpy(g_guest_exe, sizeof(g_guest_exe), g_exec_exe_guest);
+    }
 
     *out_entry = interp_obj.entry;
     *out_sp = sp;
@@ -6175,6 +6665,10 @@ static int zd_fast_stat_simple(const char *path, int follow, long guest_flags,
     long fr = gate6(__NR_fstat, pfd, (long)(uintptr_t)&st, 0, 0, 0, 0);
     gate6(__NR_close, pfd, 0, 0, 0, 0, 0);
     if (fr < 0) return 0;
+    if (g_fake_root) {
+        st.st_uid = 0;
+        st.st_gid = 0;
+    }
     if (zdsv_user_write(guest_st, &st, sizeof(st)) != 0) {
         *out_ret = -EFAULT;
     } else {
@@ -6233,6 +6727,55 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
 {
     *jumped = 0;
     long ret = -ENOSYS;
+
+    // Opt-in fake-root virtual identity (ZD_SV_FAKE_ROOT=1). This block is
+    // only reachable when the identity syscalls are present in the trap table
+    // installed by install_filter(); with the switch off the table and old
+    // behavior are untouched. It matches production zd_proot -0's static
+    // virtual root identity and never changes host credentials/files/UTS.
+    if (g_fake_root) {
+        if (nr == __NR_getuid || nr == __NR_geteuid ||
+            nr == __NR_getgid || nr == __NR_getegid) {
+            r[0] = 0;
+            return;
+        }
+        if (nr == __NR_getresuid || nr == __NR_getresgid) {
+            r[0] = (unsigned long)identity_getresx((long)r[0], (long)r[1],
+                                                   (long)r[2]);
+            return;
+        }
+        if (nr == __NR_setuid || nr == __NR_setgid ||
+            nr == __NR_setreuid || nr == __NR_setregid ||
+            nr == __NR_setresuid || nr == __NR_setresgid) {
+            r[0] = 0;
+            return;
+        }
+        if (nr == __NR_setgroups) {
+            r[0] = (unsigned long)identity_validate_setgroups(r[0], r[1]);
+            return;
+        }
+        if (nr == __NR_capset) {
+            r[0] = (unsigned long)identity_validate_capset(r[0], r[1]);
+            return;
+        }
+        if (nr == __NR_fchown || nr == __NR_fchownat) {
+            r[0] = 0;
+            return;
+        }
+        if (nr == __NR_chroot || nr == __NR_sethostname ||
+            nr == __NR_setdomainname) {
+            r[0] = 0;
+            return;
+        }
+        if (nr == __NR_fstat) {
+            r[0] = (unsigned long)identity_fstat_guest((int)r[0], r[1]);
+            return;
+        }
+        if (nr == __NR_getsockopt) {
+            r[0] = (unsigned long)identity_getsockopt(r);
+            return;
+        }
+    }
 
     if (nr == ZD_NR_getdents64) {
         if (is_internal_fd((int)r[0])) {
@@ -8129,6 +8672,11 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             ret = fdok ? gate6(nr, (long)r[0], (long)(uintptr_t)path, (long)r[2],
                                (long)r[3], (long)r[4], (long)r[5])
                        : -EBADF;
+            if (nr == __NR_newfstatat) {
+                ret = identity_fixup_stat_result(nr, ret, r[2]);
+            } else if (nr == __NR_statx) {
+                ret = identity_fixup_stat_result(nr, ret, r[4]);
+            }
             r[0] = (unsigned long)ret;
             return;
         }
@@ -8324,8 +8872,16 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
                                 sizeof(name), &ro);
             if (rr != 0) { ret = rr; break; }
             if (nr == __NR_readlinkat) {
+                long vret = -ENOENT;
                 int magic_fd = -1;
-                if (proc_fd_dir_path_comp_is_magic(dfd, name, &magic_fd)) {
+                int maybe_vlink = (zscmp(name, "exe") == 0 ||
+                    zscmp(name, "cwd") == 0 || zscmp(name, "root") == 0);
+                if (maybe_vlink &&
+                    proc_virtual_readlink_try(dfd, name,
+                                              (void *)(uintptr_t)r[2],
+                                              (size_t)r[3], &vret)) {
+                    ret = vret;
+                } else if (proc_fd_dir_path_comp_is_magic(dfd, name, &magic_fd)) {
                     ret = proc_fd_readlink_view(magic_fd,
                                                 (void *)(uintptr_t)r[2],
                                                 (size_t)r[3]);
@@ -8410,6 +8966,11 @@ static void handle_syscall(ucontext_t *uc, unsigned long *r, long nr, int *jumpe
             }
             if (owned) gate6(__NR_close, dfd, 0, 0, 0, 0, 0);
             break;
+        }
+        if (nr == __NR_newfstatat) {
+            ret = identity_fixup_stat_result(nr, ret, r[2]);
+        } else if (nr == __NR_statx) {
+            ret = identity_fixup_stat_result(nr, ret, r[4]);
         }
         r[0] = (unsigned long)ret;
         return;
@@ -8706,6 +9267,27 @@ static int install_filter(void)
         filter[n++] = (struct sock_filter){ .code = BPF_JMP | BPF_JEQ | BPF_K,
                                              .jt = 0, .jf = 0, .k = (uint32_t)trapped[i] };
     }
+    if (g_fake_root) {
+        // Identity syscalls are trapped only when ZD_SV_FAKE_ROOT=1 so the
+        // default filter table and old behavior are bit-for-bit unchanged.
+        static const int trapped_identity[] = {
+            __NR_getuid, __NR_geteuid, __NR_getgid, __NR_getegid,
+            __NR_getresuid, __NR_getresgid,
+            __NR_setuid, __NR_setgid, __NR_setreuid, __NR_setregid,
+            __NR_setresuid, __NR_setresgid, __NR_setgroups, __NR_capset,
+            __NR_fstat, __NR_getsockopt,
+            __NR_chroot, __NR_sethostname, __NR_setdomainname,
+        };
+        for (unsigned i = 0; i < sizeof(trapped_identity) / sizeof(trapped_identity[0]); i++) {
+            if (ntrap >= 192) {
+                return -1;
+            }
+            trap_jeq[ntrap++] = n;
+            filter[n++] = (struct sock_filter){ .code = BPF_JMP | BPF_JEQ | BPF_K,
+                                                 .jt = 0, .jf = 0,
+                                                 .k = (uint32_t)trapped_identity[i] };
+        }
+    }
     // Legacy clone: only vfork-style (CLONE_VFORK) creation is trapped and
     // emulated as a plain fork; threads/coroutines and plain fork pass through.
     int clone_jeq = -1, clone_vfork_js = -1;
@@ -8773,6 +9355,12 @@ static void zdsv_init(void)
         if (st && st[0] == '1' && st[1] == 0) {
             g_stats_enabled = 1;
             g_stats_pid = (int)getpid();
+        }
+    }
+    {
+        const char *fr = getenv("ZD_SV_FAKE_ROOT");
+        if (fr && fr[0] == '1' && fr[1] == 0) {
+            g_fake_root = 1;
         }
     }
 
@@ -8880,6 +9468,24 @@ static void zdsv_init(void)
             g_nbinds++;
             if (!*comma) break;
             p = comma;
+        }
+    }
+
+    {
+        // If the guest ELF was launched directly with LD_PRELOAD (rather than
+        // through the host launcher), seed /proc/self/exe from the host ELF
+        // path only when it maps inside the guest rootfs/binds. Launcher paths
+        // outside the guest are intentionally left unset (fail closed).
+        char hx[ZD_MAX_PATH], gx[ZD_MAX_PATH];
+        long xn = gate6(__NR_readlinkat, AT_FDCWD,
+                        (long)(uintptr_t)"/proc/self/exe",
+                        (long)(uintptr_t)hx, (long)(sizeof(hx) - 1), 0, 0);
+        if (xn > 0 && xn < (long)sizeof(hx)) {
+            hx[xn] = 0;
+            if (host_path_to_guest(hx, gx, sizeof(gx)) == 0 &&
+                gx[0] == '/') {
+                (void)zscpy(g_guest_exe, sizeof(g_guest_exe), gx);
+            }
         }
     }
 

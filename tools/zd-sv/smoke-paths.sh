@@ -1061,13 +1061,10 @@ def main():
 
         # 9e) /proc/self 子项按白名单收敛：cwd/auxv/fdinfo 拒绝。
         denied = True
-        for p in ("/proc/self/cwd", "/proc/self/auxv", "/proc/self/fdinfo/0"):
+        for p in ("/proc/self/auxv", "/proc/self/fdinfo/0"):
             try:
-                if p.endswith("/cwd"):
-                    os.readlink(p)
-                else:
-                    f = os.open(p, O_RDONLY)
-                    os.close(f)
+                f = os.open(p, O_RDONLY)
+                os.close(f)
                 denied = False
                 print("PATH_PROC_NOT_DENIED", p)
                 break
@@ -1077,6 +1074,12 @@ def main():
                     print("PATH_PROC_ERR", p, e.errno)
                     break
         check("proc_self_new_denied", denied)
+        try:
+            cwd_link = os.readlink("/proc/self/cwd")
+            check("proc_self_cwd_link_guest", cwd_link == os.getcwd(),
+                  "link=%r cwd=%r" % (cwd_link, os.getcwd()))
+        except OSError as e:
+            check("proc_self_cwd_link_guest", False, repr(e))
 
         # 9f) 连续 AF_UNIX bind/unlink 超过内部保留 fd 上限也不得耗尽表项。
         bind_loop_ok = True

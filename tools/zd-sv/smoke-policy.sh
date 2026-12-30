@@ -91,16 +91,31 @@ finally:
 # 3) 自身 pid 中会泄漏宿主挂载表/宿主可执行文件路径的条目被隐藏。
 for path in ("/proc/self/mounts", "/proc/self/mountinfo", "/proc/self/mountstats",
              "/proc/self/smaps", "/proc/self/numa_maps", "/proc/self/pagemap",
-             "/proc/self/mem", "/proc/self/exe", "/proc/version",
+             "/proc/self/mem", "/proc/version",
              "/proc/uptime", "/proc/sys/kernel/hostname"):
     check("proc_hide_" + path.strip("/").replace("/", "_"),
           errno_of(lambda p=path: os.open(p, os.O_RDONLY)) in DENY)
 
+# P0-2: /proc/self/exe now resolves to the guest executable path and open
+# follows to the guest file, never to the host launcher/loader path.
 try:
-    os.readlink("/proc/self/exe")
-    check("proc_self_exe_readlink_denied", False, "readlink succeeded")
+    exe_link = os.readlink("/proc/self/exe")
+    root_env = os.environ.get("ZD_SV_ROOT", "")
+    if not root_env and os.environ.get("ZD_SV_HOST_ROOT"):
+        root_env = os.environ["ZD_SV_HOST_ROOT"]
+    ok = (exe_link.startswith("/") and "rootfs" not in exe_link
+          and not (root_env and exe_link.startswith(root_env))
+          and not exe_link.startswith("/data/") and os.path.exists(exe_link))
+    with open("/proc/self/exe", "rb") as f:
+        ok = ok and f.read(4) == b"\x7fELF"
+    check("proc_self_exe_readlink_guest", ok, repr(exe_link))
 except OSError as e:
-    check("proc_self_exe_readlink_denied", e.errno in DENY, "errno=%d" % e.errno)
+    check("proc_self_exe_readlink_guest", False, repr(e))
+try:
+    root_link = os.readlink("/proc/self/root")
+    check("proc_self_root_readlink_root", root_link == "/", repr(root_link))
+except OSError as e:
+    check("proc_self_root_readlink_root", False, repr(e))
 
 # 4) /proc 写操作与元数据变更必须被拒绝（seccomp 路径 trap + 只读策略）。
 check("proc_comm_write_open_denied",

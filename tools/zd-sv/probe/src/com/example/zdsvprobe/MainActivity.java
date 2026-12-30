@@ -11,6 +11,7 @@ import android.app.Activity;
 import android.os.Build;
 import android.os.Bundle;
 import android.system.Os;
+import android.system.StructStat;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -307,6 +308,21 @@ public class MainActivity extends Activity {
                 if (!abi.startsWith("x86")) {
                     fails += runHotpathGuest() ? 0 : 1;
                     fails += runVseatProbe() ? 0 : 1;
+                }
+                if (!abi.startsWith("x86")) {
+                    boolean idFake = runIdentityGuest("IDENTITY_FAKE", true);
+                    boolean idOff = runIdentityGuest("IDENTITY_OFF", false);
+                    if (!idFake) fails += 1;
+                    if (!idOff) fails += 1;
+                    if (idFake && idOff) {
+                        write("ZD_SV_IDENTITY_OK\n");
+                    } else {
+                        write("ZD_SV_IDENTITY_FAIL=1\n");
+                        fails += 1;
+                    }
+                    fails += runGuest("PROC", "/tmp/zd_sv_proc_test") ? 0 : 1;
+                    fails += runGuest("ARGV", "/tmp/zd_sv_argv_test",
+                            "alpha", "beta", "gamma 0123456789") ? 0 : 1;
                 }
                 try {
                     byte[] guardAfter = Files.readAllBytes(pathfuzzGuard.toPath());
@@ -667,6 +683,66 @@ public class MainActivity extends Activity {
             write("ZD_VSEAT_T35A_PARITY_P0_HARD_GATE_FAIL=1\n");
             write("ZD_VSEAT_T35A_P0S_SPLIT_HARD_GATE_FAIL=1\n");
             write("ZD_VSEAT_T35A_P0S_CLOSEOUT_HARD_GATE_FAIL=1\n");
+        }
+        return ok;
+    }
+
+    private boolean runIdentityGuest(String name, boolean fakeRoot)
+            throws java.io.IOException, InterruptedException {
+        write("--" + name + "--\n");
+        File ownerFile = new File(rootfs, "tmp/zd_sv_identity_owner.txt");
+        File ownerTmp = ownerFile.getParentFile();
+        if (ownerTmp != null && !ownerTmp.isDirectory()) {
+            ownerTmp.mkdirs();
+        }
+        StructStat before = null;
+        try {
+            Files.write(ownerFile.toPath(),
+                    "zd_sv_identity_owner\n".getBytes(StandardCharsets.UTF_8));
+            before = Os.stat(ownerFile.getAbsolutePath());
+            write(name + "_HOST_OWNER_BEFORE_UID=" + before.st_uid + "\n");
+            write(name + "_HOST_OWNER_BEFORE_GID=" + before.st_gid + "\n");
+        } catch (Throwable t) {
+            write(name + "_OWNER_PREP_ERR=" + t + "\n");
+        }
+        ProcessBuilder pb = new ProcessBuilder(launcher, "/tmp/zd_sv_identity_test",
+                fakeRoot ? "fake" : "off",
+                String.valueOf(android.os.Process.myUid()));
+        pb.redirectErrorStream(true);
+        pb.environment().clear();
+        pb.environment().putAll(guestEnv);
+        if (fakeRoot) {
+            pb.environment().put("ZD_SV_FAKE_ROOT", "1");
+        }
+        Process p = pb.start();
+        StringBuilder out = new StringBuilder();
+        try (BufferedReader r = new BufferedReader(
+                new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                write(line + "\n");
+                out.append(line).append('\n');
+            }
+        }
+        int rc = p.waitFor();
+        write(name + "_EXIT=" + rc + "\n");
+        String text = out.toString();
+        String want = fakeRoot ? "ZD_SV_IDENTITY_FAKE_OK" : "ZD_SV_IDENTITY_OFF_OK";
+        boolean ok = rc == 0
+                && java.util.regex.Pattern.compile("(?m)^" + want + "$").matcher(text).find();
+        if (fakeRoot) {
+            boolean ownerOk = false;
+            try {
+                StructStat after = Os.stat(ownerFile.getAbsolutePath());
+                ownerOk = before != null && after.st_uid == before.st_uid
+                        && after.st_gid == before.st_gid;
+                write(name + "_HOST_OWNER_AFTER_UID=" + after.st_uid + "\n");
+                write(name + "_HOST_OWNER_AFTER_GID=" + after.st_gid + "\n");
+            } catch (Throwable t) {
+                write(name + "_OWNER_CHECK_ERR=" + t + "\n");
+            }
+            write(name + "_HOST_OWNER_CHECK=" + (ownerOk ? "OK" : "FAIL") + "\n");
+            ok = ok && ownerOk;
         }
         return ok;
     }
