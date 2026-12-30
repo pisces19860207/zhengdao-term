@@ -294,14 +294,18 @@ class TerminalSession(
                     while (!resourcesCleaned) {
                         val count = sessionToPty.read(buffer, true)
                         if (count <= 0) return
-                        var offset = 0
-                        while (offset < count) {
-                            val written = SessionHostNative.write(
-                                binding.handle, binding.paneId, buffer, offset, count - offset,
-                            )
-                            if (written <= 0) return
-                            offset += written
-                        }
+                        // 0 = 队列满背压：保留当前 buffer 余量退避重试，不丢弃、不退出写线程。
+                        val result = HostWritePump.pump(
+                            buffer = buffer,
+                            count = count,
+                            isCancelled = { resourcesCleaned },
+                            write = { data, offset, length ->
+                                SessionHostNative.write(
+                                    binding.handle, binding.paneId, data, offset, length,
+                                )
+                            },
+                        )
+                        if (result.outcome != HostWritePump.Outcome.COMPLETED) return
                     }
                 } catch (_: Throwable) {
                     // 队列关闭或宿主销毁：线程自然结束。

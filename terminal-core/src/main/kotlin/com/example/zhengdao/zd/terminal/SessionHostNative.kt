@@ -95,6 +95,15 @@ object SessionHostNative {
         }.getOrDefault(-1)
     }
 
+    /**
+     * 向宿主 pane 写入输入字节（虚席后端为非阻塞有界队列）。
+     *
+     * 返回值契约：
+     * - `>0`：本次实际接受的字节数，可小于 [count]；调用方只推进已接受部分，余下继续按序写；
+     * - `0`：队列满背压，可重试状态（不是 EOF/错误）；调用方必须保留 `data[offset until offset+count)` 余量、
+     *   有界退避后重试，不得退出写线程或丢弃字节；
+     * - `<0`（含 JNI 不可用时的 `-1`）：无效 handle / 队列关闭 / 错误，按原语义退出。
+     */
     fun write(handle: Long, paneId: Int, data: ByteArray, offset: Int, count: Int): Int {
         if (!ZdJni.available || handle <= 0L || count <= 0) return -1
         return runCatching {
