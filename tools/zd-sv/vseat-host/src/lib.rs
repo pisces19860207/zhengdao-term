@@ -3,6 +3,7 @@
 // 第一方 Rust，零第三方 crate；仅用于 T35 A vseat 原型候选验证。
 pub mod ldisc;
 pub mod output;
+pub mod panes;
 pub mod seat;
 
 #[cfg(unix)]

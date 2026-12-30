@@ -2503,6 +2503,97 @@ static int mode_p0_bg_cleanup(const char *which) {
     for (;;) pause();
     return 0;
 }
+static int p0s_set_echo(int enable) {
+    struct zd_termios t;
+    if (x_ioctl(0, TCGETS, &t) != 0) return -1;
+    if (enable)
+        t.lflag |= ZD_VSEAT_ECHO;
+    else
+        t.lflag &= ~ZD_VSEAT_ECHO;
+    if (x_ioctl(0, TCSETS, &t) != 0) return -1;
+    if (x_ioctl(0, TCGETS, &t) != 0) return -1;
+    return (t.lflag & ZD_VSEAT_ECHO) ? 1 : 0;
+}
+
+static int mode_p0s_pane(void) {
+    printf("P0S_READY=1 pid=%d\n", (int)getpid());
+    fflush(stdout);
+    char line[512];
+    size_t len = 0;
+    for (;;) {
+        char ch = 0;
+        long n = x_read(0, &ch, 1);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        if (ch == '\r') continue;
+        if (ch != '\n') {
+            if (len + 1 < sizeof(line)) line[len++] = ch;
+            continue;
+        }
+        line[len] = 0;
+        len = 0;
+        if (strcmp(line, "QUIT") == 0) {
+            printf("P0S_QUIT=1\n");
+            fflush(stdout);
+            break;
+        }
+        if (strcmp(line, "SIZE") == 0) {
+            struct zd_winsize w;
+            long r = x_ioctl(0, TIOCGWINSZ, &w);
+            if (r == 0) {
+                printf("P0S_SIZE=%u:%u\n", (unsigned)w.ws_row, (unsigned)w.ws_col);
+            } else {
+                printf("P0S_SIZE_FAIL errno=%d\n", errno);
+            }
+            fflush(stdout);
+            continue;
+        }
+        if (strcmp(line, "ECHO_OFF") == 0 || strcmp(line, "ECHO_ON") == 0) {
+            int want = strcmp(line, "ECHO_ON") == 0;
+            int r = p0s_set_echo(want);
+            if (r >= 0) {
+                printf("P0S_ECHO=%d\n", r);
+            } else {
+                printf("P0S_ECHO_FAIL errno=%d\n", errno);
+            }
+            fflush(stdout);
+            continue;
+        }
+        if (strcmp(line, "SPAWN_BG") == 0) {
+            pid_t bg = fork();
+            if (bg < 0) {
+                printf("P0S_BG_FAIL errno=%d\n", errno);
+            } else if (bg == 0) {
+                for (;;) pause();
+                _exit(0);
+            } else {
+                printf("P0S_BG=%d\n", (int)bg);
+            }
+            fflush(stdout);
+            continue;
+        }
+        if (strcmp(line, "KILL_SELF") == 0) {
+            printf("P0S_KILLING_SELF=1\n");
+            fflush(stdout);
+            (void)kill((int)getpid(), SIGKILL);
+            _exit(1);
+        }
+        if (strcmp(line, "EXIT0") == 0) {
+            printf("P0S_EXIT0=1\n");
+            fflush(stdout);
+            return 0;
+        }
+        if (strncmp(line, "PING ", 5) == 0) {
+            printf("P0S_PONG=%d:%s\n", (int)getpid(), line + 5);
+            fflush(stdout);
+            continue;
+        }
+        printf("P0S_UNKNOWN=%s\n", line);
+        fflush(stdout);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     if (argc < 2) {
@@ -2649,6 +2740,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(mode, "p0-bg-cleanup") == 0) {
         return mode_p0_bg_cleanup(argc > 2 ? argv[2] : "normal");
+    }
+    if (strcmp(mode, "p0s-pane") == 0) {
+        return mode_p0s_pane();
     }
     printf("ZD_VSEAT_FAIL:unknown_mode=%s\n", mode);
     return 2;

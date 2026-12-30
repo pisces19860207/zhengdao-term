@@ -525,6 +525,7 @@ public class MainActivity extends Activity {
         write("--ZD_VSEAT_T35A_BATCH3--\n");
         write("--ZD_VSEAT_T35A_BATCH4--\n");
         write("--ZD_VSEAT_T35A_PARITY_P0--\n");
+        write("--ZD_VSEAT_T35A_P0S_SPLIT--\n");
         String hostBin = new File(getApplicationInfo().nativeLibraryDir,
                 "libzd_vseat_host.so").getAbsolutePath();
         if (!new File(hostBin).exists()) {
@@ -534,6 +535,7 @@ public class MainActivity extends Activity {
             write("ZD_VSEAT_T35A_B3_HARD_GATE_FAIL=1\n");
             write("ZD_VSEAT_T35A_B4_HARD_GATE_FAIL=1\n");
             write("ZD_VSEAT_T35A_PARITY_P0_HARD_GATE_FAIL=1\n");
+            write("ZD_VSEAT_T35A_P0S_SPLIT_HARD_GATE_FAIL=1\n");
             return false;
         }
         File seatFile = new File(filesDir, "zd_vseat_seat.bin");
@@ -631,7 +633,11 @@ public class MainActivity extends Activity {
                 "ZD_VSEAT_P0_NONBLOCK_OK",
                 "ZD_VSEAT_P0_POLL_EPOLL_OK",
                 "ZD_VSEAT_P0_OUTPUT_QUEUE_OK",
-                "ZD_VSEAT_P0_PROCESS_GROUP_OK"
+                "ZD_VSEAT_P0_PROCESS_GROUP_OK",
+                "ZD_VSEAT_T35A_P0S_SPLIT_OK",
+                "ZD_VSEAT_P0S_SPLIT_ISOLATION_OK",
+                "ZD_VSEAT_P0S_SPLIT_LIFECYCLE_OK",
+                "ZD_VSEAT_P0S_SPLIT_ERRORS_OK"
         };
         boolean ok = finished && rc == 0;
         for (String m : markers) {
@@ -646,12 +652,14 @@ public class MainActivity extends Activity {
             write("ZD_VSEAT_T35A_B3_HARD_GATE_OK\n");
             write("ZD_VSEAT_T35A_B4_HARD_GATE_OK\n");
             write("ZD_VSEAT_T35A_PARITY_P0_HARD_GATE_OK\n");
+            write("ZD_VSEAT_T35A_P0S_SPLIT_HARD_GATE_OK\n");
         } else {
             write("ZD_VSEAT_T35A_BATCH1_HARD_GATE_FAIL=1\n");
             write("ZD_VSEAT_T35A_B2_HARD_GATE_FAIL=1\n");
             write("ZD_VSEAT_T35A_B3_HARD_GATE_FAIL=1\n");
             write("ZD_VSEAT_T35A_B4_HARD_GATE_FAIL=1\n");
             write("ZD_VSEAT_T35A_PARITY_P0_HARD_GATE_FAIL=1\n");
+            write("ZD_VSEAT_T35A_P0S_SPLIT_HARD_GATE_FAIL=1\n");
         }
         return ok;
     }

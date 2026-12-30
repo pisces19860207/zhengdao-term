@@ -1,8 +1,8 @@
-# 证道·虚席 T35 A 扩展契约候选（2026-12-29，独立 review F1–F9 修订、复核阻断二次修订及 parity P0 最小包）
+# 证道·虚席 T35 A 扩展契约候选（2026-12-29，独立 review F1–F9 修订、复核阻断二次修订、parity P0 最小包及 P0-5 split 双 pane/双 seat 最小包）
 
-状态：候选，未冻结（在批次 4 独立复审通过候选基线 `6d335f705fadac31870dda01cf4b311e997e3ece` 上追加 parity P0 最小包：host 组级清理/reaper、默认 termios 对齐生产 IUTF8/IXON/IXOFF、UTF-8 码点擦除、`TCFLSH`/`TCSBRK`/`TCXONC`/`TIOCINQ`、guest `O_NONBLOCK` 与 `poll`/`epoll` 共享页 EOF 可见性、生产等价 256 KiB 有界输出队列。当前 arm64 Android App 域官方探针 46 项用例全 PASS、Android arm64 host 单测 37 passed、Windows host 单测 33 passed、O_NONBLOCK 单文件变异红绿闭环；仍为候选，待蓝总管复验与作者之外独立 reviewer 复审）
+状态：候选，未冻结（在批次 4 独立复审通过候选基线 `6d335f705fadac31870dda01cf4b311e997e3ece` 上追加 parity P0 最小包：host 组级清理/reaper、默认 termios 对齐生产 IUTF8/IXON/IXOFF、UTF-8 码点擦除、`TCFLSH`/`TCSBRK`/`TCXONC`/`TIOCINQ`、guest `O_NONBLOCK` 与 `poll`/`epoll` 共享页 EOF 可见性、生产等价 256 KiB 有界输出队列；并在 parity P0 最终 HEAD `016e825d85fd9de00875b0371f1560a63cdeac5c` 上追加 P0-5 split 双 pane/双 seat 最小包：host 侧 `PaneManager` 最多 2 pane、独立 backend/seat 页/行规程/输出队列/生命周期、按 pane 路由与失败语义、reaper 线程创建失败欠账修复，详见 §9 与 `docs/ZD-VSEAT-T35A-P0S-SPLIT-20261230.md`。当前 arm64 Android App 域官方探针 49 项用例全 PASS、Android arm64 host 单测 45 passed、Windows host 单测 40 passed；前置 reaper 失败注入与 P0-S 单文件变异均完成红绿闭环；仍为候选，待蓝总管复验与作者之外独立 reviewer 复审；P0-5 的 `restart_pane`、生产接入/E4/内核 PTY 等价均未做）
 
-本文是 `zd_sv` 用户态终端扩展（`zd_vseat`）的契约候选，不是冻结记录，不创建 tag，不合并 `proto/zd-sv`，也不修改或替换既有非 PTY 冻结契约。批次 4 的 F1–F9 及复核阻断二次修订证据保留在 `docs/ZD-VSEAT-T35A-BATCH4-20261229.md`（其基线 `6d335f70…` 已由作者之外独立 reviewer 复审通过）；本版 parity P0 追加的代码、回归、探针与变异证据见 `docs/ZD-VSEAT-PARITY-P0-20261229.md`、`%TEMP%\zd_vseat_t35a_parity_p0_final_out\app_result.txt` 与 `%TEMP%\zd_vseat_t35a_parity_p0_final.log`。本文仍不把未验证项写成“已实现且有证据”；split 双 pane/双 seat、生产接入/E4、packet/modem/termios2 与完整 POSIX 矩阵仍为未做。
+本文是 `zd_sv` 用户态终端扩展（`zd_vseat`）的契约候选，不是冻结记录，不创建 tag，不合并 `proto/zd-sv`，也不修改或替换既有非 PTY 冻结契约。批次 4 的 F1–F9 及复核阻断二次修订证据保留在 `docs/ZD-VSEAT-T35A-BATCH4-20261229.md`（其基线 `6d335f70…` 已由作者之外独立 reviewer 复审通过）；本版 parity P0 追加的代码、回归、探针与变异证据见 `docs/ZD-VSEAT-PARITY-P0-20261229.md`、`%TEMP%\zd_vseat_t35a_parity_p0_final_out\app_result.txt` 与 `%TEMP%\zd_vseat_t35a_parity_p0_final.log`；本版 P0-5 追加的代码、双 pane 契约与证据见 §9、`docs/ZD-VSEAT-T35A-P0S-SPLIT-20261230.md`。本文仍不把未验证项写成“已实现且有证据”；生产接入/E4、packet/modem/termios2 与完整 POSIX 矩阵仍为未做，P0-5 的 `restart_pane` 与多窗口/超过 2 个 pane 仍为未做。
 
 ## 1. 适用基线与冻结契约关系
 
@@ -20,6 +20,7 @@
 - **内部 fd 与普通 fd≥900（F3）**：内部 fd 由 `ZD_INTERNAL_FD_MIN=2048` 分配并以精确身份集合 `is_internal_fd(fd)`（rootfd、seat_fd、bind fds 的实际编号）识别，不再按 `fd >= 900` 数值阈值拒绝；普通 guest fd 900／1000 可正常打开、读写、`fstat`、`ioctl`、`readv` 与透传。`vseat_fd_is_seat(fd)` 按启动时从 fd 0 记录的 socket `(st_dev, st_ino)` 身份识别 seat 流，不按 fd 上限扫描；内部 seat fd 的 `close`/`dup`/`dup2`/`dup3`/`fcntl`/`close_range` 保护保留。普通 fd≥900 与未启用 seat 的透传回归见 `b4_fd900_passthrough`（当前 App 域真机真 PASS）。真机复验发现旧基数 900 会与 guest 普通 fd 900 冲突，已改为 2048；`b4_fd900_passthrough` 的 helper fd 迁移与 `b4_echonl` 的 5 字节期望已在真机校正。
 - **seat 页**：memfd 4096 字节，含 magic/version/page_size、seqlock、termios、winsize、fg_pgid、flush_seq、host_pid、guest_pid、eof_seq/eof_ack 及 P0 新增 `output_flush_seq/output_flush_ack/drain_seq/drain_ack/output_flow/pending_len`（控制区扩展到 `CONTROL_END=160`）；host 为唯一权威副本，guest 经同一 memfd 映射读写。
 - **有界输出队列（P0 对齐生产）**：host `OutputQueue`（`tools/zd-sv/vseat-host/src/output.rs`）对齐生产 `rust/session/src/buffer.rs:14` `DEFAULT_OUTPUT_CAP = 256 * 1024`（源码实测与审计摘要一致，无差异）：`push` 超限 drop-oldest 保留最新尾部（单次 push ≥ cap 直接保留末尾 cap 字节），`clear` 丢弃缓冲但保留 EOF 状态，`mark_eof` 后先返回剩余数据再返回 `Eof`，`take(max, timeout_ms)` 语义同生产（`max==0`→`Timeout`；`timeout_ms<0` 无限等待；`=0` 非阻塞；`>0` 有界等待并在 push/EOF 唤醒）；内存容量有界、不会无声增长或 OOM。`Session::take_output` 暴露同一语义；host 测试和 App 域 `p0_output_queue` 验证。
+- **双 pane／双 seat 最小包（P0-5，host 候选，未冻结）**：`tools/zd-sv/vseat-host/src/panes.rs` 提供 `PaneManager<B: PaneBackend>`，对齐生产单窗口“主 pane（固定 `PaneId(1)`）＋最多一个 split pane（`MAX_PANES = 2`，单调分配新 ID、关闭后不复用）”。每个 pane 由独立 `unix::Session` 实现 `PaneBackend`：各自 spawn 独立 guest（各自 `setsid`/session）、独立 `UnixStream` socketpair、独立 memfd seat 共享页（`seat_file` 追加 `.pane<id>` 后缀；空 base 使用 `zd_vseat_pane<id>.bin`）、独立 line discipline/termios/winsize/fg_pgid、独立 `OutputQueue`、独立 reader/diag/reaper 与 shutdown 生命周期。`PaneManager` 只保存可安全共享的进程内元数据（配置克隆、pane 列表、焦点、`next_id`、per-pane 几何）；不共享 termios、行缓冲、输出队列、EOF/flush 状态或进程组清理状态。API 包括 `new`（创建主 pane）、`split_pane`、`focus_pane`、`close_pane`（仅可关 split，关主 pane 返回 `CannotCloseMain`，关闭后焦点回主 pane）、`pane`/`pane_mut`、`snapshot`、`write_input`、`resize_pane`、`take_output`/`try_take_output`/`output_bytes`/`wait_output_contains`、`wait_exit`、`shutdown`（幂等关闭全部 pane，Drop 调用）。非法/不存在/已关闭 pane、容量超限、重复 ID 均 fail-closed 返回确定错误，不伪造成功。既有 seat 共享页 ABI、guest C 侧 `zd_sv.c`、单 pane `Session` 行为与生产 `rust/` 代码未改；`restart_pane` 未实现（NOT_DONE）；多窗口、超过 2 个 pane 与真实 App 屏幕 resize 生产接线仍不做。**共享页与模块边界**：每 pane 一页独立 `ZDVSEAT1` 共享页，seat 页 ABI 不改；双 pane 编排只在 host 侧 `panes.rs`/`unix.rs` 的 `PaneBackend for Session` 适配层，不进入冻结 `zd_sv.c`/`libzd_sv.so` 的 trap 协议。
 - **共享页写者与读者内存序（F1）**：
   - host Rust `SharedSeat::read_field/read_state`：首个 `seq.load(Ordering::Acquire)`（ARM64 `ldar`）→ 逐字节读数据 → `fence(Ordering::Acquire)`（ARM64 `dmb ishld`）→ 第二个 `seq.load(Ordering::Acquire)`（ARM64 `ldar`）→ 比较两次序号；失败最多重试 1024 次后返回 `-EIO`。写者持 `lock`（CAS `AcqRel`）后以 `Relaxed` 存奇数 `seq`，`fence(Ordering::Release)`（ARM64 `dmb ish`）→ 逐字节写 → `fence(Ordering::Release)` → `seq.store(even, Ordering::Release)` / `lock.store(0, Ordering::Release)`（ARM64 `stlr`）。两次读取都建立 acquire 读取顺序，不是仅编译器屏障。
   - guest C `vseat_seat_read_field/write_field`：使用 `__atomic_load_n(..., __ATOMIC_ACQUIRE)`、`__atomic_thread_fence(__ATOMIC_ACQUIRE/RELEASE)`、`__atomic_compare_exchange_n` 与 `__atomic_store_n(..., __ATOMIC_RELEASE)`，在 aarch64 上生成真实硬件屏障（`ldar`/`dmb ishld`/`dmb ish`/`stlr`）。
@@ -149,7 +150,8 @@
 | 共享页 `fg_pgid` 与 host 信号一致／归属校验 | 已验（批次 4 App 域真机，`b4_signals_ownership` PASS）：`feed()` 与 winsize 变化时的 `resize()` 每次发信号前重新读共享页 `fg_pgid` 并无条件校验，`pgid<=1`→`-ESRCH`、非 guest 会话/无法确认→`-EPERM` 且不 kill；伪造 canary 负例（含 `resize` 的 0／-7／任意大值，各用不同 winsize）与合法正例通过 | `unix.rs` `Session::feed`/`resize`/`check_guest_signal_target`/`proc_has_session_pgrp`；`b4_signals_ownership` |
 | `SIGWINCH`／resize | 已验（批次 4 App 域真机）：`Session::resize` 在 winsize 变化后无条件校验 `fg_pgid`，通过才向 `-fg_pgid` 发 SIGWINCH，非法目标返回错误且不发信号；`b2_tui_watch`/`b2_tui_less` 各 7 次 resize 与 `b4_signals_ownership` 非法 fg 负例通过；真实 Android 屏幕尺寸到 seat 的生产接线未做 | `unix.rs` `resize`；`b2_tui_watch`/`b2_tui_less`、`b4_signals_ownership` |
 | 会话组级清理/reaper（P0） | 已验（P0 最终 App 域真机）：正常 leader 退出、leader 异常退出、失败/Drop 路径均清理并回收整个 guest session 后台子进程（真实 `sleep` 后台作业断言消失且 wait/reap）；只按 `/proc` sid 归属杀，不误杀 host/App/canary；现有 `b1_crash_reap` 与 canary 归属用例保持通过（订正说明 2026-12-30：原“失败路径”仅覆盖既有 spawn 失败/Drop 夹具；reaper 线程创建失败曾被 move 闭包吞掉 `Child`，已前置修复并补失败注入 `reaper_spawn_failure_kills_and_reaps_leader_no_zombie` 与 P0-5 套件断言） | `unix.rs:502-667,838-897,1167-1191,1341-1345`；`p0_process_group_cleanup` |
-| 多 seat／多窗口 | 不支持（当前生产单窗口不依赖，可后补） | 单窗口 `SessionManager` 主 pane + 至多一 split；不在本扩展契约范围，未来单独立项 |
+| 双 pane／双 seat 最小包（P0-S） | 已验（P0-S 候选 App 域真机，2026-12-30）：`PaneManager<Session>` 主 pane + 最多一 split；两 pane 独立 guest pid、独立 seat 页、独立输入/输出、per-pane winsize/resize、独立 termios（split `ECHO_OFF` 不影响 main）；焦点切换与后台 split 输入；只关闭 split 时主 pane/其后台子进程存活且仅清理 split 会话组；再次 split 获新 ID 且活态关闭只清理新 split；关闭 manager 清理全部并 join；非法/越界/重复/已关闭 pane 操作确定错误；主 pane 不可单关、spawn 失败保留主 pane 与焦点 | `panes.rs` `PaneManager`/`PaneBackend`；`unix.rs` `impl PaneBackend for Session`；`suite.rs` `p0s_split_dual_seat_isolation`、`p0s_split_close_group_lifecycle`、`p0s_split_invalid_ops_fail_closed`；`docs/ZD-VSEAT-T35A-P0S-SPLIT-20261230.md` |
+| 多 seat／多窗口／超过 2 个 pane | 不支持（P0-S 仅覆盖生产单窗口主 pane + 最多一 split 的 host 侧最小包；多窗口/超过 2 pane/`restart_pane` 不在本候选；见 §9） | 当前生产单窗口不依赖更多 pane；未来单独立项 |
 | 控制终端完整内核语义 | 部分：仅上述最小对齐 | `setsid`/`TIOCSCTTY`/`getsid`/`tcgetsid` 有明确确定行为；不实现内核 tty/ctty 栈、不虚拟完整 `/dev/tty` 语义，不替换 `zd_pty` |
 
 ### 4.4 VEOF、readv 与边界收口
@@ -165,7 +167,7 @@
   - `/dev/tty`、`/dev/pts/0` 重开忽略 `O_NONBLOCK` 等标志，仅处理 `O_CLOEXEC`/`O_DIRECTORY`；无 seat 流 fd 返回 `-ENXIO`。
   - `vseat_seat_pre_exec`、`vseat_seat_remap_after_exec`、`readv` 暂存区释放中的 `munmap` 返回值被忽略（best-effort 释放），不构成资源或安全保证。
   - 坏页下新增 `TIOCGSID`/`TIOCSCTTY` 检查、坏页 `read`/`readv`/`write`/`writev` fail-closed 用例已在当前 App 域真机 PASS（`b4_seat_lost_rw`）。
-  - 多 seat／多窗口/split 双 pane 双 seat、packet/modem/termios2、完整 POSIX 矩阵、真实 Android 屏幕 resize 生产接线、完整 POSIX termios、并发 EOF ack 继续列为不支持或未验证，不因本候选而改变。
+  - 多窗口／超过 2 个 pane/`restart_pane`（P0-S 仅覆盖主 pane + 最多一个 split 的 host 侧最小包，见 §9）、packet/modem/termios2、完整 POSIX 矩阵、真实 Android 屏幕 resize 生产接线、完整 POSIX termios、并发 EOF ack 继续列为不支持或未验证，不因本候选而改变。
 
 ## 5. 生命周期、失败语义与保护边界
 
@@ -221,8 +223,7 @@
 
 ## 7. 明确非目标
 
-- 多 seat／多窗口（当前生产单窗口主 pane + 最多一 split 不依赖，可后补）；split 双 pane/双 seat 按 P0 范围明确不做，另需产品决策/另立单。
-- 真实 Android 屏幕尺寸到 seat resize 的生产接线（仅 host/探测端 resize 验证）。
+- 多窗口／超过 2 个 pane、`restart_pane`（P0-S 已补主 pane + 最多一个 split 的 host 侧最小包，见 §9；更多 pane、多窗口和 restart 语义仍不做）；真实 Android 屏幕尺寸到 seat resize 的生产接线（仅 host/探测端 resize 验证）。
 - 完整 POSIX termios、完整内核 tty/ctty 栈、内核 PTY 替换；packet/modem/termios2 等硬件/边缘 tty ioctl（标记不支持/待产品决策）。
 - `zd_vt` 终端仿真/显示核心接线；生产 `zd_pty`／`zd_session`／`zd_proot`／生产 APK 接入（P0 明确不做生产 `SessionHost`/JNI/`SessionManager`/`TerminalSession`/`zd_vt`/`zd_proot` 接线与 E4）。
 - guest 侧 C→Rust 迁移；T35 D；四臂性能；16KB/x86_64 运行时（本批仅 arm64 构建与静态/真机 arm64 证据，不宣称 x86_64 运行时验证）。
@@ -231,9 +232,44 @@
 
 ## 8. 结论与未决项
 
-本候选将“当前单窗口终端 App 依赖的终端交互语义 + 会话/控制终端最小对齐 + 共享页/seat 失败边界 + 独立 review F1–F9 收口 + 工作包 B P0 parity 最小包（组级清理/reaper、默认 termios 与 UTF-8 码点擦除、TCFLSH/TCSBRK/TCXONC/TIOCINQ、O_NONBLOCK、poll/epoll 共享页 EOF、256 KiB 有界输出队列）”整理为验收清单。F1–F9 与 P0 的代码修复、行为回归用例、Android arm64 host 单测与 App 域探针均已在当前分支执行并记录；因此：
+本候选将“当前单窗口终端 App 依赖的终端交互语义 + 会话/控制终端最小对齐 + 共享页/seat 失败边界 + 独立 review F1–F9 收口 + 工作包 B P0 parity 最小包（组级清理/reaper、默认 termios 与 UTF-8 码点擦除、TCFLSH/TCSBRK/TCXONC/TIOCINQ、O_NONBLOCK、poll/epoll 共享页 EOF、256 KiB 有界输出队列）”整理为验收清单；P0-5 追加 host 侧双 pane/双 seat 最小包（主 pane + 最多一个 split，见 §9）与 reaper 线程创建失败欠账修复。F1–F9 与 P0 的代码修复、行为回归用例、Android arm64 host 单测与 App 域探针均已在当前分支执行并记录；因此：
 
 - 本文仍为**候选，未冻结**；不创建冻结记录、不打 tag、不合并 `proto/zd-sv`、不修改冻结契约。
-- 当前已有证据：P0 最终全量 App 域探针 46 用例全 PASS（原 37 + P0 9，0 FAIL；固定门与 B1–B4/PARITY_P0 硬门全过）、基线 `6d335f70` 37/37、Android arm64 `cargo test` 37 passed（含 4 个 Unix-only 测试）、Windows 33 passed、O_NONBLOCK 单文件变异红绿闭环（另保留批次 4 F2/F5/F7 变异记录）、设备端 `/proc` 归属扫描与组清理后台子进程实际回收。
-- 仍明确未验证／不支持：多线程并发 EOF ack 竞争、多 seat／多窗口与 split 双 pane/双 seat、真实 Android 屏幕 resize 生产接线、生产 `SessionHost`/JNI/`SessionManager`/`TerminalSession`/`zd_vt`/`zd_proot`/APK 接入与 E4、packet/modem/termios2、完整 POSIX termios/165 行矩阵、现代工具链矩阵、Rust 化、x86_64/16KB 运行时、性能、安全沙箱等；本轮 delta 未重新生成 F1 带符号反汇编（seqlock 代码未改，沿用批次 4 证据目录）。在独立复审通过前不得宣称已支持这些能力或可替换 proot。
+- 当前已有证据：parity P0 全量 App 域探针 46 用例全 PASS（原 37 + P0 9，0 FAIL；固定门与 B1–B4/PARITY_P0 硬门全过）、基线 `6d335f70` 37/37、Android arm64 `cargo test` 37 passed（含 4 个 Unix-only 测试）、Windows 33 passed、O_NONBLOCK 单文件变异红绿闭环（另保留批次 4 F2/F5/F7 变异记录）、设备端 `/proc` 归属扫描与组清理后台子进程实际回收。P0-S 追加证据见 §9 与 `docs/ZD-VSEAT-T35A-P0S-SPLIT-20261230.md`：保留 46 项并新增 3 项 `p0s_*` 用例（共 49 项 App 域 PASS），Android arm64 host 单测 45 passed、Windows host 单测 40 passed，`p0s_*` 单文件变异红绿闭环。
+- 仍明确未验证／不支持：多线程并发 EOF ack 竞争、多窗口／超过 2 个 pane／`restart_pane`、真实 Android 屏幕 resize 生产接线、生产 `SessionHost`/JNI/`SessionManager`/`TerminalSession`/`zd_vt`/`zd_proot`/APK 接入与 E4、packet/modem/termios2、完整 POSIX termios/165 行矩阵、现代工具链矩阵、Rust 化、x86_64/16KB 运行时、性能、安全沙箱等；本轮 delta 未重新生成 F1 带符号反汇编（seqlock 代码未改，沿用批次 4 证据目录）。在独立复审通过前不得宣称已支持这些能力或可替换 proot。
 - 待办：交蓝总管复验后交作者之外的独立 reviewer 复审本报告与候选契约；如复审通过再由验收单决定是否冻结。
+
+## 9. P0-S split 双 pane／双 seat 最小包（2026-12-30，追加候选）
+
+### 9.1 范围与模块边界
+
+- **对齐目标**：只对齐当前生产 App 单窗口的“主 pane + 最多一个 split”；不含 `restart_pane`、多窗口、超过 2 个 pane、图形界面或真实 App 屏幕 resize 生产接线。
+- **Host API**：`tools/zd-sv/vseat-host/src/panes.rs`：
+  - 常量：`MAX_PANES = 2`、`MAIN_PANE_ID = 1`；类型：`PaneId`（`PaneId::MAIN`）、`PaneExit`、`PaneError`、`PaneSpawnSpec`、`PaneSnapshot`、`PaneBackend` trait、`PaneManager<B: PaneBackend>`。
+  - `PaneManager::new(config, rows, cols)` 创建主 pane（ID 1）；`split_pane(rows, cols)` 创建第二 pane（焦点移到新 split，ID 单调不复用，容量满/重复/后端失败返回错误且不增 ID）；`focus_pane(id)`；`close_pane(id)`；`pane(id)`/`pane_mut(id)`；`snapshot(id)`（id/focused/alive/exit/rows/cols/guest_pid）；`write_input(id, bytes)`；`resize_pane(id, rows, cols)`；`take_output`/`try_take_output`/`output_bytes`/`wait_output_contains`；`wait_exit(id, timeout)`；`shutdown()`（幂等关闭所有 pane，Drop 也调用）。
+  - 错误语义：`PaneError::{PaneNotFound, DuplicatePaneId, CapacityExceeded, CannotCloseMain, Backend(i32)}`；不存在/已关闭 pane 的操作 `PaneNotFound`，关主 pane `CannotCloseMain`，第三 pane `CapacityExceeded`，后端 spawn/IO 失败 `Backend(errno)`，不伪造成功。
+- **独立 backend**：`unix.rs` 为 `Session` 实现 `PaneBackend`，每个 pane 独立 `Session`：独立 guest `setsid()`/session、独立 `UnixStream::pair()` master/slave、独立 memfd seat 共享页（base `seat_file` 追加 `.pane<id>`，空 base 用 `zd_vseat_pane<id>.bin`）、独立 line discipline/termios/winsize/fg_pgid、独立 `OutputQueue`、独立 reader/diag/reaper 与 `shutdown`。`Session::spawn_inner(... SpawnMode::Normal)` 保持单 pane 原有路径不变。
+- **共享边界**：`PaneManager` 只共享 config 克隆、pane 列表/焦点/`next_id`/几何元数据；不共享 termios、行缓冲、输出队列、EOF/flush 状态、seat 页或进程组清理状态。每 pane 共享页仍是独立 `ZDVSEAT1` 页，seat ABI 与 guest `zd_sv.c` 未改；双 pane 只存在于 host 侧候选适配层，不是 guest trap 协议扩展。
+- **前置欠账（独立提交 `4475117b0815f55ea67e06a8460428c2c03e5a0e`）**：修复 `unix.rs` reaper 线程创建失败时 `Child` 被 move 进闭包导致 leader 僵尸无法回收的问题；新增测试边界明确的 `SpawnMode::ReaperThreadFail`/`Session::spawn_with_reaper_thread_failure` 失败注入（在 `Builder::spawn` 调用边界注入，不耗尽 OS 线程资源），并订正 `docs/ZD-VSEAT-PARITY-P0-20261229.md:52/:55` 与本契约历史表述（保留原读数，追加订正说明）。
+
+### 9.2 生命周期／隔离矩阵（P0-S 已验范围）
+
+| 操作 | 预期语义 | 证据（App 域真机 + host 单测） |
+|---|---|---|
+| 创建主 pane | ID 1、独立 seat 页/guest、焦点在 main | `p0s_split_dual_seat_isolation`；`two_panes_have_independent_input_output_and_geometry` |
+| 创建 split | 最多 1 个、独立 guest/进程组/socketpair/seat 页/ldisc/termios/输出队列，焦点移到 split | 同上；`p0s_split_close_group_lifecycle` |
+| 独立输入/输出 | 按 pane 路由；无 token/输出串扰；非焦点 split 仍可按 ID 写入 | `p0s_split_dual_seat_isolation`；`fake_config_is_not_shared_between_manager_and_panes` |
+| per-pane resize/termios | main resize 不影响 split；split `ECHO_OFF` 不影响 main；各自 winsize 回读正确 | `p0s_split_dual_seat_isolation` |
+| 焦点切换 | `focus_pane` 更新 focused 标志与 snapshot；非法 ID 失败 | `p0s_split_dual_seat_isolation`、`p0s_split_invalid_ops_fail_closed` |
+| 关闭 split | 仅关闭该 pane 的 session/进程组；主 pane 与其后台子进程存活；焦点回 main；再次 split ID 新且不复用 | `p0s_split_close_group_lifecycle`；`close_split_keeps_main_alive_and_cleans_only_split` |
+| split 异常退出 | split leader SIGKILL 后信号 9、split leader/后台子进程清理；主 pane 不受影响 | `p0s_split_close_group_lifecycle` |
+| 关闭主 pane | `CannotCloseMain`，不改变现场 | `p0s_split_invalid_ops_fail_closed`；`invalid_ids_capacity_and_main_close_fail_closed` |
+| shutdown/Drop | 清理全部 pane（含各自会话组）并 join；幂等；shutdown 后无残留 pane/焦点 | `p0s_split_close_group_lifecycle`；`manager_shutdown_and_drop_clean_all_panes_idempotently` |
+| 非法/越界/已关闭 | focus/input/resize/take/snapshot/close 均返回 `PaneNotFound`；第三 pane `CapacityExceeded`；spawn 失败保留主 pane 与焦点 | `p0s_split_invalid_ops_fail_closed`；`split_spawn_failure_keeps_main_and_focus_intact` |
+| reaper 失败注入 | 注入 `Builder::spawn` 失败仍组清理、kill/reap leader、无新增僵尸子进程 | `unix::tests::reaper_spawn_failure_kills_and_reaps_leader_no_zombie`；`p0s_split_close_group_lifecycle` |
+
+### 9.3 明确 NOT_DONE 与残余边界（P0-5）
+
+- `restart_pane`（关闭后同 ID 重启/重建语义）**未实现**，列后续单；本候选用 `split_pane` 获得新单调 ID，不把 P0-5 写成生产 pane 语义全闭合。
+- 多窗口、多用户、超过 2 个 pane、真实 App 屏幕 resize 生产接线、`zd_vt`/生产 `SessionHost`/JNI/`SessionManager`/`TerminalSession`/APK 接入、E4 全部未做；P0-5 仍为 host 候选与 App 域 E3 证据，不是生产接入、不是 E4、不是内核 PTY 等价，生产 NO-GO 不变。
+- 未做完整 165 行 POSIX 矩阵、packet/modem/termios2、16KB/x86_64 运行时、性能基线/背压、并发 EOF ack 竞争、HF/屹川任何改动。

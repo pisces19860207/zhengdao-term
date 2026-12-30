@@ -5,6 +5,7 @@
 
 use crate::ldisc::{LineDiscipline, OutputPost, SIGWINCH};
 use crate::output::{OutputQueue, TakeResult, DEFAULT_OUTPUT_CAP};
+use crate::panes::{PaneBackend, PaneError, PaneExit, PaneId, PaneSpawnSpec};
 use crate::seat::{
     decode_page, encode_page, SeatState, Termios, Winsize, BOOTSTRAP_FD, FD_ENV, PAGE_SIZE,
     TERMIOS_SIZE, WINSIZE_SIZE,
@@ -412,6 +413,7 @@ impl Drop for SharedSeat {
     }
 }
 
+#[derive(Clone)]
 pub struct SessionConfig {
     pub launcher: String,
     pub preload: String,
@@ -1227,6 +1229,73 @@ impl Session {
                 self.exit_status = g.status;
             }
         }
+    }
+}
+
+fn exit_status_to_pane(st: ExitStatus) -> PaneExit {
+    PaneExit {
+        code: st.code(),
+        signal: st.signal(),
+    }
+}
+
+fn pane_seat_file(base: &str, id: PaneId) -> String {
+    if base.is_empty() {
+        format!("zd_vseat_pane{}.bin", id.raw())
+    } else {
+        format!("{}.pane{}", base, id.raw())
+    }
+}
+
+impl PaneBackend for Session {
+    type Config = SessionConfig;
+
+    fn spawn(config: &Self::Config, spec: &PaneSpawnSpec) -> Result<Self, PaneError> {
+        let mut cfg = config.clone();
+        cfg.seat_file = pane_seat_file(&config.seat_file, spec.pane_id);
+        let mut session = Session::spawn_inner(&cfg, false, SpawnMode::Normal)
+            .map_err(|e| PaneError::Backend(e.raw_os_error().unwrap_or(-5)))?;
+        if let Err(rc) = session.resize(spec.rows, spec.cols) {
+            session.shutdown();
+            return Err(PaneError::Backend(rc));
+        }
+        Ok(session)
+    }
+
+    fn feed(&mut self, bytes: &[u8]) -> Result<(), PaneError> {
+        Session::feed(self, bytes).map_err(PaneError::Backend)
+    }
+
+    fn resize(&mut self, rows: u16, cols: u16) -> Result<(), PaneError> {
+        Session::resize(self, rows, cols).map_err(PaneError::Backend)
+    }
+
+    fn output_bytes(&self) -> Vec<u8> {
+        Session::output_bytes(self)
+    }
+
+    fn take_output(&self, max: usize, timeout_ms: i32) -> TakeResult {
+        Session::take_output(self, max, timeout_ms)
+    }
+
+    fn exit_status(&self) -> Option<PaneExit> {
+        Session::exit_status(self).map(exit_status_to_pane)
+    }
+
+    fn wait_exit(&mut self, timeout: Duration) -> Option<PaneExit> {
+        Session::wait_exit(self, timeout).map(exit_status_to_pane)
+    }
+
+    fn is_alive(&self) -> bool {
+        Session::exit_status(self).is_none()
+    }
+
+    fn shutdown(&mut self) {
+        Session::shutdown(self)
+    }
+
+    fn guest_pid(&self) -> i32 {
+        self.guest_pid
     }
 }
 
