@@ -320,6 +320,8 @@ public class MainActivity extends Activity {
                         fails += 1;
                     }
                     fails += runGuest("PROC", "/tmp/zd_sv_proc_test") ? 0 : 1;
+                    fails += runGuest("ARGV", "/tmp/zd_sv_argv_test",
+                            "alpha", "beta", "gamma 0123456789") ? 0 : 1;
                 }
                 try {
                     byte[] guardAfter = Files.readAllBytes(pathfuzzGuard.toPath());
