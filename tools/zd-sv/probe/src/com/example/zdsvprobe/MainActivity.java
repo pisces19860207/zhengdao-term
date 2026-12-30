@@ -23,8 +23,11 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.concurrent.TimeUnit;
 
 public class MainActivity extends Activity {
@@ -323,6 +326,7 @@ public class MainActivity extends Activity {
                     fails += runGuest("PROC", "/tmp/zd_sv_proc_test") ? 0 : 1;
                     fails += runGuest("ARGV", "/tmp/zd_sv_argv_test",
                             "alpha", "beta", "gamma 0123456789") ? 0 : 1;
+                    fails += runVpathProdLaunchProbe() ? 0 : 1;
                 }
                 try {
                     byte[] guardAfter = Files.readAllBytes(pathfuzzGuard.toPath());
@@ -745,6 +749,439 @@ public class MainActivity extends Activity {
             ok = ok && ownerOk;
         }
         return ok;
+    }
+
+    private static class VpathHostRun {
+        int rc = -1;
+        boolean timedOut = false;
+        boolean resultExists = false;
+        String output = "";
+        String resultRaw = "";
+        Map<String, String> kv = new HashMap<String, String>();
+
+        String get(String key) {
+            String v = kv.get(key);
+            return v == null ? "" : v;
+        }
+    }
+
+    private static boolean hasExactLine(String text, String marker) {
+        return Pattern.compile("(?m)^" + Pattern.quote(marker) + "\\s*$").matcher(text).find();
+    }
+
+    private VpathHostRun runVpathHost(String caseName, List<String> tail)
+            throws IOException, InterruptedException {
+        write("--VPATH_P03_" + caseName + "--\n");
+        File host = new File(getApplicationInfo().nativeLibraryDir, "libzd_vpath_host.so");
+        File result = new File(filesDir,
+                "vpath_p03_" + caseName.toLowerCase(java.util.Locale.ROOT) + ".txt");
+        try {
+            Files.deleteIfExists(result.toPath());
+        } catch (Throwable ignored) {
+        }
+        List<String> cmd = new ArrayList<String>();
+        cmd.add(host.getAbsolutePath());
+        cmd.add("run");
+        cmd.add("--rootfs");
+        cmd.add(rootfs.getAbsolutePath());
+        cmd.add("--home");
+        cmd.add(new File(filesDir, "home").getAbsolutePath());
+        cmd.add("--workspace");
+        cmd.add(new File(filesDir, "workspace").getAbsolutePath());
+        cmd.add("--store-root");
+        cmd.add(new File(filesDir, "store").getAbsolutePath());
+        cmd.add("--launcher");
+        cmd.add(launcher);
+        cmd.add("--preload");
+        cmd.add(new File(filesDir, "libzd_sv.so").getAbsolutePath());
+        cmd.add("--cols");
+        cmd.add("80");
+        cmd.add("--rows");
+        cmd.add("24");
+        cmd.add("--cell-w");
+        cmd.add("10");
+        cmd.add("--cell-h");
+        cmd.add("20");
+        cmd.add("--timeout-ms");
+        cmd.add("120000");
+        cmd.add("--result");
+        cmd.add(result.getAbsolutePath());
+        cmd.addAll(tail);
+
+        VpathHostRun run = new VpathHostRun();
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        pb.redirectErrorStream(true);
+        pb.environment().clear();
+        pb.environment().put("PATH", "/system/bin:/system/xbin");
+        pb.environment().put("HOME", filesDir.getAbsolutePath());
+        Process p = pb.start();
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader r = new BufferedReader(
+                new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                write(line + "\n");
+                sb.append(line).append('\n');
+            }
+        }
+        boolean finished = p.waitFor(180, TimeUnit.SECONDS);
+        if (!finished) {
+            run.timedOut = true;
+            p.destroyForcibly();
+            p.waitFor(5, TimeUnit.SECONDS);
+            write("VPATH_P03_" + caseName + "_HOST_WAIT_TIMEOUT=1\n");
+        }
+        try {
+            run.rc = p.exitValue();
+        } catch (Throwable t) {
+            run.rc = -1;
+        }
+        run.output = sb.toString();
+        write("VPATH_P03_" + caseName + "_HOST_EXIT=" + run.rc + "\n");
+        if (result.isFile()) {
+            run.resultExists = true;
+            run.resultRaw = new String(Files.readAllBytes(result.toPath()),
+                    StandardCharsets.UTF_8);
+            write("VPATH_P03_" + caseName + "_RESULT_BEGIN\n");
+            for (String line : run.resultRaw.split("\n")) {
+                if (!line.isEmpty()) {
+                    write(line + "\n");
+                }
+            }
+            write("VPATH_P03_" + caseName + "_RESULT_END\n");
+            for (String line : run.resultRaw.split("\n")) {
+                int eq = line.indexOf('=');
+                if (eq > 0) {
+                    run.kv.put(line.substring(0, eq), line.substring(eq + 1));
+                }
+            }
+        }
+        return run;
+    }
+
+    private static boolean vpathHostPlanSpawnOk(VpathHostRun r) {
+        return r.resultExists
+                && "1".equals(r.get("ZD_VPATH_HOST_RESULT"))
+                && "1".equals(r.get("ZD_VPATH_HOST_PLAN_OK"))
+                && "1".equals(r.get("ZD_VPATH_HOST_SPAWN_OK"));
+    }
+
+    private static boolean vpathHostNormal(VpathHostRun r, int hostRc) {
+        return vpathHostPlanSpawnOk(r)
+                && r.rc == hostRc
+                && "1".equals(r.get("ZD_VPATH_HOST_OK"))
+                && "0".equals(r.get("ZD_VPATH_HOST_WAIT_FAILED"))
+                && "0".equals(r.get("ZD_VPATH_HOST_SIGNAL"))
+                && "0".equals(r.get("ZD_VPATH_HOST_TIMED_OUT"))
+                && String.valueOf(hostRc).equals(r.get("ZD_VPATH_HOST_EXIT_CODE"));
+    }
+
+    private static String readProcCmdline(int pid) {
+        try {
+            byte[] b = Files.readAllBytes(java.nio.file.Paths.get(
+                    "/proc/" + pid + "/cmdline"));
+            StringBuilder sb = new StringBuilder();
+            for (byte x : b) {
+                sb.append(x == 0 ? ' ' : (char) (x & 0xff));
+            }
+            return sb.toString().trim();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private boolean runVpathProdLaunchProbe() throws IOException, InterruptedException {
+        write("--ZDSV_VPATH_P0_3_PROD_LAUNCH--\n");
+        boolean allOk = true;
+        File host = new File(getApplicationInfo().nativeLibraryDir, "libzd_vpath_host.so");
+        if (!host.isFile()) {
+            write("ZD_VPATH_P0_3_HOST_MISSING=1\n");
+            write("ZD_VPATH_P0_3_HARD_GATE_FAIL=1\n");
+            return false;
+        }
+        File home = new File(filesDir, "home");
+        File ws = new File(filesDir, "workspace");
+        File store = new File(filesDir, "store");
+        home.mkdirs();
+        ws.mkdirs();
+        store.mkdirs();
+        File suite = new File(rootfs, "tmp/zd_sv_vpath_prod_suite.sh");
+        if (!suite.isFile()) {
+            write("ZD_VPATH_P0_3_SUITE_MISSING=1\n");
+            write("ZD_VPATH_P0_3_HARD_GATE_FAIL=1\n");
+            return false;
+        }
+
+        // 1) 生产等价登录/直接启动规划 + 真实 Debian 工具链套件。
+        List<String> suiteTail = new ArrayList<String>();
+        suiteTail.add("--");
+        suiteTail.add("/bin/bash");
+        suiteTail.add("/tmp/zd_sv_vpath_prod_suite.sh");
+        VpathHostRun suiteRun = runVpathHost("SUITE", suiteTail);
+        boolean suiteOk = vpathHostNormal(suiteRun, 0)
+                && "/root".equals(suiteRun.get("ZD_VPATH_HOST_GUEST_CWD"))
+                && "/bin/bash".equals(suiteRun.get("ZD_VPATH_HOST_GUEST_PROGRAM"))
+                && "18".equals(suiteRun.get("ZD_VPATH_HOST_ENV_COUNT"))
+                && "7".equals(suiteRun.get("ZD_VPATH_HOST_BINDS_COUNT"))
+                && "1".equals(suiteRun.get("ZD_VPATH_HOST_FAKE_ROOT"))
+                && "0".equals(suiteRun.get("ZD_VPATH_HOST_SHELL_LOGIN"));
+        String[] suiteMarkers = {
+                "ZD_SV_VPATH_PROD_SUITE_OK",
+                "ZD_VPATH_P0_3_PWD=/root",
+                "ZD_VPATH_P0_3_HOME=/root",
+                "ZD_VPATH_P0_3_UID=0",
+                "ZD_VPATH_P0_3_HOSTNAME_ENV=zhengdao",
+                "ZD_VPATH_P0_3_ETC_HOSTNAME=zhengdao",
+                "ZD_VPATH_P0_3_PTY_SIZE=24 80",
+                "ZD_VPATH_P0_3_DEV_SHM_MODE=1777",
+                "ZD_VPATH_P0_3_TMP_MODE=1777",
+                "ZD_VPATH_P0_3_WORKSPACE_STORE_DIRS_OK",
+                "ZD_VPATH_P0_3_HOME_BIND_OK",
+                "ZD_VPATH_P0_3_BASH_OK",
+                "ZD_VPATH_P0_3_DASH_OK",
+                "ZD_VPATH_P0_3_COREUTILS_OK",
+                "ZD_VPATH_P0_3_NODE24_TITLE_OK",
+                "ZD_VPATH_P0_3_NODE24_NPM_OK",
+                "ZD_VPATH_P0_3_NODE24_NPX_OK",
+                "ZD_VPATH_P0_3_NODE26_TITLE_OK",
+                "ZD_VPATH_P0_3_NODE26_NPM_OK",
+                "ZD_VPATH_P0_3_NODE26_NPX_OK",
+                "ZD_VPATH_P0_3_NPM_INSTALL_OK",
+                "ZD_VPATH_P0_3_PYTHON_OK",
+                "ZD_VPATH_P0_3_UV_OK",
+                "ZD_VPATH_P0_3_GIT_OK",
+                "ZD_VPATH_P0_3_DPKG_DATA_INSTALL_OK",
+                "ZD_VPATH_P0_3_APT_SIM_OK"
+        };
+        for (String m : suiteMarkers) {
+            if (!hasExactLine(suiteRun.output, m)) {
+                suiteOk = false;
+            }
+        }
+        boolean suiteVersions = Pattern.compile("(?m)^ZD_VPATH_P0_3_NODE24_VERSION=v24\\.")
+                .matcher(suiteRun.output).find()
+                && Pattern.compile("(?m)^ZD_VPATH_P0_3_NODE26_VERSION=v26\\.")
+                .matcher(suiteRun.output).find()
+                && Pattern.compile("(?m)^ZD_VPATH_P0_3_PYTHON_VERSION=Python 3\\.(1[3-9]|[2-9][0-9])\\.")
+                .matcher(suiteRun.output).find();
+        String warnings = suiteRun.get("ZD_VPATH_HOST_PLAN_WARNINGS");
+        boolean gapsOk = warnings.contains("guest_identity_proc_binds=unavailable")
+                && warnings.contains("guest_identity_uname=host_view")
+                && warnings.contains("tmp_stale_cleanup=not_implemented");
+        write("ZD_VPATH_P0_3_PLAN_ENV_COUNT=" + suiteRun.get("ZD_VPATH_HOST_ENV_COUNT") + "\n");
+        write("ZD_VPATH_P0_3_PLAN_BINDS_COUNT=" + suiteRun.get("ZD_VPATH_HOST_BINDS_COUNT") + "\n");
+        write("ZD_VPATH_P0_3_PLAN_BINDS_SPEC=" + suiteRun.get("ZD_VPATH_HOST_BINDS_SPEC") + "\n");
+        write("ZD_VPATH_P0_3_PLAN_MEM_LIMIT_MB=" + suiteRun.get("ZD_VPATH_HOST_MEM_LIMIT_MB") + "\n");
+        write("ZD_VPATH_P0_3_PLAN_WARNINGS=" + warnings + "\n");
+        if (suiteOk && suiteVersions && gapsOk) {
+            write("ZD_VPATH_P0_3_GAPS_RECORDED=1\n");
+            write("ZD_VPATH_P0_3_PLAN_OK\n");
+            write("ZD_VPATH_P0_3_SUITE_OK\n");
+            write("ZD_VPATH_P0_3_TOOLCHAIN_OK\n");
+        } else {
+            write("ZD_VPATH_P0_3_PLAN_FAIL=1\n");
+            write("ZD_VPATH_P0_3_TOOLCHAIN_FAIL=1\n");
+            allOk = false;
+        }
+
+        // 2) Node 24 LTS / Node 26 真实二进制 process.title 与 npx 直接回归。
+        List<String> n24title = new ArrayList<String>();
+        n24title.add("--");
+        n24title.add("/opt/zd-node24/bin/node");
+        n24title.add("-e");
+        n24title.add("process.title='npm'; console.log('ZD_VPATH_NODE_TITLE_READ=' + process.title + ' ' + process.version)");
+        VpathHostRun r24t = runVpathHost("NODE24_TITLE_DIRECT", n24title);
+        boolean ok24t = vpathHostNormal(r24t, 0)
+                && r24t.output.contains("ZD_VPATH_NODE_TITLE_READ=npm v24.");
+        write(ok24t ? "ZD_VPATH_P0_3_NODE24_PROCESS_TITLE_OK\n"
+                : "ZD_VPATH_P0_3_NODE24_PROCESS_TITLE_FAIL=1\n");
+        allOk &= ok24t;
+
+        List<String> n26title = new ArrayList<String>();
+        n26title.add("--");
+        n26title.add("/usr/bin/node");
+        n26title.add("-e");
+        n26title.add("process.title='npm'; console.log('ZD_VPATH_NODE_TITLE_READ=' + process.title + ' ' + process.version)");
+        VpathHostRun r26t = runVpathHost("NODE26_TITLE_DIRECT", n26title);
+        boolean ok26t = vpathHostNormal(r26t, 0)
+                && r26t.output.contains("ZD_VPATH_NODE_TITLE_READ=npm v26.");
+        write(ok26t ? "ZD_VPATH_P0_3_NODE26_PROCESS_TITLE_OK\n"
+                : "ZD_VPATH_P0_3_NODE26_PROCESS_TITLE_FAIL=1\n");
+        allOk &= ok26t;
+
+        List<String> n24npx = new ArrayList<String>();
+        n24npx.add("--env");
+        n24npx.add("PATH=/opt/zd-node24/bin:/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+        n24npx.add("--");
+        n24npx.add("/opt/zd-node24/bin/npx");
+        n24npx.add("--version");
+        VpathHostRun r24npx = runVpathHost("NODE24_NPX_DIRECT", n24npx);
+        boolean ok24npx = vpathHostNormal(r24npx, 0)
+                && Pattern.compile("(?m)^[0-9]+\\.[0-9]+\\.[0-9]+\\s*$")
+                .matcher(r24npx.output).find();
+        write(ok24npx ? "ZD_VPATH_P0_3_NODE24_DIRECT_NPX_OK\n"
+                : "ZD_VPATH_P0_3_NODE24_DIRECT_NPX_FAIL=1\n");
+        allOk &= ok24npx;
+
+        List<String> n26npx = new ArrayList<String>();
+        n26npx.add("--");
+        n26npx.add("/usr/bin/npx");
+        n26npx.add("--version");
+        VpathHostRun r26npx = runVpathHost("NODE26_NPX_DIRECT", n26npx);
+        boolean ok26npx = vpathHostNormal(r26npx, 0)
+                && Pattern.compile("(?m)^[0-9]+\\.[0-9]+\\.[0-9]+\\s*$")
+                .matcher(r26npx.output).find();
+        write(ok26npx ? "ZD_VPATH_P0_3_NODE26_DIRECT_NPX_OK\n"
+                : "ZD_VPATH_P0_3_NODE26_DIRECT_NPX_FAIL=1\n");
+        allOk &= ok26npx;
+
+        // 3) 退出码 / 信号 / 后台组清理 / 超时回收 / 持久化 / 登录 shell。
+        List<String> exitTail = new ArrayList<String>();
+        exitTail.add("--");
+        exitTail.add("/bin/bash");
+        exitTail.add("-c");
+        exitTail.add("exit 42");
+        VpathHostRun exitRun = runVpathHost("EXIT42", exitTail);
+        boolean okExit = vpathHostPlanSpawnOk(exitRun)
+                && exitRun.rc == 42
+                && "1".equals(exitRun.get("ZD_VPATH_HOST_OK"))
+                && "42".equals(exitRun.get("ZD_VPATH_HOST_WAIT_STATUS"))
+                && "42".equals(exitRun.get("ZD_VPATH_HOST_EXIT_CODE"))
+                && "0".equals(exitRun.get("ZD_VPATH_HOST_SIGNAL"))
+                && "0".equals(exitRun.get("ZD_VPATH_HOST_TIMED_OUT"));
+        write(okExit ? "ZD_VPATH_P0_3_EXIT_CODE_OK\n"
+                : "ZD_VPATH_P0_3_EXIT_CODE_FAIL=1\n");
+        allOk &= okExit;
+
+        List<String> sigTail = new ArrayList<String>();
+        sigTail.add("--");
+        sigTail.add("/bin/bash");
+        sigTail.add("-c");
+        sigTail.add("kill -SEGV $$");
+        VpathHostRun sigRun = runVpathHost("SIGSEGV", sigTail);
+        boolean okSig = vpathHostPlanSpawnOk(sigRun)
+                && sigRun.rc == 139
+                && "1".equals(sigRun.get("ZD_VPATH_HOST_OK"))
+                && "-11".equals(sigRun.get("ZD_VPATH_HOST_WAIT_STATUS"))
+                && "139".equals(sigRun.get("ZD_VPATH_HOST_EXIT_CODE"))
+                && "11".equals(sigRun.get("ZD_VPATH_HOST_SIGNAL"));
+        write(okSig ? "ZD_VPATH_P0_3_SIGNAL_OK\n"
+                : "ZD_VPATH_P0_3_SIGNAL_FAIL=1\n");
+        allOk &= okSig;
+
+        List<String> bgTail = new ArrayList<String>();
+        bgTail.add("--");
+        bgTail.add("/bin/bash");
+        bgTail.add("-c");
+        bgTail.add("sleep 300 & echo ZD_VPATH_BG_PID=$!; exit 0");
+        VpathHostRun bgRun = runVpathHost("BG_CLEANUP", bgTail);
+        boolean okBg = vpathHostNormal(bgRun, 0);
+        int bgPid = -1;
+        java.util.regex.Matcher bgm = Pattern.compile("ZD_VPATH_BG_PID=([0-9]+)")
+                .matcher(bgRun.output);
+        if (bgm.find()) {
+            try {
+                bgPid = Integer.parseInt(bgm.group(1));
+            } catch (Throwable ignored) {
+            }
+        }
+        if (bgPid <= 0) {
+            okBg = false;
+        } else {
+            boolean stopped = false;
+            for (int i = 0; i < 60; i++) {
+                String cl = readProcCmdline(bgPid);
+                if (cl.isEmpty() || !cl.contains("sleep")) {
+                    stopped = true;
+                    break;
+                }
+                Thread.sleep(50);
+            }
+            if (!stopped) {
+                okBg = false;
+            }
+            write("ZD_VPATH_P0_3_BG_PID=" + bgPid + "\n");
+            write("ZD_VPATH_P0_3_BG_STOPPED=" + (stopped ? "1" : "0") + "\n");
+        }
+        write(okBg ? "ZD_VPATH_P0_3_CLEANUP_OK\n"
+                : "ZD_VPATH_P0_3_CLEANUP_FAIL=1\n");
+        allOk &= okBg;
+
+        List<String> timeoutTail = new ArrayList<String>();
+        timeoutTail.add("--timeout-ms");
+        timeoutTail.add("1500");
+        timeoutTail.add("--");
+        timeoutTail.add("/bin/bash");
+        timeoutTail.add("-c");
+        timeoutTail.add("sleep 30");
+        VpathHostRun timeoutRun = runVpathHost("TIMEOUT", timeoutTail);
+        boolean okTimeout = timeoutRun.resultExists
+                && timeoutRun.rc == 124
+                && "1".equals(timeoutRun.get("ZD_VPATH_HOST_TIMED_OUT"))
+                && "0".equals(timeoutRun.get("ZD_VPATH_HOST_OK"));
+        write(okTimeout ? "ZD_VPATH_P0_3_TIMEOUT_OK\n"
+                : "ZD_VPATH_P0_3_TIMEOUT_FAIL=1\n");
+        allOk &= okTimeout;
+
+        String token = "ZD_VPATH_P0_3_PERSIST_TOKEN_7f3a";
+        File persistHost = new File(home, ".zd_vpath_p03_persist");
+        try {
+            Files.deleteIfExists(persistHost.toPath());
+        } catch (Throwable ignored) {
+        }
+        List<String> p1 = new ArrayList<String>();
+        p1.add("--");
+        p1.add("/bin/bash");
+        p1.add("-c");
+        p1.add("printf %s " + token + " > /root/.zd_vpath_p03_persist");
+        VpathHostRun p1Run = runVpathHost("PERSIST_WRITE", p1);
+        boolean okPersist = vpathHostNormal(p1Run, 0) && persistHost.isFile();
+        if (okPersist) {
+            String hostText = new String(Files.readAllBytes(persistHost.toPath()),
+                    StandardCharsets.UTF_8);
+            okPersist = token.equals(hostText);
+        }
+        List<String> p2 = new ArrayList<String>();
+        p2.add("--");
+        p2.add("/bin/bash");
+        p2.add("-c");
+        p2.add("cat /root/.zd_vpath_p03_persist; rm -f /root/.zd_vpath_p03_persist");
+        VpathHostRun p2Run = runVpathHost("PERSIST_READ", p2);
+        okPersist = okPersist && vpathHostNormal(p2Run, 0)
+                && p2Run.output.contains(token)
+                && !persistHost.exists();
+        write(okPersist ? "ZD_VPATH_P0_3_PERSIST_OK\n"
+                : "ZD_VPATH_P0_3_PERSIST_FAIL=1\n");
+        allOk &= okPersist;
+
+        File loginInput = new File(filesDir, "vpath_p03_login_input.txt");
+        Files.write(loginInput.toPath(),
+                "pwd\nstty size\necho ZD_VPATH_P0_3_LOGIN_OK\nexit\n"
+                        .getBytes(StandardCharsets.UTF_8));
+        List<String> loginTail = new ArrayList<String>();
+        loginTail.add("--shell-login");
+        loginTail.add("--input-file");
+        loginTail.add(loginInput.getAbsolutePath());
+        VpathHostRun loginRun = runVpathHost("LOGIN_SHELL", loginTail);
+        boolean okLogin = vpathHostNormal(loginRun, 0)
+                && "1".equals(loginRun.get("ZD_VPATH_HOST_SHELL_LOGIN"))
+                && "/bin/bash".equals(loginRun.get("ZD_VPATH_HOST_GUEST_PROGRAM"))
+                && Pattern.compile("(?m)^ZD_VPATH_HOST_INPUT_BYTES=[1-9][0-9]*\\s*$")
+                .matcher(loginRun.resultRaw).find()
+                && hasExactLine(loginRun.output, "ZD_VPATH_P0_3_LOGIN_OK")
+                && Pattern.compile("(?m)^/root\\s*$").matcher(loginRun.output).find()
+                && Pattern.compile("(?m)^24 80\\s*$").matcher(loginRun.output).find();
+        write(okLogin ? "ZD_VPATH_P0_3_LOGIN_SHELL_OK\n"
+                : "ZD_VPATH_P0_3_LOGIN_SHELL_FAIL=1\n");
+        allOk &= okLogin;
+
+        if (allOk) {
+            write("ZD_VPATH_P0_3_HARD_GATE_OK\n");
+            write("ZD_VPATH_P0_3_ALL_OK\n");
+        } else {
+            write("ZD_VPATH_P0_3_HARD_GATE_FAIL=1\n");
+        }
+        return allOk;
     }
 
     private void copyStream(Process p, String errPrefix) throws java.io.IOException {
