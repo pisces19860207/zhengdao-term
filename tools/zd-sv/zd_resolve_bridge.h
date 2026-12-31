@@ -17,8 +17,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#ifdef ZD_RESOLVE_RUST
-
 /* C↔Rust 共享布局：镜像 zd_sv.c `struct bind_ent`（char[128]+char[512]+int+int）。 */
 struct zd_rs_bind_ent {
     char guest[128];
@@ -107,6 +105,8 @@ enum zd_rs_abi_const_id {
     ZD_RS_ABI_S_IFLNK,
     ZD_RS_ABI_COUNT
 };
+
+#ifdef ZD_RESOLVE_RUST
 
 /* Rust 导出：resolve 区逐函数（实现与安全边界见 rust/zd_sv/src/{resolve,sys}.rs）。 */
 int zd_rs_resolve_abs_ex(const char *path, int follow_final, int reject_symlinks,

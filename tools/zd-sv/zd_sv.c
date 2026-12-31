@@ -45,6 +45,7 @@
 #include <sys/wait.h>
 #include "zd_vseat_seat.h"
 #include "zd_resolve_bridge.h"
+#include "zd_exec_bridge.h"
 #ifndef FUTEX_WAIT
 #define FUTEX_WAIT 0
 #endif
@@ -3085,6 +3086,12 @@ struct zdsv_iovec_u {
 // Use this thread's own TID: after an in-process exec from a worker thread
 // the dead group leader can remain as a zombie with no mm, so addressing
 // process_vm_* by tgid would resolve to the zombie and fail EFAULT.
+#ifdef ZD_EXEC_RUST
+/* M4 exec Rust 桥（userptr 组）：oracle 原函数改名 *_oracle_c 保留编译；同名分发
+ * 函数紧随定义之后转调 Rust（zd_rs_*，见 zd_exec_bridge.h）。 */
+#define zdsv_user_read zdsv_user_read_oracle_c
+#define zdsv_user_write zdsv_user_write_oracle_c
+#endif /* ZD_EXEC_RUST */
 static int zdsv_user_read(void *dst, const void *usrc, size_t len)
 {
     if (len == 0) return 0;
@@ -3108,6 +3115,21 @@ static int zdsv_user_write(void *udst, const void *src, size_t len)
                    (long)(uintptr_t)&ri, 1, 0);
     return n == (long)len ? 0 : -EFAULT;
 }
+
+#ifdef ZD_EXEC_RUST
+#undef zdsv_user_read
+#undef zdsv_user_write
+/* 独立开发声明：本分发函数为本项目原创（M4 exec Rust 桥）。 */
+static int zdsv_user_read(void *dst, const void *usrc, size_t len)
+{
+    return zd_rs_zdsv_user_read(dst, usrc, len);
+}
+/* 独立开发声明：本分发函数为本项目原创（M4 exec Rust 桥）。 */
+static int zdsv_user_write(void *udst, const void *src, size_t len)
+{
+    return zd_rs_zdsv_user_write(udst, src, len);
+}
+#endif /* ZD_EXEC_RUST */
 
 /* ===== T35 A vseat guest-side minimal tty/seat bridge ===== */
 
@@ -4896,6 +4918,60 @@ static long identity_fstat_guest(int fd, unsigned long ustat)
 // Page-granular copy of a NUL-terminated guest string. Reading up to the next
 // page boundary first avoids faulting on an unmapped page right after a valid
 // string that ends at the end of a mapped page.
+#ifdef ZD_EXEC_RUST
+/* M4 exec Rust 桥（exec/ELF 组）：oracle 原函数改名 *_oracle_c 保留编译（原区文本零改动）；
+ * 同名分发函数在 emulate_vfork_clone 之后定义并转调 Rust（zd_rs_*）。 */
+#define zdsv_user_strcpy zdsv_user_strcpy_oracle_c
+#define zdsv_copy_user_vec zdsv_copy_user_vec_oracle_c
+#define pread_exact pread_exact_oracle_c
+#define open_guest_file_follow open_guest_file_follow_oracle_c
+#define parse_elf_fd parse_elf_fd_oracle_c
+#define map_parsed_elf map_parsed_elf_oracle_c
+#define unmap_exec_regions unmap_exec_regions_oracle_c
+#define hex_val hex_val_oracle_c
+#define maps_line_guest_target maps_line_guest_target_oracle_c
+#define find_first_guest_mapping find_first_guest_mapping_oracle_c
+#define unmap_guest_file_mappings unmap_guest_file_mappings_oracle_c
+#define scan_self_maps scan_self_maps_oracle_c
+#define maps_line_range maps_line_range_oracle_c
+#define base_snap_cb base_snap_cb_oracle_c
+#define snapshot_base_maps snapshot_base_maps_oracle_c
+#define range_overlaps_list range_overlaps_list_oracle_c
+#define find_addr_cb find_addr_cb_oracle_c
+#define find_mapping_containing find_mapping_containing_oracle_c
+#define current_thread_pointer current_thread_pointer_oracle_c
+#define map_path_has_prefix map_path_has_prefix_oracle_c
+#define guest_map_reclaimable_path guest_map_reclaimable_path_oracle_c
+#define guest_map_find_cb guest_map_find_cb_oracle_c
+#define reclaim_guest_anon_mappings reclaim_guest_anon_mappings_oracle_c
+#define zgettid zgettid_oracle_c
+#define exec_lock_acquire exec_lock_acquire_oracle_c
+#define exec_lock_release exec_lock_release_oracle_c
+#define exec_lock_reset_after_exec exec_lock_reset_after_exec_oracle_c
+#define parse_tid_name parse_tid_name_oracle_c
+#define task_is_zombie task_is_zombie_oracle_c
+#define scan_task_tids scan_task_tids_oracle_c
+#define terminate_other_threads terminate_other_threads_oracle_c
+#define has_prefix has_prefix_oracle_c
+#define push_bytes push_bytes_oracle_c
+#define read_shebang read_shebang_oracle_c
+#define zd_notify_exec_parent zd_notify_exec_parent_oracle_c
+#define zd_close_cloexec_fds zd_close_cloexec_fds_oracle_c
+#define zd_force_sigsys_unblocked zd_force_sigsys_unblocked_oracle_c
+#define zd_reset_guest_signals zd_reset_guest_signals_oracle_c
+#define zd_mix64 zd_mix64_oracle_c
+#define refresh_exec_random refresh_exec_random_oracle_c
+#define exec_mode_bits_ok exec_mode_bits_ok_oracle_c
+#define check_exec_permission_fd check_exec_permission_fd_oracle_c
+#define do_execve_fd do_execve_fd_oracle_c
+#define do_execve_path_depth do_execve_path_depth_oracle_c
+#define zd_exec_success zd_exec_success_oracle_c
+#define zd_exec_success_trampoline zd_exec_success_trampoline_oracle_c
+#define set_saved_sp set_saved_sp_oracle_c
+#define emulate_vfork_clone emulate_vfork_clone_oracle_c
+/* oracle 区内部前向声明（exec_lock_acquire 先于 task_is_zombie 定义调用）。 */
+static int task_is_zombie_oracle_c(int tid);
+#endif /* ZD_EXEC_RUST */
 static int zdsv_user_strcpy(char *dst, size_t cap, const void *usrc)
 {
     if (!usrc) return -EFAULT;
@@ -6547,6 +6623,141 @@ static void emulate_vfork_clone(ucontext_t *uc, unsigned long *r, int set_sp)
     }
 }
 
+#ifdef ZD_EXEC_RUST
+#undef zdsv_user_strcpy
+#undef zdsv_copy_user_vec
+#undef pread_exact
+#undef open_guest_file_follow
+#undef parse_elf_fd
+#undef map_parsed_elf
+#undef unmap_exec_regions
+#undef hex_val
+#undef maps_line_guest_target
+#undef find_first_guest_mapping
+#undef unmap_guest_file_mappings
+#undef scan_self_maps
+#undef maps_line_range
+#undef base_snap_cb
+#undef snapshot_base_maps
+#undef range_overlaps_list
+#undef find_addr_cb
+#undef find_mapping_containing
+#undef current_thread_pointer
+#undef map_path_has_prefix
+#undef guest_map_reclaimable_path
+#undef guest_map_find_cb
+#undef reclaim_guest_anon_mappings
+#undef zgettid
+#undef exec_lock_acquire
+#undef exec_lock_release
+#undef exec_lock_reset_after_exec
+#undef parse_tid_name
+#undef task_is_zombie
+#undef scan_task_tids
+#undef terminate_other_threads
+#undef has_prefix
+#undef push_bytes
+#undef read_shebang
+#undef zd_notify_exec_parent
+#undef zd_close_cloexec_fds
+#undef zd_force_sigsys_unblocked
+#undef zd_reset_guest_signals
+#undef zd_mix64
+#undef refresh_exec_random
+#undef exec_mode_bits_ok
+#undef check_exec_permission_fd
+#undef do_execve_fd
+#undef do_execve_path_depth
+#undef zd_exec_success
+#undef zd_exec_success_trampoline
+#undef set_saved_sp
+#undef emulate_vfork_clone
+/* ===== M4 exec 分发函数（同名替代 oracle C）：转调 Rust 导出 zd_rs_* ===== */
+/* 独立开发声明：本分发函数为本项目原创（M4 exec Rust 桥）。 */
+static int zdsv_user_strcpy(char *dst, size_t cap, const void *usrc)
+{
+    return zd_rs_zdsv_user_strcpy(dst, cap, usrc);
+}
+
+/* 独立开发声明：本分发函数为本项目原创（M4 exec Rust 桥）。 */
+static int zdsv_copy_user_vec(char *const *uvec, char **out, size_t max_out,
+                              char *buf, size_t cap, size_t *used)
+{
+    return zd_rs_zdsv_copy_user_vec(uvec, out, max_out, buf, cap, used);
+}
+
+/* 独立开发声明：本分发函数为本项目原创（M4 exec Rust 桥）。 */
+static int open_guest_file_follow(const char *guest_path, int follow)
+{
+    return zd_rs_open_guest_file_follow(guest_path, follow);
+}
+
+/* 独立开发声明：本分发函数为本项目原创（M4 exec Rust 桥）。 */
+static int zgettid(void)
+{
+    return zd_rs_zgettid();
+}
+
+/* 独立开发声明：本分发函数为本项目原创（M4 exec Rust 桥）。 */
+static void snapshot_base_maps(void)
+{
+    zd_rs_snapshot_base_maps();
+}
+
+/* 独立开发声明：本分发函数为本项目原创（M4 exec Rust 桥）。 */
+static int exec_lock_acquire(void)
+{
+    return zd_rs_exec_lock_acquire();
+}
+
+/* 独立开发声明：本分发函数为本项目原创（M4 exec Rust 桥）。 */
+static void exec_lock_release(void)
+{
+    zd_rs_exec_lock_release();
+}
+
+/* 独立开发声明：本分发函数为本项目原创（M4 exec Rust 桥）。 */
+static void exec_lock_reset_after_exec(void)
+{
+    zd_rs_exec_lock_reset_after_exec();
+}
+
+/* 独立开发声明：本分发函数为本项目原创（M4 exec Rust 桥）。 */
+static void zd_notify_exec_parent(int er)
+{
+    zd_rs_zd_notify_exec_parent(er);
+}
+
+/* 独立开发声明：本分发函数为本项目原创（M4 exec Rust 桥）。 */
+static int do_execve_fd(int fd, int close_fd, const char *guest_path,
+                        char *const argv[], char *const envp[],
+                        uint64_t *out_entry, uint64_t *out_sp, int depth)
+{
+    return zd_rs_do_execve_fd(fd, close_fd, guest_path, argv, envp, out_entry, out_sp, depth);
+}
+
+/* 独立开发声明：本分发函数为本项目原创（M4 exec Rust 桥）。 */
+static void zd_exec_success(ucontext_t *uc, unsigned long *r,
+                            uint64_t entry, uint64_t newsp)
+{
+    zd_rs_zd_exec_success(uc, r, entry, newsp);
+}
+
+/* 独立开发声明：本分发函数为本项目原创（M4 exec Rust 桥）。 */
+static void zd_exec_success_trampoline(ucontext_t *uc, unsigned long *r,
+                                       uint64_t entry, uint64_t newsp,
+                                       uint64_t unmap_addr, uint64_t unmap_len)
+{
+    zd_rs_zd_exec_success_trampoline(uc, r, entry, newsp, unmap_addr, unmap_len);
+}
+
+/* 独立开发声明：本分发函数为本项目原创（M4 exec Rust 桥）。 */
+static void emulate_vfork_clone(ucontext_t *uc, unsigned long *r, int set_sp)
+{
+    zd_rs_emulate_vfork_clone(uc, r, set_sp);
+}
+
+#endif /* ZD_EXEC_RUST */
 struct zd_open_how {
     uint64_t flags;
     uint64_t mode;
@@ -9934,8 +10145,10 @@ static void zdsv_init(void)
  * 说明：Rust 侧（rust/zd_sv/src/sys.rs）经 zd_c_* 读取/受限写入引擎宿主态；
  * gate6 必须经本段 zd_c_gate6 走引擎私有 raw syscall 门（不得自行发 svc）。
  * 函数与 const 顺序与 zd_resolve_bridge.h / abi::ABI_EXPECT 逐项对应。
+ * M3/M4 Rust 桥：C 引擎态 -> Rust 的 glue（ZD_RESOLVE_RUST / ZD_EXEC_RUST 任一开启即编译共享段；
+ * resolve/exec 各自专属 glue 由子开关分别编译）
  * =========================================================================== */
-#ifdef ZD_RESOLVE_RUST
+#if defined(ZD_RESOLVE_RUST) || defined(ZD_EXEC_RUST)
 _Static_assert(sizeof(struct zd_rs_bind_ent) == sizeof(struct bind_ent) &&
                    offsetof(struct zd_rs_bind_ent, guest) == offsetof(struct bind_ent, guest) &&
                    offsetof(struct zd_rs_bind_ent, host) == offsetof(struct bind_ent, host) &&
@@ -10107,12 +10320,12 @@ int zd_c_vseat_active_ok(void)
 
 int zd_c_zgetpid(void)
 {
-    return zgetpid();
+    return (int)gate6(ZD_NR_getpid, 0, 0, 0, 0, 0, 0);
 }
 
 int zd_c_zgettid(void)
 {
-    return zgettid();
+    return (int)gate6(ZD_NR_gettid, 0, 0, 0, 0, 0, 0);
 }
 
 int zd_c_user_write(void *udst, const void *src, size_t len)
@@ -10160,7 +10373,322 @@ void (*const zd_resolve_oracle_anchor[])(void) __attribute__((used)) = {
     (void (*)(void))resolve_rooted_ex_oracle_c,
     (void (*)(void))make_guest_abs_oracle_c,
 };
+
+#ifdef ZD_EXEC_RUST
+/* ===== M4 exec Rust 桥：C 引擎 exec 区态 -> Rust 的 glue =====
+ * 独立开发声明：本段为本项目原创，不含对第三方源码的拷贝。
+ * Rust 侧（rust/zd_sv/src/sys.rs）经 zd_c_exec_* / zd_c_aux_* / zd_c_uc_* 访问引擎
+ * exec 区全局态与 ucontext；常量表与 zd_exec_bridge.h / exec_abi::EXEC_ABI_EXPECT 同序。 */
+_Static_assert(sizeof(struct exec_region) == 16 && offsetof(struct exec_region, len) == 8,
+               "zd exec_region layout");
+_Static_assert(sizeof(struct zd_guest_sigaction) == 32, "zd guest_sigaction layout");
+_Static_assert(sizeof(struct zd_ksigaction) == 32, "zd ksigaction layout");
+_Static_assert(sizeof(stack_t) == 24 && offsetof(stack_t, ss_flags) == 8, "zd stack_t layout");
+_Static_assert(sizeof(siginfo_t) == 128 && offsetof(siginfo_t, si_pid) == 16, "zd siginfo layout");
+_Static_assert(sizeof(struct timespec) == 16, "zd timespec layout");
+
+long zd_c_exec_abi_const(int idx)
+{
+    switch (idx) {
+    case ZD_RS_EABI_ZD_MAX_PATH: return (long)(ZD_MAX_PATH);
+    case ZD_RS_EABI_ZD_MAX_PHDR: return (long)(ZD_MAX_PHDR);
+    case ZD_RS_EABI_ZD_MAX_EXEC_REGIONS: return (long)(ZD_MAX_EXEC_REGIONS);
+    case ZD_RS_EABI_ZD_MAX_BASE_MAPS: return (long)(ZD_MAX_BASE_MAPS);
+    case ZD_RS_EABI_ZD_MAX_RECLAIM_KEEP: return (long)(ZD_MAX_RECLAIM_KEEP);
+    case ZD_RS_EABI_ZD_ELF_SPAN_MAX: return (long)(ZD_ELF_SPAN_MAX);
+    case ZD_RS_EABI_ZD_MAX_TIMERS: return (long)(ZD_MAX_TIMERS);
+    case ZD_RS_EABI_ZD_MAX_EXEC_VEC: return (long)(ZD_MAX_EXEC_VEC);
+    case ZD_RS_EABI_ZD_MAX_EXEC_ITEMS: return (long)(ZD_MAX_EXEC_ITEMS);
+    case ZD_RS_EABI_ZD_EXEC_STR_CAP: return (long)(ZD_EXEC_STR_CAP);
+    case ZD_RS_EABI_ZD_MAX_SHEBANG_DEPTH: return (long)(ZD_MAX_SHEBANG_DEPTH);
+    case ZD_RS_EABI_ZD_ELF_MACHINE: return (long)(ZD_ELF_MACHINE);
+    case ZD_RS_EABI_SIZEOF_EHDR: return (long)(sizeof(Elf64_Ehdr));
+    case ZD_RS_EABI_OFF_EHDR_ENTRY: return (long)(offsetof(Elf64_Ehdr, e_entry));
+    case ZD_RS_EABI_OFF_EHDR_PHOFF: return (long)(offsetof(Elf64_Ehdr, e_phoff));
+    case ZD_RS_EABI_OFF_EHDR_PHENTSIZE: return (long)(offsetof(Elf64_Ehdr, e_phentsize));
+    case ZD_RS_EABI_OFF_EHDR_PHNUM: return (long)(offsetof(Elf64_Ehdr, e_phnum));
+    case ZD_RS_EABI_SIZEOF_PHDR: return (long)(sizeof(Elf64_Phdr));
+    case ZD_RS_EABI_OFF_PHDR_TYPE: return (long)(offsetof(Elf64_Phdr, p_type));
+    case ZD_RS_EABI_OFF_PHDR_FLAGS: return (long)(offsetof(Elf64_Phdr, p_flags));
+    case ZD_RS_EABI_OFF_PHDR_OFFSET: return (long)(offsetof(Elf64_Phdr, p_offset));
+    case ZD_RS_EABI_OFF_PHDR_VADDR: return (long)(offsetof(Elf64_Phdr, p_vaddr));
+    case ZD_RS_EABI_OFF_PHDR_FILESZ: return (long)(offsetof(Elf64_Phdr, p_filesz));
+    case ZD_RS_EABI_OFF_PHDR_MEMSZ: return (long)(offsetof(Elf64_Phdr, p_memsz));
+    case ZD_RS_EABI_OFF_PHDR_ALIGN: return (long)(offsetof(Elf64_Phdr, p_align));
+    case ZD_RS_EABI_ELFCLASS64: return (long)(ELFCLASS64);
+    case ZD_RS_EABI_ET_EXEC: return (long)(ET_EXEC);
+    case ZD_RS_EABI_ET_DYN: return (long)(ET_DYN);
+    case ZD_RS_EABI_PT_LOAD: return (long)(PT_LOAD);
+    case ZD_RS_EABI_PT_INTERP: return (long)(PT_INTERP);
+    case ZD_RS_EABI_PT_PHDR: return (long)(PT_PHDR);
+    case ZD_RS_EABI_PF_X: return (long)(PF_X);
+    case ZD_RS_EABI_PF_W: return (long)(PF_W);
+    case ZD_RS_EABI_PF_R: return (long)(PF_R);
+    case ZD_RS_EABI_EI_CLASS: return (long)(EI_CLASS);
+    case ZD_RS_EABI_PROT_NONE: return (long)(PROT_NONE);
+    case ZD_RS_EABI_PROT_READ: return (long)(PROT_READ);
+    case ZD_RS_EABI_PROT_WRITE: return (long)(PROT_WRITE);
+    case ZD_RS_EABI_PROT_EXEC: return (long)(PROT_EXEC);
+    case ZD_RS_EABI_MAP_SHARED: return (long)(MAP_SHARED);
+    case ZD_RS_EABI_MAP_PRIVATE: return (long)(MAP_PRIVATE);
+    case ZD_RS_EABI_MAP_ANONYMOUS: return (long)(MAP_ANONYMOUS);
+    case ZD_RS_EABI_MAP_FIXED_NOREPLACE: return (long)(MAP_FIXED_NOREPLACE);
+    case ZD_RS_EABI_SEEK_SET: return (long)(SEEK_SET);
+    case ZD_RS_EABI_SEEK_CUR: return (long)(SEEK_CUR);
+    case ZD_RS_EABI_SEEK_END: return (long)(SEEK_END);
+    case ZD_RS_EABI_NR_LSEEK: return (long)(__NR_lseek);
+    case ZD_RS_EABI_NR_PREAD64: return (long)(__NR_pread64);
+    case ZD_RS_EABI_NR_MMAP: return (long)(__NR_mmap);
+    case ZD_RS_EABI_NR_MPROTECT: return (long)(__NR_mprotect);
+    case ZD_RS_EABI_NR_MUNMAP: return (long)(__NR_munmap);
+    case ZD_RS_EABI_NR_BRK: return (long)(__NR_brk);
+    case ZD_RS_EABI_NR_GETRANDOM: return (long)(__NR_getrandom);
+    case ZD_RS_EABI_NR_CLOCK_GETTIME: return (long)(__NR_clock_gettime);
+    case ZD_RS_EABI_NR_OPENAT: return (long)(__NR_openat);
+    case ZD_RS_EABI_NR_READ: return (long)(__NR_read);
+    case ZD_RS_EABI_NR_CLOSE: return (long)(__NR_close);
+    case ZD_RS_EABI_NR_GETDENTS64: return (long)(ZD_NR_getdents64);
+    case ZD_RS_EABI_NR_TGKILL: return (long)(ZD_NR_tgkill);
+    case ZD_RS_EABI_NR_GETPID: return (long)(ZD_NR_getpid);
+    case ZD_RS_EABI_NR_GETTID: return (long)(ZD_NR_gettid);
+    case ZD_RS_EABI_NR_NANOSLEEP: return (long)(__NR_nanosleep);
+    case ZD_RS_EABI_NR_FUTEX: return (long)(__NR_futex);
+    case ZD_RS_EABI_NR_WAITID: return (long)(__NR_waitid);
+    case ZD_RS_EABI_NR_WAIT4: return (long)(__NR_wait4);
+    case ZD_RS_EABI_NR_CLONE: return (long)(__NR_clone);
+    case ZD_RS_EABI_NR_RT_SIGPROCMASK: return (long)(__NR_rt_sigprocmask);
+    case ZD_RS_EABI_NR_RT_SIGACTION: return (long)(__NR_rt_sigaction);
+    case ZD_RS_EABI_NR_SIGALTSTACK: return (long)(__NR_sigaltstack);
+    case ZD_RS_EABI_NR_TIMER_DELETE: return (long)(__NR_timer_delete);
+    case ZD_RS_EABI_NR_FACCESSAT2: return (long)(__NR_faccessat2);
+    case ZD_RS_EABI_NR_FSTAT: return (long)(__NR_fstat);
+    case ZD_RS_EABI_NR_FCNTL: return (long)(__NR_fcntl);
+    case ZD_RS_EABI_NR_EXIT_GROUP: return (long)(__NR_exit_group);
+    case ZD_RS_EABI_NR_EXIT: return (long)(ZD_NR_exit);
+    case ZD_RS_EABI_NR_PROCESS_VM_READV: return (long)(__NR_process_vm_readv);
+    case ZD_RS_EABI_NR_PROCESS_VM_WRITEV: return (long)(__NR_process_vm_writev);
+    case ZD_RS_EABI_AT_FDCWD: return (long)(AT_FDCWD);
+    case ZD_RS_EABI_O_RDONLY: return (long)(O_RDONLY);
+    case ZD_RS_EABI_O_CLOEXEC: return (long)(O_CLOEXEC);
+    case ZD_RS_EABI_O_NOFOLLOW: return (long)(O_NOFOLLOW);
+    case ZD_RS_EABI_O_DIRECTORY: return (long)(O_DIRECTORY);
+    case ZD_RS_EABI_O_NONBLOCK: return (long)(O_NONBLOCK);
+    case ZD_RS_EABI_X_OK: return (long)(X_OK);
+    case ZD_RS_EABI_AT_EMPTY_PATH: return (long)(AT_EMPTY_PATH);
+    case ZD_RS_EABI_AT_EACCESS: return (long)(AT_EACCESS);
+    case ZD_RS_EABI_S_IFMT: return (long)(S_IFMT);
+    case ZD_RS_EABI_S_IFREG: return (long)(S_IFREG);
+    case ZD_RS_EABI_S_IXUSR: return (long)(S_IXUSR);
+    case ZD_RS_EABI_S_IXGRP: return (long)(S_IXGRP);
+    case ZD_RS_EABI_S_IXOTH: return (long)(S_IXOTH);
+    case ZD_RS_EABI_E2BIG: return (long)(E2BIG);
+    case ZD_RS_EABI_ENOEXEC: return (long)(ENOEXEC);
+    case ZD_RS_EABI_ECHILD: return (long)(ECHILD);
+    case ZD_RS_EABI_EINTR: return (long)(EINTR);
+    case ZD_RS_EABI_ESRCH: return (long)(ESRCH);
+    case ZD_RS_EABI_EEXIST: return (long)(EEXIST);
+    case ZD_RS_EABI_ENOMEM: return (long)(ENOMEM);
+    case ZD_RS_EABI_ENOSYS: return (long)(ENOSYS);
+    case ZD_RS_EABI_ENOENT: return (long)(ENOENT);
+    case ZD_RS_EABI_EIO: return (long)(EIO);
+    case ZD_RS_EABI_EACCES: return (long)(EACCES);
+    case ZD_RS_EABI_EFAULT: return (long)(EFAULT);
+    case ZD_RS_EABI_EPERM: return (long)(EPERM);
+    case ZD_RS_EABI_EAGAIN: return (long)(EAGAIN);
+    case ZD_RS_EABI_ELOOP: return (long)(ELOOP);
+    case ZD_RS_EABI_EBADF: return (long)(EBADF);
+    case ZD_RS_EABI_EINVAL: return (long)(EINVAL);
+    case ZD_RS_EABI_AT_PHDR: return (long)(AT_PHDR);
+    case ZD_RS_EABI_AT_PHENT: return (long)(AT_PHENT);
+    case ZD_RS_EABI_AT_PHNUM: return (long)(AT_PHNUM);
+    case ZD_RS_EABI_AT_PAGESZ: return (long)(AT_PAGESZ);
+    case ZD_RS_EABI_AT_BASE: return (long)(AT_BASE);
+    case ZD_RS_EABI_AT_FLAGS: return (long)(AT_FLAGS);
+    case ZD_RS_EABI_AT_ENTRY: return (long)(AT_ENTRY);
+    case ZD_RS_EABI_AT_UID: return (long)(AT_UID);
+    case ZD_RS_EABI_AT_EUID: return (long)(AT_EUID);
+    case ZD_RS_EABI_AT_GID: return (long)(AT_GID);
+    case ZD_RS_EABI_AT_EGID: return (long)(AT_EGID);
+    case ZD_RS_EABI_AT_PLATFORM: return (long)(AT_PLATFORM);
+    case ZD_RS_EABI_AT_HWCAP: return (long)(AT_HWCAP);
+    case ZD_RS_EABI_AT_CLKTCK: return (long)(AT_CLKTCK);
+    case ZD_RS_EABI_AT_SECURE: return (long)(AT_SECURE);
+    case ZD_RS_EABI_AT_RANDOM: return (long)(AT_RANDOM);
+    case ZD_RS_EABI_AT_HWCAP2: return (long)(AT_HWCAP2);
+    case ZD_RS_EABI_AT_EXECFN: return (long)(AT_EXECFN);
+    case ZD_RS_EABI_AT_SYSINFO_EHDR: return (long)(AT_SYSINFO_EHDR);
+    case ZD_RS_EABI_SIGCHLD: return (long)(SIGCHLD);
+    case ZD_RS_EABI_SIGSYS: return (long)(SIGSYS);
+    case ZD_RS_EABI_SIGKILL: return (long)(SIGKILL);
+    case ZD_RS_EABI_SIGSTOP: return (long)(SIGSTOP);
+    case ZD_RS_EABI_SIG_DFL: return (long)(SIG_DFL);
+    case ZD_RS_EABI_SIG_IGN: return (long)(SIG_IGN);
+    case ZD_RS_EABI_F_GETFD: return (long)(F_GETFD);
+    case ZD_RS_EABI_FD_CLOEXEC: return (long)(FD_CLOEXEC);
+    case ZD_RS_EABI_WEXITED: return (long)(WEXITED);
+    case ZD_RS_EABI_WNOHANG: return (long)(WNOHANG);
+    case ZD_RS_EABI_WNOWAIT: return (long)(WNOWAIT);
+    case ZD_RS_EABI_P_PID: return (long)(P_PID);
+    case ZD_RS_EABI_FUTEX_WAIT: return (long)(FUTEX_WAIT);
+    case ZD_RS_EABI_FUTEX_WAKE: return (long)(FUTEX_WAKE);
+    case ZD_RS_EABI_CLOCK_MONOTONIC: return (long)(CLOCK_MONOTONIC);
+    case ZD_RS_EABI_SS_DISABLE: return (long)(SS_DISABLE);
+    case ZD_RS_EABI_SIG_SETMASK: return (long)(SIG_SETMASK);
+    case ZD_RS_EABI_SIZEOF_EXEC_REGION: return (long)(sizeof(struct exec_region));
+    case ZD_RS_EABI_OFF_EXEC_REGION_LEN: return (long)(offsetof(struct exec_region, len));
+    case ZD_RS_EABI_SIZEOF_GUEST_SIGACT: return (long)(sizeof(struct zd_guest_sigaction));
+    case ZD_RS_EABI_SIZEOF_KSIGACTION: return (long)(sizeof(struct zd_ksigaction));
+    case ZD_RS_EABI_SIZEOF_STACK_T: return (long)(sizeof(stack_t));
+    case ZD_RS_EABI_OFF_STACK_T_FLAGS: return (long)(offsetof(stack_t, ss_flags));
+    case ZD_RS_EABI_SIZEOF_SIGINFO: return (long)(sizeof(siginfo_t));
+    case ZD_RS_EABI_OFF_SIGINFO_PID: return (long)(offsetof(siginfo_t, si_pid));
+    case ZD_RS_EABI_SIZEOF_TIMESPEC: return (long)(sizeof(struct timespec));
+    case ZD_RS_EABI_SIZEOF_STAT: return (long)(sizeof(struct stat));
+    case ZD_RS_EABI_OFF_STAT_MODE: return (long)(offsetof(struct stat, st_mode));
+    case ZD_RS_EABI_OFF_STAT_UID: return (long)(offsetof(struct stat, st_uid));
+    case ZD_RS_EABI_OFF_STAT_GID: return (long)(offsetof(struct stat, st_gid));
+    case ZD_RS_EABI_SIZEOF_IOVEC_U: return (long)(sizeof(struct zdsv_iovec_u));
+    case ZD_RS_EABI_SIZEOF_PLAT: return (long)(sizeof(ZD_PLATFORM));
+    case ZD_RS_EABI_SIZEOF_DIRENT64: return (long)(sizeof(struct zd_dirent64));
+    case ZD_RS_EABI_OFF_DIRENT64_RECLEN: return (long)(offsetof(struct zd_dirent64, d_reclen));
+    case ZD_RS_EABI_OFF_DIRENT64_NAME: return (long)(offsetof(struct zd_dirent64, d_name));
+    default: return -1;
+    }
+}
+
+int *zd_c_exec_nregions_ptr(void) { return &g_exec_nregions; }
+struct exec_region *zd_c_exec_regions_ptr(void) { return g_exec_regions; }
+struct exec_region *zd_c_exec_stack_region_ptr(void) { return &g_exec_stack_region; }
+uint64_t *zd_c_pending_stack_addr_ptr(void) { return &g_pending_stack_addr; }
+uint64_t *zd_c_pending_stack_len_ptr(void) { return &g_pending_stack_len; }
+struct exec_region *zd_c_base_maps_ptr(void) { return g_base_maps; }
+int *zd_c_nbase_maps_ptr(void) { return &g_nbase_maps; }
+int *zd_c_base_maps_ready_ptr(void) { return &g_base_maps_ready; }
+int *zd_c_base_maps_overflow_ptr(void) { return &g_base_maps_overflow; }
+uint64_t *zd_c_base_brk_ptr(void) { return &g_base_brk; }
+int *zd_c_base_brk_valid_ptr(void) { return &g_base_brk_valid; }
+struct exec_region *zd_c_reclaim_keep_ptr(void) { return g_reclaim_keep; }
+int *zd_c_reclaim_nkeep_ptr(void) { return &g_reclaim_nkeep; }
+uint64_t *zd_c_exec_kill_owner_ptr(void) { return (uint64_t *)(void *)&g_exec_kill_owner; }
+int *zd_c_exec_lock_owner_ptr(void) { return (int *)(void *)&g_exec_lock_owner; }
+uintptr_t *zd_c_exec_notify_page_ptr(void) { return (uintptr_t *)(void *)&g_exec_notify_page; }
+int *zd_c_exec_notify_active_ptr(void) { return &g_exec_notify_active; }
+int *zd_c_spawn_child_ptr(void) { return &g_spawn_child; }
+char *zd_c_exec_arg_buf_ptr(void) { return g_exec_arg_buf; }
+const char **zd_c_exec_argv_copy_ptr(void) { return (const char **)g_exec_argv_copy; }
+const char **zd_c_exec_env_copy_ptr(void) { return (const char **)g_exec_env_copy; }
+uint64_t *zd_c_exec_new_argv_ptr(void) { return g_exec_new_argv; }
+uint64_t *zd_c_exec_new_env_ptr(void) { return g_exec_new_env; }
+char **zd_c_exec_shebang_row_ptr(int depth)
+{
+    if (depth < 0 || depth > ZD_MAX_SHEBANG_DEPTH) return NULL;
+    return g_exec_shebang_argv[depth];
+}
+unsigned char *zd_c_random_ptr(void) { return g_random; }
+unsigned long zd_c_aux_pagesz(void) { return (unsigned long)g_pagesz; }
+unsigned long zd_c_aux_hwcap(void) { return (unsigned long)g_hwcap; }
+unsigned long zd_c_aux_hwcap2(void) { return (unsigned long)g_hwcap2; }
+unsigned long zd_c_aux_clktck(void) { return (unsigned long)g_clktck; }
+unsigned long zd_c_aux_sysinfo_ehdr(void) { return (unsigned long)g_sysinfo_ehdr; }
+unsigned long zd_c_aux_uid(void) { return (unsigned long)g_uid; }
+unsigned long zd_c_aux_euid(void) { return (unsigned long)g_euid; }
+unsigned long zd_c_aux_gid(void) { return (unsigned long)g_gid; }
+unsigned long zd_c_aux_egid(void) { return (unsigned long)g_egid; }
+struct zd_guest_sigaction *zd_c_guest_sigacts_ptr(void) { return g_guest_sigacts; }
+int *zd_c_ntimers_ptr(void) { return &g_ntimers; }
+int *zd_c_timer_ids_ptr(void) { return g_timer_ids; }
+char *zd_c_guest_exe_mut_ptr(void) { return g_guest_exe; }
+
+unsigned long zd_c_addr_gate_start(void) { return (unsigned long)(uintptr_t)&zdsv_gate_start; }
+unsigned long zd_c_addr_gate_end(void) { return (unsigned long)(uintptr_t)&zdsv_gate_end_sym; }
+unsigned long zd_c_addr_sigsys_handler(void) { return (unsigned long)(uintptr_t)&sigsys_handler; }
+unsigned long zd_c_addr_exec_trampoline(void) { return (unsigned long)(uintptr_t)&zdsv_exec_trampoline; }
+
+void zd_c_vseat_seat_pre_exec(void) { vseat_seat_pre_exec(); }
+void zd_c_vseat_seat_remap_after_exec(void) { vseat_seat_remap_after_exec(); }
+
+void zd_c_uc_set_sp(void *ucp, uint64_t sp)
+{
+    ucontext_t *uc = (ucontext_t *)ucp;
+#if defined(__aarch64__)
+    uc->uc_mcontext.sp = sp;
 #else
-/* C oracle 构建的构建标识（与 Rust 混合构建的 ZD_RESOLVE_IMPL=rust-resolve-m3 区分）。 */
+    uc->uc_mcontext.gregs[REG_RSP] = (greg_t)sp;
+#endif
+}
+
+void zd_c_uc_set_pc(void *ucp, uint64_t pc)
+{
+    ucontext_t *uc = (ucontext_t *)ucp;
+#if defined(__aarch64__)
+    uc->uc_mcontext.pc = pc;
+#else
+    uc->uc_mcontext.gregs[REG_RIP] = (greg_t)pc;
+#endif
+}
+
+/* exec oracle 区保留锚点：把 50 个 *_oracle_c 入口钉进 used 表，防止 -O2 丢弃未被
+ * 调用的 static 函数（oracle 源码保留编译，供差分/回溯对照；不参与分发路径）。 */
+void (*const zd_exec_oracle_anchor[])(void) __attribute__((used)) = {
+    (void (*)(void))zdsv_user_strcpy_oracle_c,
+    (void (*)(void))zdsv_copy_user_vec_oracle_c,
+    (void (*)(void))pread_exact_oracle_c,
+    (void (*)(void))open_guest_file_follow_oracle_c,
+    (void (*)(void))parse_elf_fd_oracle_c,
+    (void (*)(void))map_parsed_elf_oracle_c,
+    (void (*)(void))unmap_exec_regions_oracle_c,
+    (void (*)(void))hex_val_oracle_c,
+    (void (*)(void))maps_line_guest_target_oracle_c,
+    (void (*)(void))find_first_guest_mapping_oracle_c,
+    (void (*)(void))unmap_guest_file_mappings_oracle_c,
+    (void (*)(void))scan_self_maps_oracle_c,
+    (void (*)(void))maps_line_range_oracle_c,
+    (void (*)(void))base_snap_cb_oracle_c,
+    (void (*)(void))snapshot_base_maps_oracle_c,
+    (void (*)(void))range_overlaps_list_oracle_c,
+    (void (*)(void))find_addr_cb_oracle_c,
+    (void (*)(void))find_mapping_containing_oracle_c,
+    (void (*)(void))current_thread_pointer_oracle_c,
+    (void (*)(void))map_path_has_prefix_oracle_c,
+    (void (*)(void))guest_map_reclaimable_path_oracle_c,
+    (void (*)(void))guest_map_find_cb_oracle_c,
+    (void (*)(void))reclaim_guest_anon_mappings_oracle_c,
+    (void (*)(void))zgettid_oracle_c,
+    (void (*)(void))exec_lock_acquire_oracle_c,
+    (void (*)(void))exec_lock_release_oracle_c,
+    (void (*)(void))exec_lock_reset_after_exec_oracle_c,
+    (void (*)(void))parse_tid_name_oracle_c,
+    (void (*)(void))task_is_zombie_oracle_c,
+    (void (*)(void))scan_task_tids_oracle_c,
+    (void (*)(void))terminate_other_threads_oracle_c,
+    (void (*)(void))has_prefix_oracle_c,
+    (void (*)(void))push_bytes_oracle_c,
+    (void (*)(void))read_shebang_oracle_c,
+    (void (*)(void))zd_notify_exec_parent_oracle_c,
+    (void (*)(void))zd_close_cloexec_fds_oracle_c,
+    (void (*)(void))zd_force_sigsys_unblocked_oracle_c,
+    (void (*)(void))zd_reset_guest_signals_oracle_c,
+    (void (*)(void))zd_mix64_oracle_c,
+    (void (*)(void))refresh_exec_random_oracle_c,
+    (void (*)(void))exec_mode_bits_ok_oracle_c,
+    (void (*)(void))check_exec_permission_fd_oracle_c,
+    (void (*)(void))do_execve_fd_oracle_c,
+    (void (*)(void))do_execve_path_depth_oracle_c,
+    (void (*)(void))zd_exec_success_oracle_c,
+    (void (*)(void))zd_exec_success_trampoline_oracle_c,
+    (void (*)(void))set_saved_sp_oracle_c,
+    (void (*)(void))emulate_vfork_clone_oracle_c,
+};
+#endif /* ZD_EXEC_RUST */
+
+#ifndef ZD_RESOLVE_RUST
 __attribute__((used)) const char zd_resolve_impl_id[] = "ZD_RESOLVE_IMPL=oracle-c";
+#endif
+#ifndef ZD_EXEC_RUST
+__attribute__((used)) const char zd_exec_impl_id[] = "ZD_EXEC_IMPL=oracle-c";
+#endif
+#else
+/* C oracle 构建的构建标识（与 Rust 混合构建的 ZD_RESOLVE_IMPL / ZD_EXEC_IMPL 区分）。 */
+__attribute__((used)) const char zd_resolve_impl_id[] = "ZD_RESOLVE_IMPL=oracle-c";
+__attribute__((used)) const char zd_exec_impl_id[] = "ZD_EXEC_IMPL=oracle-c";
 #endif

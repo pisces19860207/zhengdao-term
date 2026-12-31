@@ -142,6 +142,77 @@ const _: () = assert!(core::mem::offset_of!(BindEnt, fd) == 640);
 const _: () = assert!(core::mem::offset_of!(BindEnt, host) == 128);
 const _: () = assert!(core::mem::size_of::<Stat>() == 128);
 const _: () = assert!(core::mem::offset_of!(Stat, st_mode) == 16);
+const _: () = assert!(core::mem::offset_of!(Stat, st_uid) == 24);
+const _: () = assert!(core::mem::offset_of!(Stat, st_gid) == 28);
+
+// ---------------------------------------------------------------------------
+// M4 exec 桥共享布局镜像（C 侧 `struct exec_region` / `zd_guest_sigaction` /
+// `zd_ksigaction` / `stack_t` / `siginfo_t` / `struct timespec`；见 zd_exec_bridge.h）
+// ---------------------------------------------------------------------------
+
+/// C `struct exec_region`（zd_sv.c:591）：`{ uint64_t addr; uint64_t len; }`（16 字节）。
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct ExecRegion {
+    pub addr: u64,
+    pub len: u64,
+}
+
+/// C `struct zd_guest_sigaction`（zd_sv.c:583）：4×8 字节（32 字节）。
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GuestSigaction {
+    pub handler: usize,
+    pub flags: usize,
+    pub restorer: usize,
+    pub mask: usize,
+}
+
+/// C `struct zd_ksigaction`（zd_sv.c:5835）：内核 rt_sigaction ABI（32 字节）。
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Ksigaction {
+    pub handler: usize,
+    pub flags: usize,
+    pub restorer: usize,
+    pub mask: usize,
+}
+
+/// arm64/bionic `stack_t`：`{ void *ss_sp; int ss_flags; <pad>; size_t ss_size; }`（24 字节）。
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StackT {
+    pub ss_sp: *mut u8,
+    pub ss_flags: i32,
+    pub ss_size: usize,
+}
+
+/// arm64 Linux `siginfo_t`（128 字节；`si_pid` 在偏移 16）。
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Siginfo {
+    pub head: [u8; 16],
+    pub si_pid: i32,
+    pub rest: [u8; 108],
+}
+
+/// `struct timespec`（16 字节）。
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Timespec {
+    pub tv_sec: i64,
+    pub tv_nsec: i64,
+}
+
+const _: () = assert!(core::mem::size_of::<ExecRegion>() == 16);
+const _: () = assert!(core::mem::offset_of!(ExecRegion, len) == 8);
+const _: () = assert!(core::mem::size_of::<GuestSigaction>() == 32);
+const _: () = assert!(core::mem::size_of::<Ksigaction>() == 32);
+const _: () = assert!(core::mem::size_of::<StackT>() == 24);
+const _: () = assert!(core::mem::offset_of!(StackT, ss_flags) == 8);
+const _: () = assert!(core::mem::size_of::<Siginfo>() == 128);
+const _: () = assert!(core::mem::offset_of!(Siginfo, si_pid) == 16);
+const _: () = assert!(core::mem::size_of::<Timespec>() == 16);
 
 impl Stat {
     /// 全零 `struct stat`（作为 fstat/newfstatat 输出缓冲；内核只写有效字段）。

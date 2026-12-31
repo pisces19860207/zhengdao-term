@@ -33,8 +33,11 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
 pub mod abi;
+pub mod exec;
+pub mod exec_abi;
 pub mod policy;
 pub mod util;
+pub mod userptr;
 
 pub mod resolve;
 pub mod sys;

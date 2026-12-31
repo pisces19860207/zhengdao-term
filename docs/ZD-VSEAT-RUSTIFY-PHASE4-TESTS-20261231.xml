@@ -1,0 +1,74 @@
+<!-- 独立开发声明：本文件为本项目原创生成，不含对第三方源码的拷贝。 -->
+<!-- ZD-VSEAT Rustify Phase 4 测试/门禁读数（M4 DONE；生成于 2027-01-01T00:13:10） -->
+<testsuites name="ZD-VSEAT-RUSTIFY-PHASE4" tests="1346" failures="0" errors="0">
+  <testsuite name="rust_path_exec_ok_44" tests="44" failures="0" errors="0" skipped="0" time="0.00" mtime="2027-01-01T00:13:10">
+    <properties>
+      <property name="notes" value="真机 AD3J023824001723 全量 run-probe（Rust 臂 libzd_sv.so 1,336,656 B SHA-256 f813fdee…51de，ZD_EXEC_IMPL=rust-exec-m4 + ZD_RESOLVE_IMPL=rust-resolve-m3）：EXEC_OK 44 项；m4_rust_path_app_result.txt SHA-256 d802ae73…14b4"/>
+    </properties>
+  </testsuite>
+  <testsuite name="rust_path_malformed_elf_19" tests="19" failures="0" errors="0" skipped="0" time="0.00" mtime="2027-01-01T00:13:10">
+    <properties>
+      <property name="notes" value="Rust 路径：EXEC_OK malformed_* 19 项（空/坏魔数/截断ehdr/bad class/bad machine/bad phentsize/zero phnum/too many phnum/phoff OOB/no LOAD/filesz>memsz/offset OOB/bad align/entry not exec/phdr outside load/interp relative/interp no NUL/interp dup/span too large）"/>
+    </properties>
+  </testsuite>
+  <testsuite name="rust_path_exec_signal_regression_markers" tests="21" failures="0" errors="0" skipped="0" time="0.00" mtime="2027-01-01T00:13:10">
+    <properties>
+      <property name="notes" value="Rust 路径 exec/信号回归标记 21 项全在位：EXEC_REGRESS_START、EVAT_ABS/FD/OPATH/REL/DIRFD/SYM_OK、EVEC_REL_OK、SET_ROBUST_LIST_ABI_OK、EXEC_AT_RANDOM_FRESH_OK、MODE_ELF/SCRIPT/EVAT/EMPTY_OK、EXEC_MODE_CHECK_OK、EXEC_TESTS_FAIL=0、ZD_SV_SIG_REGRESS_OK、ZD_SV_USERPTR_REGRESS_OK、ZD_SV_CLOEXEC_RAW_OK、ZD_SV_EXEC_SMOKE_OK、SMOKE_EXEC_EXIT=0；另 BASH_CHAIN_MAPS_STABLE=1、EXEC_MT_AFTER=1、review4/5/6 PASS 41 行（含 41 项 PASS）"/>
+    </properties>
+  </testsuite>
+  <testsuite name="rust_path_regression_paths_114" tests="114" failures="0" errors="0" skipped="0" time="0.00" mtime="2027-01-01T00:13:10">
+    <properties>
+      <property name="notes" value="M3 回归（Rust 路径）：PATH_OK=114、smoke-paths 区块与 M3 C 基线逐行一致、ZD_SV_PATHS_SMOKE_OK、SMOKE_PATHS_EXIT=0"/>
+    </properties>
+  </testsuite>
+  <testsuite name="rust_path_regression_pathfuzz_950" tests="950" failures="0" errors="0" skipped="0" time="0.00" mtime="2027-01-01T00:13:10">
+    <properties>
+      <property name="notes" value="M3 回归（Rust 路径）：PATHFUZZ_CASES=950 CORPUS=240 COV_CELLS=503 COV_NOVEL=142 ESCAPE_CHECKS=211、区块逐行一致、ZD_SV_PATHFUZZ_SMOKE_OK、SMOKE_PATHFUZZ_EXIT=0"/>
+    </properties>
+  </testsuite>
+  <testsuite name="rust_path_regression_policy_98" tests="98" failures="0" errors="0" skipped="0" time="0.00" mtime="2027-01-01T00:13:10">
+    <properties>
+      <property name="notes" value="M3 回归（Rust 路径）：POLICY_CHECKS=98、区块 104 行逐行一致（含 43 GLUE）、ZD_SV_POLICY_SMOKE_OK、SMOKE_POLICY_EXIT=0"/>
+    </properties>
+  </testsuite>
+  <testsuite name="c_oracle_arm_exec_ok_44" tests="44" failures="0" errors="0" skipped="0" time="0.00" mtime="2027-01-01T00:13:10">
+    <properties>
+      <property name="notes" value="C oracle 臂（ZD_RESOLVE_IMPL=c ZD_EXEC_IMPL=c，lib 133,560 B 928d0a19…0586）同机全量 run-probe：EXEC_OK 44；m4_c_oracle_app_result.txt SHA-256 1415d579…56b8"/>
+    </properties>
+  </testsuite>
+  <testsuite name="c_oracle_arm_malformed_elf_19" tests="19" failures="0" errors="0" skipped="0" time="0.00" mtime="2027-01-01T00:13:10">
+    <properties>
+      <property name="notes" value="C oracle 臂：EXEC_OK malformed_* 19；与 Rust 臂逐项计数一致"/>
+    </properties>
+  </testsuite>
+  <testsuite name="c_oracle_arm_regression_ranges" tests="3" failures="0" errors="0" skipped="0" time="0.00" mtime="2027-01-01T00:13:10">
+    <properties>
+      <property name="notes" value="C oracle 臂回归：PATH_OK 114 / PATHFUZZ 950(503,142,211) / POLICY 98 与 Rust 臂及 M3 C 基线同读数（两臂 app_result 全量 diff 仅 UID/PID/ASLR/计时/maps 数值噪声）"/>
+    </properties>
+  </testsuite>
+  <testsuite name="full_run_probe_markers_both_arms" tests="1" failures="0" errors="0" skipped="0" time="0.00" mtime="2027-01-01T00:13:10">
+    <properties>
+      <property name="notes" value="两臂均 PROBE_DONE=1、run-probe 固定硬门标记全部在位；ALL_EXIT_OK=0（两臂相同环境项：ARGV_NODE_FAIL /opt/zd-node24/bin/node 未安装、VPATH_P03_SUITE_HOST_EXIT=1），run-probe 末尾报『缺少标记: ALL_EXIT_OK=1』；非 M4/三套件失败"/>
+    </properties>
+  </testsuite>
+  <testsuite name="rust_host_cargo_tests" tests="25" failures="0" errors="0" skipped="0" time="0.00" mtime="2027-01-01T00:13:10">
+    <properties>
+      <property name="notes" value="rust/zd_sv：cargo test --offline --locked host 25 passed / 0 failed（含 M4 新增 exec 纯函数/解析、userptr fail-closed、sys exec ABI fail-closed）；cargo check --all-targets --target aarch64-linux-android PASS；ffi staticlib 构建 PASS（libzd_sv.a 8,716,526 B）"/>
+    </properties>
+  </testsuite>
+  <testsuite name="static_gates" tests="6" failures="0" errors="0" skipped="0" time="0.00" mtime="2027-01-01T00:13:10">
+    <properties>
+      <property name="notes" value="check-security-gates PASS / check-unsafe PASS（sys.rs 173 处；exec.rs/userptr.rs/exec_abi.rs 零 unsafe）/ check-purity-and-deps PASS / jni_bridge_manifest --check 88 项 PASS / check-declarations PASS / git diff --check PASS"/>
+    </properties>
+  </testsuite>
+  <testsuite name="kotlin_gradle_tests" tests="1" failures="0" errors="0" skipped="1" time="0.00" mtime="2027-01-01T00:13:10">
+    <properties>
+      <property name="notes" value="NOT_RUN：无 Kotlin 改动"/>
+    </properties>
+  </testsuite>
+  <testsuite name="check_jni_signatures" tests="1" failures="0" errors="0" skipped="1" time="0.00" mtime="2027-01-01T00:13:10">
+    <properties>
+      <property name="notes" value="NOT_RUN：需 Gradle classes，本单未改 JNI 声明"/>
+    </properties>
+  </testsuite>
+</testsuites>

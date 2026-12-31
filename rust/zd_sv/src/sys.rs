@@ -1065,6 +1065,999 @@ pub unsafe extern "C" fn zd_rs_make_guest_abs(
     resolve::make_guest_abs(cstr(base), cstr(rel), slice_mut(out, cap))
 }
 
+
+// ===========================================================================
+// M4 exec 桥（ZD_EXEC_RUST）：引擎 exec 区宿主态访问 + 低层内存/寄存器薄封装
+// ===========================================================================
+// 说明：`exec.rs` / `userptr.rs` 不含任何 unsafe；全部 C 全局/裸地址/寄存器访问都
+// 收敛在本节（唯一边界 `sys.rs`）。每个入口的 ABI 自检 `exec_abi_ok()` 在对应
+// `zd_rs_*` 跳板内完成（44+162 项 C↔Rust 共享常量与布局逐项比对，失配即 -EIO）。
+
+extern "C" {
+    fn zd_c_exec_abi_const(idx: i32) -> i64;
+    fn zd_c_addr_gate_start() -> u64;
+    fn zd_c_addr_gate_end() -> u64;
+    fn zd_c_addr_sigsys_handler() -> u64;
+    fn zd_c_addr_exec_trampoline() -> u64;
+    fn zd_c_exec_nregions_ptr() -> *mut i32;
+    fn zd_c_exec_regions_ptr() -> *mut abi::ExecRegion;
+    fn zd_c_exec_stack_region_ptr() -> *mut abi::ExecRegion;
+    fn zd_c_pending_stack_addr_ptr() -> *mut u64;
+    fn zd_c_pending_stack_len_ptr() -> *mut u64;
+    fn zd_c_base_maps_ptr() -> *mut abi::ExecRegion;
+    fn zd_c_nbase_maps_ptr() -> *mut i32;
+    fn zd_c_base_maps_ready_ptr() -> *mut i32;
+    fn zd_c_base_maps_overflow_ptr() -> *mut i32;
+    fn zd_c_base_brk_ptr() -> *mut u64;
+    fn zd_c_base_brk_valid_ptr() -> *mut i32;
+    fn zd_c_reclaim_keep_ptr() -> *mut abi::ExecRegion;
+    fn zd_c_reclaim_nkeep_ptr() -> *mut i32;
+    fn zd_c_exec_kill_owner_ptr() -> *mut u64;
+    fn zd_c_exec_lock_owner_ptr() -> *mut i32;
+    fn zd_c_exec_notify_page_ptr() -> *mut usize;
+    fn zd_c_exec_notify_active_ptr() -> *mut i32;
+    fn zd_c_spawn_child_ptr() -> *mut i32;
+    fn zd_c_exec_arg_buf_ptr() -> *mut u8;
+    fn zd_c_exec_argv_copy_ptr() -> *mut usize;
+    fn zd_c_exec_env_copy_ptr() -> *mut usize;
+    fn zd_c_exec_new_argv_ptr() -> *mut usize;
+    fn zd_c_exec_new_env_ptr() -> *mut usize;
+    fn zd_c_exec_shebang_row_ptr(depth: i32) -> *mut usize;
+    fn zd_c_random_ptr() -> *mut u8;
+    fn zd_c_aux_pagesz() -> u64;
+    fn zd_c_aux_hwcap() -> u64;
+    fn zd_c_aux_hwcap2() -> u64;
+    fn zd_c_aux_clktck() -> u64;
+    fn zd_c_aux_sysinfo_ehdr() -> u64;
+    fn zd_c_aux_uid() -> u64;
+    fn zd_c_aux_euid() -> u64;
+    fn zd_c_aux_gid() -> u64;
+    fn zd_c_aux_egid() -> u64;
+    fn zd_c_guest_sigacts_ptr() -> *mut abi::GuestSigaction;
+    fn zd_c_ntimers_ptr() -> *mut i32;
+    fn zd_c_timer_ids_ptr() -> *mut i32;
+    fn zd_c_guest_exe_mut_ptr() -> *mut u8;
+    fn zd_c_vseat_seat_pre_exec();
+    fn zd_c_vseat_seat_remap_after_exec();
+    fn zd_c_uc_set_sp(uc: *mut u8, sp: u64);
+    fn zd_c_uc_set_pc(uc: *mut u8, pc: u64);
+}
+
+// SAFETY: p 为 NULL 时返回 None；否则指向本次调用期间有效可写的 usize（C 栈变量）。
+unsafe fn opt_mut_usize<'a>(p: *mut usize) -> Option<&'a mut usize> {
+    if p.is_null() {
+        None
+    } else {
+        Some(&mut *p)
+    }
+}
+
+/// 把 Rust 值以字节视图暴露（用于把局部结构体交给 syscall/用户拷贝，不跨调用保存）。
+pub fn bytes_of<T>(x: &T) -> &[u8] {
+    // SAFETY: x 为有效引用，长度为 size_of::<T>()；只读且生命周期绑定 x。
+    unsafe { core::slice::from_raw_parts(x as *const T as *const u8, core::mem::size_of::<T>()) }
+}
+
+/// 把 Rust 值以可写字节视图暴露（同上）。
+pub fn bytes_mut_of<T>(x: &mut T) -> &mut [u8] {
+    // SAFETY: x 为有效可变引用，长度为 size_of::<T>()；生命周期绑定 x。
+    unsafe { core::slice::from_raw_parts_mut(x as *mut T as *mut u8, core::mem::size_of::<T>()) }
+}
+
+/// 把 Rust 切片以原始地址暴露（交给给 gate6 等 syscall 参数）。
+pub fn bytes_ptr(s: &[u8]) -> usize {
+    s.as_ptr() as usize
+}
+
+// --- ABI 自检（exec 常量，162 项） ---
+static EXEC_ABI_STATE: AtomicI32 = AtomicI32::new(0);
+
+pub fn exec_abi_ok() -> bool {
+    let s = EXEC_ABI_STATE.load(Ordering::Relaxed);
+    if s == 1 {
+        return true;
+    }
+    if s == -1 {
+        return false;
+    }
+    let mut ok = true;
+    for (i, want) in crate::exec_abi::EXEC_ABI_EXPECT.iter().enumerate() {
+        // SAFETY: 无指针参数；i 在 [0, EXEC_ABI_EXPECT.len()) 且 C 侧 switch 覆盖同范围。
+        let got = unsafe { zd_c_exec_abi_const(i as i32) };
+        if got != *want {
+            ok = false;
+            break;
+        }
+    }
+    EXEC_ABI_STATE.store(if ok { 1 } else { -1 }, Ordering::Relaxed);
+    ok
+}
+
+/// 构建/运行标识（`strings libzd_sv.so | grep ZD_EXEC_IMPL` 可核验）。
+#[no_mangle]
+pub static zd_rs_exec_impl_id: [u8; 26] = *b"ZD_EXEC_IMPL=rust-exec-m4\0";
+
+/// ABI 自检暴露：0 = 一致；1 = 失配（fail-closed）。
+#[no_mangle]
+pub extern "C" fn zd_rs_exec_abi_selfcheck() -> i32 {
+    if exec_abi_ok() {
+        0
+    } else {
+        1
+    }
+}
+
+// --- 地址/只读引擎态 ---
+pub fn addr_gate_start() -> u64 {
+    // SAFETY: 纯取函数地址（C 侧 zd_sv.c 的 zdsv_gate_start 符号）。
+    unsafe { zd_c_addr_gate_start() }
+}
+pub fn addr_gate_end() -> u64 {
+    // SAFETY: 纯取符号地址（zdsv_gate_end_sym）。
+    unsafe { zd_c_addr_gate_end() }
+}
+pub fn addr_sigsys_handler() -> u64 {
+    // SAFETY: 纯取函数地址（sigsys_handler）。
+    unsafe { zd_c_addr_sigsys_handler() }
+}
+pub fn addr_exec_trampoline() -> u64 {
+    // SAFETY: 纯取函数地址（zdsv_exec_trampoline）。
+    unsafe { zd_c_addr_exec_trampoline() }
+}
+pub fn pagesz() -> u64 {
+    // SAFETY: 读取初始化期写入的 g_pagesz（只读）。
+    unsafe { zd_c_aux_pagesz() }
+}
+pub fn hwcap() -> u64 {
+    // SAFETY: 只读 g_hwcap。
+    unsafe { zd_c_aux_hwcap() }
+}
+pub fn hwcap2() -> u64 {
+    // SAFETY: 只读 g_hwcap2。
+    unsafe { zd_c_aux_hwcap2() }
+}
+pub fn clktck() -> u64 {
+    // SAFETY: 只读 g_clktck。
+    unsafe { zd_c_aux_clktck() }
+}
+pub fn sysinfo_ehdr() -> u64 {
+    // SAFETY: 只读 g_sysinfo_ehdr。
+    unsafe { zd_c_aux_sysinfo_ehdr() }
+}
+pub fn uid() -> u64 {
+    // SAFETY: 只读 g_uid。
+    unsafe { zd_c_aux_uid() }
+}
+pub fn euid() -> u64 {
+    // SAFETY: 只读 g_euid。
+    unsafe { zd_c_aux_euid() }
+}
+pub fn gid() -> u64 {
+    // SAFETY: 只读 g_gid。
+    unsafe { zd_c_aux_gid() }
+}
+pub fn egid() -> u64 {
+    // SAFETY: 只读 g_egid。
+    unsafe { zd_c_aux_egid() }
+}
+
+// --- 标量/指针型引擎态单元（均指向 C 静态全局） ---
+#[derive(Clone, Copy)]
+pub struct ExecCellI32 {
+    ptr: *mut i32,
+}
+impl ExecCellI32 {
+    pub fn get(&self) -> i32 {
+        // SAFETY: ptr 指向 C 静态全局 i32；单线程 exec 锁/信号上下文内按 C 语义读写。
+        unsafe { *self.ptr }
+    }
+    pub fn set(&self, v: i32) {
+        // SAFETY: 同 get；写 C 静态全局。
+        unsafe { *self.ptr = v }
+    }
+    pub fn atomic_load(&self) -> i32 {
+        // SAFETY: ptr 为对齐的 C 静态全局 i32；按原子对象访问（无语言级别名冲突）。
+        unsafe { (*(self.ptr as *const core::sync::atomic::AtomicI32)).load(Ordering::Acquire) }
+    }
+    pub fn atomic_store(&self, v: i32) {
+        // SAFETY: 同上；Release 存储。
+        unsafe { (*(self.ptr as *const core::sync::atomic::AtomicI32)).store(v, Ordering::Release) }
+    }
+    pub fn compare_exchange(&self, expected: i32, new: i32) -> Result<i32, i32> {
+        // SAFETY: 同上；AcqRel 成功 / Acquire 失败（对齐 C __atomic_compare_exchange_n）。
+        unsafe {
+            (*(self.ptr as *const core::sync::atomic::AtomicI32))
+                .compare_exchange(expected, new, Ordering::AcqRel, Ordering::Acquire)
+                .map_err(|e| e)
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct ExecCellU64 {
+    ptr: *mut u64,
+}
+impl ExecCellU64 {
+    pub fn get(&self) -> u64 {
+        // SAFETY: ptr 指向 C 静态全局 u64。
+        unsafe { *self.ptr }
+    }
+    pub fn set(&self, v: u64) {
+        // SAFETY: 同上。
+        unsafe { *self.ptr = v }
+    }
+    pub fn atomic_store(&self, v: u64) {
+        // SAFETY: ptr 为对齐的 C 静态全局 u64；Release 原子存储。
+        unsafe { (*(self.ptr as *const core::sync::atomic::AtomicU64)).store(v, Ordering::Release) }
+    }
+}
+
+/// `g_exec_notify_page`（`volatile int *` 变量）以 usize 值读写。
+#[derive(Clone, Copy)]
+pub struct ExecCellUsize {
+    ptr: *mut usize,
+}
+impl ExecCellUsize {
+    pub fn get(&self) -> usize {
+        // SAFETY: ptr 指向 C 静态全局指针变量。
+        unsafe { *self.ptr }
+    }
+    pub fn set(&self, v: usize) {
+        // SAFETY: 同上。
+        unsafe { *self.ptr = v }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct ExecRegionArr {
+    ptr: *mut abi::ExecRegion,
+    cap: usize,
+}
+impl ExecRegionArr {
+    pub fn cap(&self) -> usize {
+        self.cap
+    }
+    pub fn get(&self, i: usize) -> abi::ExecRegion {
+        if i >= self.cap {
+            return abi::ExecRegion::default();
+        }
+        // SAFETY: i 已按容量界定；ptr 指向 C 静态 exec_region 数组。
+        unsafe { *self.ptr.add(i) }
+    }
+    pub fn set(&self, i: usize, v: abi::ExecRegion) {
+        if i < self.cap {
+            // SAFETY: i 已按容量界定。
+            unsafe { *self.ptr.add(i) = v }
+        }
+    }
+}
+
+/// usize 槽数组（指针数组 / u64 数组，C 侧均为静态大数组）。
+#[derive(Clone, Copy)]
+pub struct ExecPtrArr {
+    ptr: *mut usize,
+    cap: usize,
+}
+impl ExecPtrArr {
+    pub fn cap(&self) -> usize {
+        self.cap
+    }
+    pub fn get(&self, i: usize) -> usize {
+        if i >= self.cap {
+            return 0;
+        }
+        // SAFETY: i 已按容量界定；ptr 指向 C 静态 usize 槽数组。
+        unsafe { *self.ptr.add(i) }
+    }
+    pub fn set(&self, i: usize, v: usize) {
+        if i < self.cap {
+            // SAFETY: i 已按容量界定。
+            unsafe { *self.ptr.add(i) = v }
+        }
+    }
+    pub fn zero_all(&self) {
+        for i in 0..self.cap {
+            // SAFETY: i < cap；零初始化槽（对应 C memset(out, 0, max_out*sizeof)）。
+            unsafe { *self.ptr.add(i) = 0 }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct SigactArr {
+    ptr: *mut abi::GuestSigaction,
+    cap: usize,
+}
+impl SigactArr {
+    pub fn get(&self, i: usize) -> abi::GuestSigaction {
+        if i >= self.cap {
+            return abi::GuestSigaction::default();
+        }
+        // SAFETY: i 已按容量界定；ptr 指向 C 静态 g_guest_sigacts[65]。
+        unsafe { *self.ptr.add(i) }
+    }
+    pub fn set(&self, i: usize, v: abi::GuestSigaction) {
+        if i < self.cap {
+            // SAFETY: i 已按容量界定。
+            unsafe { *self.ptr.add(i) = v }
+        }
+    }
+}
+
+/// `g_exec_arg_buf`（512 KiB C 静态缓冲）：按偏移写入/读取 C 字符串。
+#[derive(Clone, Copy)]
+pub struct ExecArena {
+    ptr: *mut u8,
+    cap: usize,
+}
+impl ExecArena {
+    pub fn cap(&self) -> usize {
+        self.cap
+    }
+    pub fn ptr_at(&self, off: usize) -> usize {
+        // SAFETY: 仅做地址算术，不解引用；off 由调用方按 cap 界定。
+        unsafe { self.ptr.add(off) as usize }
+    }
+    /// 在 off 写入 `s` + NUL；容量不足返回 false（对应 C 的 argused+n 检查）。
+    pub fn write_cstr(&self, off: usize, s: &[u8]) -> bool {
+        let n = s.len() + 1;
+        if off > self.cap || n > self.cap - off {
+            return false;
+        }
+        // SAFETY: off..off+n 在缓冲容量内；s 为有效源切片，末字节写 NUL。
+        unsafe {
+            core::ptr::copy_nonoverlapping(s.as_ptr(), self.ptr.add(off), s.len());
+            *self.ptr.add(off + s.len()) = 0;
+        }
+        true
+    }
+    /// 读取 off 处 NUL 结尾内容（上界 cap）。
+    pub fn content_at(&self, off: usize) -> &[u8] {
+        if off >= self.cap {
+            return &[];
+        }
+        // SAFETY: off < cap；从 off 扫描到首个 NUL 或缓冲末尾，范围不越界。
+        unsafe {
+            let base = self.ptr.add(off);
+            let mut n = 0usize;
+            while off + n < self.cap && *base.add(n) != 0 {
+                n += 1;
+            }
+            core::slice::from_raw_parts(base, n)
+        }
+    }
+}
+
+/// C 字符串指针（不持有所有权）。
+#[derive(Clone, Copy)]
+pub struct CStrPtr {
+    p: *const u8,
+}
+impl CStrPtr {
+    pub fn from_raw(p: *const u8) -> CStrPtr {
+        CStrPtr { p }
+    }
+    pub fn as_ptr(&self) -> usize {
+        self.p as usize
+    }
+    pub fn is_null(&self) -> bool {
+        self.p.is_null()
+    }
+    /// 内容（NUL 前字节）。
+    pub fn bytes(&self) -> &[u8] {
+        if self.p.is_null() {
+            return &[];
+        }
+        // SAFETY: 指针来自引擎持有的 NUL 结尾 C 字符串（调用方/引擎缓冲），扫描到 NUL。
+        unsafe {
+            let mut n = 0usize;
+            while *self.p.add(n) != 0 {
+                n += 1;
+            }
+            core::slice::from_raw_parts(self.p, n)
+        }
+    }
+}
+
+/// C `char *const []` / `const char *[]` 只读视图（NULL 结尾，容量 cap）。
+#[derive(Clone, Copy)]
+pub struct PtrList {
+    base: *const usize,
+    cap: usize,
+}
+impl PtrList {
+    pub fn new(base: *const usize, cap: usize) -> PtrList {
+        PtrList { base, cap }
+    }
+    pub fn get(&self, i: usize) -> Option<CStrPtr> {
+        if self.base.is_null() || i >= self.cap {
+            return None;
+        }
+        // SAFETY: base 指向 C 侧零结尾指针数组（容量 cap，槽宽 usize）；i 已界。
+        let p = unsafe { *self.base.add(i) } as *const u8;
+        if p.is_null() {
+            None
+        } else {
+            Some(CStrPtr::from_raw(p))
+        }
+    }
+}
+
+/// C `char *[]` 可写视图（用于 shebang argv 行写入）。
+#[derive(Clone, Copy)]
+pub struct PtrMutList {
+    base: *mut usize,
+    cap: usize,
+}
+impl PtrMutList {
+    pub fn cap(&self) -> usize {
+        self.cap
+    }
+    pub fn base(&self) -> *mut usize {
+        self.base
+    }
+    pub fn set(&self, i: usize, p: usize) {
+        if i < self.cap {
+            // SAFETY: i 在数组容量内；写指针槽。
+            unsafe { *self.base.add(i) = p }
+        }
+    }
+    pub fn zero_all(&self) {
+        for i in 0..self.cap {
+            // SAFETY: i < cap；零初始化指针槽（对应 C memset(out, 0, max_out*sizeof)）。
+            unsafe { *self.base.add(i) = 0 }
+        }
+    }
+}
+
+/// 以地址构造 C 字符串句柄（引擎/调用方持有的 NUL 结尾串）。
+pub fn cstr_at_addr(addr: usize) -> CStrPtr {
+    CStrPtr::from_raw(addr as *const u8)
+}
+
+// --- 引擎态单元构造器（均 SU 指向 C 静态全局） ---
+pub fn exec_nregions() -> ExecCellI32 {
+    ExecCellI32 {
+        // SAFETY: zd_c_exec_nregions_ptr 返回 &g_exec_nregions（静态 i32）。
+        ptr: unsafe { zd_c_exec_nregions_ptr() },
+    }
+}
+pub fn exec_regions() -> ExecRegionArr {
+    ExecRegionArr {
+        // SAFETY: 返回 g_exec_regions 基址（ZD_MAX_EXEC_REGIONS 个 exec_region）。
+        ptr: unsafe { zd_c_exec_regions_ptr() },
+        cap: crate::exec_abi::ZD_MAX_EXEC_REGIONS as usize,
+    }
+}
+pub fn exec_stack_region() -> ExecRegionArr {
+    ExecRegionArr {
+        // SAFETY: 返回 &g_exec_stack_region（单个 exec_region）。
+        ptr: unsafe { zd_c_exec_stack_region_ptr() },
+        cap: 1,
+    }
+}
+pub fn pending_stack_addr() -> ExecCellU64 {
+    ExecCellU64 {
+        // SAFETY: 返回 &g_pending_stack_addr。
+        ptr: unsafe { zd_c_pending_stack_addr_ptr() },
+    }
+}
+pub fn pending_stack_len() -> ExecCellU64 {
+    ExecCellU64 {
+        // SAFETY: 返回 &g_pending_stack_len。
+        ptr: unsafe { zd_c_pending_stack_len_ptr() },
+    }
+}
+pub fn base_maps() -> ExecRegionArr {
+    ExecRegionArr {
+        // SAFETY: 返回 g_base_maps 基址（ZD_MAX_BASE_MAPS）。
+        ptr: unsafe { zd_c_base_maps_ptr() },
+        cap: crate::exec_abi::ZD_MAX_BASE_MAPS as usize,
+    }
+}
+pub fn nbase_maps() -> ExecCellI32 {
+    ExecCellI32 {
+        // SAFETY: 返回 &g_nbase_maps。
+        ptr: unsafe { zd_c_nbase_maps_ptr() },
+    }
+}
+pub fn base_maps_ready() -> ExecCellI32 {
+    ExecCellI32 {
+        // SAFETY: 返回 &g_base_maps_ready。
+        ptr: unsafe { zd_c_base_maps_ready_ptr() },
+    }
+}
+pub fn base_maps_overflow() -> ExecCellI32 {
+    ExecCellI32 {
+        // SAFETY: 返回 &g_base_maps_overflow。
+        ptr: unsafe { zd_c_base_maps_overflow_ptr() },
+    }
+}
+pub fn base_brk() -> ExecCellU64 {
+    ExecCellU64 {
+        // SAFETY: 返回 &g_base_brk。
+        ptr: unsafe { zd_c_base_brk_ptr() },
+    }
+}
+pub fn base_brk_valid() -> ExecCellI32 {
+    ExecCellI32 {
+        // SAFETY: 返回 &g_base_brk_valid。
+        ptr: unsafe { zd_c_base_brk_valid_ptr() },
+    }
+}
+pub fn reclaim_keep() -> ExecRegionArr {
+    ExecRegionArr {
+        // SAFETY: 返回 g_reclaim_keep 基址（ZD_MAX_RECLAIM_KEEP）。
+        ptr: unsafe { zd_c_reclaim_keep_ptr() },
+        cap: crate::exec_abi::ZD_MAX_RECLAIM_KEEP as usize,
+    }
+}
+pub fn reclaim_nkeep() -> ExecCellI32 {
+    ExecCellI32 {
+        // SAFETY: 返回 &g_reclaim_nkeep。
+        ptr: unsafe { zd_c_reclaim_nkeep_ptr() },
+    }
+}
+pub fn exec_kill_owner() -> ExecCellU64 {
+    ExecCellU64 {
+        // SAFETY: 返回 &g_exec_kill_owner（volatile u64，原子访问）。
+        ptr: unsafe { zd_c_exec_kill_owner_ptr() },
+    }
+}
+pub fn exec_lock_owner() -> ExecCellI32 {
+    ExecCellI32 {
+        // SAFETY: 返回 &g_exec_lock_owner（volatile int，原子访问）。
+        ptr: unsafe { zd_c_exec_lock_owner_ptr() },
+    }
+}
+pub fn exec_notify_page() -> ExecCellUsize {
+    ExecCellUsize {
+        // SAFETY: 返回 &g_exec_notify_page（指针变量）。
+        ptr: unsafe { zd_c_exec_notify_page_ptr() },
+    }
+}
+pub fn exec_notify_active() -> ExecCellI32 {
+    ExecCellI32 {
+        // SAFETY: 返回 &g_exec_notify_active。
+        ptr: unsafe { zd_c_exec_notify_active_ptr() },
+    }
+}
+pub fn spawn_child() -> ExecCellI32 {
+    ExecCellI32 {
+        // SAFETY: 返回 &g_spawn_child。
+        ptr: unsafe { zd_c_spawn_child_ptr() },
+    }
+}
+pub fn exec_arg_buf() -> ExecArena {
+    ExecArena {
+        // SAFETY: 返回 g_exec_arg_buf（ZD_EXEC_STR_CAP 字节）。
+        ptr: unsafe { zd_c_exec_arg_buf_ptr() },
+        cap: crate::exec_abi::ZD_EXEC_STR_CAP as usize,
+    }
+}
+pub fn exec_argv_copy() -> ExecPtrArr {
+    ExecPtrArr {
+        // SAFETY: 返回 g_exec_argv_copy 基址（ZD_MAX_EXEC_VEC 槽）。
+        ptr: unsafe { zd_c_exec_argv_copy_ptr() },
+        cap: crate::exec_abi::ZD_MAX_EXEC_VEC as usize,
+    }
+}
+pub fn exec_env_copy() -> ExecPtrArr {
+    ExecPtrArr {
+        // SAFETY: 返回 g_exec_env_copy 基址（ZD_MAX_EXEC_VEC 槽）。
+        ptr: unsafe { zd_c_exec_env_copy_ptr() },
+        cap: crate::exec_abi::ZD_MAX_EXEC_VEC as usize,
+    }
+}
+pub fn exec_new_argv() -> ExecPtrArr {
+    ExecPtrArr {
+        // SAFETY: 返回 g_exec_new_argv 基址（ZD_MAX_EXEC_VEC 槽）。
+        ptr: unsafe { zd_c_exec_new_argv_ptr() },
+        cap: crate::exec_abi::ZD_MAX_EXEC_VEC as usize,
+    }
+}
+pub fn exec_new_env() -> ExecPtrArr {
+    ExecPtrArr {
+        // SAFETY: 返回 g_exec_new_env 基址（ZD_MAX_EXEC_VEC 槽）。
+        ptr: unsafe { zd_c_exec_new_env_ptr() },
+        cap: crate::exec_abi::ZD_MAX_EXEC_VEC as usize,
+    }
+}
+pub fn exec_shebang_row(depth: usize) -> PtrMutList {
+    PtrMutList {
+        // SAFETY: depth 由调用方按 depth < ZD_MAX_SHEBANG_DEPTH(5) 检查后传入；C 侧
+        // 数组有 ZD_MAX_SHEBANG_DEPTH+1 行、每行 ZD_MAX_EXEC_VEC 槽。
+        base: unsafe { zd_c_exec_shebang_row_ptr(depth as i32) },
+        cap: crate::exec_abi::ZD_MAX_EXEC_VEC as usize,
+    }
+}
+pub fn random_bytes() -> &'static [u8] {
+    // SAFETY: 返回 g_random（16 字节）只读切片。
+    unsafe { core::slice::from_raw_parts(zd_c_random_ptr(), 16) }
+}
+pub fn random_write(src: &[u8]) {
+    let n = if src.len() < 16 { src.len() } else { 16 };
+    // SAFETY: g_random 为 16 字节静态缓冲。SAFETY: 见上。
+    unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), zd_c_random_ptr(), n) }
+}
+pub fn guest_sigacts() -> SigactArr {
+    SigactArr {
+        // SAFETY: 返回 g_guest_sigacts 基址（65 项）。
+        ptr: unsafe { zd_c_guest_sigacts_ptr() },
+        cap: 65,
+    }
+}
+pub fn ntimers() -> ExecCellI32 {
+    ExecCellI32 {
+        // SAFETY: 返回 &g_ntimers。
+        ptr: unsafe { zd_c_ntimers_ptr() },
+    }
+}
+/// g_timer_ids 的 i32 访问（int 数组 4 字节槽，不能用 usize 槽读写）。
+pub fn timer_id_get(i: usize) -> i32 {
+    if i >= crate::exec_abi::ZD_MAX_TIMERS as usize {
+        return 0;
+    }
+    // SAFETY: i < ZD_MAX_TIMERS；g_timer_ids 为静态 int 数组。
+    unsafe { *(zd_c_timer_ids_ptr().add(i)) }
+}
+pub fn guest_exe_mut() -> GlobalBuf {
+    GlobalBuf {
+        // SAFETY: 返回 g_guest_exe（ZD_MAX_PATH 字节静态缓冲）。
+        ptr: unsafe { zd_c_guest_exe_mut_ptr() },
+        cap: abi::ZD_MAX_PATH,
+    }
+}
+
+pub fn vseat_seat_pre_exec() {
+    // SAFETY: 调用 C vseat guest 桥的 exec 前钩子（M4.5 前保持 C；内部仅访问 g_vseat 共享页）。
+    unsafe { zd_c_vseat_seat_pre_exec() }
+}
+pub fn vseat_seat_remap_after_exec() {
+    // SAFETY: 调用 C vseat guest 桥的 exec 后重映射钩子。
+    unsafe { zd_c_vseat_seat_remap_after_exec() }
+}
+
+pub fn uc_set_sp(uc: usize, sp: u64) {
+    if uc != 0 {
+        // SAFETY: uc 来自 SIGSYS 上下文（调用期间有效）；C glue 写 uc_mcontext.sp。
+        unsafe { zd_c_uc_set_sp(uc as *mut u8, sp) }
+    }
+}
+pub fn uc_set_pc(uc: usize, pc: u64) {
+    if uc != 0 {
+        // SAFETY: 同上；C glue 写 uc_mcontext.pc。
+        unsafe { zd_c_uc_set_pc(uc as *mut u8, pc) }
+    }
+}
+
+/// 当前线程指针（aarch64 `tpidr_el0`；对应 C `current_thread_pointer`）。
+pub fn current_thread_pointer() -> u64 {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let tp: u64;
+        // SAFETY: 只读系统寄存器 tpidr_el0，无内存副作用。
+        unsafe {
+            core::arch::asm!("mrs {}, tpidr_el0", out(reg) tp);
+        }
+        tp
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        0
+    }
+}
+
+// --- 任意地址内存/寄存器薄封装（C 侧 exec/ELF 语义需要的裸内存写） ---
+/// 向地址 addr 写入 src 字节（对应 C `zmemcpy((void*)addr, src, n)` / push_bytes）。
+pub fn write_mem(addr: usize, src: &[u8]) {
+    if addr == 0 || src.is_empty() {
+        return;
+    }
+    // SAFETY: 调用方保证 [addr, addr+len) 为进程内已映射可写内存（新 exec 栈或刚
+    // mmap 的 ELF 段/栈区）；src 为本进程有效切片且不重叠。
+    unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), addr as *mut u8, src.len()) }
+}
+pub fn write_u64_at(addr: usize, v: u64) {
+    if addr == 0 {
+        return;
+    }
+    // SAFETY: 调用方保证 addr 为已映射可写 8 字节（新 exec 栈/ELF 栈帧）。
+    unsafe { *(addr as *mut u64) = v }
+}
+pub fn write_u8_at(addr: usize, v: u8) {
+    if addr == 0 {
+        return;
+    }
+    // SAFETY: 调用方保证 addr 为已映射可写字节。
+    unsafe { *(addr as *mut u8) = v }
+}
+pub fn write_i32_at(addr: usize, v: i32) {
+    if addr == 0 {
+        return;
+    }
+    // SAFETY: 调用方保证 addr 为已映射可写 4 字节（mmap 的 closelist 槽）。
+    unsafe { *(addr as *mut i32) = v }
+}
+pub fn read_i32_at(addr: usize) -> i32 {
+    if addr == 0 {
+        return 0;
+    }
+    // SAFETY: 调用方保证 addr 为已映射可读 4 字节。
+    unsafe { *(addr as *const i32) }
+}
+pub fn zero_mem(addr: usize, len: usize) {
+    if addr == 0 || len == 0 {
+        return;
+    }
+    // SAFETY: 调用方保证 [addr, addr+len) 已映射可写（ELF 段 BSS/栈区）。
+    unsafe { core::ptr::write_bytes(addr as *mut u8, 0, len) }
+}
+/// 共享页 32 位值读写（vfork 通知页 `*sh` 的 volatile 访问）。
+pub fn read_vol_i32(addr: usize) -> i32 {
+    if addr == 0 {
+        return 0;
+    }
+    // SAFETY: addr 为 MAP_SHARED 匿名页（4096 字节，对齐）；volatile 读保持跨进程可见。
+    unsafe { core::ptr::read_volatile(addr as *const i32) }
+}
+pub fn write_vol_i32(addr: usize, v: i32) {
+    if addr == 0 {
+        return;
+    }
+    // SAFETY: 同上；volatile 写。
+    unsafe { core::ptr::write_volatile(addr as *mut i32, v) }
+}
+pub fn regs_zero(r_addr: usize, n: usize) {
+    for i in 0..n {
+        // SAFETY: r 指向 SIGSYS ucontext 的寄存器数组（31×u64）；i < n <= 31。
+        unsafe { *(r_addr as *mut u64).add(i) = 0 }
+    }
+}
+pub fn regs_get(r_addr: usize, i: usize) -> u64 {
+    if r_addr == 0 || i >= 32 {
+        return 0;
+    }
+    // SAFETY: 同上；i < 32 界内。
+    unsafe { *(r_addr as *const u64).add(i) }
+}
+pub fn regs_set(r_addr: usize, i: usize, v: u64) {
+    if r_addr == 0 || i >= 32 {
+        return;
+    }
+    // SAFETY: 同上；写 SIGSYS ucontext 寄存器槽。
+    unsafe { *(r_addr as *mut u64).add(i) = v }
+}
+
+
+// ---------------------------------------------------------------------------
+// C oracle 签名导出：exec 区 zd_rs_*（每个入口先 exec_abi_ok 自检，失配 -EIO）
+// ---------------------------------------------------------------------------
+
+// SAFETY: C 侧按 zd_exec_bridge.h 原型传参；指针/切片转换为本次调用内有效。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_zgettid() -> i32 {
+    if !exec_abi_ok() {
+        return -abi::EIO;
+    }
+    crate::exec::zgettid()
+}
+
+// SAFETY: 同 zd_rs_zgettid（C 签名跳板）。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_zdsv_user_read(dst: *mut u8, usrc: *const u8, len: usize) -> i32 {
+    if !exec_abi_ok() {
+        return -abi::EIO;
+    }
+    if len == 0 {
+        return 0;
+    }
+    if dst.is_null() || usrc.is_null() {
+        return -abi::EFAULT;
+    }
+    crate::userptr::user_read(slice_mut(dst, len), usrc as usize, len)
+}
+
+// SAFETY: 同 zd_rs_zgettid（C 签名跳板）。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_zdsv_user_write(udst: *mut u8, src: *const u8, len: usize) -> i32 {
+    if !exec_abi_ok() {
+        return -abi::EIO;
+    }
+    if len == 0 {
+        return 0;
+    }
+    if udst.is_null() || src.is_null() {
+        return -abi::EFAULT;
+    }
+    // SAFETY: src 非空且 C 侧保证 len 字节可读（引擎/guest 缓冲）；生命周期限于本次调用。
+    let s = core::slice::from_raw_parts(src, len);
+    crate::userptr::user_write(udst as usize, s)
+}
+
+// SAFETY: 同 zd_rs_zgettid（C 签名跳板）。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_zdsv_user_strcpy(dst: *mut u8, cap: usize, usrc: *const u8) -> i32 {
+    if !exec_abi_ok() {
+        return -abi::EIO;
+    }
+    crate::userptr::user_strcpy(slice_mut(dst, cap), usrc as usize)
+}
+
+// SAFETY: 同 zd_rs_zgettid（C 签名跳板）。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_zdsv_copy_user_vec(
+    uvec: *const *const u8,
+    out: *mut *mut u8,
+    max_out: usize,
+    buf: *mut u8,
+    cap: usize,
+    used: *mut usize,
+) -> i32 {
+    if !exec_abi_ok() {
+        return -abi::EIO;
+    }
+    let out_arr = PtrMutList {
+        base: out as *mut usize,
+        cap: max_out,
+    };
+    let buf_sl = slice_mut(buf, cap);
+    let u = if uvec.is_null() { 0 } else { uvec as usize };
+    match opt_mut_usize(used) {
+        Some(u_ref) => crate::userptr::copy_user_vec(u, out_arr, buf_sl, u_ref),
+        None => -abi::EFAULT,
+    }
+}
+
+// SAFETY: 同 zd_rs_zgettid（C 签名跳板）。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_open_guest_file_follow(
+    guest_path: *const u8,
+    follow: i32,
+) -> i32 {
+    if !exec_abi_ok() {
+        return -abi::EIO;
+    }
+    crate::exec::open_guest_file_follow(cstr(guest_path), follow != 0)
+}
+
+// SAFETY: 同 zd_rs_zgettid（C 签名跳板）。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_snapshot_base_maps() {
+    if !exec_abi_ok() {
+        return;
+    }
+    crate::exec::snapshot_base_maps()
+}
+
+// SAFETY: 同 zd_rs_zgettid（C 签名跳板）。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_exec_lock_acquire() -> i32 {
+    if !exec_abi_ok() {
+        return -abi::EIO;
+    }
+    crate::exec::exec_lock_acquire()
+}
+
+// SAFETY: 同 zd_rs_zgettid（C 签名跳板）。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_exec_lock_release() {
+    if !exec_abi_ok() {
+        return;
+    }
+    crate::exec::exec_lock_release()
+}
+
+// SAFETY: 同 zd_rs_zgettid（C 签名跳板）。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_exec_lock_reset_after_exec() {
+    if !exec_abi_ok() {
+        return;
+    }
+    crate::exec::exec_lock_reset_after_exec()
+}
+
+// SAFETY: 同 zd_rs_zgettid（C 签名跳板）。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_zd_notify_exec_parent(er: i32) {
+    if !exec_abi_ok() {
+        return;
+    }
+    crate::exec::notify_exec_parent(er)
+}
+
+// SAFETY: 同 zd_rs_zgettid（C 签名跳板）。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_do_execve_fd(
+    fd: i32,
+    close_fd: i32,
+    guest_path: *const u8,
+    argv: *const *const u8,
+    envp: *const *const u8,
+    out_entry: *mut u64,
+    out_sp: *mut u64,
+    depth: i32,
+) -> i32 {
+    if !exec_abi_ok() {
+        return -abi::EIO;
+    }
+    if out_entry.is_null() || out_sp.is_null() {
+        return -abi::EFAULT;
+    }
+    let gp = if guest_path.is_null() {
+        None
+    } else {
+        Some(cstr(guest_path))
+    };
+    let cap = crate::exec_abi::ZD_MAX_EXEC_VEC as usize;
+    let av = if argv.is_null() {
+        None
+    } else {
+        Some(PtrList::new(argv as *const usize, cap))
+    };
+    let ev = if envp.is_null() {
+        None
+    } else {
+        Some(PtrList::new(envp as *const usize, cap))
+    };
+    let mut entry = 0u64;
+    let mut sp = 0u64;
+    let r = crate::exec::do_execve_fd(
+        fd,
+        close_fd != 0,
+        gp,
+        av,
+        ev,
+        &mut entry,
+        &mut sp,
+        depth,
+    );
+    if r == 0 {
+        *out_entry = entry;
+        *out_sp = sp;
+    }
+    r
+}
+
+// SAFETY: 同 zd_rs_zgettid（C 签名跳板）。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_zd_exec_success(
+    uc: *mut u8,
+    r: *mut usize,
+    entry: u64,
+    newsp: u64,
+) {
+    if !exec_abi_ok() {
+        return;
+    }
+    crate::exec::exec_success(uc as usize, r as usize, entry, newsp)
+}
+
+// SAFETY: 同 zd_rs_zgettid（C 签名跳板）。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_zd_exec_success_trampoline(
+    uc: *mut u8,
+    r: *mut usize,
+    entry: u64,
+    newsp: u64,
+    unmap_addr: u64,
+    unmap_len: u64,
+) {
+    if !exec_abi_ok() {
+        return;
+    }
+    crate::exec::exec_success_trampoline(uc as usize, r as usize, entry, newsp, unmap_addr, unmap_len)
+}
+
+// SAFETY: 同 zd_rs_zgettid（C 签名跳板）。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_emulate_vfork_clone(uc: *mut u8, r: *mut usize, set_sp: i32) {
+    if !exec_abi_ok() {
+        return;
+    }
+    crate::exec::emulate_vfork_clone(uc as usize, r as usize, set_sp != 0)
+}
+
 // ---------------------------------------------------------------------------
 // 宿主机链接桩（非 Android 的 std 构建：cargo test / 差分驱动）
 // ---------------------------------------------------------------------------
@@ -1165,11 +2158,211 @@ mod host_stubs {
     pub extern "C" fn stub_user_write(_udst: *mut u8, _src: *const u8, _len: usize) -> i32 {
         -abi::EFAULT
     }
+
+    #[export_name = "zd_c_exec_abi_const"]
+    pub extern "C" fn stub_exec_abi_const(_idx: i32) -> i64 {
+        -1
+    }
+    #[export_name = "zd_c_addr_gate_start"]
+    pub extern "C" fn stub_addr_gate_start() -> u64 {
+        0
+    }
+    #[export_name = "zd_c_addr_gate_end"]
+    pub extern "C" fn stub_addr_gate_end() -> u64 {
+        0
+    }
+    #[export_name = "zd_c_addr_sigsys_handler"]
+    pub extern "C" fn stub_addr_sigsys_handler() -> u64 {
+        0
+    }
+    #[export_name = "zd_c_addr_exec_trampoline"]
+    pub extern "C" fn stub_addr_exec_trampoline() -> u64 {
+        0
+    }
+    #[export_name = "zd_c_exec_nregions_ptr"]
+    pub extern "C" fn stub_exec_nregions_ptr() -> *mut i32 {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_exec_regions_ptr"]
+    pub extern "C" fn stub_exec_regions_ptr() -> *mut abi::ExecRegion {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_exec_stack_region_ptr"]
+    pub extern "C" fn stub_exec_stack_region_ptr() -> *mut abi::ExecRegion {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_pending_stack_addr_ptr"]
+    pub extern "C" fn stub_pending_stack_addr_ptr() -> *mut u64 {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_pending_stack_len_ptr"]
+    pub extern "C" fn stub_pending_stack_len_ptr() -> *mut u64 {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_base_maps_ptr"]
+    pub extern "C" fn stub_base_maps_ptr() -> *mut abi::ExecRegion {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_nbase_maps_ptr"]
+    pub extern "C" fn stub_nbase_maps_ptr() -> *mut i32 {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_base_maps_ready_ptr"]
+    pub extern "C" fn stub_base_maps_ready_ptr() -> *mut i32 {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_base_maps_overflow_ptr"]
+    pub extern "C" fn stub_base_maps_overflow_ptr() -> *mut i32 {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_base_brk_ptr"]
+    pub extern "C" fn stub_base_brk_ptr() -> *mut u64 {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_base_brk_valid_ptr"]
+    pub extern "C" fn stub_base_brk_valid_ptr() -> *mut i32 {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_reclaim_keep_ptr"]
+    pub extern "C" fn stub_reclaim_keep_ptr() -> *mut abi::ExecRegion {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_reclaim_nkeep_ptr"]
+    pub extern "C" fn stub_reclaim_nkeep_ptr() -> *mut i32 {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_exec_kill_owner_ptr"]
+    pub extern "C" fn stub_exec_kill_owner_ptr() -> *mut u64 {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_exec_lock_owner_ptr"]
+    pub extern "C" fn stub_exec_lock_owner_ptr() -> *mut i32 {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_exec_notify_page_ptr"]
+    pub extern "C" fn stub_exec_notify_page_ptr() -> *mut usize {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_exec_notify_active_ptr"]
+    pub extern "C" fn stub_exec_notify_active_ptr() -> *mut i32 {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_spawn_child_ptr"]
+    pub extern "C" fn stub_spawn_child_ptr() -> *mut i32 {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_exec_arg_buf_ptr"]
+    pub extern "C" fn stub_exec_arg_buf_ptr() -> *mut u8 {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_exec_argv_copy_ptr"]
+    pub extern "C" fn stub_exec_argv_copy_ptr() -> *mut usize {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_exec_env_copy_ptr"]
+    pub extern "C" fn stub_exec_env_copy_ptr() -> *mut usize {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_exec_new_argv_ptr"]
+    pub extern "C" fn stub_exec_new_argv_ptr() -> *mut usize {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_exec_new_env_ptr"]
+    pub extern "C" fn stub_exec_new_env_ptr() -> *mut usize {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_exec_shebang_row_ptr"]
+    pub extern "C" fn stub_exec_shebang_row_ptr(_depth: i32) -> *mut usize {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_random_ptr"]
+    pub extern "C" fn stub_random_ptr() -> *mut u8 {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_aux_pagesz"]
+    pub extern "C" fn stub_aux_pagesz() -> u64 {
+        0
+    }
+    #[export_name = "zd_c_aux_hwcap"]
+    pub extern "C" fn stub_aux_hwcap() -> u64 {
+        0
+    }
+    #[export_name = "zd_c_aux_hwcap2"]
+    pub extern "C" fn stub_aux_hwcap2() -> u64 {
+        0
+    }
+    #[export_name = "zd_c_aux_clktck"]
+    pub extern "C" fn stub_aux_clktck() -> u64 {
+        0
+    }
+    #[export_name = "zd_c_aux_sysinfo_ehdr"]
+    pub extern "C" fn stub_aux_sysinfo_ehdr() -> u64 {
+        0
+    }
+    #[export_name = "zd_c_aux_uid"]
+    pub extern "C" fn stub_aux_uid() -> u64 {
+        0
+    }
+    #[export_name = "zd_c_aux_euid"]
+    pub extern "C" fn stub_aux_euid() -> u64 {
+        0
+    }
+    #[export_name = "zd_c_aux_gid"]
+    pub extern "C" fn stub_aux_gid() -> u64 {
+        0
+    }
+    #[export_name = "zd_c_aux_egid"]
+    pub extern "C" fn stub_aux_egid() -> u64 {
+        0
+    }
+    #[export_name = "zd_c_guest_sigacts_ptr"]
+    pub extern "C" fn stub_guest_sigacts_ptr() -> *mut abi::GuestSigaction {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_ntimers_ptr"]
+    pub extern "C" fn stub_ntimers_ptr() -> *mut i32 {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_timer_ids_ptr"]
+    pub extern "C" fn stub_timer_ids_ptr() -> *mut i32 {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_guest_exe_mut_ptr"]
+    pub extern "C" fn stub_guest_exe_mut_ptr() -> *mut u8 {
+        core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_vseat_seat_pre_exec"]
+    pub extern "C" fn stub_vseat_seat_pre_exec() {
+        ()
+    }
+    #[export_name = "zd_c_vseat_seat_remap_after_exec"]
+    pub extern "C" fn stub_vseat_seat_remap_after_exec() {
+        ()
+    }
+    #[export_name = "zd_c_uc_set_sp"]
+    pub extern "C" fn stub_uc_set_sp(_uc: *mut u8, _sp: u64) {
+        ()
+    }
+    #[export_name = "zd_c_uc_set_pc"]
+    pub extern "C" fn stub_uc_set_pc(_uc: *mut u8, _pc: u64) {
+        ()
+    }
 }
 
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_stub_exec_abi_selfcheck_fails_closed() {
+        // 宿主机桩的 zd_c_exec_abi_const 恒返回 -1 → exec ABI 自检失配 → 入口 fail-closed。
+        assert!(!exec_abi_ok());
+        assert_eq!(zd_rs_exec_abi_selfcheck(), 1);
+        // SAFETY: 无参数纯函数；ABI 失配时应返回 -EIO。
+        assert_eq!(unsafe { zd_rs_zgettid() }, -abi::EIO);
+        assert_eq!(zd_rs_exec_impl_id.len(), 26);
+        assert_eq!(&zd_rs_exec_impl_id[..25], b"ZD_EXEC_IMPL=rust-exec-m4");
+    }
 
     #[test]
     fn host_stub_abi_selfcheck_fails_closed() {

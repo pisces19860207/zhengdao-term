@@ -36,3 +36,14 @@ M3（resolve Rust 化 + 行为门禁）证据（2026-12-31，真机 AD3J02382400
   两臂逐字节一致（PATH_OK=114 / 950(503,142,211) / POLICY_CHECKS=98）。
 - m3_c_rust_direct_suite_diff.txt 对照汇总（构建哈希、读数、run-probe 说明、缺陷复记）。
 - 复现对照：python3 tools/zd-sv/diff/m3-compare-readings.py <c_app_result> <rust_app_result>。
+
+M4（exec/ELF + vfork + userptr 依赖）证据（2026-12-31/2027-01-01 夜，真机 AD3J023824001723）：
+- m4_rust_path_app_result.txt   Rust 路径（resolve+exec 均 Rust 混合构建，arm64/libzd_sv.so
+  SHA-256 f813fdee…51de，标识 ZD_EXEC_IMPL=rust-exec-m4）全量 run-probe app_result：
+  EXEC_OK 44 / malformed 19 / PATH_OK 114 / PATHFUZZ 950(503,142,211) / POLICY 98 全同读数；
+  SHA-256 d802ae7355a97a278465cb7509850fba01b3bf480074e4cbb2810fc2845f14b4。
+- m4_c_oracle_app_result.txt    C oracle 臂（ZD_RESOLVE_IMPL=c ZD_EXEC_IMPL=c，lib 133,560 B
+  928d0a19…0586）同机全量 run-probe：同读数；SHA-256 1415d579…56b8。
+- m4_rust_path_run_probe.txt / m4_c_oracle_run_probe.txt  两臂完整 run-probe 日志（含构建标识、
+  符号计数、文件哈希、固定硬门结果、ALL_EXIT_OK=0 环境项说明）。
+- m4_c_rust_suite_diff.txt     对照汇总（两臂构建哈希/符号/体积、逐项读数、体积跟踪与复现命令）。

@@ -1,0 +1,68 @@
+M4（exec/ELF + userptr）C oracle vs Rust 混合构建对照（独立开发声明：本文件为本项目原创）
+=====================================================================================
+
+环境：真机 AD3J023824001723（arm64-v8a / PAGE_SIZE=4096 / Android App 域）
+      probe 包 com.example.zdsvprobe（M4 phase4 分支重建）；guest rootfs
+      /data/user/0/com.example.zdsvprobe/files/rootfs（debian-13.8-base-arm64，zst SHA-256
+      da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db）
+驱动：bash tools/zd-sv/probe/run-probe.sh <out>（am start MainActivity 全量固定硬门）
+
+一、两臂构建（同源 tools/zd-sv/zd_sv.c + rust/zd_sv；build-probe.sh 选择器）
+  Rust 臂（默认 ZD_RESOLVE_IMPL=rust ZD_EXEC_IMPL=rust；-DZD_RESOLVE_RUST -DZD_EXEC_RUST
+          + no_std staticlib libzd_sv.a）
+    arm64/libzd_sv.so  1,336,656 B  SHA-256 f813fdee3308b20615d3a5b9f1a74bd9e41b792b728cb206e74ab4369d9e51de
+    标识串：ZD_RESOLVE_IMPL=rust-resolve-m3 / ZD_EXEC_IMPL=rust-exec-m4
+    符号：T zd_rs_* 53（M3 36 + M4 16 分发目标 + zd_rs_exec_abi_selfcheck）+ R zd_rs_* 2（impl_id 静态串）
+          *_oracle_c 84（M3 36 + M4 48，oracle 原函数保留编译，used 锚点表钉住）
+    4 个 PT_LOAD 均 p_align=0x4000；NEEDED libdl.so/libc.so
+    libzd_sv.a（ffi 静态库）8,716,526 B（SHA 随归档元数据变动；链接产物逐字节可复现，
+                重编后 libzd_sv.so 仍为 f813fdee…）
+    zdsv-probe.apk 975,711 B  SHA-256 07146c36d37bb22d7794c4f99238a70f53f4714ed660130d1111f0541adeff5d
+  C oracle 臂（ZD_RESOLVE_IMPL=c ZD_EXEC_IMPL=c；无 Rust staticlib）
+    arm64/libzd_sv.so  133,560 B  SHA-256 928d0a192ea99087b611b456d5225ca0e4812f86a69dd93940b4a1ff74d70586
+    标识串：ZD_RESOLVE_IMPL=oracle-c / ZD_EXEC_IMPL=oracle-c（无 zd_rs_*/*_oracle_c 符号）
+  （体积：M3 混合 1,265,792 B → M4 混合 1,336,656 B，+70,864 B；C oracle 当前树 133,560 B。
+    正式 jniLibs 仍为 C 未变。）
+
+二、全量 run-probe 两臂读数
+  项                          C oracle 臂                Rust 臂
+  PROBE_DONE                  1                          1
+  固定硬门标记                全部在位                   全部在位
+  ALL_EXIT_OK                 =0（环境项，见下）         =0（同左，原因相同）
+  EXEC_OK                     44                         44
+  EXEC_OK malformed_*         19                         19
+  PASS（review4/5/6 等）      41                         41
+  PATH_OK                     114                        114
+  PATHFUZZ_CASES / COV_CELLS  950 / 503                  950 / 503
+  POLICY_CHECKS               98                         98
+  ZD_SV_EXEC_SMOKE_OK / EXIT  1 / SMOKE_EXEC_EXIT=0     1 / SMOKE_EXEC_EXIT=0
+  ZD_SV_SIG_REGRESS_OK        1                          1
+  ZD_SV_USERPTR_REGRESS_OK    1                          1
+  ZD_SV_REVIEW4/5/6_REGRESS_OK 各 1                       各 1
+  EXEC_AT_RANDOM_FRESH_OK     1                          1
+  EXEC_MODE_CHECK_OK          1                          1
+  ZD_SV_CLOEXEC_RAW_OK        1                          1
+  EXEC_TESTS_FAIL=0           是                         是
+
+  app_result：
+    Rust 臂 tools/zd-sv/diff/evidence/m4_rust_path_app_result.txt（93,070 B，
+           SHA-256 d802ae7355a97a278465cb7509850fba01b3bf480074e4cbb2810fc2845f14b4）
+    C 臂    tools/zd-sv/diff/evidence/m4_c_oracle_app_result.txt（92,964 B，
+           SHA-256 1415d57959c58aa8d7441c877ea4575917ec2bddcea84d51f826a7e7395d56b8）
+  全量日志：
+    m4_rust_path_run_probe.txt（SHA-256 d7aa89fa804773a0406b7d54bf230b315f5a7117b61c4dfe4eb4dc7d3e89c372）
+    m4_c_oracle_run_probe.txt（SHA-256 07255fdd24b80a8248dd5f75efc5728826001d8a463d0cdda169ceb64ae2d009）
+  两臂 app_result 行 diff：仅 APP_UID（重装 10313 vs 新 uid）、进程号/ASLR 地址/计时/并发 shell 顺序/
+  EXEC_CHAIN maps 计数与 vmsize（Rust 混合 .so 映射略大）等环境噪声；三套件区块（smoke-paths/
+  smoke-pathfuzz/smoke-policy）与 SMOKE_EXEC 块在标记级逐项一致（EXEC/MALFORMED/PASS 计数相同）。
+  与 M3 C 基线 m3_c_baseline_app_result.txt 对比同样仅上述噪声（非噪声差异 0 行；仅 vseat 交互
+  转录里 "stty -a"/"sleep 30" 两行顺序噪声）。
+
+  ALL_EXIT_OK=0 说明：两臂相同，源于本 rootfs 环境既知项（ARGV_NODE_FAIL：/opt/zd-node24/bin/node
+  未安装；VPATH_P03_SUITE_HOST_EXIT=1），与 M3 基线一致；run-probe 末尾固定硬门 ALL_EXIT_OK=1
+  未满足属环境差，不是 EXEC/三套件失败。
+
+三、复现
+  Rust 臂：bash tools/zd-sv/probe/run-probe.sh <out>
+  C oracle 臂：ZD_RESOLVE_IMPL=c ZD_EXEC_IMPL=c bash tools/zd-sv/probe/run-probe.sh <out>
+  三套件区块对照：python3 tools/zd-sv/diff/m3-compare-readings.py <base_app_result> <rust_app_result>
