@@ -1,0 +1,149 @@
+12-31 17:00:46.868 D/HnClipboardService( 3118): setPrimaryClip callingPackage=com.example.zhengdao.term, taskId=5312,activityName=com.example.zhengdao.ComposeTerminalActivity
+12-31 17:00:46.868 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:46.868 I/ClipboardService( 3118): setPrimaryClip callingPackage=com.example.zhengdao.term, intendingUid=10307, intendingUserId=0, isUserAction=false
+12-31 17:00:46.868 I/HnClipboardService( 3118): checkSensitiveDataResult1
+12-31 17:00:46.868 I/HnClipboardService( 3118): mClipboardSensitiveDataCfg is:1
+12-31 17:00:46.868 I/HnClipboardService( 3118): clipboardText is null
+12-31 17:00:46.868 D/HnClipboardService( 3118): scheduleAutoClear called with userId=0, intendingUid=10307, intendingDeviceId=0
+12-31 17:00:46.869 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:46.869 I/ClipboardService( 3118): send clipboard change event to: com.hihonor.systemserver
+12-31 17:00:46.869 I/ClipboardService( 3118): send clipboard change event end
+12-31 17:00:46.869 I/ClipboardService( 3118): callingPackage:com.honor.browser, uid =10232, isDefaultDeviceFocusedWindow =false, isVirtualDeviceFocusedWindow =false
+12-31 17:00:46.869 I/ClipboardService( 3118): isContentCaptureServiceForUser:false
+12-31 17:00:46.869 I/ClipboardService( 3118): isAugmentedAutofillServiceForUser:false
+12-31 17:00:46.869 E/ClipboardService( 3118): Denying clipboard access to com.honor.browser, application is not in focus nor is it a system service for user 0
+12-31 17:00:46.869 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:46.869 I/ClipboardService( 3118): send clipboard change event to: com.hihonor.powergenie
+12-31 17:00:46.869 I/ClipboardService( 3118): send clipboard change event end
+12-31 17:00:46.870 I/ClipboardService( 3118): callingPackage:com.tencent.mm, uid =10254, isDefaultDeviceFocusedWindow =false, isVirtualDeviceFocusedWindow =false
+12-31 17:00:46.870 I/ClipboardService( 3118): isContentCaptureServiceForUser:false
+12-31 17:00:46.870 I/ClipboardService( 3118): isAugmentedAutofillServiceForUser:false
+12-31 17:00:46.870 E/ClipboardService( 3118): Denying clipboard access to com.tencent.mm, application is not in focus nor is it a system service for user 0
+12-31 17:00:46.870 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:46.870 I/ClipboardService( 3118): send clipboard change event to: com.baidu.input_hihonor
+12-31 17:00:46.870 I/ClipboardService( 3118): send clipboard change event end
+12-31 17:00:46.870 I/ClipboardService( 3118): callingPackage:com.phoenix.read, uid =10227, isDefaultDeviceFocusedWindow =false, isVirtualDeviceFocusedWindow =false
+12-31 17:00:46.870 I/ClipboardService( 3118): isContentCaptureServiceForUser:false
+12-31 17:00:46.870 I/ClipboardService( 3118): isAugmentedAutofillServiceForUser:false
+12-31 17:00:46.870 E/ClipboardService( 3118): Denying clipboard access to com.phoenix.read, application is not in focus nor is it a system service for user 0
+12-31 17:00:46.870 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:46.870 I/ClipboardService( 3118): send clipboard change event to: com.hihonor.awareness
+12-31 17:00:46.870 I/ClipboardService( 3118): send clipboard change event end
+12-31 17:00:46.870 W/ClipboardService( 3118): getClipboardLocked called with not running userId 100
+12-31 17:00:46.871 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:46.871 I/ClipboardService( 3118): getPrimaryClip pkg=com.hihonor.awareness, intendingUid=10099, isAccessAlowed=true, isUserAction=false
+12-31 17:00:46.871 I/HnClipboardService( 3118): clipData.hashCode() is: 83284083
+12-31 17:00:46.871 I/HnClipboardService( 3118): checkSensitiveDataResult1
+12-31 17:00:46.871 I/HnClipboardService( 3118): mClipboardSensitiveDataCfg is:1
+12-31 17:00:46.871 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:46.873 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:46.873 I/ClipboardService( 3118): getPrimaryClip pkg=com.baidu.input_hihonor, intendingUid=10089, isAccessAlowed=true, isUserAction=false
+12-31 17:00:46.873 I/HnClipboardService( 3118): clipData.hashCode() is: 83284083
+12-31 17:00:46.873 I/HnClipboardService( 3118): checkSensitiveDataResult1
+12-31 17:00:46.873 I/HnClipboardService( 3118): mClipboardSensitiveDataCfg is:1
+12-31 17:00:46.883 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:46.884 I/HnClipboardService( 3118): would clear secure fields of clipdata
+12-31 17:00:46.888 I/SuperHandoff-SuperClipboardServiceManager( 4819): isSupportSuperCilpBoard: true
+12-31 17:00:46.889 I/SuperHandoff-SuperClipboardServiceManager( 4819): start HnHandoff
+12-31 17:00:46.889 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:46.889 I/ClipboardService( 3118): getPrimaryClip pkg=com.hihonor.awareness, intendingUid=10099, isAccessAlowed=true, isUserAction=false
+12-31 17:00:46.889 I/HnClipboardService( 3118): clipData.hashCode() is: 83284083
+12-31 17:00:46.889 I/HnClipboardService( 3118): checkSensitiveDataResult1
+12-31 17:00:46.889 I/HnClipboardService( 3118): mClipboardSensitiveDataCfg is:1
+12-31 17:00:46.889 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:46.903 W/ContextImpl( 4819): Calling a method in the system process without a qualified user: android.app.ContextImpl.bindService:2318 android.content.ContextWrapper.bindService:906 com.hihonor.systemserver.handoff.SuperClipboardServiceManager.bindSuperClipService:365 com.hihonor.systemserver.handoff.SuperClipboardServiceManager.handleSuperClipboard:217 com.hihonor.systemserver.handoff.SuperClipboardServiceManager.onPrimaryClipChanged:204 
+12-31 17:00:46.908 I/SuperHandoff-SuperClipboardServiceManager( 4819): bind SuperClipService isSuccess : true
+12-31 17:00:46.909 I/SuperHandoff-SuperClipboardServiceManager( 4819): isLaunchClipBoardCollect: true
+12-31 17:00:46.909 I/SuperHandoff-SuperClipboardServiceManager( 4819): start HnCollectCenter
+12-31 17:00:46.915 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:46.915 I/ClipboardService( 3118): getPrimaryClip pkg=com.hihonor.systemserver, intendingUid=1000, isAccessAlowed=true, isUserAction=false
+12-31 17:00:46.915 I/HnClipboardService( 3118): clipData.hashCode() is: 83284083
+12-31 17:00:46.915 I/HnClipboardService( 3118): checkSensitiveDataResult1
+12-31 17:00:46.915 I/HnClipboardService( 3118): mClipboardSensitiveDataCfg is:1
+12-31 17:00:46.916 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:46.916 I/SuperHandoff-SuperClipboardServiceManager( 4819): start HnCollectCenter collect start
+12-31 17:00:46.916 I/ClipboardService( 3118): getPrimaryClipSource callingPackage:com.hihonor.systemserver
+12-31 17:00:46.916 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:46.917 W/ContextImpl( 4819): Calling a method in the system process without a qualified user: android.app.ContextImpl.bindService:2318 android.content.ContextWrapper.bindService:906 com.hihonor.systemserver.handoff.SuperClipboardServiceManager.bindCollectClipService:419 com.hihonor.systemserver.handoff.SuperClipboardServiceManager.lambda$handleCollectCenter$0:236 com.hihonor.systemserver.handoff.SuperClipboardServiceManager.$r8$lambda$xXtBjnq7DX_frhWu6WWD7hfi1Mo:0 
+12-31 17:00:46.919 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:46.919 I/ClipboardService( 3118): getPrimaryClip pkg=com.hihonor.awareness, intendingUid=10099, isAccessAlowed=true, isUserAction=false
+12-31 17:00:46.919 I/HnClipboardService( 3118): clipData.hashCode() is: 83284083
+12-31 17:00:46.919 I/HnClipboardService( 3118): checkSensitiveDataResult1
+12-31 17:00:46.919 I/HnClipboardService( 3118): mClipboardSensitiveDataCfg is:1
+12-31 17:00:46.920 I/SuperHandoff-SuperClipboardServiceManager( 4819): bind CollectClipService isSuccess : true
+12-31 17:00:46.920 I/ActivityManager( 3118): Start proc 26761:com.hihonor.handoff/u0a103 for bound-service {com.hihonor.handoff/com.hihonor.handoff.superclipboard.service.SuperClipboardService}
+12-31 17:00:46.920 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:46.946 I/SuperHandoff-SuperClipboardServiceManager( 4819): CollectClipService connect.
+12-31 17:00:46.998 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:46.998 I/ClipboardService( 3118): send clipboard change event to: com.hihonor.systemserver
+12-31 17:00:46.998 I/ClipboardService( 3118): send clipboard change event end
+12-31 17:00:46.999 I/SuperHandoff-SuperClipboardServiceManager( 4819): isSupportSuperCilpBoard: true
+12-31 17:00:46.999 I/SuperHandoff-SuperClipboardServiceManager( 4819): isLaunchClipBoardCollect: true
+12-31 17:00:46.999 I/ClipboardService( 3118): callingPackage:com.honor.browser, uid =10232, isDefaultDeviceFocusedWindow =false, isVirtualDeviceFocusedWindow =false
+12-31 17:00:46.999 I/ClipboardService( 3118): isContentCaptureServiceForUser:false
+12-31 17:00:47.000 I/ClipboardService( 3118): isAugmentedAutofillServiceForUser:false
+12-31 17:00:47.000 E/ClipboardService( 3118): Denying clipboard access to com.honor.browser, application is not in focus nor is it a system service for user 0
+12-31 17:00:47.000 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:47.001 I/ClipboardService( 3118): send clipboard change event to: com.hihonor.powergenie
+12-31 17:00:47.002 I/ClipboardService( 3118): send clipboard change event end
+12-31 17:00:47.003 I/ClipboardService( 3118): callingPackage:com.tencent.mm, uid =10254, isDefaultDeviceFocusedWindow =false, isVirtualDeviceFocusedWindow =false
+12-31 17:00:47.004 I/ClipboardService( 3118): isContentCaptureServiceForUser:false
+12-31 17:00:47.004 I/ClipboardService( 3118): isAugmentedAutofillServiceForUser:false
+12-31 17:00:47.004 E/ClipboardService( 3118): Denying clipboard access to com.tencent.mm, application is not in focus nor is it a system service for user 0
+12-31 17:00:47.004 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:47.004 I/ClipboardService( 3118): send clipboard change event to: com.baidu.input_hihonor
+12-31 17:00:47.005 I/ClipboardService( 3118): send clipboard change event end
+12-31 17:00:47.006 I/ClipboardService( 3118): callingPackage:com.phoenix.read, uid =10227, isDefaultDeviceFocusedWindow =false, isVirtualDeviceFocusedWindow =false
+12-31 17:00:47.006 I/ClipboardService( 3118): isContentCaptureServiceForUser:false
+12-31 17:00:47.006 I/ClipboardService( 3118): isAugmentedAutofillServiceForUser:false
+12-31 17:00:47.006 E/ClipboardService( 3118): Denying clipboard access to com.phoenix.read, application is not in focus nor is it a system service for user 0
+12-31 17:00:47.006 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:47.007 I/ClipboardService( 3118): send clipboard change event to: com.hihonor.awareness
+12-31 17:00:47.007 I/ClipboardService( 3118): send clipboard change event end
+12-31 17:00:47.007 W/ClipboardService( 3118): getClipboardLocked called with not running userId 100
+12-31 17:00:47.008 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:47.008 I/ClipboardService( 3118): getPrimaryClip pkg=com.hihonor.awareness, intendingUid=10099, isAccessAlowed=true, isUserAction=false
+12-31 17:00:47.008 I/HnClipboardService( 3118): clipData.hashCode() is: 83284083
+12-31 17:00:47.008 I/HnClipboardService( 3118): checkSensitiveDataResult1
+12-31 17:00:47.008 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:47.008 I/HnClipboardService( 3118): mClipboardSensitiveDataCfg is:1
+12-31 17:00:47.008 I/ClipboardService( 3118): getPrimaryClip pkg=com.baidu.input_hihonor, intendingUid=10089, isAccessAlowed=true, isUserAction=false
+12-31 17:00:47.008 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:47.009 I/HnClipboardService( 3118): clipData.hashCode() is: 83284083
+12-31 17:00:47.009 I/HnClipboardService( 3118): checkSensitiveDataResult1
+12-31 17:00:47.009 I/HnClipboardService( 3118): mClipboardSensitiveDataCfg is:1
+12-31 17:00:47.010 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:47.010 I/HnClipboardService( 3118): would clear secure fields of clipdata
+12-31 17:00:47.011 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:47.011 I/ClipboardService( 3118): getPrimaryClip pkg=com.hihonor.awareness, intendingUid=10099, isAccessAlowed=true, isUserAction=false
+12-31 17:00:47.012 I/HnClipboardService( 3118): clipData.hashCode() is: 83284083
+12-31 17:00:47.012 I/HnClipboardService( 3118): checkSensitiveDataResult1
+12-31 17:00:47.012 I/HnClipboardService( 3118): mClipboardSensitiveDataCfg is:1
+12-31 17:00:47.012 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:47.055 I/ClipboardService( 3118): getPrimaryClipDescription callingPackage:com.hihonor.handoff
+12-31 17:00:47.055 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:00:47.060 I/SuperHandoff-SuperClipboardServiceManager( 4819): SuperClipService connect.
+12-31 17:01:27.997 I/ClipboardService( 3118): callingPackage:com.example.zhengdao.term, uid =10307, isDefaultDeviceFocusedWindow =true, isVirtualDeviceFocusedWindow =false
+12-31 17:01:27.997 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:01:27.997 I/ClipboardService( 3118): getPrimaryClip pkg=com.example.zhengdao.term, intendingUid=10307, isAccessAlowed=true, isUserAction=false
+12-31 17:01:27.997 I/HnClipboardService( 3118): isSameApp:com.example.zhengdao.term
+12-31 17:01:27.998 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:01:27.998 I/HnClipboardService( 3118): would clear secure fields of clipdata
+12-31 17:01:28.000 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:01:28.000 I/ClipboardService( 3118): getPrimaryClip pkg=com.hihonor.awareness, intendingUid=10099, isAccessAlowed=true, isUserAction=false
+12-31 17:01:28.000 I/HnClipboardService( 3118): clipData.hashCode() is: 83284083
+12-31 17:01:28.000 I/HnClipboardService( 3118): checkSensitiveDataResult1
+12-31 17:01:28.000 I/HnClipboardService( 3118): mClipboardSensitiveDataCfg is:1
+12-31 17:01:28.003 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:02:44.247 I/ClipboardService( 3118): callingPackage:com.example.zhengdao.term, uid =10307, isDefaultDeviceFocusedWindow =true, isVirtualDeviceFocusedWindow =false
+12-31 17:02:44.247 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:02:44.247 I/ClipboardService( 3118): getPrimaryClip pkg=com.example.zhengdao.term, intendingUid=10307, isAccessAlowed=true, isUserAction=false
+12-31 17:02:44.248 I/HnClipboardService( 3118): isSameApp:com.example.zhengdao.term
+12-31 17:02:44.248 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:02:44.249 I/HnClipboardService( 3118): would clear secure fields of clipdata
+12-31 17:02:44.250 D/ClipboardService( 3118): appOpsResult:0
+12-31 17:02:44.250 I/ClipboardService( 3118): getPrimaryClip pkg=com.hihonor.awareness, intendingUid=10099, isAccessAlowed=true, isUserAction=false
+12-31 17:02:44.250 I/HnClipboardService( 3118): clipData.hashCode() is: 83284083
+12-31 17:02:44.250 I/HnClipboardService( 3118): checkSensitiveDataResult1
+12-31 17:02:44.250 I/HnClipboardService( 3118): mClipboardSensitiveDataCfg is:1
+12-31 17:02:44.251 D/ClipboardService( 3118): appOpsResult:0

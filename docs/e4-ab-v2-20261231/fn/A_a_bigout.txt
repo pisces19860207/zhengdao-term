@@ -1,0 +1,5 @@
+# host=2026-12-31 17:10:06.846 cmd=wc -l '/sdcard/Download/证道/e4abv2/out/big_tee.txt'; sha256sum '/sdcard/Download/证道/e4abv2/out/big_tee.txt' rc=0
+100000 /sdcard/Download/证道/e4abv2/out/big_tee.txt
+b2bc7d3f8b652d2ec96865b68ad8f80e22cca174abe1aed7889e242a747d590f  /sdcard/Download/证道/e4abv2/out/big_tee.txt
+
+

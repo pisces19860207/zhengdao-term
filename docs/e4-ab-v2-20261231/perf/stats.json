@@ -1,0 +1,208 @@
+{
+ "rounds": [
+  {
+   "round": 1,
+   "A": 1.3,
+   "B": 1.2,
+   "d": -0.1
+  },
+  {
+   "round": 2,
+   "A": 1.3,
+   "B": 1.2333,
+   "d": -0.0667
+  },
+  {
+   "round": 3,
+   "A": 1.2667,
+   "B": 1.2333,
+   "d": -0.0334
+  },
+  {
+   "round": 4,
+   "A": 1.3333,
+   "B": 1.2333,
+   "d": -0.1
+  },
+  {
+   "round": 5,
+   "A": 1.3333,
+   "B": 1.2333,
+   "d": -0.1
+  }
+ ],
+ "median_A": 1.3,
+ "median_B": 1.2333,
+ "median_diff": -0.1,
+ "threshold_s": 0.3,
+ "threshold_rule": "max(10%*median(A), 0.300s)",
+ "perf_pass": true,
+ "secondary": {
+  "TotalTime_median_ms_A": 200,
+  "TotalTime_median_ms_B": 207,
+  "PSS_median_kb_A": 109994,
+  "PSS_median_kb_B": 107964
+ },
+ "per_sample": {
+  "R1_A": {
+   "amstart": {
+    "TotalTime_ms": 215,
+    "LaunchState": "COLD",
+    "ok": true
+   },
+   "pss_kb": 109994,
+   "env": {
+    "level": 100,
+    "battery_temp_dC": 280,
+    "ac": true,
+    "brightness": 21,
+    "brightness_mode": 1,
+    "focus_ok": true
+   }
+  },
+  "R1_B": {
+   "amstart": {
+    "TotalTime_ms": 219,
+    "LaunchState": "COLD",
+    "ok": true
+   },
+   "pss_kb": 107521,
+   "env": {
+    "level": 100,
+    "battery_temp_dC": 280,
+    "ac": true,
+    "brightness": 21,
+    "brightness_mode": 1,
+    "focus_ok": true
+   }
+  },
+  "R2_A": {
+   "amstart": {
+    "TotalTime_ms": 189,
+    "LaunchState": "COLD",
+    "ok": true
+   },
+   "pss_kb": 109954,
+   "env": {
+    "level": 100,
+    "battery_temp_dC": 280,
+    "ac": true,
+    "brightness": 21,
+    "brightness_mode": 1,
+    "focus_ok": true
+   }
+  },
+  "R2_B": {
+   "amstart": {
+    "TotalTime_ms": 207,
+    "LaunchState": "COLD",
+    "ok": true
+   },
+   "pss_kb": 107990,
+   "env": {
+    "level": 100,
+    "battery_temp_dC": 280,
+    "ac": true,
+    "brightness": 21,
+    "brightness_mode": 1,
+    "focus_ok": true
+   }
+  },
+  "R3_A": {
+   "amstart": {
+    "TotalTime_ms": 190,
+    "LaunchState": "COLD",
+    "ok": true
+   },
+   "pss_kb": 110104,
+   "env": {
+    "level": 100,
+    "battery_temp_dC": 280,
+    "ac": true,
+    "brightness": 21,
+    "brightness_mode": 1,
+    "focus_ok": true
+   }
+  },
+  "R3_B": {
+   "amstart": {
+    "TotalTime_ms": 196,
+    "LaunchState": "COLD",
+    "ok": true
+   },
+   "pss_kb": 107964,
+   "env": {
+    "level": 100,
+    "battery_temp_dC": 280,
+    "ac": true,
+    "brightness": 21,
+    "brightness_mode": 1,
+    "focus_ok": true
+   }
+  },
+  "R4_A": {
+   "amstart": {
+    "TotalTime_ms": 200,
+    "LaunchState": "COLD",
+    "ok": true
+   },
+   "pss_kb": 108848,
+   "env": {
+    "level": 100,
+    "battery_temp_dC": 280,
+    "ac": true,
+    "brightness": 21,
+    "brightness_mode": 1,
+    "focus_ok": true
+   }
+  },
+  "R4_B": {
+   "amstart": {
+    "TotalTime_ms": 216,
+    "LaunchState": "COLD",
+    "ok": true
+   },
+   "pss_kb": 108023,
+   "env": {
+    "level": 100,
+    "battery_temp_dC": 280,
+    "ac": true,
+    "brightness": 21,
+    "brightness_mode": 1,
+    "focus_ok": true
+   }
+  },
+  "R5_A": {
+   "amstart": {
+    "TotalTime_ms": 201,
+    "LaunchState": "COLD",
+    "ok": true
+   },
+   "pss_kb": 110117,
+   "env": {
+    "level": 100,
+    "battery_temp_dC": 280,
+    "ac": true,
+    "brightness": 21,
+    "brightness_mode": 1,
+    "focus_ok": true
+   }
+  },
+  "R5_B": {
+   "amstart": {
+    "TotalTime_ms": 193,
+    "LaunchState": "COLD",
+    "ok": true
+   },
+   "pss_kb": 107860,
+   "env": {
+    "level": 100,
+    "battery_temp_dC": 280,
+    "ac": true,
+    "brightness": 21,
+    "brightness_mode": 1,
+    "focus_ok": true
+   }
+  }
+ }
+}

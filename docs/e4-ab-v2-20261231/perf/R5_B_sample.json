@@ -1,0 +1,22 @@
+{
+ "tag": "R5_B",
+ "arm": "B",
+ "pkg": "com.example.zhengdao.term.vseatqa",
+ "component": "com.example.zhengdao.term.vseatqa/com.example.zhengdao.term.MainActivity",
+ "tap": "656 1563",
+ "tap_delay_s": 1.0,
+ "rec_limit_s": 15,
+ "warmup_s": 2.0,
+ "t_home": "2026-12-31 17:27:06.333",
+ "t_force_stop": "2026-12-31 17:27:07.464",
+ "t_rec_start": "2026-12-31 17:27:10.646",
+ "t_am_start_issue": "2026-12-31 17:27:12.648",
+ "t_am_start_return": "2026-12-31 17:27:14.077",
+ "am_start_rc": 0,
+ "t_meminfo": "2026-12-31 17:27:18.941",
+ "t_rec_done": "2026-12-31 17:27:26.116",
+ "pull_rc": 0,
+ "pull_out": "/sdcard/e4v2_R5_B.mp4: 1 file pulled, 0 skipped. 30.3 MB/s (5479654 bytes in 0.173s)",
+ "mp4_bytes": 5479654,
+ "mp4_sha256": "b695f2467614a02395a433f81e60cd75a867e49573fc87ae16d5e31fb9d7f1a3"
+}

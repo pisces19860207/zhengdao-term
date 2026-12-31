@@ -1,0 +1,17 @@
+== tty_cmd ==
+/dev/pts/0
+== ttyname0 ==
+/dev/pts/0
+== t_flags ==
+t0=yes
+t1=no
+t2=no
+== stty_size ==
+18 48
+== devtty_open ==
+open=ok fd=3
+== identity ==
+fd0_link= /dev/pts/0 fd1_link= /workspace/e4abv2/out/tty.txt fd2_link= /workspace/e4abv2/out/tty.txt
+fstat0= (90, 1, 8192, 34816)
+stat_pts= (90, 1, 8192, 34816)
+identity_match= True

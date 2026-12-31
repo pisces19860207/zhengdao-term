@@ -1,0 +1,10 @@
+== pwd ==
+/root
+== cd_workspace ==
+/workspace
+== ls_workspace ==
+agents
+cache
+docs
+e4abv2
+logs

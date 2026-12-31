@@ -1,0 +1,5 @@
+== exit_code_42 ==
+code=42
+== kill_bg_by_pid ==
+started_pid=32126
+wait_rc=143

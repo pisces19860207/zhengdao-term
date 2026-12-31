@@ -1,0 +1,3 @@
+12-31 17:03:18.754 D/HnClipboardService( 3118): setPrimaryClip callingPackage=com.example.zhengdao.term, taskId=5312,activityName=com.example.zhengdao.ComposeTerminalActivity
+12-31 17:03:18.754 I/ClipboardService( 3118): setPrimaryClip callingPackage=com.example.zhengdao.term, intendingUid=10307, intendingUserId=0, isUserAction=false
+12-31 17:03:48.755 I/ClipboardService( 3118): getPrimaryClip pkg=com.example.zhengdao.term, intendingUid=10307, isAccessAlowed=true, isUserAction=false

@@ -1,0 +1,22 @@
+{
+ "tag": "R3_A",
+ "arm": "A",
+ "pkg": "com.example.zhengdao.term",
+ "component": "com.example.zhengdao.term/com.example.zhengdao.term.MainActivity",
+ "tap": "656 1563",
+ "tap_delay_s": 1.0,
+ "rec_limit_s": 15,
+ "warmup_s": 2.0,
+ "t_home": "2026-12-31 17:23:08.804",
+ "t_force_stop": "2026-12-31 17:23:09.988",
+ "t_rec_start": "2026-12-31 17:23:13.179",
+ "t_am_start_issue": "2026-12-31 17:23:15.179",
+ "t_am_start_return": "2026-12-31 17:23:16.554",
+ "am_start_rc": 0,
+ "t_meminfo": "2026-12-31 17:23:21.311",
+ "t_rec_done": "2026-12-31 17:23:28.597",
+ "pull_rc": 0,
+ "pull_out": "/sdcard/e4v2_R3_A.mp4: 1 file pulled, 0 skipped. 31.3 MB/s (4390440 bytes in 0.134s)",
+ "mp4_bytes": 4390440,
+ "mp4_sha256": "22346efad97e9cf65a45cc930eba94ae90246e3435f4b22502c36a1eb1286cd5"
+}
