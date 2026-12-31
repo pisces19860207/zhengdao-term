@@ -128,17 +128,17 @@ DONE
 | 项 | 值 |
 |---|---|
 | 预注册（冻结）commit | `2242e86`（2026-12-31 16:54:29 +0800），`docs/ZD-VSEAT-E4-AB-V2-PREREG-20261231.md`，SHA-256 `0065c5e16fc2f2feef6dbfe67b1f8994fbb15b195859975e75c5ddc178ac33e7`，163 行 |
-| 证据 + 报告首次提交 | 见本节回填行（提交后回填） |
-| 报告 SHA-256 / 行数 | 见本节回填行（首次提交版；回填提交仅更新本表，不改数据与判定） |
+| 证据 + 报告首次提交 | commit `7213937`（`721393747691c7b2d729d60c3dee2b1a5a2647cd`，2026-12-31），183 files changed, 2756 insertions(+)，含本报告与 `docs/e4-ab-v2-20261231/` 全部证据（210 文件 + MANIFEST） |
+| 报告 SHA-256 / 行数 | 首次提交版（commit `7213937`）：SHA-256 `2bfed921ddf96e56d2af3251d00e16576119dabc540f332164ba981a1fbb001a`，158 行；其后仅一次回填提交更新本表两行，不改数据与判定；最终版 SHA-256/行数记录在该回填提交的提交信息中 |
 
-**证据目录 `docs/e4-ab-v2-20261231/`（210 文件，约 128 MB；逐文件 SHA-256 见 `MANIFEST.sha256`，SHA-256 `d54949cc8ac3fbe3d49b04e960282e63323247f1b503296c450c14290e8194fb`；清单哈希按仓库内提交内容计算，文本文件已按 git 规范化为 LF）**
+**证据目录 `docs/e4-ab-v2-20261231/`（210 个证据文件 + `MANIFEST.sha256` 共 211 文件，约 128 MB；逐文件 SHA-256 见 `MANIFEST.sha256`，SHA-256 `d54949cc8ac3fbe3d49b04e960282e63323247f1b503296c450c14290e8194fb`；清单哈希按仓库内提交内容计算，文本文件已按 git 规范化为 LF）**
 
 > 注：`fn/actions.log` 命中仓库 `.gitignore` 的 `*.log`，已用 `git add -f` 强制入库（它是本单 UI 动作与坐标的原始记录，属证据，不是构建日志）。
 
 | 子目录 | 内容 |
 |---|---|
 | `fn/`（105 文件） | A/B 功能截屏与文本证据（F1–F15，含 F8 两臂两路径全部截屏与 logcat 原始输出 A_f8_logcat.txt / A_f8_p2_logcat.txt / B_f8_logcat.txt / B_f8_p2_logcat.txt）、`actions.log`（222 行，全部 UI 动作时间戳与坐标）、`bsetup1..6.png`（B 首启 SETUP） |
-| `perf/`（58 文件） | R1–R5 × A/B 共 10 个样本的 `R*_A/B.mp4`、`_amstart.txt`（`am start -W` 原始输出）、`_meminfo.txt`（`dumpsys meminfo` 原始输出）、`_env.txt`（电量/温度/亮度/焦点/WiFi）、`_sample.json`（录像 SHA 等）、`R1..R5_env.txt`（轮次顺序与完成时刻）、`detection_results.json`、`stats.json`、`keyframes/`（20 张关键帧） |
+| `perf/`（77 文件：57 个样本/检测/统计文件 + `keyframes/` 20 张） | R1–R5 × A/B 共 10 个样本的 `R*_A/B.mp4`、`_amstart.txt`（`am start -W` 原始输出）、`_meminfo.txt`（`dumpsys meminfo` 原始输出）、`_env.txt`（电量/温度/亮度/焦点/WiFi）、`_sample.json`（录像 SHA 等）、`R1..R5_env.txt`（轮次顺序与完成时刻）、`detection_results.json`、`stats.json`、`keyframes/`（20 张关键帧） |
 | `pilot/`（12 文件） | 先导 pilotA2 / pilotB2 录像、amstart/meminfo/env/sample/detect（不计正式统计） |
 | `scripts/`（6 个宿主脚本 + `guest/` 10 个） | 见下表；`e4v2_perf.py`、`e4v2_detect.py` 为冻结版 |
 
