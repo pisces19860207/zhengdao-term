@@ -46,6 +46,7 @@
 #include "zd_vseat_seat.h"
 #include "zd_resolve_bridge.h"
 #include "zd_exec_bridge.h"
+#include "zd_vseat_bridge.h"
 #ifndef FUTEX_WAIT
 #define FUTEX_WAIT 0
 #endif
@@ -1054,6 +1055,9 @@ static int is_internal_fd(int fd)
 /* T35 A: guest fd is the vseat seat stream (0/1/2 socket or a dup of it).
  * Identity is the socket dev/ino recorded once at vseat_init(); this survives
  * dup/open(/dev/tty) and does not depend on the descriptor number. */
+#ifdef ZD_VSEAT_RUST
+#define vseat_fd_is_seat vseat_fd_is_seat_oracle_c
+#endif
 static int vseat_fd_is_seat(int fd)
 {
     if (!g_vseat.configured || !g_vseat.have_stream_id) return 0;
@@ -1063,6 +1067,14 @@ static int vseat_fd_is_seat(int fd)
     return fr == 0 && S_ISSOCK(st.st_mode) &&
            st.st_dev == g_vseat.stream_dev && st.st_ino == g_vseat.stream_ino;
 }
+#ifdef ZD_VSEAT_RUST
+#undef vseat_fd_is_seat
+/* M4.5：vseat_fd_is_seat 迁到 Rust（zd_sv::vseat::fd_is_seat）；同名分发转调 zd_rs_*。 */
+static int vseat_fd_is_seat(int fd)
+{
+    return zd_rs_vseat_fd_is_seat(fd);
+}
+#endif /* ZD_VSEAT_RUST */
 
 static int zclaim_internal_fd_raw(long fd)
 {
@@ -3131,6 +3143,57 @@ static int zdsv_user_write(void *udst, const void *src, size_t len)
 }
 #endif /* ZD_EXEC_RUST */
 
+#ifdef ZD_VSEAT_RUST
+/* M4.5 虚席 guest 桥 Rust 桥：oracle C 区（本文件 T35 A vseat 段原代码逐字符保留）
+ * 逐函数改名为 <name>_oracle_c 保留编译作为 oracle 参照；调用点改经本区尾的同名
+ * 分发函数进入 Rust（zd_rs_vseat_*，见 zd_vseat_bridge.h / rust/zd_sv/src/vseat.rs）。
+ * 未定义 ZD_VSEAT_RUST 时（C oracle 构建）本段不生效，zd_sv.c 原样即 oracle。 */
+#define vseat_cpu_relax vseat_cpu_relax_oracle_c
+#define vseat_seat_read_state vseat_seat_read_state_oracle_c
+#define vseat_seat_write_field vseat_seat_write_field_oracle_c
+#define vseat_parse_pid_name vseat_parse_pid_name_oracle_c
+#define vseat_parse_proc_stat vseat_parse_proc_stat_oracle_c
+#define vseat_make_pid_stat_rel vseat_make_pid_stat_rel_oracle_c
+#define vseat_pgid_session_status vseat_pgid_session_status_oracle_c
+#define vseat_send_fg_signal vseat_send_fg_signal_oracle_c
+#define vseat_seat_read_field vseat_seat_read_field_oracle_c
+#define vseat_seat_u32_get vseat_seat_u32_get_oracle_c
+#define vseat_seat_u32_set vseat_seat_u32_set_oracle_c
+#define vseat_seat_eof_raw vseat_seat_eof_raw_oracle_c
+#define vseat_seat_shared_readable vseat_seat_shared_readable_oracle_c
+#define vseat_wait_ack vseat_wait_ack_oracle_c
+#define vseat_current_pgid vseat_current_pgid_oracle_c
+#define vseat_sig_ignored_or_blocked vseat_sig_ignored_or_blocked_oracle_c
+#define vseat_check_bg_access vseat_check_bg_access_oracle_c
+#define vseat_seat_eof_pending vseat_seat_eof_pending_oracle_c
+#define vseat_poll_readable vseat_poll_readable_oracle_c
+#define vseat_monotonic_ms vseat_monotonic_ms_oracle_c
+#define vseat_recv_nonblock vseat_recv_nonblock_oracle_c
+#define vseat_wait_recv_until vseat_wait_recv_until_oracle_c
+#define vseat_fd_nonblock vseat_fd_nonblock_oracle_c
+#define vseat_tiocin_q vseat_tiocin_q_oracle_c
+#define vseat_discard_guest_input vseat_discard_guest_input_oracle_c
+#define vseat_epoll_to_poll vseat_epoll_to_poll_oracle_c
+#define vseat_poll_to_epoll vseat_poll_to_epoll_oracle_c
+#define vseat_handle_ppoll_syscall vseat_handle_ppoll_syscall_oracle_c
+#define vseat_epoll_read_fdinfo vseat_epoll_read_fdinfo_oracle_c
+#define vseat_handle_epoll_syscall vseat_handle_epoll_syscall_oracle_c
+#define vseat_read_core vseat_read_core_oracle_c
+#define vseat_handle_read vseat_handle_read_oracle_c
+#define vseat_handle_write vseat_handle_write_oracle_c
+#define vseat_fill_fake_stat vseat_fill_fake_stat_oracle_c
+#define vseat_fill_fake_statx vseat_fill_fake_statx_oracle_c
+#define vseat_try_map_fd vseat_try_map_fd_oracle_c
+#define vseat_proc_fd_path vseat_proc_fd_path_oracle_c
+#define vseat_init vseat_init_oracle_c
+#define vseat_seat_pre_exec vseat_seat_pre_exec_oracle_c
+#define vseat_seat_remap_after_exec vseat_seat_remap_after_exec_oracle_c
+#define vseat_guest_norm vseat_guest_norm_oracle_c
+#define vseat_find_seat_stream_fd vseat_find_seat_stream_fd_oracle_c
+#define vseat_open_seat_stream vseat_open_seat_stream_oracle_c
+#define vseat_handle_ioctl vseat_handle_ioctl_oracle_c
+#endif /* ZD_VSEAT_RUST */
+
 /* ===== T35 A vseat guest-side minimal tty/seat bridge ===== */
 
 static void vseat_cpu_relax(void)
@@ -4727,6 +4790,113 @@ static long vseat_handle_ioctl(int fd, unsigned long request, void *arg,
         return -ENOTTY;
     }
 }
+
+#ifdef ZD_VSEAT_RUST
+#undef vseat_cpu_relax
+#undef vseat_seat_read_state
+#undef vseat_seat_write_field
+#undef vseat_parse_pid_name
+#undef vseat_parse_proc_stat
+#undef vseat_make_pid_stat_rel
+#undef vseat_pgid_session_status
+#undef vseat_send_fg_signal
+#undef vseat_seat_read_field
+#undef vseat_seat_u32_get
+#undef vseat_seat_u32_set
+#undef vseat_seat_eof_raw
+#undef vseat_seat_shared_readable
+#undef vseat_wait_ack
+#undef vseat_current_pgid
+#undef vseat_sig_ignored_or_blocked
+#undef vseat_check_bg_access
+#undef vseat_seat_eof_pending
+#undef vseat_poll_readable
+#undef vseat_monotonic_ms
+#undef vseat_recv_nonblock
+#undef vseat_wait_recv_until
+#undef vseat_fd_nonblock
+#undef vseat_tiocin_q
+#undef vseat_discard_guest_input
+#undef vseat_epoll_to_poll
+#undef vseat_poll_to_epoll
+#undef vseat_handle_ppoll_syscall
+#undef vseat_epoll_read_fdinfo
+#undef vseat_handle_epoll_syscall
+#undef vseat_read_core
+#undef vseat_handle_read
+#undef vseat_handle_write
+#undef vseat_fill_fake_stat
+#undef vseat_fill_fake_statx
+#undef vseat_try_map_fd
+#undef vseat_proc_fd_path
+#undef vseat_init
+#undef vseat_seat_pre_exec
+#undef vseat_seat_remap_after_exec
+#undef vseat_guest_norm
+#undef vseat_find_seat_stream_fd
+#undef vseat_open_seat_stream
+#undef vseat_handle_ioctl
+
+/* 同名分发：C 引擎调用点保持不变，被测执行体为 Rust（zd_sv::vseat）。 */
+static void vseat_fill_fake_stat(struct stat *st)
+{
+    zd_rs_vseat_fill_fake_stat(st);
+}
+static void vseat_fill_fake_statx(struct zd_vseat_statx *sx)
+{
+    zd_rs_vseat_fill_fake_statx(sx);
+}
+static void vseat_init(void)
+{
+    zd_rs_vseat_init();
+}
+static void vseat_seat_pre_exec(void)
+{
+    zd_rs_vseat_seat_pre_exec();
+}
+static void vseat_seat_remap_after_exec(void)
+{
+    zd_rs_vseat_seat_remap_after_exec();
+}
+static long vseat_handle_ppoll_syscall(long fds_u, long nfds_l, long tmo_u,
+                                       long sig_u, long sigsize, int *handled)
+{
+    return zd_rs_vseat_handle_ppoll_syscall(fds_u, nfds_l, tmo_u, sig_u, sigsize,
+                                            handled);
+}
+static long vseat_handle_epoll_syscall(long epfd_l, long events_u,
+                                       long maxevents_l, long timeout_arg,
+                                       long sig_u, long sigsize, int is_pwait2,
+                                       int *handled)
+{
+    return zd_rs_vseat_handle_epoll_syscall(epfd_l, events_u, maxevents_l,
+                                            timeout_arg, sig_u, sigsize, is_pwait2,
+                                            handled);
+}
+static long vseat_handle_read(int fd, void *buf, size_t count,
+                              const ucontext_t *uc, int is_readv, long a3)
+{
+    return zd_rs_vseat_handle_read(fd, buf, count, uc, is_readv, a3);
+}
+static long vseat_handle_write(int fd, const void *buf, size_t count,
+                               const ucontext_t *uc, int is_writev, long a3)
+{
+    return zd_rs_vseat_handle_write(fd, buf, count, uc, is_writev, a3);
+}
+static int vseat_guest_norm(int dirfd, const char *path, char *out, size_t cap)
+{
+    return zd_rs_vseat_guest_norm(dirfd, path, out, cap);
+}
+static long vseat_open_seat_stream(int oflags)
+{
+    return zd_rs_vseat_open_seat_stream(oflags);
+}
+static long vseat_handle_ioctl(int fd, unsigned long request, void *arg,
+                               const ucontext_t *uc)
+{
+    return zd_rs_vseat_handle_ioctl(fd, request, arg, uc);
+}
+#endif /* ZD_VSEAT_RUST */
 
 // ===== opt-in fake-root virtual identity helpers =====
 // Only called from the SIGSYS handler when g_fake_root is enabled (or from
@@ -10148,7 +10318,7 @@ static void zdsv_init(void)
  * M3/M4 Rust 桥：C 引擎态 -> Rust 的 glue（ZD_RESOLVE_RUST / ZD_EXEC_RUST 任一开启即编译共享段；
  * resolve/exec 各自专属 glue 由子开关分别编译）
  * =========================================================================== */
-#if defined(ZD_RESOLVE_RUST) || defined(ZD_EXEC_RUST)
+#if defined(ZD_RESOLVE_RUST) || defined(ZD_EXEC_RUST) || defined(ZD_VSEAT_RUST)
 _Static_assert(sizeof(struct zd_rs_bind_ent) == sizeof(struct bind_ent) &&
                    offsetof(struct zd_rs_bind_ent, guest) == offsetof(struct bind_ent, guest) &&
                    offsetof(struct zd_rs_bind_ent, host) == offsetof(struct bind_ent, host) &&
@@ -10333,6 +10503,7 @@ int zd_c_user_write(void *udst, const void *src, size_t len)
     return zdsv_user_write(udst, src, len);
 }
 
+#ifdef ZD_RESOLVE_RUST
 /* oracle C 区保留锚点：把 36 个 *_oracle_c 入口钉进 used 表，防止 -O2 丢弃未被
  * 调用的 static 函数（oracle 源码保留编译，供差分/回溯对照；不参与分发路径）。 */
 void (*const zd_resolve_oracle_anchor[])(void) __attribute__((used)) = {
@@ -10373,6 +10544,7 @@ void (*const zd_resolve_oracle_anchor[])(void) __attribute__((used)) = {
     (void (*)(void))resolve_rooted_ex_oracle_c,
     (void (*)(void))make_guest_abs_oracle_c,
 };
+#endif /* ZD_RESOLVE_RUST */
 
 #ifdef ZD_EXEC_RUST
 /* ===== M4 exec Rust 桥：C 引擎 exec 区态 -> Rust 的 glue =====
@@ -10681,14 +10853,393 @@ void (*const zd_exec_oracle_anchor[])(void) __attribute__((used)) = {
 };
 #endif /* ZD_EXEC_RUST */
 
+#ifdef ZD_VSEAT_RUST
+/* ===== M4.45 vseat guest 桥 Rust glue：C 引擎虚席宿主态/共享页/环境 =====
+ * 独立开发声明：本段为本项目原创，不含对第三方源码的拷贝。
+ * Rust 侧（rust/zd_sv/src/sys.rs）经 zd_c_vabi_const / zd_c_vseat_field* /
+ * zd_c_vseat_getenv/unsetenv / zd_c_uc_sigmask_get 访问引擎态；常量表与
+ * zd_vseat_bridge.h / vseat_abi::VSEAT_ABI_EXPECT 同序。 */
+_Static_assert(sizeof(struct stat) == 128 &&
+                   offsetof(struct stat, st_mode) == 16 &&
+                   offsetof(struct stat, st_dev) == 0 &&
+                   offsetof(struct stat, st_ino) == 8 &&
+                   offsetof(struct stat, st_nlink) == 20 &&
+                   offsetof(struct stat, st_uid) == 24 &&
+                   offsetof(struct stat, st_gid) == 28 &&
+                   offsetof(struct stat, st_rdev) == 32 &&
+                   offsetof(struct stat, st_blksize) == 56,
+               "zd vseat stat layout");
+_Static_assert(sizeof(struct zd_vseat_termios) == 36 &&
+                   offsetof(struct zd_vseat_termios, lflag) == 12 &&
+                   offsetof(struct zd_vseat_termios, cc) == 17,
+               "zd vseat termios layout");
+_Static_assert(sizeof(struct zd_vseat_winsize) == 8, "zd vseat winsize layout");
+_Static_assert(sizeof(struct zd_vseat_statx) == 256 &&
+                   offsetof(struct zd_vseat_statx, stx_mask) == 0 &&
+                   offsetof(struct zd_vseat_statx, stx_blksize) == 4 &&
+                   offsetof(struct zd_vseat_statx, stx_nlink) == 16 &&
+                   offsetof(struct zd_vseat_statx, stx_uid) == 20 &&
+                   offsetof(struct zd_vseat_statx, stx_gid) == 24 &&
+                   offsetof(struct zd_vseat_statx, stx_mode) == 28 &&
+                   offsetof(struct zd_vseat_statx, stx_ino) == 32 &&
+                   offsetof(struct zd_vseat_statx, stx_rdev_major) == 128 &&
+                   offsetof(struct zd_vseat_statx, stx_rdev_minor) == 132 &&
+                   offsetof(struct zd_vseat_statx, stx_dev_major) == 136 &&
+                   offsetof(struct zd_vseat_statx, stx_dev_minor) == 140,
+               "zd vseat statx layout");
+_Static_assert(sizeof(struct zd_vseat_pollfd) == 8 &&
+                   offsetof(struct zd_vseat_pollfd, fd) == 0 &&
+                   offsetof(struct zd_vseat_pollfd, events) == 4 &&
+                   offsetof(struct zd_vseat_pollfd, revents) == 6,
+               "zd vseat pollfd layout");
+_Static_assert(sizeof(struct zd_vseat_timespec) == 16 &&
+                   offsetof(struct zd_vseat_timespec, tv_sec) == 0 &&
+                   offsetof(struct zd_vseat_timespec, tv_nsec) == 8,
+               "zd vseat timespec layout");
+_Static_assert(sizeof(struct zd_vseat_epoll_event) == ZD_VSEAT_EPOLL_EVENT_SIZE &&
+                   offsetof(struct zd_vseat_epoll_event, events) == 0 &&
+                   offsetof(struct zd_vseat_epoll_event, data) == 8,
+               "zd vseat epoll_event layout");
+_Static_assert(sizeof(struct zd_vseat_dirent64) == 24 &&
+                   offsetof(struct zd_vseat_dirent64, d_reclen) == 16 &&
+                   offsetof(struct zd_vseat_dirent64, d_name) == 19,
+               "zd vseat dirent64 layout");
+_Static_assert(ZD_VSEAT_OFF_WINSIZE - ZD_VSEAT_OFF_TERMIOS == 40 &&
+                   ZD_VSEAT_OFF_FG_PGID - ZD_VSEAT_OFF_TERMIOS == 48 &&
+                   ZD_VSEAT_OFF_FLUSH_SEQ - ZD_VSEAT_OFF_TERMIOS == 52,
+               "zd vseat state-snapshot relative offsets");
+
+long zd_c_vabi_const(int idx)
+{
+    switch (idx) {
+    case ZD_RS_VABI_ZD_VSEAT_MAGIC_STRLEN: return (long)(sizeof(ZD_VSEAT_MAGIC) - 1);
+    case ZD_RS_VABI_ZD_VSEAT_MAGIC_SIZE: return (long)(ZD_VSEAT_MAGIC_SIZE);
+    case ZD_RS_VABI_ZD_VSEAT_VERSION: return (long)(ZD_VSEAT_VERSION);
+    case ZD_RS_VABI_ZD_VSEAT_PAGE_SIZE: return (long)(ZD_VSEAT_PAGE_SIZE);
+    case ZD_RS_VABI_ZD_VSEAT_FD: return (long)(ZD_VSEAT_FD);
+    case ZD_RS_VABI_ZD_VSEAT_TTY_MAJOR: return (long)(ZD_VSEAT_TTY_MAJOR);
+    case ZD_RS_VABI_ZD_VSEAT_TTY_MINOR: return (long)(ZD_VSEAT_TTY_MINOR);
+    case ZD_RS_VABI_ZD_VSEAT_ST_DEV: return (long)(ZD_VSEAT_ST_DEV);
+    case ZD_RS_VABI_ZD_VSEAT_ST_INO: return (long)(ZD_VSEAT_ST_INO);
+    case ZD_RS_VABI_OFF_MAGIC: return (long)(ZD_VSEAT_OFF_MAGIC);
+    case ZD_RS_VABI_OFF_VERSION: return (long)(ZD_VSEAT_OFF_VERSION);
+    case ZD_RS_VABI_OFF_PAGE_SIZE: return (long)(ZD_VSEAT_OFF_PAGE_SIZE);
+    case ZD_RS_VABI_OFF_SEQ: return (long)(ZD_VSEAT_OFF_SEQ);
+    case ZD_RS_VABI_OFF_LOCK: return (long)(ZD_VSEAT_OFF_LOCK);
+    case ZD_RS_VABI_OFF_TERMIOS: return (long)(ZD_VSEAT_OFF_TERMIOS);
+    case ZD_RS_VABI_OFF_WINSIZE: return (long)(ZD_VSEAT_OFF_WINSIZE);
+    case ZD_RS_VABI_OFF_FG_PGID: return (long)(ZD_VSEAT_OFF_FG_PGID);
+    case ZD_RS_VABI_OFF_FLUSH_SEQ: return (long)(ZD_VSEAT_OFF_FLUSH_SEQ);
+    case ZD_RS_VABI_OFF_HOST_PID: return (long)(ZD_VSEAT_OFF_HOST_PID);
+    case ZD_RS_VABI_OFF_GUEST_PID: return (long)(ZD_VSEAT_OFF_GUEST_PID);
+    case ZD_RS_VABI_OFF_EOF_SEQ: return (long)(ZD_VSEAT_OFF_EOF_SEQ);
+    case ZD_RS_VABI_OFF_EOF_ACK: return (long)(ZD_VSEAT_OFF_EOF_ACK);
+    case ZD_RS_VABI_OFF_OUTPUT_FLUSH_SEQ: return (long)(ZD_VSEAT_OFF_OUTPUT_FLUSH_SEQ);
+    case ZD_RS_VABI_OFF_OUTPUT_FLUSH_ACK: return (long)(ZD_VSEAT_OFF_OUTPUT_FLUSH_ACK);
+    case ZD_RS_VABI_OFF_DRAIN_SEQ: return (long)(ZD_VSEAT_OFF_DRAIN_SEQ);
+    case ZD_RS_VABI_OFF_DRAIN_ACK: return (long)(ZD_VSEAT_OFF_DRAIN_ACK);
+    case ZD_RS_VABI_OFF_OUTPUT_FLOW: return (long)(ZD_VSEAT_OFF_OUTPUT_FLOW);
+    case ZD_RS_VABI_OFF_PENDING_LEN: return (long)(ZD_VSEAT_OFF_PENDING_LEN);
+    case ZD_RS_VABI_ZD_VSEAT_CONTROL_END: return (long)(ZD_VSEAT_CONTROL_END);
+    case ZD_RS_VABI_ZD_VSEAT_EOF_FIELDS_SIZE: return (long)(ZD_VSEAT_EOF_FIELDS_SIZE);
+    case ZD_RS_VABI_ZD_VSEAT_TERMIOS_SIZE: return (long)(ZD_VSEAT_TERMIOS_SIZE);
+    case ZD_RS_VABI_ZD_VSEAT_WINSIZE_SIZE: return (long)(ZD_VSEAT_WINSIZE_SIZE);
+    case ZD_RS_VABI_VINTR: return (long)(ZD_VSEAT_VINTR);
+    case ZD_RS_VABI_VQUIT: return (long)(ZD_VSEAT_VQUIT);
+    case ZD_RS_VABI_VERASE: return (long)(ZD_VSEAT_VERASE);
+    case ZD_RS_VABI_VKILL: return (long)(ZD_VSEAT_VKILL);
+    case ZD_RS_VABI_VEOF: return (long)(ZD_VSEAT_VEOF);
+    case ZD_RS_VABI_VTIME: return (long)(ZD_VSEAT_VTIME);
+    case ZD_RS_VABI_VMIN: return (long)(ZD_VSEAT_VMIN);
+    case ZD_RS_VABI_VSUSP: return (long)(ZD_VSEAT_VSUSP);
+    case ZD_RS_VABI_VEOL: return (long)(ZD_VSEAT_VEOL);
+    case ZD_RS_VABI_VREPRINT: return (long)(ZD_VSEAT_VREPRINT);
+    case ZD_RS_VABI_VWERASE: return (long)(ZD_VSEAT_VWERASE);
+    case ZD_RS_VABI_VLNEXT: return (long)(ZD_VSEAT_VLNEXT);
+    case ZD_RS_VABI_VEOL2: return (long)(ZD_VSEAT_VEOL2);
+    case ZD_RS_VABI_ICRNL: return (long)(ZD_VSEAT_ICRNL);
+    case ZD_RS_VABI_IXON: return (long)(ZD_VSEAT_IXON);
+    case ZD_RS_VABI_IXOFF: return (long)(ZD_VSEAT_IXOFF);
+    case ZD_RS_VABI_IUTF8: return (long)(ZD_VSEAT_IUTF8);
+    case ZD_RS_VABI_OPOST: return (long)(ZD_VSEAT_OPOST);
+    case ZD_RS_VABI_ONLCR: return (long)(ZD_VSEAT_ONLCR);
+    case ZD_RS_VABI_ISIG: return (long)(ZD_VSEAT_ISIG);
+    case ZD_RS_VABI_ICANON: return (long)(ZD_VSEAT_ICANON);
+    case ZD_RS_VABI_ECHO: return (long)(ZD_VSEAT_ECHO);
+    case ZD_RS_VABI_ECHOE: return (long)(ZD_VSEAT_ECHOE);
+    case ZD_RS_VABI_ECHOK: return (long)(ZD_VSEAT_ECHOK);
+    case ZD_RS_VABI_ECHONL: return (long)(ZD_VSEAT_ECHONL);
+    case ZD_RS_VABI_NOFLSH: return (long)(ZD_VSEAT_NOFLSH);
+    case ZD_RS_VABI_TOSTOP: return (long)(ZD_VSEAT_TOSTOP);
+    case ZD_RS_VABI_ECHOCTL: return (long)(ZD_VSEAT_ECHOCTL);
+    case ZD_RS_VABI_ECHOKE: return (long)(ZD_VSEAT_ECHOKE);
+    case ZD_RS_VABI_IEXTEN: return (long)(ZD_VSEAT_IEXTEN);
+    case ZD_RS_VABI_SIZEOF_TERMIOS: return (long)(sizeof(struct zd_vseat_termios));
+    case ZD_RS_VABI_OFF_TERMIOS_LFLAG: return (long)(offsetof(struct zd_vseat_termios, lflag));
+    case ZD_RS_VABI_OFF_TERMIOS_CC: return (long)(offsetof(struct zd_vseat_termios, cc));
+    case ZD_RS_VABI_SIZEOF_WINSIZE: return (long)(sizeof(struct zd_vseat_winsize));
+    case ZD_RS_VABI_SIZEOF_STATX: return (long)(sizeof(struct zd_vseat_statx));
+    case ZD_RS_VABI_OFF_STATX_MASK: return (long)(offsetof(struct zd_vseat_statx, stx_mask));
+    case ZD_RS_VABI_OFF_STATX_BLKSIZE: return (long)(offsetof(struct zd_vseat_statx, stx_blksize));
+    case ZD_RS_VABI_OFF_STATX_NLINK: return (long)(offsetof(struct zd_vseat_statx, stx_nlink));
+    case ZD_RS_VABI_OFF_STATX_UID: return (long)(offsetof(struct zd_vseat_statx, stx_uid));
+    case ZD_RS_VABI_OFF_STATX_GID: return (long)(offsetof(struct zd_vseat_statx, stx_gid));
+    case ZD_RS_VABI_OFF_STATX_MODE: return (long)(offsetof(struct zd_vseat_statx, stx_mode));
+    case ZD_RS_VABI_OFF_STATX_INO: return (long)(offsetof(struct zd_vseat_statx, stx_ino));
+    case ZD_RS_VABI_OFF_STATX_RDEV_MAJOR: return (long)(offsetof(struct zd_vseat_statx, stx_rdev_major));
+    case ZD_RS_VABI_OFF_STATX_RDEV_MINOR: return (long)(offsetof(struct zd_vseat_statx, stx_rdev_minor));
+    case ZD_RS_VABI_OFF_STATX_DEV_MAJOR: return (long)(offsetof(struct zd_vseat_statx, stx_dev_major));
+    case ZD_RS_VABI_OFF_STATX_DEV_MINOR: return (long)(offsetof(struct zd_vseat_statx, stx_dev_minor));
+    case ZD_RS_VABI_SIZEOF_STAT: return (long)(sizeof(struct stat));
+    case ZD_RS_VABI_OFF_STAT_DEV: return (long)(offsetof(struct stat, st_dev));
+    case ZD_RS_VABI_OFF_STAT_INO: return (long)(offsetof(struct stat, st_ino));
+    case ZD_RS_VABI_OFF_STAT_MODE: return (long)(offsetof(struct stat, st_mode));
+    case ZD_RS_VABI_OFF_STAT_NLINK: return (long)(offsetof(struct stat, st_nlink));
+    case ZD_RS_VABI_OFF_STAT_UID: return (long)(offsetof(struct stat, st_uid));
+    case ZD_RS_VABI_OFF_STAT_GID: return (long)(offsetof(struct stat, st_gid));
+    case ZD_RS_VABI_OFF_STAT_RDEV: return (long)(offsetof(struct stat, st_rdev));
+    case ZD_RS_VABI_OFF_STAT_BLKSIZE: return (long)(offsetof(struct stat, st_blksize));
+    case ZD_RS_VABI_SIZEOF_POLLFD: return (long)(sizeof(struct zd_vseat_pollfd));
+    case ZD_RS_VABI_OFF_POLLFD_FD: return (long)(offsetof(struct zd_vseat_pollfd, fd));
+    case ZD_RS_VABI_OFF_POLLFD_EVENTS: return (long)(offsetof(struct zd_vseat_pollfd, events));
+    case ZD_RS_VABI_OFF_POLLFD_REVENTS: return (long)(offsetof(struct zd_vseat_pollfd, revents));
+    case ZD_RS_VABI_SIZEOF_TIMESPEC_L: return (long)(sizeof(struct zd_vseat_timespec));
+    case ZD_RS_VABI_OFF_TS_SEC: return (long)(offsetof(struct zd_vseat_timespec, tv_sec));
+    case ZD_RS_VABI_OFF_TS_NSEC: return (long)(offsetof(struct zd_vseat_timespec, tv_nsec));
+    case ZD_RS_VABI_SIZEOF_EPOLL_EVENT: return (long)(sizeof(struct zd_vseat_epoll_event));
+    case ZD_RS_VABI_OFF_EPOLL_EVENT_EVENTS: return (long)(offsetof(struct zd_vseat_epoll_event, events));
+    case ZD_RS_VABI_OFF_EPOLL_EVENT_DATA: return (long)(offsetof(struct zd_vseat_epoll_event, data));
+    case ZD_RS_VABI_SIZEOF_DIRENT64: return (long)(sizeof(struct zd_vseat_dirent64));
+    case ZD_RS_VABI_OFF_DIRENT64_RECLEN: return (long)(offsetof(struct zd_vseat_dirent64, d_reclen));
+    case ZD_RS_VABI_OFF_DIRENT64_NAME: return (long)(offsetof(struct zd_vseat_dirent64, d_name));
+    case ZD_RS_VABI_SIZEOF_IOVEC: return (long)(sizeof(struct iovec));
+    case ZD_RS_VABI_OFF_IOVEC_BASE: return (long)(offsetof(struct iovec, iov_base));
+    case ZD_RS_VABI_OFF_IOVEC_LEN: return (long)(offsetof(struct iovec, iov_len));
+    case ZD_RS_VABI_SIZEOF_ULONG: return (long)(sizeof(unsigned long));
+    case ZD_RS_VABI_OFF_UCONTEXT_SIGMASK: return (long)(offsetof(ucontext_t, uc_sigmask));
+    case ZD_RS_VABI_EPERM: return (long)(EPERM);
+    case ZD_RS_VABI_ENOENT: return (long)(ENOENT);
+    case ZD_RS_VABI_ESRCH: return (long)(ESRCH);
+    case ZD_RS_VABI_EINTR: return (long)(EINTR);
+    case ZD_RS_VABI_EIO: return (long)(EIO);
+    case ZD_RS_VABI_ENXIO: return (long)(ENXIO);
+    case ZD_RS_VABI_EBADF: return (long)(EBADF);
+    case ZD_RS_VABI_EAGAIN: return (long)(EAGAIN);
+    case ZD_RS_VABI_EWOULDBLOCK: return (long)(EWOULDBLOCK);
+    case ZD_RS_VABI_EFAULT: return (long)(EFAULT);
+    case ZD_RS_VABI_EBUSY: return (long)(EBUSY);
+    case ZD_RS_VABI_ENOTDIR: return (long)(ENOTDIR);
+    case ZD_RS_VABI_EINVAL: return (long)(EINVAL);
+    case ZD_RS_VABI_ENOTTY: return (long)(ENOTTY);
+    case ZD_RS_VABI_ENAMETOOLONG: return (long)(ENAMETOOLONG);
+    case ZD_RS_VABI_EOPNOTSUPP: return (long)(EOPNOTSUPP);
+    case ZD_RS_VABI_O_RDONLY: return (long)(O_RDONLY);
+    case ZD_RS_VABI_O_RDWR: return (long)(O_RDWR);
+    case ZD_RS_VABI_O_CREAT: return (long)(O_CREAT);
+    case ZD_RS_VABI_O_EXCL: return (long)(O_EXCL);
+    case ZD_RS_VABI_O_NONBLOCK: return (long)(O_NONBLOCK);
+    case ZD_RS_VABI_O_DIRECTORY: return (long)(O_DIRECTORY);
+    case ZD_RS_VABI_O_NOFOLLOW: return (long)(O_NOFOLLOW);
+    case ZD_RS_VABI_O_CLOEXEC: return (long)(O_CLOEXEC);
+    case ZD_RS_VABI_AT_FDCWD: return (long)(AT_FDCWD);
+    case ZD_RS_VABI_F_GETFL: return (long)(F_GETFL);
+    case ZD_RS_VABI_F_DUPFD: return (long)(F_DUPFD);
+    case ZD_RS_VABI_F_DUPFD_CLOEXEC: return (long)(F_DUPFD_CLOEXEC);
+    case ZD_RS_VABI_TCGETS: return (long)(TCGETS);
+    case ZD_RS_VABI_TCSETS: return (long)(TCSETS);
+    case ZD_RS_VABI_TCSETSW: return (long)(TCSETSW);
+    case ZD_RS_VABI_TCSETSF: return (long)(TCSETSF);
+    case ZD_RS_VABI_TIOCGWINSZ: return (long)(TIOCGWINSZ);
+    case ZD_RS_VABI_TIOCSWINSZ: return (long)(TIOCSWINSZ);
+    case ZD_RS_VABI_TIOCGPGRP: return (long)(TIOCGPGRP);
+    case ZD_RS_VABI_TIOCSPGRP: return (long)(TIOCSPGRP);
+    case ZD_RS_VABI_TIOCGSID: return (long)(TIOCGSID);
+    case ZD_RS_VABI_TIOCSCTTY: return (long)(TIOCSCTTY);
+    case ZD_RS_VABI_TIOCGPTN: return (long)(TIOCGPTN);
+    case ZD_RS_VABI_TIOCSPTLCK: return (long)(TIOCSPTLCK);
+    case ZD_RS_VABI_FIONREAD: return (long)(FIONREAD);
+    case ZD_RS_VABI_FIONBIO: return (long)(FIONBIO);
+    case ZD_RS_VABI_FIOASYNC: return (long)(FIOASYNC);
+    case ZD_RS_VABI_FIOCLEX: return (long)(FIOCLEX);
+    case ZD_RS_VABI_FIONCLEX: return (long)(FIONCLEX);
+    case ZD_RS_VABI_TCFLSH: return (long)(TCFLSH);
+    case ZD_RS_VABI_TCSBRK: return (long)(TCSBRK);
+    case ZD_RS_VABI_TCXONC: return (long)(TCXONC);
+    case ZD_RS_VABI_TCOOFF: return (long)(TCOOFF);
+    case ZD_RS_VABI_TCOON: return (long)(TCOON);
+    case ZD_RS_VABI_TCIOFF: return (long)(TCIOFF);
+    case ZD_RS_VABI_TCION: return (long)(TCION);
+    case ZD_RS_VABI_SIGTTIN: return (long)(SIGTTIN);
+    case ZD_RS_VABI_SIGTTOU: return (long)(SIGTTOU);
+    case ZD_RS_VABI_SIGWINCH: return (long)(SIGWINCH);
+    case ZD_RS_VABI_SIGSYS: return (long)(SIGSYS);
+    case ZD_RS_VABI_SIG_IGN: return (long)(SIG_IGN);
+    case ZD_RS_VABI_CLOCK_MONOTONIC: return (long)(CLOCK_MONOTONIC);
+    case ZD_RS_VABI_PROT_READ: return (long)(PROT_READ);
+    case ZD_RS_VABI_PROT_WRITE: return (long)(PROT_WRITE);
+    case ZD_RS_VABI_MAP_SHARED: return (long)(MAP_SHARED);
+    case ZD_RS_VABI_MAP_PRIVATE: return (long)(MAP_PRIVATE);
+    case ZD_RS_VABI_MAP_ANONYMOUS: return (long)(MAP_ANONYMOUS);
+    case ZD_RS_VABI_MSG_DONTWAIT: return (long)(MSG_DONTWAIT);
+    case ZD_RS_VABI_POLLIN: return (long)(POLLIN);
+    case ZD_RS_VABI_POLLPRI: return (long)(POLLPRI);
+    case ZD_RS_VABI_POLLOUT: return (long)(POLLOUT);
+    case ZD_RS_VABI_POLLERR: return (long)(POLLERR);
+    case ZD_RS_VABI_POLLHUP: return (long)(POLLHUP);
+    case ZD_RS_VABI_POLLRDNORM: return (long)(POLLRDNORM);
+    case ZD_RS_VABI_POLLWRNORM: return (long)(POLLWRNORM);
+    case ZD_RS_VABI_POLLRDHUP: return (long)(POLLRDHUP);
+    case ZD_RS_VABI_ZD_EPOLLIN: return (long)(ZD_EPOLLIN);
+    case ZD_RS_VABI_ZD_EPOLLPRI: return (long)(ZD_EPOLLPRI);
+    case ZD_RS_VABI_ZD_EPOLLOUT: return (long)(ZD_EPOLLOUT);
+    case ZD_RS_VABI_ZD_EPOLLERR: return (long)(ZD_EPOLLERR);
+    case ZD_RS_VABI_ZD_EPOLLHUP: return (long)(ZD_EPOLLHUP);
+    case ZD_RS_VABI_ZD_EPOLLRDHUP: return (long)(ZD_EPOLLRDHUP);
+    case ZD_RS_VABI_ZD_VSEAT_MAX_POLL_FDS: return (long)(ZD_VSEAT_MAX_POLL_FDS);
+    case ZD_RS_VABI_ZD_VSEAT_MAX_EPOLL_ENTRIES: return (long)(ZD_VSEAT_MAX_EPOLL_ENTRIES);
+    case ZD_RS_VABI_ZD_VSEAT_READV_SCRATCH: return (long)(ZD_VSEAT_READV_SCRATCH);
+    case ZD_RS_VABI_S_IFMT: return (long)(S_IFMT);
+    case ZD_RS_VABI_S_IFCHR: return (long)(S_IFCHR);
+    case ZD_RS_VABI_S_IFSOCK: return (long)(S_IFSOCK);
+    case ZD_RS_VABI_STATX_BASIC_STATS: return (long)(STATX_BASIC_STATS);
+    case ZD_RS_VABI_ZD_MAX_PATH: return (long)(ZD_MAX_PATH);
+    case ZD_RS_VABI_ZD_INTERNAL_FD_MIN: return (long)(ZD_INTERNAL_FD_MIN);
+    case ZD_RS_VABI_NR_GETSID: return (long)(__NR_getsid);
+    case ZD_RS_VABI_NR_OPENAT: return (long)(__NR_openat);
+    case ZD_RS_VABI_NR_GETDENTS64: return (long)(ZD_NR_getdents64);
+    case ZD_RS_VABI_NR_READ: return (long)(__NR_read);
+    case ZD_RS_VABI_NR_WRITE: return (long)(__NR_write);
+    case ZD_RS_VABI_NR_READV: return (long)(__NR_readv);
+    case ZD_RS_VABI_NR_WRITEV: return (long)(__NR_writev);
+    case ZD_RS_VABI_NR_CLOSE: return (long)(__NR_close);
+    case ZD_RS_VABI_NR_KILL: return (long)(__NR_kill);
+    case ZD_RS_VABI_NR_NANOSLEEP: return (long)(__NR_nanosleep);
+    case ZD_RS_VABI_NR_GETPGID: return (long)(__NR_getpgid);
+    case ZD_RS_VABI_NR_GETPID: return (long)(__NR_getpid);
+    case ZD_RS_VABI_NR_PPOLL: return (long)(__NR_ppoll);
+    case ZD_RS_VABI_NR_CLOCK_GETTIME: return (long)(__NR_clock_gettime);
+    case ZD_RS_VABI_NR_RECVFROM: return (long)(__NR_recvfrom);
+    case ZD_RS_VABI_NR_FCNTL: return (long)(__NR_fcntl);
+    case ZD_RS_VABI_NR_IOCTL: return (long)(__NR_ioctl);
+    case ZD_RS_VABI_NR_MMAP: return (long)(__NR_mmap);
+    case ZD_RS_VABI_NR_MUNMAP: return (long)(__NR_munmap);
+    case ZD_RS_VABI_NR_FSTAT: return (long)(__NR_fstat);
+    default: return -1;
+    }
+}
+
+/* g_vseat 宿主态字段访问器（index 顺序与 rust/zd_sv/src/sys.rs 注释一致）。 */
+long zd_c_vseat_field(int idx)
+{
+    switch (idx) {
+    case 0: return g_vseat.configured;
+    case 1: return g_vseat.active;
+    case 2: return g_vseat.failed;
+    case 3: return g_vseat.have_stream_id;
+    case 4: return g_vseat.seat_fd;
+    case 5: return (long)g_vseat.stream_dev;
+    case 6: return (long)g_vseat.stream_ino;
+    case 7: return (long)(uintptr_t)g_vseat.map;
+    default: return 0;
+    }
+}
+
+void zd_c_vseat_set_field(int idx, long v)
+{
+    switch (idx) {
+    case 0: g_vseat.configured = (int)v; break;
+    case 1: g_vseat.active = (int)v; break;
+    case 2: g_vseat.failed = (int)v; break;
+    case 3: g_vseat.have_stream_id = (int)v; break;
+    case 4: g_vseat.seat_fd = (int)v; break;
+    case 5: g_vseat.stream_dev = (dev_t)v; break;
+    case 6: g_vseat.stream_ino = (ino_t)v; break;
+    case 7: g_vseat.map = (unsigned char *)(uintptr_t)v; break;
+    default: break;
+    }
+}
+
+const char *zd_c_vseat_getenv(const char *name)
+{
+    return getenv(name);
+}
+
+int zd_c_vseat_unsetenv(const char *name)
+{
+    return unsetenv(name);
+}
+
+unsigned long zd_c_uc_sigmask_get(const void *ucp)
+{
+    const ucontext_t *uc = (const ucontext_t *)ucp;
+    unsigned long sm = 0;
+    zmemcpy(&sm, (const void *)&uc->uc_sigmask, sizeof(sm));
+    return sm;
+}
+
+/* vseat oracle 区保留锚点：44 个 *_oracle_c + vseat_fd_is_seat_oracle_c 钉进 used 表，
+ * 防止 -O2 丢弃未调用的 static 函数（oracle 源码保留编译，不参与分发路径）。 */
+void (*const zd_vseat_oracle_anchor[])(void) __attribute__((used)) = {
+    (void (*)(void))vseat_cpu_relax_oracle_c,
+    (void (*)(void))vseat_seat_read_state_oracle_c,
+    (void (*)(void))vseat_seat_write_field_oracle_c,
+    (void (*)(void))vseat_parse_pid_name_oracle_c,
+    (void (*)(void))vseat_parse_proc_stat_oracle_c,
+    (void (*)(void))vseat_make_pid_stat_rel_oracle_c,
+    (void (*)(void))vseat_pgid_session_status_oracle_c,
+    (void (*)(void))vseat_send_fg_signal_oracle_c,
+    (void (*)(void))vseat_seat_read_field_oracle_c,
+    (void (*)(void))vseat_seat_u32_get_oracle_c,
+    (void (*)(void))vseat_seat_u32_set_oracle_c,
+    (void (*)(void))vseat_seat_eof_raw_oracle_c,
+    (void (*)(void))vseat_seat_shared_readable_oracle_c,
+    (void (*)(void))vseat_wait_ack_oracle_c,
+    (void (*)(void))vseat_current_pgid_oracle_c,
+    (void (*)(void))vseat_sig_ignored_or_blocked_oracle_c,
+    (void (*)(void))vseat_check_bg_access_oracle_c,
+    (void (*)(void))vseat_seat_eof_pending_oracle_c,
+    (void (*)(void))vseat_poll_readable_oracle_c,
+    (void (*)(void))vseat_monotonic_ms_oracle_c,
+    (void (*)(void))vseat_recv_nonblock_oracle_c,
+    (void (*)(void))vseat_wait_recv_until_oracle_c,
+    (void (*)(void))vseat_fd_nonblock_oracle_c,
+    (void (*)(void))vseat_tiocin_q_oracle_c,
+    (void (*)(void))vseat_discard_guest_input_oracle_c,
+    (void (*)(void))vseat_epoll_to_poll_oracle_c,
+    (void (*)(void))vseat_poll_to_epoll_oracle_c,
+    (void (*)(void))vseat_handle_ppoll_syscall_oracle_c,
+    (void (*)(void))vseat_epoll_read_fdinfo_oracle_c,
+    (void (*)(void))vseat_handle_epoll_syscall_oracle_c,
+    (void (*)(void))vseat_read_core_oracle_c,
+    (void (*)(void))vseat_handle_read_oracle_c,
+    (void (*)(void))vseat_handle_write_oracle_c,
+    (void (*)(void))vseat_fill_fake_stat_oracle_c,
+    (void (*)(void))vseat_fill_fake_statx_oracle_c,
+    (void (*)(void))vseat_try_map_fd_oracle_c,
+    (void (*)(void))vseat_proc_fd_path_oracle_c,
+    (void (*)(void))vseat_init_oracle_c,
+    (void (*)(void))vseat_seat_pre_exec_oracle_c,
+    (void (*)(void))vseat_seat_remap_after_exec_oracle_c,
+    (void (*)(void))vseat_guest_norm_oracle_c,
+    (void (*)(void))vseat_find_seat_stream_fd_oracle_c,
+    (void (*)(void))vseat_open_seat_stream_oracle_c,
+    (void (*)(void))vseat_handle_ioctl_oracle_c,
+    (void (*)(void))vseat_fd_is_seat_oracle_c,
+};
+#endif /* ZD_VSEAT_RUST */
+
 #ifndef ZD_RESOLVE_RUST
 __attribute__((used)) const char zd_resolve_impl_id[] = "ZD_RESOLVE_IMPL=oracle-c";
 #endif
 #ifndef ZD_EXEC_RUST
 __attribute__((used)) const char zd_exec_impl_id[] = "ZD_EXEC_IMPL=oracle-c";
 #endif
+#ifndef ZD_VSEAT_RUST
+__attribute__((used)) const char zd_vseat_impl_id[] = "ZD_VSEAT_IMPL=oracle-c";
+#endif
 #else
 /* C oracle 构建的构建标识（与 Rust 混合构建的 ZD_RESOLVE_IMPL / ZD_EXEC_IMPL 区分）。 */
 __attribute__((used)) const char zd_resolve_impl_id[] = "ZD_RESOLVE_IMPL=oracle-c";
 __attribute__((used)) const char zd_exec_impl_id[] = "ZD_EXEC_IMPL=oracle-c";
+__attribute__((used)) const char zd_vseat_impl_id[] = "ZD_VSEAT_IMPL=oracle-c";
 #endif

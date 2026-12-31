@@ -290,3 +290,164 @@ pub const ABI_EXPECT: [i64; 44] = [
     S_IFMT as i64,
     S_IFLNK as i64,
 ];
+
+// ---------------------------------------------------------------------------
+// M4.5 虚席 guest 桥共享布局镜像（C 侧 `struct zd_vseat_termios/winsize/statx`、
+// `struct zd_vseat_pollfd/timespec/epoll_event`；布局由 `vseat_abi` 的 C 提取值
+// 编译期断言，运行时再由 `sys::vseat_abi_ok()` 逐项回比 C 侧表达式）。
+// ---------------------------------------------------------------------------
+
+/// C `struct zd_vseat_termios`（zd_sv.c:517）：`4×u32 + u8 + u8[19]`（36 字节）。
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VseatTermios {
+    pub iflag: u32,
+    pub oflag: u32,
+    pub cflag: u32,
+    pub lflag: u32,
+    pub line: u8,
+    pub cc: [u8; 19],
+}
+
+/// C `struct zd_vseat_winsize`（zd_sv.c:525）：4×u16（8 字节）。
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VseatWinsize {
+    pub ws_row: u16,
+    pub ws_col: u16,
+    pub ws_xpixel: u16,
+    pub ws_ypixel: u16,
+}
+
+/// C `struct zd_vseat_statx_ts`（zd_sv.c:531）：16 字节。
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VseatStatxTs {
+    pub tv_sec: i64,
+    pub tv_nsec: u32,
+    pub pad: i32,
+}
+
+/// C `struct zd_vseat_statx`（zd_sv.c:536）：statx(2) 输出布局（256 字节）。
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VseatStatx {
+    pub stx_mask: u32,
+    pub stx_blksize: u32,
+    pub stx_attributes: u64,
+    pub stx_nlink: u32,
+    pub stx_uid: u32,
+    pub stx_gid: u32,
+    pub stx_mode: u16,
+    pub spare0: u16,
+    pub stx_ino: u64,
+    pub stx_size: u64,
+    pub stx_blocks: u64,
+    pub stx_attributes_mask: u64,
+    pub stx_atime: VseatStatxTs,
+    pub stx_btime: VseatStatxTs,
+    pub stx_ctime: VseatStatxTs,
+    pub stx_mtime: VseatStatxTs,
+    pub stx_rdev_major: u32,
+    pub stx_rdev_minor: u32,
+    pub stx_dev_major: u32,
+    pub stx_dev_minor: u32,
+    pub stx_mnt_id: u64,
+    pub stx_dio_mem_align: u32,
+    pub stx_dio_offset_align: u32,
+    pub spare3: [u64; 12],
+}
+
+impl VseatStatx {
+    pub fn zeroed() -> VseatStatx {
+        VseatStatx {
+            stx_mask: 0,
+            stx_blksize: 0,
+            stx_attributes: 0,
+            stx_nlink: 0,
+            stx_uid: 0,
+            stx_gid: 0,
+            stx_mode: 0,
+            spare0: 0,
+            stx_ino: 0,
+            stx_size: 0,
+            stx_blocks: 0,
+            stx_attributes_mask: 0,
+            stx_atime: VseatStatxTs::default(),
+            stx_btime: VseatStatxTs::default(),
+            stx_ctime: VseatStatxTs::default(),
+            stx_mtime: VseatStatxTs::default(),
+            stx_rdev_major: 0,
+            stx_rdev_minor: 0,
+            stx_dev_major: 0,
+            stx_dev_minor: 0,
+            stx_mnt_id: 0,
+            stx_dio_mem_align: 0,
+            stx_dio_offset_align: 0,
+            spare3: [0; 12],
+        }
+    }
+}
+
+/// C `struct zd_vseat_pollfd`（zd_sv.c:3489）：`{ int fd; short events; short revents; }`。
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VseatPollfd {
+    pub fd: i32,
+    pub events: i16,
+    pub revents: i16,
+}
+
+/// C `struct zd_vseat_timespec`（zd_sv.c:3494）：`{ long tv_sec; long tv_nsec; }`。
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VseatTimespecL {
+    pub tv_sec: i64,
+    pub tv_nsec: i64,
+}
+
+/// C `struct zd_vseat_epoll_event`（arm64 分支，zd_sv.c:3589）：`u32 events; u32 pad; u64 data`。
+/// 注：x86_64 C 侧为 packed 12 字节（仅 C oracle 构建）；Rust 混合构建只面向 arm64。
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VseatEpollEvent {
+    pub events: u32,
+    pub pad: u32,
+    pub data: u64,
+}
+
+const _: () = assert!(core::mem::size_of::<VseatTermios>() == crate::vseat_abi::SIZEOF_TERMIOS as usize);
+const _: () = assert!(core::mem::offset_of!(VseatTermios, lflag) == crate::vseat_abi::OFF_TERMIOS_LFLAG as usize);
+const _: () = assert!(core::mem::offset_of!(VseatTermios, cc) == crate::vseat_abi::OFF_TERMIOS_CC as usize);
+const _: () = assert!(core::mem::size_of::<VseatWinsize>() == crate::vseat_abi::SIZEOF_WINSIZE as usize);
+const _: () = assert!(core::mem::size_of::<VseatStatx>() == crate::vseat_abi::SIZEOF_STATX as usize);
+const _: () = assert!(core::mem::offset_of!(VseatStatx, stx_mask) == crate::vseat_abi::OFF_STATX_MASK as usize);
+const _: () = assert!(core::mem::offset_of!(VseatStatx, stx_blksize) == crate::vseat_abi::OFF_STATX_BLKSIZE as usize);
+const _: () = assert!(core::mem::offset_of!(VseatStatx, stx_nlink) == crate::vseat_abi::OFF_STATX_NLINK as usize);
+const _: () = assert!(core::mem::offset_of!(VseatStatx, stx_uid) == crate::vseat_abi::OFF_STATX_UID as usize);
+const _: () = assert!(core::mem::offset_of!(VseatStatx, stx_gid) == crate::vseat_abi::OFF_STATX_GID as usize);
+const _: () = assert!(core::mem::offset_of!(VseatStatx, stx_mode) == crate::vseat_abi::OFF_STATX_MODE as usize);
+const _: () = assert!(core::mem::offset_of!(VseatStatx, stx_ino) == crate::vseat_abi::OFF_STATX_INO as usize);
+const _: () = assert!(core::mem::offset_of!(VseatStatx, stx_rdev_major) == crate::vseat_abi::OFF_STATX_RDEV_MAJOR as usize);
+const _: () = assert!(core::mem::offset_of!(VseatStatx, stx_rdev_minor) == crate::vseat_abi::OFF_STATX_RDEV_MINOR as usize);
+const _: () = assert!(core::mem::offset_of!(VseatStatx, stx_dev_major) == crate::vseat_abi::OFF_STATX_DEV_MAJOR as usize);
+const _: () = assert!(core::mem::offset_of!(VseatStatx, stx_dev_minor) == crate::vseat_abi::OFF_STATX_DEV_MINOR as usize);
+const _: () = assert!(core::mem::size_of::<VseatPollfd>() == crate::vseat_abi::SIZEOF_POLLFD as usize);
+const _: () = assert!(core::mem::offset_of!(VseatPollfd, fd) == crate::vseat_abi::OFF_POLLFD_FD as usize);
+const _: () = assert!(core::mem::offset_of!(VseatPollfd, events) == crate::vseat_abi::OFF_POLLFD_EVENTS as usize);
+const _: () = assert!(core::mem::offset_of!(VseatPollfd, revents) == crate::vseat_abi::OFF_POLLFD_REVENTS as usize);
+const _: () = assert!(core::mem::size_of::<VseatTimespecL>() == crate::vseat_abi::SIZEOF_TIMESPEC_L as usize);
+const _: () = assert!(core::mem::offset_of!(VseatTimespecL, tv_sec) == crate::vseat_abi::OFF_TS_SEC as usize);
+const _: () = assert!(core::mem::offset_of!(VseatTimespecL, tv_nsec) == crate::vseat_abi::OFF_TS_NSEC as usize);
+const _: () = assert!(core::mem::size_of::<VseatEpollEvent>() == crate::vseat_abi::SIZEOF_EPOLL_EVENT as usize);
+const _: () = assert!(core::mem::offset_of!(VseatEpollEvent, events) == crate::vseat_abi::OFF_EPOLL_EVENT_EVENTS as usize);
+const _: () = assert!(core::mem::offset_of!(VseatEpollEvent, data) == crate::vseat_abi::OFF_EPOLL_EVENT_DATA as usize);
+const _: () = assert!(core::mem::size_of::<Stat>() == crate::vseat_abi::SIZEOF_STAT as usize);
+const _: () = assert!(core::mem::offset_of!(Stat, st_dev) == crate::vseat_abi::OFF_STAT_DEV as usize);
+const _: () = assert!(core::mem::offset_of!(Stat, st_ino) == crate::vseat_abi::OFF_STAT_INO as usize);
+const _: () = assert!(core::mem::offset_of!(Stat, st_mode) == crate::vseat_abi::OFF_STAT_MODE as usize);
+const _: () = assert!(core::mem::offset_of!(Stat, st_nlink) == crate::vseat_abi::OFF_STAT_NLINK as usize);
+const _: () = assert!(core::mem::offset_of!(Stat, st_uid) == crate::vseat_abi::OFF_STAT_UID as usize);
+const _: () = assert!(core::mem::offset_of!(Stat, st_gid) == crate::vseat_abi::OFF_STAT_GID as usize);
+const _: () = assert!(core::mem::offset_of!(Stat, st_rdev) == crate::vseat_abi::OFF_STAT_RDEV as usize);
+const _: () = assert!(core::mem::offset_of!(Stat, st_blksize) == crate::vseat_abi::OFF_STAT_BLKSIZE as usize);

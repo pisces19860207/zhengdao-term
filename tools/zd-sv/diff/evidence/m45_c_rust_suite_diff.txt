@@ -1,0 +1,47 @@
+M4.5/M5a 虚席 guest 桥 C oracle 臂 vs Rust 臂读数对照（真机 AD3J023824001723，rootfs debian-13.8-base-arm64）
+
+臂定义：
+  C oracle 臂 : ZD_RESOLVE_IMPL=c ZD_EXEC_IMPL=c ZD_VSEAT_IMPL=c
+                arm64 libzd_sv.so 133,720 B / sha256 53987072644c5309026a6a8875707fa1d628ac5023c432c2c0f5dbc7c368765f
+                标识 ZD_RESOLVE_IMPL=oracle-c / ZD_EXEC_IMPL=oracle-c / ZD_VSEAT_IMPL=oracle-c；ZD_RS_EXPORTED_SYMBOLS=0
+  Rust 路径臂 : ZD_RESOLVE_IMPL=rust ZD_EXEC_IMPL=rust ZD_VSEAT_IMPL=rust
+                arm64 libzd_sv.so 1,398,472 B / sha256 9097f4db9a1914c28018b2a348cb4268dbb245ba4314e3f325f2bb3935ec2328
+                标识 ZD_RESOLVE_IMPL=rust-resolve-m3 / ZD_EXEC_IMPL=rust-exec-m4 / ZD_VSEAT_IMPL=rust-vseat-m45
+                ZD_RS_EXPORTED_SYMBOLS=70（含 3 个 impl_id 静态串；T zd_rs_* 67）/ ZD_ORACLE_C_SYMBOLS=129
+
+== m45-compare-readings.py 输出 ==
+== readings (C oracle | Rust) ==
+path_ok: c=114 rust=114
+pathfuzz: c=950 rust=950
+cov_cells: c=503 rust=503
+escape: c=211 rust=211
+policy: c=98 rust=98
+exec_ok: c=44 rust=44
+exec_malformed: c=19 rust=19
+vseat_cases: c=51 rust=51
+vseat_pass: c=51 rust=51
+vseat_fail: c=0 rust=0
+vseat_fails_zero: c=4 rust=4
+vseat_assert_fail: c=0 rust=0
+vseat_fail_lines: c=0 rust=0
+hard_gate_ok: c=7 rust=7
+probe_done: c=True rust=True
+== canonical vseat lines: c=359 rust=359 only_c=0 only_r=0
+M45_COMPARE_RESULT=OK
+(rc=0)
+
+== 全量 run-probe 固定硬门标记覆盖（141 项，来自 tools/zd-sv/probe/run-probe.sh） ==
+C oracle 臂缺失 28 项: ['ALL_EXIT_OK=1', 'ZD_SV_ARGV_NODE_FAILS=0', 'ZD_SV_ARGV_NODE24_TITLE_OK', 'ZD_SV_ARGV_NODE24_NPM_OK', 'ZD_SV_ARGV_NODE24_NPX_OK', 'ZD_SV_ARGV_NODE_OK', 'ZD_SV_ARGV_P0_4_OK', 'ZD_VPATH_P0_3_PLAN_OK', 'ZD_VPATH_P0_3_SUITE_OK', 'ZD_VPATH_P0_3_TOOLCHAIN_OK', 'ZD_VPATH_P0_3_GAPS_RECORDED=1', 'ZD_VPATH_P0_3_NODE24_PROCESS_TITLE_OK', 'ZD_VPATH_P0_3_NODE24_DIRECT_NPX_OK', 'ZD_VPATH_P0_3_NODE24_TITLE_OK', 'ZD_VPATH_P0_3_NODE24_NPM_OK', 'ZD_VPATH_P0_3_NODE24_NPX_OK', 'ZD_VPATH_P0_3_NODE26_TITLE_OK', 'ZD_VPATH_P0_3_NODE26_NPM_OK', 'ZD_VPATH_P0_3_NODE26_NPX_OK', 'ZD_VPATH_P0_3_NPM_INSTALL_OK', 'ZD_VPATH_P0_3_PYTHON_OK', 'ZD_VPATH_P0_3_UV_OK', 'ZD_VPATH_P0_3_GIT_OK', 'ZD_VPATH_P0_3_DPKG_DATA_INSTALL_OK', 'ZD_VPATH_P0_3_APT_SIM_OK', 'ZD_SV_VPATH_PROD_SUITE_OK', 'ZD_VPATH_P0_3_HARD_GATE_OK', 'ZD_VPATH_P0_3_ALL_OK']
+Rust 路径臂缺失 28 项: ['ALL_EXIT_OK=1', 'ZD_SV_ARGV_NODE_FAILS=0', 'ZD_SV_ARGV_NODE24_TITLE_OK', 'ZD_SV_ARGV_NODE24_NPM_OK', 'ZD_SV_ARGV_NODE24_NPX_OK', 'ZD_SV_ARGV_NODE_OK', 'ZD_SV_ARGV_P0_4_OK', 'ZD_VPATH_P0_3_PLAN_OK', 'ZD_VPATH_P0_3_SUITE_OK', 'ZD_VPATH_P0_3_TOOLCHAIN_OK', 'ZD_VPATH_P0_3_GAPS_RECORDED=1', 'ZD_VPATH_P0_3_NODE24_PROCESS_TITLE_OK', 'ZD_VPATH_P0_3_NODE24_DIRECT_NPX_OK', 'ZD_VPATH_P0_3_NODE24_TITLE_OK', 'ZD_VPATH_P0_3_NODE24_NPM_OK', 'ZD_VPATH_P0_3_NODE24_NPX_OK', 'ZD_VPATH_P0_3_NODE26_TITLE_OK', 'ZD_VPATH_P0_3_NODE26_NPM_OK', 'ZD_VPATH_P0_3_NODE26_NPX_OK', 'ZD_VPATH_P0_3_NPM_INSTALL_OK', 'ZD_VPATH_P0_3_PYTHON_OK', 'ZD_VPATH_P0_3_UV_OK', 'ZD_VPATH_P0_3_GIT_OK', 'ZD_VPATH_P0_3_DPKG_DATA_INSTALL_OK', 'ZD_VPATH_P0_3_APT_SIM_OK', 'ZD_SV_VPATH_PROD_SUITE_OK', 'ZD_VPATH_P0_3_HARD_GATE_OK', 'ZD_VPATH_P0_3_ALL_OK']
+两臂缺失集合一致（== True）: True
+M4 基线缺失集合一致（M4 evidence vs Rust 臂 == True）: True
+
+说明：缺失项全部为两臂共有的既有环境缺口（rootfs 未装 /opt/zd-node24 与 /opt/zd-node26 的
+ARGV_NODE/VPATH P0-3 派生标记 + ALL_EXIT_OK=1），与 M3/M4 C 基线口径一致；vseat 全部硬门
+（T35A BATCH1/B2/B3/B4/PARITY_P0/P0S_SPLIT/P0S_CLOSEOUT 的 *_OK 与 *_HARD_GATE_OK）两臂均在位，
+ZD_VSEAT_HOST_EXIT=0、ZD_VSEAT_SUITE failed_cases=0 all_pass=1、ZD_VSEAT_CASE 51/51 PASS、
+所有 ZD_VSEAT_*_FAILS=0、无 ZD_VSEAT_FAIL: / ZD_VSEAT_ASSERT_FAIL。
+
+== 原始 app_result 全文差异（去 NUL 后 diff 统计） ==
+差异行数（< 或 > 开头）: 295（仅 PID/进程组号/ASLR/计时/并发 shell 转录顺序/路径哈希等噪声；
+vseat 关键读数规范化后 359 行集合两臂完全一致，见 compare 输出）

@@ -41,6 +41,8 @@ pub mod userptr;
 
 pub mod resolve;
 pub mod sys;
+pub mod vseat;
+pub mod vseat_abi;
 
 pub use policy::{
     open_flags_need_write, policy_check_resolved_raw, policy_comp_eq, policy_guest_path_protected,

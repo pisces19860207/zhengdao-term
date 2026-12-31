@@ -47,3 +47,27 @@ M4（exec/ELF + vfork + userptr 依赖）证据（2026-12-31/2027-01-01 夜，�
 - m4_rust_path_run_probe.txt / m4_c_oracle_run_probe.txt  两臂完整 run-probe 日志（含构建标识、
   符号计数、文件哈希、固定硬门结果、ALL_EXIT_OK=0 环境项说明）。
 - m4_c_rust_suite_diff.txt     对照汇总（两臂构建哈希/符号/体积、逐项读数、体积跟踪与复现命令）。
+
+M4.5/M5a（虚席 guest 桥 zd_sv::vseat）证据（2027-01-01，真机 AD3J023824001723，rootfs debian-13.8-base-arm64）：
+- m45_rust_path_app_result.txt   Rust 路径（ZD_RESOLVE_IMPL=rust ZD_EXEC_IMPL=rust ZD_VSEAT_IMPL=rust，
+  arm64/libzd_sv.so 1,398,472 B，SHA-256 9097f4db9a1914c28018b2a348cb4268dbb245ba4314e3f325f2bb3935ec2328，
+  标识 ZD_RESOLVE_IMPL=rust-resolve-m3 / ZD_EXEC_IMPL=rust-exec-m4 / ZD_VSEAT_IMPL=rust-vseat-m45）全量
+  run-probe app_result：ZD_VSEAT_CASE 51/51 PASS、ZD_VSEAT_SUITE failed_cases=0 all_pass=1、
+  ZD_VSEAT_HOST_EXIT=0、7 项 T35A *_HARD_GATE_OK 全在、ZD_VSEAT_*_FAILS=0（4 类）与
+  ZD_VSEAT_SEAT_LOST_FAIL_CLOSED_OK/STATIC_RAW/TTY_IDENTITY/EXEC_SEAT/HOST_SURVIVED 全在、无
+  ZD_VSEAT_FAIL:/ZD_VSEAT_ASSERT_FAIL；M3/M4 回归 PATH_OK 114 / PATHFUZZ 950(503,142,211) /
+  POLICY 98 / EXEC_OK 44（malformed 19）；SHA-256 9f0e383450781639a6957e6914257b5397a589d7c25d24fb26001cb36427127f。
+- m45_c_oracle_app_result.txt    C oracle 臂（ZD_RESOLVE_IMPL=c ZD_EXEC_IMPL=c ZD_VSEAT_IMPL=c，
+  arm64/libzd_sv.so 133,720 B，SHA-256 53987072644c5309026a6a8875707fa1d628ac5023c432c2c0f5dbc7c368765f，
+  标识三处 oracle-c，ZD_RS_EXPORTED_SYMBOLS=0）同机全量 run-probe：同读数（51/51、4 类 FAILS=0、
+  7 项 HARD_GATE_OK、114/950/98/44/19）；SHA-256 c510e19d5bd0847936d38c5df6b0b663530cd10008654cc3acc0eda450860c7f。
+- m45_rust_path_run_probe.txt / m45_c_oracle_run_probe.txt  两臂完整 run-probe 日志（含构建标识、
+  符号计数 ZD_RS_EXPORTED_SYMBOLS=70 / ZD_ORACLE_C_SYMBOLS=129（Rust 臂）、文件哈希、固定硬门结果、
+  两臂共有 ALL_EXIT_OK=0（缺 ALL_EXIT_OK=1，原因为既有 node24/node26/VPATH 环境缺口）说明）。
+- m45_c_rust_suite_diff.txt     对照汇总：m45-compare-readings.py 输出（M45_COMPARE_RESULT=OK）、
+  141 项 run-probe 固定硬门标记覆盖（两臂缺失集合一致=28 项既有环境项；M4 基线亦同）、规范化 vseat
+  读数行 359 行两臂完全一致、原始 app_result 差异仅噪声、两臂构建哈希/符号/体积。
+- 复现对照：python3 tools/zd-sv/diff/m45-compare-readings.py <c_app_result> <rust_app_result>。
+- 开发期缺陷（已修复并记入报告）：首版 handle_ppoll_syscall 回写 guest pollfd 数组时误写整个
+  mmap 页（4096 B）而非 nfds*8 字节，导致 guest 栈越界 EFAULT、ppoll 全部 -1 并连带 epoll/tui_watch
+  失败；改为写 `&map.as_slice()[..bytes]` 后真机直跑 51/51 PASS、两臂 run-probe 同读数。

@@ -2058,6 +2058,533 @@ pub unsafe extern "C" fn zd_rs_emulate_vfork_clone(uc: *mut u8, r: *mut usize, s
     crate::exec::emulate_vfork_clone(uc as usize, r as usize, set_sp != 0)
 }
 
+// ===========================================================================
+// M4.5 vseat 桥（ZD_VSEAT_RUST）：虚席 guest 桥宿主态/共享页/环境薄封装
+// ===========================================================================
+// 说明：`vseat.rs` 不含任何 unsafe；`g_vseat` 共享态读写、共享页 volatile/原子
+// 访问、ucontext 信号掩码、`getenv/unsetenv`、匿名 mmap 缓冲均收敛在本节
+// （唯一 unsafe 边界 `sys.rs`）。每个 `zd_rs_vseat_*` 跳板先做 `vseat_abi_ok()`
+// 自检（212 项 C↔Rust 常量/布局逐项回比），失配即 fail-closed。
+
+extern "C" {
+    fn zd_c_vabi_const(idx: i32) -> i64;
+    fn zd_c_vseat_field(idx: i32) -> i64;
+    fn zd_c_vseat_set_field(idx: i32, v: i64);
+    fn zd_c_vseat_getenv(name: *const u8) -> *const u8;
+    fn zd_c_vseat_unsetenv(name: *const u8) -> i32;
+    fn zd_c_uc_sigmask_get(ucp: *const u8) -> u64;
+}
+
+/// 8 字节对齐的 4096 字节栈缓冲（`/proc` getdents64 / fdinfo 读取；对齐同 C 的
+/// `__attribute__((aligned(8)))`）。
+#[repr(C, align(8))]
+pub struct Aligned4096([u8; 4096]);
+impl Aligned4096 {
+    pub fn new() -> Aligned4096 {
+        Aligned4096([0u8; 4096])
+    }
+    pub fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        &mut self.0
+    }
+    pub fn as_mut_ptr(&mut self) -> *mut u8 {
+        self.0.as_mut_ptr()
+    }
+    pub fn len(&self) -> usize {
+        4096
+    }
+}
+impl Default for Aligned4096 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// --- ABI 自检（vseat 常量/布局，212 项） ---
+static VSEAT_ABI_STATE: AtomicI32 = AtomicI32::new(0);
+
+pub fn vseat_abi_ok() -> bool {
+    let s = VSEAT_ABI_STATE.load(Ordering::Relaxed);
+    if s == 1 {
+        return true;
+    }
+    if s == -1 {
+        return false;
+    }
+    let mut ok = true;
+    for (i, want) in crate::vseat_abi::VSEAT_ABI_EXPECT.iter().enumerate() {
+        // SAFETY: 无指针参数；i 在 [0, VSEAT_ABI_EXPECT.len()) 且 C 侧 switch 覆盖同范围。
+        let got = unsafe { zd_c_vabi_const(i as i32) };
+        if got != *want {
+            ok = false;
+            break;
+        }
+    }
+    VSEAT_ABI_STATE.store(if ok { 1 } else { -1 }, Ordering::Relaxed);
+    ok
+}
+
+/// 构建/运行标识（`strings libzd_sv.so | grep ZD_VSEAT_IMPL` 可核验）。
+#[no_mangle]
+pub static zd_rs_vseat_impl_id: [u8; 29] = *b"ZD_VSEAT_IMPL=rust-vseat-m45\0";
+
+/// ABI 自检暴露：0 = 一致；1 = 失配（fail-closed）。
+#[no_mangle]
+pub extern "C" fn zd_rs_vseat_abi_selfcheck() -> i32 {
+    if vseat_abi_ok() {
+        0
+    } else {
+        1
+    }
+}
+
+// --- g_vseat 宿主态访问器（index 与 zd_sv.c zd_c_vseat_field/set_field 同序） ---
+// 0 configured / 1 active / 2 failed / 3 have_stream_id / 4 seat_fd /
+// 5 stream_dev / 6 stream_ino / 7 map
+fn vseat_field(idx: i32) -> i64 {
+    // SAFETY: 无指针参数；C 侧只读 g_vseat 字段。
+    unsafe { zd_c_vseat_field(idx) }
+}
+fn vseat_set_field(idx: i32, v: i64) {
+    // SAFETY: 无指针参数；C 侧写 g_vseat 字段（信号上下文单线程写入语义同 C oracle）。
+    unsafe { zd_c_vseat_set_field(idx, v) }
+}
+pub fn vseat_cfg() -> bool {
+    vseat_field(0) != 0
+}
+pub fn vseat_set_cfg(on: bool) {
+    vseat_set_field(0, on as i64)
+}
+pub fn vseat_active() -> bool {
+    vseat_field(1) != 0
+}
+pub fn vseat_set_active(on: bool) {
+    vseat_set_field(1, on as i64)
+}
+pub fn vseat_failed() -> bool {
+    vseat_field(2) != 0
+}
+pub fn vseat_set_failed(on: bool) {
+    vseat_set_field(2, on as i64)
+}
+pub fn vseat_have_stream_id() -> bool {
+    vseat_field(3) != 0
+}
+pub fn vseat_set_have_stream_id(on: bool) {
+    vseat_set_field(3, on as i64)
+}
+pub fn vseat_seat_fd() -> i32 {
+    vseat_field(4) as i32
+}
+pub fn vseat_set_seat_fd(fd: i32) {
+    vseat_set_field(4, fd as i64)
+}
+pub fn vseat_stream_dev() -> u64 {
+    vseat_field(5) as u64
+}
+pub fn vseat_set_stream_dev(v: u64) {
+    vseat_set_field(5, v as i64)
+}
+pub fn vseat_stream_ino() -> u64 {
+    vseat_field(6) as u64
+}
+pub fn vseat_set_stream_ino(v: u64) {
+    vseat_set_field(6, v as i64)
+}
+pub fn vseat_map() -> usize {
+    vseat_field(7) as usize
+}
+pub fn vseat_set_map(p: usize) {
+    vseat_set_field(7, p as i64)
+}
+
+// --- seat 共享页原子/volatile 访问（映射有效期内使用；调用方已检查 configured/active/map） ---
+
+pub fn seat_map_read_bytes(map: usize, off: usize, out: &mut [u8]) {
+    if map == 0
+        || off + out.len() > crate::vseat_abi::ZD_VSEAT_PAGE_SIZE as usize
+    {
+        return;
+    }
+    // SAFETY: map 为 vseat_try_map_fd 经 gate6 mmap(MAP_SHARED) 映射的共享页基址
+    // （PAGE_SIZE 字节），在 vseat_seat_pre_exec/remap 解除映射前有效；off+len 已界于
+    // 页内；逐字节 volatile 读与 C oracle 的 `volatile uint8_t *src` 复制逐序一致。
+    unsafe {
+        let base = map as *const u8;
+        for (i, b) in out.iter_mut().enumerate() {
+            *b = core::ptr::read_volatile(base.add(off + i));
+        }
+    }
+}
+
+pub fn seat_map_write_bytes(map: usize, off: usize, src: &[u8]) {
+    if map == 0
+        || off + src.len() > crate::vseat_abi::ZD_VSEAT_PAGE_SIZE as usize
+    {
+        return;
+    }
+    // SAFETY: 同 seat_map_read_bytes；写目标为共享页内 [off, off+len) 且调用方持
+    // seqlock 写锁（OFF_LOCK CAS 持有期间），逐字节 volatile 写对齐 C oracle。
+    unsafe {
+        let base = map as *mut u8;
+        for (i, &b) in src.iter().enumerate() {
+            core::ptr::write_volatile(base.add(off + i), b);
+        }
+    }
+}
+
+pub fn seat_map_load_u32(map: usize, off: usize, ord: Ordering) -> u32 {
+    if map == 0 || off + 4 > crate::vseat_abi::ZD_VSEAT_PAGE_SIZE as usize {
+        return 0;
+    }
+    // SAFETY: map+off 为共享页内 4 字节对齐的 u32 槽（OFF_SEQ=16 / OFF_LOCK=20，
+    // 页对齐 + 4 字节对齐）；按原子对象访问（等价 C `__atomic_load_n`）。
+    unsafe {
+        let p = (map as *const u8).add(off) as *const core::sync::atomic::AtomicU32;
+        (*p).load(ord)
+    }
+}
+
+pub fn seat_map_store_u32(map: usize, off: usize, val: u32, ord: Ordering) {
+    if map == 0 || off + 4 > crate::vseat_abi::ZD_VSEAT_PAGE_SIZE as usize {
+        return;
+    }
+    // SAFETY: 同 seat_map_load_u32；对齐原子写（等价 C `__atomic_store_n`）。
+    unsafe {
+        let p = (map as *const u8).add(off) as *const core::sync::atomic::AtomicU32;
+        (*p).store(val, ord)
+    }
+}
+
+pub fn seat_map_cas_u32(
+    map: usize,
+    off: usize,
+    expected: u32,
+    desired: u32,
+    success: Ordering,
+    failure: Ordering,
+) -> bool {
+    if map == 0 || off + 4 > crate::vseat_abi::ZD_VSEAT_PAGE_SIZE as usize {
+        return false;
+    }
+    // SAFETY: 同 seat_map_load_u32；对齐 compare_exchange（等价 C
+    // `__atomic_compare_exchange_n(..., 0, ACQ_REL, RELAXED)` 的强 CAS）。
+    unsafe {
+        let p = (map as *const u8).add(off) as *const core::sync::atomic::AtomicU32;
+        (*p).compare_exchange(expected, desired, success, failure)
+            .is_ok()
+    }
+}
+
+pub fn fence(ord: Ordering) {
+    core::sync::atomic::fence(ord);
+}
+
+pub fn cpu_relax() {
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: 仅执行 aarch64 `yield` 提示指令（无内存/寄存器副作用，不访问指针）。
+        unsafe {
+            core::arch::asm!("yield", options(nomem, nostack, preserves_flags));
+        }
+    }
+}
+
+/// C `vseat_sig_ignored_or_blocked` 读取的 `uc->uc_sigmask` 首个 unsigned long。
+pub fn uc_sigmask_get(uc: usize) -> u64 {
+    if uc == 0 {
+        return 0;
+    }
+    // SAFETY: uc 为 SIGSYS 处理器传入的 ucontext_t*（调用期间有效）；C glue 按
+    // offsetof(ucontext_t, uc_sigmask) 读取首个 unsigned long（ABI 自检覆盖偏移）。
+    unsafe { zd_c_uc_sigmask_get(uc as *const u8) }
+}
+
+/// C `getenv(name)`：返回值语义同 C（NULL 或进程环境内 NUL 结尾串）。
+pub fn vseat_getenv(name_z: &[u8]) -> Option<&'static [u8]> {
+    // SAFETY: name_z 为 NUL 结尾字面量（调用方仅传 "ZD_VSEAT_FD\0"）。
+    let p = unsafe { zd_c_vseat_getenv(name_z.as_ptr()) };
+    if p.is_null() {
+        return None;
+    }
+    // SAFETY: p 指向进程环境字符串（进程生命周期有效、NUL 结尾）；只读到首个 NUL。
+    Some(unsafe { cstr(p) })
+}
+
+/// C `unsetenv(name)`。
+pub fn vseat_unsetenv(name_z: &[u8]) -> i32 {
+    // SAFETY: name_z 为 NUL 结尾字面量。
+    unsafe { zd_c_vseat_unsetenv(name_z.as_ptr()) }
+}
+
+// --- 匿名字节映射（对应 C vseat 区的 gate6 mmap/munmap 临时缓冲） ---
+
+/// `gate6` 匿名 mmap 映射（Drop 时 munmap）。地址在对象存续期间有效且独占。
+pub struct AnonMap {
+    addr: usize,
+    len: usize,
+}
+
+impl AnonMap {
+    pub fn addr(&self) -> usize {
+        self.addr
+    }
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    pub fn as_slice(&self) -> &[u8] {
+        if self.addr == 0 || self.len == 0 {
+            return &[];
+        }
+        // SAFETY: addr/len 来自本对象在 anon_map 中的匿名映射（本进程私有、未被释放），
+        // 只读切片生命周期绑定 &self。
+        unsafe { core::slice::from_raw_parts(self.addr as *const u8, self.len) }
+    }
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        if self.addr == 0 || self.len == 0 {
+            return &mut [];
+        }
+        // SAFETY: 同 as_slice；&mut self 保证本次可变借用独占。
+        unsafe { core::slice::from_raw_parts_mut(self.addr as *mut u8, self.len) }
+    }
+}
+
+impl Drop for AnonMap {
+    fn drop(&mut self) {
+        if self.addr != 0 && self.len != 0 {
+            let _ = gate6(
+                crate::vseat_abi::NR_MUNMAP,
+                self.addr as i64,
+                self.len as i64,
+                0,
+                0,
+                0,
+                0,
+            );
+        }
+    }
+}
+
+/// C `gate6(__NR_mmap, 0, len, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0)`。
+/// 失败返回 `Err(负 errno)`（对应 C `mp < 0 && mp > -4096`）。
+pub fn anon_map(len: usize) -> Result<AnonMap, i64> {
+    let r = gate6(
+        crate::vseat_abi::NR_MMAP,
+        0,
+        len as i64,
+        crate::vseat_abi::PROT_READ | crate::vseat_abi::PROT_WRITE,
+        crate::vseat_abi::MAP_PRIVATE | crate::vseat_abi::MAP_ANONYMOUS,
+        -1,
+        0,
+    );
+    if r < 0 && r > -4096 {
+        Err(r)
+    } else {
+        Ok(AnonMap {
+            addr: r as usize,
+            len,
+        })
+    }
+}
+
+// --- vseat C 签名导出（13 个入口；逐入口 ABI 自检 fail-closed） ---
+
+// SAFETY: C 侧按 zd_vseat_bridge.h 原型传参；仅标量/有效指针；指针参数在本跳板内转为切片。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_vseat_fd_is_seat(fd: i32) -> i32 {
+    if !vseat_abi_ok() {
+        return 0;
+    }
+    crate::vseat::fd_is_seat(fd)
+}
+
+// SAFETY: 无参数；ABI 失配时不配置（fail-closed 由调用方既有未配置语义承担）。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_vseat_init() {
+    if !vseat_abi_ok() {
+        return;
+    }
+    crate::vseat::init();
+}
+
+// SAFETY: 无参数。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_vseat_seat_pre_exec() {
+    if !vseat_abi_ok() {
+        return;
+    }
+    crate::vseat::seat_pre_exec();
+}
+
+// SAFETY: 无参数。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_vseat_seat_remap_after_exec() {
+    if !vseat_abi_ok() {
+        return;
+    }
+    crate::vseat::seat_remap_after_exec();
+}
+
+// SAFETY: st 为 C 栈上 struct stat 指针（128 字节可写）；ABI 失配时写全零保证不泄漏未初始化栈。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_vseat_fill_fake_stat(st: *mut abi::Stat) {
+    if st.is_null() {
+        return;
+    }
+    if !vseat_abi_ok() {
+        *st = abi::Stat::zeroed();
+        return;
+    }
+    crate::vseat::fill_fake_stat(&mut *st);
+}
+
+// SAFETY: sx 为 C 栈上 struct zd_vseat_statx 指针（256 字节可写；布局已 ABI 自检）。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_vseat_fill_fake_statx(sx: *mut abi::VseatStatx) {
+    if sx.is_null() {
+        return;
+    }
+    if !vseat_abi_ok() {
+        *sx = abi::VseatStatx::zeroed();
+        return;
+    }
+    crate::vseat::fill_fake_statx(&mut *sx);
+}
+
+// SAFETY: path 为 C 侧 NUL 结尾 guest 路径；out/cap 为 C 栈缓冲（ZD_MAX_PATH）。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_vseat_guest_norm(
+    dirfd: i32,
+    path: *const u8,
+    out: *mut u8,
+    cap: usize,
+) -> i32 {
+    if !vseat_abi_ok() {
+        return -abi::EIO;
+    }
+    if path.is_null() || out.is_null() {
+        return -abi::EIO;
+    }
+    crate::vseat::guest_norm(dirfd, cstr(path), slice_mut(out, cap))
+}
+
+// SAFETY: 纯标量参数。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_vseat_open_seat_stream(oflags: i32) -> i64 {
+    if !vseat_abi_ok() {
+        return -(abi::EIO as i64);
+    }
+    crate::vseat::open_seat_stream(oflags)
+}
+
+// SAFETY: arg 为 guest 地址（内核/process_vm 校验，不解引用）；uc 为 SIGSYS 上下文指针。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_vseat_handle_ioctl(
+    fd: i32,
+    request: u64,
+    arg: *mut u8,
+    uc: *const u8,
+) -> i64 {
+    if !vseat_abi_ok() {
+        return -(abi::EIO as i64);
+    }
+    crate::vseat::handle_ioctl(fd, request, arg as usize, uc as usize)
+}
+
+// SAFETY: buf 为 guest 地址（经 gate6/userptr 访问，不解引用）；uc 为 SIGSYS 上下文指针。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_vseat_handle_read(
+    fd: i32,
+    buf: *mut u8,
+    count: usize,
+    uc: *const u8,
+    is_readv: i32,
+    a3: i64,
+) -> i64 {
+    if !vseat_abi_ok() {
+        return -(abi::EIO as i64);
+    }
+    crate::vseat::handle_read(fd, buf as usize, count, uc as usize, is_readv != 0, a3)
+}
+
+// SAFETY: buf 为 guest 地址（同 zd_rs_vseat_handle_read）。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_vseat_handle_write(
+    fd: i32,
+    buf: *const u8,
+    count: usize,
+    uc: *const u8,
+    is_writev: i32,
+    a3: i64,
+) -> i64 {
+    if !vseat_abi_ok() {
+        return -(abi::EIO as i64);
+    }
+    crate::vseat::handle_write(fd, buf as usize, count, uc as usize, is_writev != 0, a3)
+}
+
+// SAFETY: handled 为 C 栈上 int 输出（可空则用本地哑元）；fds_u 等为 guest 地址整数。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_vseat_handle_ppoll_syscall(
+    fds_u: i64,
+    nfds_l: i64,
+    tmo_u: i64,
+    sig_u: i64,
+    sigsize: i64,
+    handled: *mut i32,
+) -> i64 {
+    let mut dummy = 0i32;
+    let h: &mut i32 = if handled.is_null() {
+        &mut dummy
+    } else {
+        &mut *handled
+    };
+    if !vseat_abi_ok() {
+        *h = 0;
+        return -(abi::EIO as i64);
+    }
+    crate::vseat::handle_ppoll_syscall(fds_u, nfds_l, tmo_u, sig_u, sigsize, h)
+}
+
+// SAFETY: 同 zd_rs_vseat_handle_ppoll_syscall。
+#[no_mangle]
+pub unsafe extern "C" fn zd_rs_vseat_handle_epoll_syscall(
+    epfd_l: i64,
+    events_u: i64,
+    maxevents_l: i64,
+    timeout_arg: i64,
+    sig_u: i64,
+    sigsize: i64,
+    is_pwait2: i32,
+    handled: *mut i32,
+) -> i64 {
+    let mut dummy = 0i32;
+    let h: &mut i32 = if handled.is_null() {
+        &mut dummy
+    } else {
+        &mut *handled
+    };
+    if !vseat_abi_ok() {
+        *h = 0;
+        return -(abi::EIO as i64);
+    }
+    crate::vseat::handle_epoll_syscall(
+        epfd_l,
+        events_u,
+        maxevents_l,
+        timeout_arg,
+        sig_u,
+        sigsize,
+        is_pwait2 != 0,
+        h,
+    )
+}
+
 // ---------------------------------------------------------------------------
 // 宿主机链接桩（非 Android 的 std 构建：cargo test / 差分驱动）
 // ---------------------------------------------------------------------------
@@ -2347,6 +2874,31 @@ mod host_stubs {
     pub extern "C" fn stub_uc_set_pc(_uc: *mut u8, _pc: u64) {
         ()
     }
+
+    #[export_name = "zd_c_vabi_const"]
+    pub extern "C" fn stub_vabi_const(_idx: i32) -> i64 {
+        -1
+    }
+    #[export_name = "zd_c_vseat_field"]
+    pub extern "C" fn stub_vseat_field(_idx: i32) -> i64 {
+        0
+    }
+    #[export_name = "zd_c_vseat_set_field"]
+    pub extern "C" fn stub_vseat_set_field(_idx: i32, _v: i64) {
+        ()
+    }
+    #[export_name = "zd_c_vseat_getenv"]
+    pub extern "C" fn stub_vseat_getenv(_name: *const u8) -> *const u8 {
+        core::ptr::null()
+    }
+    #[export_name = "zd_c_vseat_unsetenv"]
+    pub extern "C" fn stub_vseat_unsetenv(_name: *const u8) -> i32 {
+        0
+    }
+    #[export_name = "zd_c_uc_sigmask_get"]
+    pub extern "C" fn stub_uc_sigmask_get(_uc: *const u8) -> u64 {
+        0
+    }
 }
 
 #[cfg(all(test, feature = "std"))]
@@ -2362,6 +2914,26 @@ mod tests {
         assert_eq!(unsafe { zd_rs_zgettid() }, -abi::EIO);
         assert_eq!(zd_rs_exec_impl_id.len(), 26);
         assert_eq!(&zd_rs_exec_impl_id[..25], b"ZD_EXEC_IMPL=rust-exec-m4");
+    }
+
+    #[test]
+    fn host_stub_vseat_abi_selfcheck_fails_closed() {
+        // 宿主机桩的 zd_c_vabi_const 恒返回 -1 → vseat ABI 自检失配 → 入口 fail-closed。
+        assert!(!vseat_abi_ok());
+        assert_eq!(zd_rs_vseat_abi_selfcheck(), 1);
+        // SAFETY: 无指针参数；ABI 失配 → 0（非 seat，fail-closed）。
+        assert_eq!(unsafe { zd_rs_vseat_fd_is_seat(0) }, 0);
+        // SAFETY: 同上；ABI 失配 → -EIO。
+        assert_eq!(unsafe { zd_rs_vseat_open_seat_stream(0) }, -(abi::EIO as i64));
+        let mut h = 7i32;
+        // SAFETY: handled 指向有效局部 i32；ABI 失配 → -EIO 且 *handled 归零。
+        assert_eq!(
+            unsafe { zd_rs_vseat_handle_ppoll_syscall(0, 1, 0, 0, 0, &mut h) },
+            -(abi::EIO as i64)
+        );
+        assert_eq!(h, 0);
+        assert_eq!(zd_rs_vseat_impl_id.len(), 29);
+        assert_eq!(&zd_rs_vseat_impl_id[..28], b"ZD_VSEAT_IMPL=rust-vseat-m45");
     }
 
     #[test]
