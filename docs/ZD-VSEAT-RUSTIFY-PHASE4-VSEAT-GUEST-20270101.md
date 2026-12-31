@@ -112,8 +112,8 @@ DONE
 - `ALL_EXIT_OK=0` 原因（两臂相同，与 M3/M4 基线口径一致）：rootfs 未安装 `/opt/zd-node24`、`/opt/zd-node26`，导致 `ARGV_NODE_FAIL 24_paths_executable /opt/zd-node24/bin/node` 与 `VPATH_P03_SUITE_HOST_EXIT=1`、`ZD_VPATH_P0_3_PLAN_FAIL=1`；覆盖检查 `tools/zd-sv/probe/run-probe.sh` 全部 141 个固定硬门标记：Rust 臂与 C 臂缺失集合**完全相同（28 项）**，且与 M4 基线缺失集合一致——全部为 node24/node26/VPATH 派生标记 + `ALL_EXIT_OK=1`；vseat 全部硬门标记两臂均在位（`m45_c_rust_suite_diff.txt`）。
 - 两臂 `app_result` 全量 diff：仅 PID/进程组号/ASLR/计时/并发 shell 提示符与作业转录顺序（如 `$ ZD_VSEAT_DASH_ISATTY_OK=1` 与 `ZD_VSEAT_DASH_ISATTY_OK=1`）、`mod_len/rest_len`（提示符前缀跨行分块差异，mod_ok/rest_ok 两臂均 true）、路径哈希与 `getpgrp` 等噪声；所有 vseat 语义读数、失败数、标记、`ZD_VSEAT_CASE` 51 项一致。与 M4 基线（`m4_rust_path_app_result.txt`）逐项比对亦无非噪声差异（vseat 交互转录行 `$ ` 前缀/顺序噪声除外）。
 - 证据（`tools/zd-sv/diff/evidence/`，SHA-256 均记入 README）：
-  - `m45_rust_path_app_result.txt`（`9f0e3834…127f`）、`m45_rust_path_run_probe.txt`（`d951d236…33b7`）
-  - `m45_c_oracle_app_result.txt`（`c510e19d…0c7f`）、`m45_c_oracle_run_probe.txt`（`a523c49c…7344`）
+  - `m45_rust_path_app_result.txt`（`9f0e3834…127f`）、`m45_rust_path_run_probe.txt`（`7ac81ae3…408f`，LF 规范化后）
+  - `m45_c_oracle_app_result.txt`（`c510e19d…0c7f`）、`m45_c_oracle_run_probe.txt`（`e1ee2b81…191b`，LF 规范化后）
   - `m45_c_rust_suite_diff.txt`（compare 输出 `M45_COMPARE_RESULT=OK` + 141 项标记覆盖 + 原始 diff 统计 + 两臂构建哈希/符号）
 - **开发期缺陷（已修复，记入证据与 README）**：首版 `handle_ppoll_syscall` 回写 guest pollfd 数组时误写整个 mmap 页（4096 B）而非 `nfds*8` 字节，越界覆盖 guest 栈致 `user_write` 返回 `-EFAULT`；表现 `ZD_VSEAT_P0_POLL_EMPTY_RET=-1` 并连带 `p0_poll_epoll` 与 `b2_tui_watch` 失败（首轮 run-probe 43/51）。修复为只回写 `&map.as_slice()[..bytes]` 后，真机直跑 `zd_vseat_host --suite` 得 `failed_cases=0 all_pass=1`（51/51），随后两臂全量 `run-probe.sh` 取得上表同读数（首轮失败的 `.tmp-build/probe-run-rust` 已被覆盖，未入库）。
 
