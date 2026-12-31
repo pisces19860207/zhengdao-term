@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites name="zd-vseat-rustify-phase5-20270101" tests="68" failures="0" errors="0" skipped="17">
+  <testsuite name="cargo_test_host_zd_sv" hostname="windows-x86_64" tests="50" failures="0" errors="0" skipped="0" time="0.01">
+    <properties>
+      <property name="cmd" value="cargo test --offline --locked (rust/zd_sv, host std)"/>
+      <property name="result" value="50 passed; 0 failed"/>
+      <property name="notes" value="M3 20 + M4 5 + M4.5 7 + M5 新增 18（state 3 / stats 2 / identity 2 / unixsock 2 / fastpath 2 / dispatch 3 / signal 2 / filter 1 / init 1）"/>
+    </properties>
+    <testcase name="state::stats_inc_gated_by_enabled" classname="zd_sv.state" status="run"/>
+    <testcase name="state::vseat_state_default_seat_fd_negative" classname="zd_sv.state" status="run"/>
+    <testcase name="state::guest_cwd_defaults_to_root" classname="zd_sv.state" status="run"/>
+    <testcase name="stats::append_helpers_match_c_semantics" classname="zd_sv.stats" status="run"/>
+    <testcase name="stats::named_table_matches_c_order_and_values" classname="zd_sv.stats" status="run"/>
+    <testcase name="identity::validate_setgroups_bounds" classname="zd_sv.identity" status="run"/>
+    <testcase name="identity::validate_capset_null_noop" classname="zd_sv.identity" status="run"/>
+    <testcase name="unixsock::struct_layouts_match_c_probe" classname="zd_sv.unixsock" status="run"/>
+    <testcase name="unixsock::stored_to_guest_rejects_proc_magic" classname="zd_sv.unixsock" status="run"/>
+    <testcase name="fastpath::simple_rel_rejects_unsuitable_paths" classname="zd_sv.fastpath" status="run"/>
+    <testcase name="fastpath::open_how_layout" classname="zd_sv.fastpath" status="run"/>
+    <testcase name="dispatch::syscall_err_matches_c" classname="zd_sv.dispatch" status="run"/>
+    <testcase name="dispatch::close_range_flags_fail_closed_on_host_stubs" classname="zd_sv.dispatch" status="run"/>
+    <testcase name="dispatch::sigsys_bit_layout" classname="zd_sv.dispatch" status="run"/>
+    <testcase name="signal::siginfo_offsets_are_kernel_layout" classname="zd_sv.signal" status="run"/>
+    <testcase name="signal::sigsys_bit_layout" classname="zd_sv.signal" status="run"/>
+    <testcase name="filter::bpf_layout_and_trapped_count" classname="zd_sv.filter" status="run"/>
+    <testcase name="init::env_is_one_strict" classname="zd_sv.init" status="run"/>
+  </testsuite>
+  <testsuite name="cargo_check_cross_aarch64" hostname="windows-x86_64" tests="2" failures="0" errors="0" skipped="0" time="8">
+    <properties>
+      <property name="cmd" value="cargo check --all-targets --target aarch64-linux-android（--features ffi 与 ffi,pure 两配置，release 构建另实测）"/>
+      <property name="result" value="PASS x2"/>
+    </properties>
+    <testcase name="check_ffi_mixed" classname="zd_sv" status="run"/>
+    <testcase name="check_ffi_pure" classname="zd_sv" status="run"/>
+  </testsuite>
+  <testsuite name="build_pure_engine" hostname="windows-x86_64" tests="3" failures="0" errors="0" skipped="0" time="97">
+    <properties>
+      <property name="cmd" value="ZD_ENGINE_IMPL=pure bash tools/zd-sv/probe/build-probe.sh（cdylib 935,648 B；zd_c_* 76 / zd_rs_* 72 / _oracle_c=0 / ZD_ENGINE_IMPL=rust-m5；APK 979,807 B）；ZD_ENGINE_IMPL=oracle 对照臂 133,720 B（oracle-c）"/>
+      <property name="result" value="PASS"/>
+    </properties>
+    <testcase name="pure_cdylib_build_and_markers" classname="build" status="run"/>
+    <testcase name="oracle_arm_build" classname="build" status="run"/>
+    <testcase name="build_proto_official_entry_pure" classname="build" status="run"/>
+  </testsuite>
+  <testsuite name="static_gates" hostname="windows-x86_64" tests="6" failures="0" errors="0" skipped="0" time="30">
+    <properties>
+      <property name="cmd" value="check-unsafe / check-security-gates / check-purity-and-deps / jni_bridge_manifest --check / check-declarations / git diff --check"/>
+      <property name="result" value="PASS x6（unsafe 599 处 / 460 SAFETY；允许模块 24 个）"/>
+    </properties>
+    <testcase name="check_unsafe" classname="gates" status="run"/>
+    <testcase name="check_security_gates" classname="gates" status="run"/>
+    <testcase name="check_purity_and_deps" classname="gates" status="run"/>
+    <testcase name="jni_bridge_manifest_check" classname="gates" status="run"/>
+    <testcase name="check_declarations" classname="gates" status="run"/>
+    <testcase name="git_diff_check" classname="gates" status="run"/>
+  </testsuite>
+  <testsuite name="device_m5_gate_pure_arm" hostname="AD3J023824001723" tests="1" failures="0" errors="1" skipped="0" time="0">
+    <properties>
+      <property name="cmd" value="bash .tmp-build/device_gate.sh（run-probe.sh 全量，纯 Rust libzd_sv.so）"/>
+      <property name="notes" value="BLOCKED：设备自会话中期持续离线（adb devices 空列表 ≥40 分钟，kill/start-server 无效）；预备脚本与两臂探针 APK 已就绪，恢复后按报告 §5 判据执行"/>
+    </properties>
+    <testcase name="run_probe_pure_full_gate" classname="device" status="not_run">
+      <error message="device offline"/>
+    </testcase>
+  </testsuite>
+  <testsuite name="device_m5_gate_oracle_arm" hostname="AD3J023824001723" tests="1" failures="0" errors="1" skipped="0" time="0">
+    <properties>
+      <property name="cmd" value="C oracle 臂全量 run-probe 对照"/>
+      <property name="notes" value="同上 BLOCKED"/>
+    </properties>
+    <testcase name="run_probe_oracle_full_gate" classname="device" status="not_run">
+      <error message="device offline"/>
+    </testcase>
+  </testsuite>
+  <testsuite name="qa_replacement_and_provenance" hostname="windows-x86_64" tests="2" failures="0" errors="0" skipped="2" time="0">
+    <properties>
+      <property name="notes" value="按任务单 §二.2：未验证通过前不得替换 QA libzd_sv.so；当前保持原 C 产物 133,312 B / f66a21dc… 未动"/>
+    </properties>
+    <testcase name="qa_libzd_sv_replace_same_sha" classname="delivery" status="not_run"/>
+    <testcase name="provenance_sec4_update" classname="delivery" status="not_run"/>
+  </testsuite>
+  <testsuite name="regression_not_run" hostname="windows-x86_64" tests="3" failures="0" errors="0" skipped="3" time="0">
+    <properties>
+      <property name="notes" value="Kotlin/Gradle 单测与 check_jni_signatures.py：无 Kotlin/JNI 声明改动（后者需 Gradle classes）；E4：任务单明令不做"/>
+    </properties>
+    <testcase name="kotlin_unit_tests" classname="not_run" status="not_run"/>
+    <testcase name="check_jni_signatures" classname="not_run" status="not_run"/>
+    <testcase name="e4_ab" classname="not_run" status="not_run"/>
+  </testsuite>
+</testsuites>
