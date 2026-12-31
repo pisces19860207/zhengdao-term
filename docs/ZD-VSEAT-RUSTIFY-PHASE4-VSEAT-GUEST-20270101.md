@@ -129,8 +129,8 @@ DONE
 
 ## 6. 清理回执（测后）
 
-- `adb uninstall com.example.zdsvprobe`（移除探针包与 App 数据，含 `files/rootfs`、`files/libzd_sv.so`、`files/zd_vseat_run.sh` 等）。
-- 删除设备作者临时文件：`/data/local/tmp/rootfs.tar`、`/data/local/tmp/zdsv-probe-stage`、`/data/local/tmp/zd_m45.so`（如有）；`/sdcard/Download/证道/rootfs/` 原资产未改。
+- 探针包 `com.example.zdsvprobe` 已不在设备：执行 `adb uninstall` 时返回 `Failure [DELETE_FAILED_INTERNAL_ERROR]`，但随后复核 `pm list packages` 计数 0、`pm path` 无输出、`/data/app/*/com.example.zdsvprobe*` 不存在（包与 App 私有数据 `files/rootfs`、`files/libzd_sv.so`、`files/zd_vseat_run.sh` 已随卸载移除）。
+- 删除设备作者临时文件：`/data/local/tmp/rootfs.tar`、`/data/local/tmp/zd_m45.so`（复核 `No such file or directory`）、`/data/local/tmp/zdsv-probe-stage`；`/data/local/tmp` 其余条目为设备既有文件未动；`/sdcard/Download/证道/rootfs/` 原资产（201,999,860 B）未改。
 - 生产包 `com.example.zhengdao.term`（0.2.7）与用户数据未触碰；本机 `.tmp-build/`（rootfs.tar/.zst、probe-out、probe-run-*、生成脚本等）已清理。
 
 ## 7. 未做边界与后续
