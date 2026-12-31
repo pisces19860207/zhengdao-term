@@ -36,6 +36,9 @@ android {
         // 不包含生产 libzd_jni.so/libzd_proot.so。
         create("vseatqa") {
         }
+        // E4 对照用 R8 变体：与 :app 的 vseatqaRel 同名匹配，jniLibs 同 vseatqa。
+        create("vseatqaRel") {
+        }
     }
 
     sourceSets {
@@ -45,6 +48,7 @@ android {
         getByName("debug").jniLibs.setSrcDirs(listOf("src/main/jniLibs"))
         getByName("release").jniLibs.setSrcDirs(listOf("src/main/jniLibs"))
         getByName("vseatqa").jniLibs.setSrcDirs(listOf("src/vseatqa/jniLibs"))
+        getByName("vseatqaRel").jniLibs.setSrcDirs(listOf("src/vseatqa/jniLibs"))
     }
 
     testOptions {

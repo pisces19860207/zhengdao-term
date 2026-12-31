@@ -256,6 +256,27 @@ fn canonical_real_dir(path: &Path, create: bool, what: &str) -> Result<PathBuf, 
         .map_err(|e| LaunchError(format!("规范化{what} {} 失败: {e}", path.display())))
 }
 
+/// rootfs 内锚点的逐级校验（P0-3 加固）：`ensure_real_dir` 只检查最后一段，
+/// 中间目录被换成软链时会把锚点创建/落盘/绑定导向 rootfs 外。这里从 rootfs
+/// 向下逐段 `symlink_metadata` 拒绝软链；缺段仅在 `create=true` 时逐级补建。
+/// rootfs 本体已在 `plan_launch` 经 `canonical_real_dir` 真实目录校验。
+fn ensure_real_dir_under(
+    rootfs: &Path,
+    path: &Path,
+    create: bool,
+    what: &str,
+) -> Result<(), LaunchError> {
+    let rel = path.strip_prefix(rootfs).map_err(|_| {
+        LaunchError(format!("{what} 锚点不在 rootfs 内: {}", path.display()))
+    })?;
+    let mut cur = rootfs.to_path_buf();
+    for comp in rel.components() {
+        cur.push(comp);
+        ensure_real_dir(&cur, create, what)?;
+    }
+    Ok(())
+}
+
 /// 宿主共享存储路径可能由系统软链提供（Android `/sdcard -> /storage/self/primary`
 /// 再落到 `/storage/emulated/0`）。这里只对明确由调用方传入的共享存储宿主根跟随软链，
 /// rootfs 内部目录仍走 `ensure_real_dir` 拒绝软链；最终返回 canonical 真实路径。
@@ -447,7 +468,7 @@ fn prepare_identity(rootfs: &Path) -> Result<GuestIdentity, LaunchError> {
     let proc_dir = rootfs.join("run/zd-proc");
     let hostname_file = proc_dir.join("hostname");
     let meminfo_file = proc_dir.join("meminfo");
-    ensure_real_dir(&proc_dir, true, "rootfs/run/zd-proc")?;
+    ensure_real_dir_under(&rootfs, &proc_dir, true, "rootfs/run/zd-proc")?;
     let host_meminfo = fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let mem_budget_kb = guest_mem_budget_kb_from_host_meminfo(&host_meminfo);
     write_regular_if_changed(&hostname_file, &format!("{GUEST_HOSTNAME}\n"), true)?;
@@ -455,7 +476,7 @@ fn prepare_identity(rootfs: &Path) -> Result<GuestIdentity, LaunchError> {
 
     let etc_dir = rootfs.join("etc");
     if etc_dir.is_dir() {
-        ensure_real_dir(&etc_dir, false, "rootfs/etc")?;
+        ensure_real_dir_under(&rootfs, &etc_dir, false, "rootfs/etc")?;
         write_regular_if_changed(
             &etc_dir.join("hostname"),
             &format!("{GUEST_HOSTNAME}\n"),
@@ -648,13 +669,14 @@ pub fn plan_launch(
         "宿主机 /sys",
     )?;
 
-    // rootfs 内部目录（必须真实目录，拒绝软链）。
+    // rootfs 内部目录（必须真实目录，拒绝软链；含中间段逐级校验）。
     let root_anchor = rootfs.join("root");
-    ensure_real_dir(&root_anchor, true, "rootfs/root 锚点")?;
+    ensure_real_dir_under(&rootfs, &root_anchor, true, "rootfs/root 锚点")?;
     let tmp_dir = rootfs.join("tmp");
+    ensure_real_dir_under(&rootfs, &tmp_dir, true, "rootfs/tmp")?;
     ensure_tmp_dir_1777(&tmp_dir, true, "rootfs/tmp")?;
     let shm_dir = rootfs.join("run/zd-shm");
-    ensure_real_dir(&shm_dir, true, "rootfs/run")?;
+    ensure_real_dir_under(&rootfs, &shm_dir, true, "rootfs/run/zd-shm")?;
     ensure_tmp_dir_1777(&shm_dir, true, "rootfs/run/zd-shm")?;
     // 默认工作区与 store 根可能是同一宿主目录（`Download/证道`）；zd_sv 拒绝重复
     // 真实 host bind，因此 `/opt/zhengdao` 用 guest 软链指向 `/workspace`，只保留一条 bind。
@@ -668,7 +690,7 @@ pub fn plan_launch(
         )?;
     } else {
         let store_anchor = rootfs.join(guest_store_root.trim_start_matches('/'));
-        ensure_real_dir(&store_anchor, true, "rootfs guest store 锚点")?;
+        ensure_real_dir_under(&rootfs, &store_anchor, true, "rootfs guest store 锚点")?;
     }
     let identity = prepare_identity(&rootfs)?;
 
@@ -770,7 +792,7 @@ pub fn plan_launch(
         rootfs.clone()
     } else {
         let p = rootfs.join(guest_cwd.trim_start_matches('/'));
-        ensure_real_dir(&p, true, "guest cwd 锚点")?;
+        ensure_real_dir_under(&rootfs, &p, true, "guest cwd 锚点")?;
         p
     };
     let cwd_canon = fs::canonicalize(&cwd_anchor)
@@ -1224,6 +1246,63 @@ mod tests {
             assert!(e.0.contains("tmp"), "{}", e.0);
         }
     }
+
+    /// P0-3 加固回归：rootfs 内中间目录被换成软链时，锚点校验必须逐级拒绝，
+    /// 不允许 `rootfs/run -> 宿主任意目录` 把 /dev/shm 私有绑定与身份落盘导向 rootfs 外。
+    #[cfg(unix)]
+    #[test]
+    fn rejects_intermediate_symlink_in_rootfs_anchors() {
+        // 场景 1：rootfs/run 本身是软链（影响 /dev/shm 绑定与 run/zd-proc 落盘）。
+        let t = TempTree::new("mid-symlink-run");
+        let outside = t.base.join("outside-run");
+        fs::create_dir_all(&outside).unwrap();
+        fs::remove_dir_all(t.cfg.rootfs.join("run")).unwrap();
+        std::os::unix::fs::symlink(&outside, t.cfg.rootfs.join("run")).unwrap();
+        let e = plan_launch(&t.cfg, &LaunchRequest::login_shell(0)).unwrap_err();
+        assert!(
+            e.0.contains("run") && e.0.contains("软链"),
+            "应逐级拒绝中间软链: {e}"
+        );
+
+        // 场景 2：rootfs/opt 是软链（影响 guest store 锚点，非默认 workspace==store
+        // 配置下仍要求真实目录锚点）。
+        let t2 = TempTree::new("mid-symlink-opt");
+        let outside2 = t2.base.join("outside-opt");
+        fs::create_dir_all(&outside2).unwrap();
+        fs::create_dir_all(t2.cfg.rootfs.join("opt")).unwrap();
+        fs::remove_dir_all(t2.cfg.rootfs.join("opt")).unwrap();
+        std::os::unix::fs::symlink(&outside2, t2.cfg.rootfs.join("opt")).unwrap();
+        let e2 = plan_launch(&t2.cfg, &LaunchRequest::login_shell(0)).unwrap_err();
+        assert!(e2.0.contains("软链"), "应逐级拒绝中间软链: {e2}");
+    }
+
+    /// P0-3 加固回归：guest cwd 锚点逐级校验（rootfs/root 中间软链拒绝；正常路径可建）。
+    #[cfg(unix)]
+    #[test]
+    fn cwd_anchor_walk_rejects_intermediate_symlink() {
+        let t = TempTree::new("mid-symlink-cwd");
+        let outside = t.base.join("outside-home");
+        fs::create_dir_all(&outside).unwrap();
+        fs::remove_dir_all(t.cfg.rootfs.join("root")).unwrap();
+        std::os::unix::fs::symlink(&outside, t.cfg.rootfs.join("root")).unwrap();
+        let mut req = LaunchRequest::login_shell(0);
+        req.cwd = "/root".to_string();
+        let e = plan_launch(&t.cfg, &req).unwrap_err();
+        assert!(e.0.contains("软链"), "应逐级拒绝中间软链: {e}");
+
+        // 逐级工具函数正常路径：缺段可建，全真实目录通过。
+        let t2 = TempTree::new("walk-ok");
+        ensure_real_dir_under(
+            &t2.cfg.rootfs,
+            &t2.cfg.rootfs.join("run/zd-shm/deep"),
+            true,
+            "测试锚点",
+        )
+        .unwrap();
+        let md = fs::symlink_metadata(t2.cfg.rootfs.join("run/zd-shm/deep")).unwrap();
+        assert!(md.is_dir() && !md.file_type().is_symlink());
+    }
+
 
     #[test]
     fn identity_mem_budget_matches_production_clamps() {

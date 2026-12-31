@@ -70,6 +70,16 @@ android {
             signingConfig = signingConfigs.getByName("debug")
             resValue("string", "app_name", "证道终端 QA")
         }
+        create("vseatqaRel") {
+            // E4 对照用 QA 包：与生产 release 同等级优化（R8 + 资源收缩、不可调试），
+            // 仍用 debug 签名 + 独立包名，便于与生产 0.2.7 并装做同机对照。
+            // 首启/性能 E4 证据以此变体为准，不得用 debug 变体充数。
+            initWith(getByName("release"))
+            applicationIdSuffix = ".vseatqa"
+            versionNameSuffix = "-qa"
+            signingConfig = signingConfigs.getByName("debug")
+            resValue("string", "app_name", "证道终端 QA")
+        }
     }
 
     // 自研引擎要 execve nativeLibraryDir 里的 libzd_proot.so（loadLibrary 的库也要求在那里），

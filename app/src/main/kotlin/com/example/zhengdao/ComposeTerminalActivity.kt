@@ -11,6 +11,7 @@ import android.content.res.Configuration
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.annotation.SuppressLint
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
@@ -509,6 +510,11 @@ class ComposeTerminalActivity : ComponentActivity() {
         return super.dispatchTouchEvent(ev)
     }
 
+    // RestrictedApi 定向豁免（不放宽全局 lint 门禁）：androidx.core 的
+    // ComponentActivity.dispatchKeyEvent 标了 @RestrictTo(LIBRARY_GROUP_PREFIX)，
+    // 但它是带 @CallSuper 的框架回调，应用层覆写是合法用法（覆写 + super 调用
+    // 均被 lint 误报）；此处只豁免本函数，其余 RestrictedApi 用法仍会被拦截。
+    @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         // 终端内的搜索/历史/确认弹窗打开时，键盘事件交给 Compose 文本控件，不再被终端拦截。
         if (overlayOpen) return super.dispatchKeyEvent(event)

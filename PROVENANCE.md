@@ -75,14 +75,14 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 | 文件 | 模块/来源 | 字节 | SHA256（小写） |
 |---|---|---|---|
 | `terminal-core/.../libzd_proot.so` | `rust/proot` | 785960 | `c65711968e70a0076d84392e1b3d333d36e8dfb3057f474c3ce862f68fcda6a4` |
-| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d` + `rust/session`；候选适配层只读编入第一方 `tools/zd-sv/vseat-host` 与 `zd_vpath_launch`，运行时默认关闭） | 14225920 | `3b43c673a4429b1ce19fa9b063dc9377c9aaed309b2fd87cb582eb39a07fa9a7` |
+| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d` + `rust/session`；候选适配层只读编入第一方 `tools/zd-sv/vseat-host` 与 `zd_vpath_launch`，运行时默认关闭） | 14226592 | `6376c588fb2b769698dbd69a59bd52a80cf218674300264c352ba8ec1922fcfc` |
 
 **QA 候选变体产物**（仅 `vseatqa` buildType 使用，不打包进生产 0.2.7；`native-core/src/vseatqa/jniLibs` 与 `terminal-core/src/vseatqa/jniLibs`，由 `rust/zdjni --no-default-features --features vseat-qa` 与 `tools/zd-sv/build-proto.sh` 重建；QA `libzd_jni.so` 编译期移除 `zd_pty`/`zd_session`/`pty_api`/`prootexec_api`，不导出 PTY/prootExec 符号）：
 
 | 变体路径 | 模块/来源 | 构建 | 字节 | SHA-256 |
 |---|---|---|---|---|
-| `native-core/src/vseatqa/jniLibs/arm64-v8a/libzd_jni.so` | `rust/zdjni`（`vseat-qa`，无 `zd_pty`/`zd_session`/`zd_proot`） | NDK r27.2.12479018，16KB 页对齐 | 14063304 | `022de74c32d94561cc85fadecc5de8b4e55766bab6de1e4f42129ceff8743141` |
-| `terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv.so` | `tools/zd-sv/zd_sv.c`（虚径 LD_PRELOAD） | NDK r27.2.12479018 clang，16KB 页对齐 | 133152 | `a1495442e205c4392bd717e67ffadb7a366e78d243da6d66aa04fb00ef7612f9` |
+| `native-core/src/vseatqa/jniLibs/arm64-v8a/libzd_jni.so` | `rust/zdjni`（`vseat-qa`，无 `zd_pty`/`zd_session`/`zd_proot`） | NDK r27.2.12479018，16KB 页对齐 | 14063864 | `a89182ed1befb4d72decb494df0f4f5fcf70aeecb8495e8c818dc46061008e8d` |
+| `terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv.so` | `tools/zd-sv/zd_sv.c`（虚径 LD_PRELOAD） | NDK r27.2.12479018 clang，16KB 页对齐 | 133312 | `f66a21dcd70ded9189de47a4d71c4897b7846f60967bd338f96603bcd59e8f9c` |
 | `terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv_launch.so` | `tools/zd-sv/zd_sv_launch.c`（`plan_launch` launcher，构建时名 `zd_sv_launch`） | NDK r27.2.12479018 clang，16KB 页对齐 | 6496 | `3cfd74ade24d24f674eafe8980ead8c494251726526c61f547f812622e4edf4a` |
 
 > **P3/P4（2026-12-17）**：原 Termux proot 四件套（GPL-2.0/LGPL-3.0/BSD-3）与 `libzstd-jni` 已整体删除。

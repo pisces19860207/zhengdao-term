@@ -335,18 +335,29 @@ fn run() -> i32 {
     let pane_pid = session.pid();
     eprintln!("ZD_VPATH_HOST_SPAWNED pane_pid={pane_pid} cols={} rows={}", a.cols, a.rows);
 
+    // P0-3 加固：超时计时起点前移到 --input-file 处理之前；输入写入改用
+    // write_input_until（poll POLLOUT 限界），PTY 缓冲满且 guest 不消费时
+    // 不再无限阻塞在计时之前。输入耗时计入同一 timeout 预算。
+    let start = Instant::now();
+    let timeout = Duration::from_millis(a.timeout_ms);
     let mut input_bytes: usize = 0;
     if let Some(path) = &a.input_file {
         let input_res: Result<usize, String> = (|| {
+            // 先 stat 拒绝非普通文件（FIFO 等路径会让 fs::read 阻塞）。
+            let md = fs::metadata(path)
+                .map_err(|e| format!("读取 --input-file {} 失败: {e}", path.display()))?;
+            if !md.is_file() {
+                return Err(format!("--input-file 不是普通文件: {}", path.display()));
+            }
             let bytes = fs::read(path)
                 .map_err(|e| format!("读取 --input-file {} 失败: {e}", path.display()))?;
             if bytes.len() > 64 * 1024 {
                 return Err(format!("--input-file 过大（{} > 65536）", bytes.len()));
             }
-            let n = session
-                .write_input(&bytes)
-                .map_err(|e| format!("写入 PTY 输入失败: {e}"))?;
-            Ok(n)
+            let budget = timeout.saturating_sub(start.elapsed());
+            session
+                .write_input_until(&bytes, budget)
+                .map_err(|e| format!("写入 PTY 输入失败: {e}"))
         })();
         match input_res {
             Ok(n) => input_bytes = n,
@@ -366,8 +377,6 @@ fn run() -> i32 {
         }
     }
 
-    let start = Instant::now();
-    let timeout = Duration::from_millis(a.timeout_ms);
     let mut total_bytes: u64 = 0;
     let mut timed_out = false;
     let mut io_error: Option<String> = None;

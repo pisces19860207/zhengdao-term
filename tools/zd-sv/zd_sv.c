@@ -4470,6 +4470,19 @@ static long identity_getsockopt(unsigned long *r)
 static long identity_fstat_guest(int fd, unsigned long ustat)
 {
     if (fd < 0 || is_internal_fd(fd) || !zfd_alive(fd)) return -EBADF;
+    /* T35 A/E4 收口：fake_root 下 fstat 走本分支，此前只做 raw fstat+uid 改写，
+     * 使 seat fd 在 glibc ttyname_r() 的 fstat-vs-stat("/dev/pts/0") rdev 校验
+     * 中露出宿主 socket 真身（真机实测 ttyname 失败根因）。这里先于 raw fstat
+     * 应用虚拟 tty 身份，与路径 stat("/dev/pts/0") 的合成身份保持一致。 */
+    if (g_vseat.configured && vseat_fd_is_seat(fd)) {
+        if (!g_vseat.active || g_vseat.failed) return -EIO;
+        struct stat st;
+        vseat_fill_fake_stat(&st);
+        if (zdsv_user_write((void *)(uintptr_t)ustat, &st, sizeof(st)) != 0) {
+            return -EFAULT;
+        }
+        return 0;
+    }
     struct stat st;
     long rr = gate6(__NR_fstat, fd, (long)(uintptr_t)&st, 0, 0, 0, 0);
     if (rr != 0) return rr;

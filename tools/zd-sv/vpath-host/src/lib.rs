@@ -570,6 +570,73 @@ impl VpathSession {
         Ok(written)
     }
 
+    /// P0-3 加固：带截止时间的 `--input-file` 写入。`write_input` 的阻塞写循环
+    /// 在 PTY 缓冲满且 guest 不消费时会无限阻塞；这里用 `poll(POLLOUT)` 限界，
+    /// 超过 `budget` 即返回错误（带已写字节数），由调用方按输入失败路径收尾。
+    pub fn write_input_until(&self, data: &[u8], budget: Duration) -> Result<usize, HostError> {
+        if data.is_empty() {
+            return Ok(0);
+        }
+        if self.write_fd < 0 {
+            return Err(HostError::Io("PTY write fd 无效".to_string()));
+        }
+        let deadline = Instant::now() + budget;
+        let timeout_err = |written: usize| {
+            HostError::Io(format!(
+                "write(pty) 超时：{budget:?} 内仅写入 {written}/{} 字节（guest 未消费）",
+                data.len()
+            ))
+        };
+        let mut written = 0usize;
+        while written < data.len() {
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(timeout_err(written));
+            }
+            let mut pfd = libc::pollfd {
+                fd: self.write_fd,
+                events: libc::POLLOUT,
+                revents: 0,
+            };
+            let remain_ms =
+                (deadline - now).as_millis().min(i32::MAX as u128) as libc::c_int;
+            let pr = unsafe { libc::poll(&mut pfd, 1, remain_ms) };
+            if pr < 0 {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::EINTR) {
+                    continue;
+                }
+                return Err(HostError::Io(format!("poll(pty) 失败: {err}")));
+            }
+            if pr == 0 {
+                return Err(timeout_err(written));
+            }
+            let n = unsafe {
+                libc::write(
+                    self.write_fd,
+                    data[written..].as_ptr() as *const libc::c_void,
+                    data.len() - written,
+                )
+            };
+            if n > 0 {
+                written += n as usize;
+                continue;
+            }
+            if n == 0 {
+                break;
+            }
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            if written > 0 {
+                break;
+            }
+            return Err(HostError::Io(format!("write(pty) 失败: {err}")));
+        }
+        Ok(written)
+    }
+
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), HostError> {
         if cols == 0 || rows == 0 {
             return Err(HostError::InvalidSpec("rows/cols 必须 > 0".to_string()));
@@ -677,4 +744,71 @@ pub fn prepare_session(
 ) -> Result<SessionSpec, HostError> {
     let plan = zd_vpath_launch::plan_launch(cfg, req).map_err(|e| HostError::InvalidSpec(e.0))?;
     SessionSpec::from_plan(plan, cols, rows, cell_width, cell_height)
+}
+
+#[cfg(all(test, unix))]
+mod input_deadline_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// 直接构造宿主侧 `sleep 30` 会话（不经过 plan_launch/rootfs），
+    /// 用于验证带截止时间的输入写入。
+    fn sleep_spec() -> SessionSpec {
+        let plan = zd_vpath_launch::LaunchPlan {
+            cmd: "/bin/sleep".to_string(),
+            cwd: std::env::temp_dir().to_string_lossy().to_string(),
+            args: vec!["/bin/sleep".to_string(), "30".to_string()],
+            env: vec!["PATH=/usr/bin:/bin".to_string()],
+            guest_program: "/bin/sleep".to_string(),
+            guest_cwd: "/tmp".to_string(),
+            rootfs: "/".to_string(),
+            home: "/root".to_string(),
+            binds: Vec::new(),
+            binds_spec: String::new(),
+            identity: zd_vpath_launch::GuestIdentity {
+                hostname: "test".to_string(),
+                hostname_file: std::path::PathBuf::from("/dev/null"),
+                meminfo_file: std::path::PathBuf::from("/dev/null"),
+                mem_budget_kb: 0,
+            },
+            warnings: Vec::new(),
+        };
+        SessionSpec {
+            plan,
+            cols: 80,
+            rows: 24,
+            cell_width: 0,
+            cell_height: 0,
+        }
+    }
+
+    /// P0-3 加固回归：guest 不消费输入且 PTY 缓冲写满时，write_input_until 必须在
+    /// 截止时间内返回错误（而不是像 write_input 一样无限阻塞在超时计时之前）。
+    #[test]
+    fn write_input_until_times_out_when_guest_not_consuming() {
+        let mut s = VpathSession::start(sleep_spec()).expect("启动 sleep 会话");
+        // 512 KiB 远超 PTY 内核缓冲；sleep 不读 stdin，写满后阻塞。
+        let data = vec![b'a'; 512 * 1024];
+        let started = std::time::Instant::now();
+        let r = s.write_input_until(&data, Duration::from_millis(400));
+        let elapsed = started.elapsed();
+        match r {
+            Err(HostError::Io(m)) => assert!(m.contains("超时"), "应报超时: {m}"),
+            other => panic!("应超时失败，实际 {:?}", other.map(|n| n)),
+        }
+        assert!(
+            elapsed >= Duration::from_millis(300) && elapsed < Duration::from_secs(5),
+            "应在预算附近返回，实际 {elapsed:?}"
+        );
+        s.shutdown();
+    }
+
+    /// 正常消费路径：小额输入写入成功。
+    #[test]
+    fn write_input_until_ok_when_buffer_has_room() {
+        let mut s = VpathSession::start(sleep_spec()).expect("启动 sleep 会话");
+        let r = s.write_input_until(b"hello", Duration::from_millis(2000));
+        assert!(matches!(r, Ok(5)), "应写入 5 字节: {r:?}");
+        s.shutdown();
+    }
 }

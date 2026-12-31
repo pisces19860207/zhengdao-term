@@ -33,6 +33,9 @@ android {
     buildTypes {
         create("vseatqa") {
         }
+        // E4 对照用 R8 变体：与 :app 的 vseatqaRel 同名匹配。
+        create("vseatqaRel") {
+        }
     }
 
     testOptions {

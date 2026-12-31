@@ -61,6 +61,10 @@ android {
         create("vseatqa") {
             buildConfigField("boolean", "VSEAT_QA", "true")
         }
+        // E4 对照用 R8 变体：与 :app 的 vseatqaRel 同名匹配，虚席强制开关同 vseatqa。
+        create("vseatqaRel") {
+            buildConfigField("boolean", "VSEAT_QA", "true")
+        }
     }
 
     sourceSets {
@@ -70,6 +74,7 @@ android {
         getByName("debug").jniLibs.setSrcDirs(listOf("src/main/jniLibs"))
         getByName("release").jniLibs.setSrcDirs(listOf("src/main/jniLibs"))
         getByName("vseatqa").jniLibs.setSrcDirs(listOf("src/vseatqa/jniLibs"))
+        getByName("vseatqaRel").jniLibs.setSrcDirs(listOf("src/vseatqa/jniLibs"))
     }
 
     compileOptions {
