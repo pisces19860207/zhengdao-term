@@ -1,0 +1,10 @@
+# host issue=2026-12-31 16:46:16.407 return=2026-12-31 16:46:17.812 rc=0
+Starting: Intent { cmp=com.example.zhengdao.term.vseatqa/com.example.zhengdao.term.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.example.zhengdao.term.vseatqa/com.example.zhengdao.term.MainActivity
+TotalTime: 200
+WaitTime: 205
+Complete
+
+

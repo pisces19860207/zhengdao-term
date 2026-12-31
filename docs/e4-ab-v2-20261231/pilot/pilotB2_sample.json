@@ -1,0 +1,22 @@
+{
+ "tag": "pilotB2",
+ "arm": "B",
+ "pkg": "com.example.zhengdao.term.vseatqa",
+ "component": "com.example.zhengdao.term.vseatqa/com.example.zhengdao.term.MainActivity",
+ "tap": "656 1563",
+ "tap_delay_s": 1.0,
+ "rec_limit_s": 15,
+ "warmup_s": 2.0,
+ "t_home": "2026-12-31 16:46:10.062",
+ "t_force_stop": "2026-12-31 16:46:11.226",
+ "t_rec_start": "2026-12-31 16:46:14.407",
+ "t_am_start_issue": "2026-12-31 16:46:16.407",
+ "t_am_start_return": "2026-12-31 16:46:17.812",
+ "am_start_rc": 0,
+ "t_meminfo": "2026-12-31 16:46:22.511",
+ "t_rec_done": "2026-12-31 16:46:29.852",
+ "pull_rc": 0,
+ "pull_out": "/sdcard/e4v2_pilotB2.mp4: 1 file pulled, 0 skipped. 32.8 MB/s (4666216 bytes in 0.136s)",
+ "mp4_bytes": 4666216,
+ "mp4_sha256": "366654cf10be44ca23d396f94ce9aba3eb11364ed0b84b1bd16ef0f4263973bd"
+}
