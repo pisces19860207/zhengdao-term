@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<testsuites name="zd-vseat-rustify-phase5-20270101" tests="68" failures="0" errors="0" skipped="17">
+<testsuites name="zd-vseat-rustify-phase5-20270101" tests="68" failures="0" errors="2" skipped="5">
   <testsuite name="cargo_test_host_zd_sv" hostname="windows-x86_64" tests="50" failures="0" errors="0" skipped="0" time="0.01">
     <properties>
       <property name="cmd" value="cargo test --offline --locked (rust/zd_sv, host std)"/>
