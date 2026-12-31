@@ -87,11 +87,16 @@ tools/zd-sv/         # C 原型与探针全部原位保留（oracle，只读使�
 | 里程碑 | 内容 | cutover（进入下一阶段）条件 |
 |---|---|---|
 | M1（本阶段） | zd_vseat 生产收编；launcher Rust 等价候选（QA `libzd_sv_launch.so` 替换为 Rust 构建，标注"中间候选，E4 不继承"）；差分底座 + lex-trim 示范 | 生产+QA `libzd_jni.so` 重编、门禁全绿、launcher 差分真机通过 |
-| M2 | `zd_sv::policy` + `zd_sv::util`（词法/内部 fd）整体搬迁，policy smoke 差分 | `smoke-policy.sh` 98 项在 Rust 路径同读数 |
-| M3 | `zd_sv::resolve`（路径解析/openat2）搬迁 | pathfuzz 950 语料 + PATH_OK 113 项同读数 |
+| M2 | `zd_sv::policy` + `zd_sv::util`（词法/内部 fd）整体搬迁，policy smoke 差分 —— **已按用户批准修订**：M2a（policy/util 决策层）已完成/通过；M2b（43 项 GLUE 行为/接线）并入 M3 附加验收（见下方 §6 修订记录） | `smoke-policy.sh` 98 项在 Rust 路径同读数（原文保留为历史；批准后 M2b 部分并入 M3 gate：M3 必须取得该 98 项在 Rust 路径全量行为同读数） |
+| M3 | `zd_sv::resolve`（路径解析/openat2）搬迁 | pathfuzz 950 语料 + PATH_OK 113 项同读数；**追加**（M2b 并入）：`smoke-policy.sh` 98 项在 Rust 路径全量行为同读数 |
 | M4 | `zd_sv::exec` + ELF loader 搬迁 | EXEC_OK 44 项 + 畸形 ELF 19 项同读数；exec/信号回归标记复现 |
 | M5（C 降为 oracle） | 分发表/信号/filter/init 收口；**Rust 版 `libzd_sv.so` 重建并替换 QA 产物**；全部 run-probe.sh 固定硬门在 Rust 产物复现；另立候选、按 §7 重新冻结契约 | 自此 `zd_sv.c` 降为只读 oracle，不再产出构建产物；Rust 版成为唯一编译入库的虚径 guest 引擎 |
 | M6（生产 cutover，C 从构建移除） | 按 §7 选定的 Rust 生产注入/启动链替换 QA→生产链；C `zd_sv.c`/`zd_sv_launch.c`/构建脚本从 APK 构建路径移除（`tools/zd-sv` 源码保留为 oracle/档案）；`ENGINE_LEGACY` 切换需用户明确放开 | 新候选完整重建 + 真机验证 + 重新预注册重跑 E4 通过 + 用户验收 |
+
+**§6 修订记录（2026-12-31，用户批准生效；原 gate 原文保留在表中作历史）**：
+- 用户于 M3 任务单首段批准 `docs/ZD-VSEAT-RUSTIFY-PHASE2-M2GATE-AMENDMENT-20261231.md`（草案状态改为"已获用户批准并生效"）：**M2a（policy/util 决策层）通过；M2b（43 项 GLUE 行为/接线）并入 M3 gate，M3 必须在 Rust 路径上取得 `smoke-policy.sh` 98 项全量行为同读数**。
+- 原 M2 gate 句子（`smoke-policy.sh` 98 项在 Rust 路径同读数）未删：作为历史保留在 M2 行 cutover 栏，并注明批准后的归属（M2b 部分并入 M3）。
+- M2b 43 项明细与依据见该草案 §5 与 `tools/zd-sv/diff/smoke-policy-mapping.txt`（CLASS=GLUE 的 43 行）。
 
 **替换后的新候选验证流程（M5/M6 均适用，旧 E4 v2 只对旧 C 候选有效、不继承）**：
 1. 从当阶段分支新建候选分支与工作树，全量重建 Rust 产物（NDK r27.2、`--release --locked --offline`、16KB RUSTFLAGS），登记字节/SHA-256/PT_LOAD 对齐/导出符号；

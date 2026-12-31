@@ -1,0 +1,34 @@
+<!-- 独立开发声明：本文件为本项目原创生成，不含对第三方源码的拷贝。 -->
+<!-- ZD-VSEAT Rustify Phase 3 测试/门禁读数（JUnit XML 形态；生成于 2026-12-31T21:33:23） -->
+<testsuites name="ZD-VSEAT-RUSTIFY-PHASE3" tests="8" failures="0" errors="0">
+  <testsuite name="phase3_m2_approval_docs" tests="0" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T21:32:33">
+    <properties>
+      <property name="notes" value="已批 M2 拆分文档更新完成：设计 §6 M2/M3 行按批准修订（原 gate 原文保留历史）+ §6 修订记录；amendment 状态改已批准并生效（含批准记录）；Phase2 报告状态更新（M2a 通过/M2b 并入 M3）。原 M2a 证据（175 差分/54/11）未改写"/>
+    </properties>
+  </testsuite>
+  <testsuite name="m3_resolve_migration" tests="1" failures="0" errors="0" skipped="1" time="0.00" mtime="2026-12-31T21:32:33">
+    <properties>
+      <property name="notes" value="NOT_RUN：zd_sv::resolve（zd_sv.c:1395-2653，35 函数/约 1,260 行 C）Rust 迁移本单未实施（见报告 §2 阻塞与评估）"/>
+    </properties>
+  </testsuite>
+  <testsuite name="m3_gate_pathfuzz_950" tests="1" failures="0" errors="0" skipped="1" time="0.00" mtime="2026-12-31T21:32:33">
+    <properties>
+      <property name="notes" value="NOT_RUN：smoke-pathfuzz.sh 950 语料需 guest Debian rootfs + 探针 App 在 App 域加载引擎执行；本机环境不成立（设备无 rootfs/探针，GitHub release 不可达 http=000，无 WSL/Linux 跑 build-rootfs.sh，AVD 为 x86_64 引擎 fail-closed）"/>
+    </properties>
+  </testsuite>
+  <testsuite name="m3_gate_paths_113" tests="1" failures="0" errors="0" skipped="1" time="0.00" mtime="2026-12-31T21:32:33">
+    <properties>
+      <property name="notes" value="NOT_RUN：smoke-paths.sh PATH_OK 113 同上环境阻塞"/>
+    </properties>
+  </testsuite>
+  <testsuite name="m3_gate_smoke_policy_98_rust_path" tests="1" failures="0" errors="0" skipped="1" time="0.00" mtime="2026-12-31T21:32:33">
+    <properties>
+      <property name="notes" value="NOT_RUN：含 M2b 43 项 GLUE 在内 98 项在 Rust 路径行为同读数——需 Rust resolve 迁移 + 真实引擎路径桥接 + 环境，本单均未具备"/>
+    </properties>
+  </testsuite>
+  <testsuite name="static_gates" tests="4" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T21:32:33">
+    <properties>
+      <property name="notes" value="check-security-gates PASS / check-declarations / git diff --check PASS（仅 docs 改动，无 Rust/产物改动；无 .so 重编）"/>
+    </properties>
+  </testsuite>
+</testsuites>

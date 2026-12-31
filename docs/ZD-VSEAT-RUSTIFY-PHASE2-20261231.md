@@ -1,8 +1,10 @@
-PARTIAL
+PARTIAL（2026-12-31 批准后更新：**M2a 经用户批准通过；M2b 43 项并入 M3；整体 Rust 化未完成**）
 
 # 证道终端虚径/虚席 Rust 化第二阶段（M2：policy/util）交付报告（2026-12-31）
 
-> **本单状态：PARTIAL（2026-12-31 收口更正，预验收口单判定）。** M2a（policy/util 决策层迁移）已完成并经 175 例真机差分验证；但**设计文档 §6 的 M2 gate 原文「smoke-policy.sh 98 项在 Rust 路径同读数」未满足**：
+> **当前状态（2026-12-31 批准后）：M2a（policy/util 决策层）经用户批准通过；M2b（43 项 GLUE 行为/接线）并入 M3 gate（M3 须在 Rust 路径取得 smoke-policy.sh 98 项全量行为同读数）。** 用户批准记录见 `docs/ZD-VSEAT-RUSTIFY-PHASE2-M2GATE-AMENDMENT-20261231.md` 首部（批准来源：2026-12-31 M3 任务单首段）；设计文档 §6 已按批准更新（原 M2 gate 原文保留为历史）。整体 Rust 化仍未完成：不替换 C 版 `zd_sv`、不产最终 APK、不重跑 E4、不宣称可生产；M5/M6 前不得宣称虚径/虚席 Rust 化完成或可替换 C 版。
+>
+> **批准前状态（历史，原样保留）：PARTIAL（2026-12-31 收口更正，预验收口单判定）。** M2a（policy/util 决策层迁移）已完成并经 175 例真机差分验证；但**设计文档 §6 的 M2 gate 原文「smoke-policy.sh 98 项在 Rust 路径同读数」未满足**：
 > - 行为级 `smoke-policy.sh` 98 项在 Rust 路径 NOT_RUN（探针环境未重建；且 43 项检查依赖 M3+ 才存在的 Rust 接线层——fd 虚拟视图/变体路径解析/magic-link reopen，M2 阶段客观不可运行）；
 > - 实际交付为 98 项**静态分类**（55 M2 决策 + 43 GLUE），43 项行为覆盖未完成；
 > - Rust policy/util 只在独立 Rust driver/差分 harness 中运行，**未接入 C zd_sv 真实执行路径**；
