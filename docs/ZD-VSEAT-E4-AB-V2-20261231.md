@@ -7,12 +7,13 @@ DONE
 | 项 | 值 |
 |---|---|
 | 分支 / 工作树 | `feat/zd-vseat-e4-ab-v2-20261231`（从 `f6db70e06bbb011a641875edb3f9d8a71f3c2855` 新建），工作树 `wt-zd-vseat-e4-ab-v2`；旧树与 E4 v1（`feat/zd-vseat-e4-ab-20261231`）只读保留未动 |
-| 预注册（冻结） | `docs/ZD-VSEAT-E4-AB-V2-PREREG-20261231.md`，commit `2242e86`（2026-12-31 16:54:29 +0800），SHA-256 `0065c5e16fc2f2feef6dbfe67b1f8994fbb15b195859975e75c5ddc178ac33e7`，163 行；冻结后脚本零改动（`git diff 2242e86 -- docs/e4-ab-v2-20261231/scripts/e4v2_perf.py docs/e4-ab-v2-20261231/scripts/e4v2_detect.py docs/e4-ab-v2-20261231/scripts/guest` 为空） |
-| 证据 + 报告提交 | 见 §7（提交后回填 commit、报告 SHA-256 与行数） |
+| 预注册（冻结） | `docs/ZD-VSEAT-E4-AB-V2-PREREG-20261231.md`，commit `2242e86`（2026-12-31 16:54:28 +0800），SHA-256 `0065c5e16fc2f2feef6dbfe67b1f8994fbb15b195859975e75c5ddc178ac33e7`，163 行；冻结后脚本零改动（`git diff 2242e86 -- docs/e4-ab-v2-20261231/scripts/e4v2_perf.py docs/e4-ab-v2-20261231/scripts/e4v2_detect.py docs/e4-ab-v2-20261231/scripts/guest` 为空） |
+| 证据 + 报告提交 | 见 §7（首次证据+报告提交 `7213937`；回填提交 `3559f44` 对报告实改 4 处，非“仅两行”；本收口 docs-only 提交；历史版本与最终回执见 §7/提交信息） |
 | 基线核对（开工 `git fetch` 后实测） | `origin/main=0435f0968c46a895be4bbe637135ca269412e392`、起点 `f6db70e06bbb011a641875edb3f9d8a71f3c2855`、`proto/zd-sv=4924734ea839f4bf3537fcb586a603f49b1c83f9`、冻结 tag `accept/20261228/zd-sv-contract^{}=d5e7ffc61f38f2e9203e6618d4d31fc556782383`，全程未动 |
 | 执行日期 / 设备 | 2026-12-31（全部正式样本同日）；荣耀 PGT-AN10，Android 17，SN `AD3J023824001723`，全程在线 |
-| 正式样本时间窗 | 功能 F1–F15：16:54:48–17:19:10；性能 R1–R5：17:19:40–17:27:26（均在预注册冻结 16:54:29 之后） |
-| 结果一句话 | **E4 v2 达到预注册标准（DONE）：功能线 B 侧 F1–F15 全 PASS（含修正后 F8 在 A、B 两臂两路径真跑；LIMITED L1–L6 照旧不计）；性能线主指标配对差中位 −0.1000s ≤ 阈值 0.3000s（B 五轮全部快于 A）→ 两条全满足。本结论仅指本单预注册标准，不等于生产准入/替代 proot/切默认，仍需作者外独立复审。** |
+| 正式样本时间窗 | 功能 F1–F15：16:54:48–17:19:10；性能 R1–R5：17:19:40–17:27:26（均在预注册冻结 16:54:28 之后） |
+| 结果一句话 | **E4 v2 达到预注册标准（DONE）：功能线 B 侧 F1–F15 全 PASS（含修正后 F8 在 A、B 两臂两路径真跑；LIMITED L1–L6 照旧不计）；性能线主指标为“主界面就绪→首个可用提示符（不含进程启动到主界面；TotalTime 单列）”，配对差中位 −0.1000s ≤ 阈值 0.3000s（B 五轮全部快于 A）→ 两条全满足。本结论仅指本单预注册标准，不等于生产准入/替代 proot/切默认；作者外独立复审已于 2026-12-31 18:52 候选级通过（阻断 0、非阻断 7），本单仅做 7 项非阻断留档收口，不改变结论。** |
+| 作者外独立复审 | 2026-12-31 18:52：**候选级通过（阻断 0、非阻断 7）**，仅指 3559f44 E4 v2 预注册范围；不自动授权合并/切默认/发版；复审时设备离线，清理独立核验 **NOT_RUN**（本单收口只读补查见 §6，不替代复审者核验） |
 
 ## 1. 两臂与产物（开工逐一重核，全部一致）
 
@@ -38,7 +39,7 @@ DONE
 | F5 | resize（含 cell 像素） | **PASS**：`TIOCGWINSZ` 32×48(xpixel1200,ypixel2048) → 分屏 16×48(ypixel1024) → 收起复原 32×48 | PASS：32×48 → 16×48 → 32×48（逐项一致） | B_b_ws_base/split/restored.txt；A_a_ws_base/split/restored.txt |
 | F6 | cwd | **PASS**：`pwd`=`/root`；`cd /workspace && pwd`=`/workspace`；`ls` 列出 agents/cache/docs/e4abv2/logs | PASS（同） | B_b_cwd.txt、A_a_cwd.txt |
 | **F8** | **剪贴板复制回环（v2 修正版）** | **PASS**（两路径，详见 §2.1） | **PASS**（两路径） | 见 §2.1 清单 |
-| F7 | IME 输入 | **PASS**：点按终端聚焦 → IME 弹出（B_f7_ime.png 可见输入法键盘）→ 输入 `id` → 回车 → guest 输出 `uid=0(root) gid=0(root) groups=0(root),…` | PASS（同；`dumpsys input_method` 实测 `mInputShown=true`） | B_f7_ime.png、A_f7_ime.png |
+| F7 | IME 输入 | **PASS（预注册范围，保留 IME 弹出截屏缺口）**：点按终端聚焦 → `input text id` → 回车 → guest 输出 `uid=0(root) gid=0(root) groups=0(root),…`；核对 `A_f7_ime.png`/`B_f7_ime.png` 实际均为 `id` 后 `uid=0(root)` 画面、未见软键盘，IME 弹出缺直接截屏证据（不伪造补图）；tap 聚焦 + `input text id` + 回车 + `uid=0(root)` 的输入输出链路有实证 | PASS（同；A 侧另有 `dumpsys input_method` 实测 `mInputShown=true`） | B_f7_ime.png、A_f7_ime.png |
 | F9 | Home 返回/会话重开 | **PASS**：Home 回桌面 → 重新 `am start` → 终端会话恢复、提示符在 | PASS（同） | B_f9_home.png、B_f9_reopen.png；A_f9_home.png、A_f9_reopen.png |
 | F10 | 退出/重开 | **PASS**：`exit` → 会话结束显示 `[Process completed]`；回车无效；force-stop 重开 → 打开终端 → 新会话提示符 | PASS（同） | B_f10_exit.png、B_f10_reopen2.png、B_f10_newsession.png；A_f10_exit.png、A_f10_enter.png、A_f10_reopen2.png、A_f10_newsession.png |
 | F11 | 强停重开+后台清理 | **PASS**：guest `sleep 300 &` PID 31853 → force-stop → 重开新会话 → 检查 `/proc/31853` 不存在（`old_proc_alive=no`） | PASS（PID 28721 → `old_proc_alive=no`） | B_b_bg_pid.txt、B_b_bgcheck.txt；A_a_bg_pid.txt、A_a_bgcheck.txt（注：guest `ps` 在 B 报 L1 错误，判据以 `/proc/<pid>` + 设备 `ps -A` 为准） |
@@ -77,9 +78,11 @@ DONE
 
 **Ctrl+V 观察项（按预注册 §2.1.1 不判 FAIL，本单未重跑）**：F8 根因排查 3172efc 已定性 Ctrl+V 按终端语义发送字面 `^V`（quoted-insert），与 xterm/Termux 同类，属设计行为；本单不将其列入 must-pass，也未在 v2 重测。
 
-## 3. 性能（预注册 §3；端到端冷启动 → 首个可用提示符）
+## 3. 性能（预注册 §3；主界面就绪→首个可用提示符，不含进程启动到主界面；TotalTime 单列）
 
 方法：`scripts/e4v2_perf.py` 每样本 HOME → force-stop → 3s 冷置 → 设备录屏 15s → 2s 预热 → 同一条 shell `am start -W -n <component>; sleep 1.0; input tap 656 1563` → 4.5s 后采 meminfo/env → 拉回录像；`scripts/e4v2_detect.py`（冻结参数，两臂统一 ROI）在视频 pts 时间轴（30fps）取 `app_ready`（主界面就绪帧）与 `prompt_first`（首个可用提示符首帧，A 为 salmon 色 `root@zhengdao:~#`，B 为白色 `root@localhost:~#`），`E2E_s=(prompt_first−app_ready)/30`。顺序预写定 AB / BA / AB / BA / AB，全部正式样本同日同设备、全程插电。
+
+口径说明：本节主指标只计 **主界面就绪帧（app_ready）→ 首个可用提示符首帧（prompt_first）**，不含进程启动到主界面段；`am start -W` 的 `TotalTime` 中位 A 200ms / B 207ms 仅作次要指标单列，不参与主指标公式或判定。
 
 | 轮（顺序） | 帧号 A: ready→prompt | A E2E(s) | 帧号 B: ready→prompt | B E2E(s) | 配对差 d=B−A(s) | A/B TotalTime(ms) | A/B PSS(KB) |
 |---|---|---|---|---|---|---|---|
@@ -100,10 +103,11 @@ DONE
 
 - **技术性排除：0 次；补跑：0 次。** 10/10 性能样本与全部功能样本均有效；无崩溃、无 adb 断连、无录屏损坏、15s 录制窗内提示符均出现（最晚 R4_A prompt 4.333s）。性能慢未被当作异常删除。
 - 冻结后新增的辅助脚本（仅取证/汇总，未改采样流程、ROI 或阈值）：`scripts/e4v2_fn.py`（功能 UI 动作与截屏助手）、`scripts/e4v2_detect_all.py`（批量调用冻结检测器）、`scripts/e4v2_dump_keys.py`（导出关键帧）、`scripts/e4v2_stats.py`（配对统计）、`scripts/guest/t3b_tt12.sh`（F3 直挂 tty 判据补证）。冻结脚本 `e4v2_perf.py` / `e4v2_detect.py` / 既有 guest 脚本零改动。
-- F3 测法修正：`t3_tty.sh` 将 stdout/stderr 重定向到文件，导致 `[ -t 1 ]/[ -t 2 ]` 在脚本内为 no；新增 `t3b_tt12.sh` 直接输出 `T0_OK/T1_OK/T2_OK/T12_DONE`，两臂均全 OK（A_f3_tt12.png、B_f3_tt12.png）。
+- F3 测法补证（`t3b_tt12.sh`，无 amendment）：`t3_tty.sh` 将 stdout/stderr 重定向到文件，导致 `[ -t 1 ]/[ -t 2 ]` 在脚本内为 no；`t3b_tt12.sh` 是预注册冻结后新增的辅助脚本，直接输出 `T0_OK/T1_OK/T2_OK/T12_DONE`，用于纠正该测法误判，两臂均全 OK（A_f3_tt12.png、B_f3_tt12.png）。F3 判据本身未变，未改采样流程/ROI/阈值/产品；属于程序性测法补证，下一轮预注册应内置。未倒签 amendment、未修改预注册文件；是否另行补正式 amendment 留复审/用户决定。
 - F8 路径① A 臂中间态：首次粘贴未加 `echo ` 前缀直接落提示符，回车后 bash 报 `CLIP_F8_CHECK: command not found`；随后加 `echo ` 前缀重贴并回车，产生第二次 `CLIP_F8_CHECK` 输出（判据满足）。
-- F8 路径② A 臂结果截屏（A_f8_a_p2_result.png）中残留 Toast 显示「已粘贴 13 个字符」，与同路径粘贴截屏「正在粘贴 496 个字符...」及终端实际执行的 496 字整屏文本不一致；B 臂路径②结果 Toast 为「已粘贴 454 个字符」与粘贴一致。仅记录该提示计数差异（不影响路径②判据：复制/粘贴 Toast + 终端出现粘贴文本 + 回车执行均已实证）。
-- R4_A 的 `app_ready` 落在 f090（3.0s），其余 A 样本为 68–72（2.27–2.40s）：该次冷启动入场动画/按钮淡入较慢，`darkbar` 签名较晚满足；按冻结检测器保留原值、未做人工调整（关键帧目视为主界面就绪），该轮 E2E 仍为 A 最大（1.3333s），配对差 −0.1000s。
+- F8 §4 Toast 描述纠正：核对截屏后确认 `A_f8_a_p2_result.png` 无 Toast；残留的「已粘贴 13 个字符」Toast 实际出现在路径①结果截屏 `A_f8_a_result.png`（对应路径① 13 字粘贴），不是路径② 496 字整屏文本的结果截屏。路径② A/B 的 496/454 字复制、粘贴与回车执行证据仍完整（`A_f8_a_p2_copy.png`、`A_f8_a_p2_paste.png`、`A_f8_a_p2_result.png` 及 B 侧对应文件），不影响 F8 两臂两路径 PASS 判定。
+- F7 IME 留档缺口：核对 `A_f7_ime.png`/`B_f7_ime.png` 与 `actions.log`：两图均显示 `id` 后 `uid=0(root)` 的画面、未见软键盘（仅终端扩展键区/底部工具栏与浮窗）；IME 弹出缺直接截屏证据，但 tap 聚焦 + `input text id` + 回车 + `uid=0(root)` 的输入输出链路有实证（A 侧另有 `dumpsys input_method` `mInputShown=true` 记录）；未伪造补图，F7 仍按预注册范围 PASS 并保留缺口说明。
+- R4_A 的 `app_ready` 落在 f090（3.0s），其余 A 样本为 68–72（2.27–2.40s）：该次启动入场动画/按钮淡入较慢，`darkbar` 签名较晚满足；按冻结检测器保留原值、未做人工调整（关键帧目视为主界面就绪），该轮 E2E 仍为 A 最大（1.3333s），配对差 −0.1000s。
 - 预注册冻结前已完成并已在 §5 登记的事项（不计正式统计）：B `adb install` 并装、B 首启 UI 授权与从缓存归档安装 Debian 13.8（`fn/bsetup1..6.png`）、两臂先导录像 `pilot/pilotA2`（E2E 1.2667s）与 `pilot/pilotB2`（E2E 1.2333s）。
 
 ## 5. 已知限制与结论边界
@@ -111,9 +115,10 @@ DONE
 1. LIMITED L1–L6 照旧（E4-PREP §2.3 口径），不计 PASS/FAIL，生产前清单不变。
 2. Ctrl+V 按预注册 §2.1 移出 must-pass（3172efc 定性为终端语义 `^V`），本单未重跑，仅作 UX 观察项。
 3. 本结论仅覆盖：该候选包（11,604,248 B / `c47e6d7b…`）、该 rootfs 归档（`da37be1d…`）、该设备（PGT-AN10 / Android 17 / SN AD3J023824001723）、2026-12-31 同日 5 配对轮；30fps 抽帧量化分辨率 33ms。
-4. E4 v2 达到预注册标准 ≠ 完整替代 proot/内核 PTY、≠ 生产准入、≠ 切生产默认、≠ 合并/发版；**仍需作者外独立复审**。
+4. E4 v2 达到预注册标准 ≠ 完整替代 proot/内核 PTY、≠ 生产准入、≠ 切生产默认、≠ 合并/发版；**作者外独立复审（2026-12-31 18:52）结论为候选级通过（阻断 0、非阻断 7）**；本单仅做 7 项非阻断报告/留档收口，不改变候选级通过结论，也不自动授权生产/合并/切默认/发版。
 5. 本单未改产品代码、未重打候选 APK、未改 `versionCode/versionName`、未改 `libzd_proot.so` / `ProotBinaries.kt PINNED` / `libzd_sv*`，生产默认 `ENGINE_LEGACY` 全程未动；未 push / 未 merge / 未打 tag / 未冻结 / 未发版。
 6. 未做边界：未跑真实 agent CLI（L6，rootfs 与 App 均无）；未测多设备/多日/多 rootfs；未测 B 臂在 Android 其他版本上的行为。
+7. 性能主指标口径：仅“主界面就绪帧（app_ready）→ 首个可用提示符首帧（prompt_first）”，不含进程启动到主界面；`am start -W` 的 `TotalTime`（中位 A 200ms / B 207ms）仅单列次要指标，不进入主指标公式或判定。
 
 ## 6. 设备清理回执（2026-12-31 17:2X 设备在线复核）
 
@@ -122,14 +127,16 @@ DONE
 - 作者测试目录 `/sdcard/Download/证道/e4abv2` 已删除（`ls` 报 No such file）；`/sdcard/Download/证道/` 仅剩用户原有项：`agents`、`cache`、`docs`、`logs`、`rootfs`、`产物`、`判决经验`、`截屏`、`技能`、`抱朴记忆`、`知识库`、`记忆`、`proot环境实测与问题清单_20261222.txt`。设备侧临时文件 `/sdcard/wt_dump.xml`、`/sdcard/e4v2_*.mp4` 已删除。
 - 进程面：`ps -A` 仅生产 App 进程 6368 与其自身 `libzd_proot.so` 链（6518 → 6534），无 QA / `libzd_sv*` 残留。
 - 全程未删除任何用户文件。
+- 清理独立核验状态：**作者外独立复审（2026-12-31 18:52）时设备离线，清理独立核验栏为 NOT_RUN**（保留原口径，不改写为“已独立通过”）。本单收口时（2026-12-31 18:56，SN AD3J023824001723 在线）做只读补查：`pm list packages --user 0 | grep zhengdao` 仅见 `com.example.zhengdao.test`/`com.example.zhengdao`/`com.example.zhengdao.term`（QA `com.example.zhengdao.term.vseatqa` 未安装，`pm path com.example.zhengdao.term.vseatqa` 为空）；`/sdcard/Download/证道/e4abv2` 不存在；生产 `com.example.zhengdao.term` versionCode 28 / versionName 0.2.7 在位；`ps -A` 未见 `zhengdao/vseatqa/libzd_sv/libzd_proot/proot` 残留进程。蓝总管 18:51 亦只读见过同状态。以上为收口时的补充事实，不是复审者的独立核验，不替代原 NOT_RUN。
 
 ## 7. 文件清单与提交
 
 | 项 | 值 |
 |---|---|
-| 预注册（冻结）commit | `2242e86`（2026-12-31 16:54:29 +0800），`docs/ZD-VSEAT-E4-AB-V2-PREREG-20261231.md`，SHA-256 `0065c5e16fc2f2feef6dbfe67b1f8994fbb15b195859975e75c5ddc178ac33e7`，163 行 |
-| 证据 + 报告首次提交 | commit `7213937`（`721393747691c7b2d729d60c3dee2b1a5a2647cd`，2026-12-31），183 files changed, 2756 insertions(+)，含本报告与 `docs/e4-ab-v2-20261231/` 全部证据（210 文件 + MANIFEST） |
-| 报告 SHA-256 / 行数 | 首次提交版（commit `7213937`）：SHA-256 `2bfed921ddf96e56d2af3251d00e16576119dabc540f332164ba981a1fbb001a`，158 行；其后仅一次回填提交更新本表两行，不改数据与判定；最终版 SHA-256/行数记录在该回填提交的提交信息中 |
+| 预注册（冻结）commit | `2242e86`（2026-12-31 16:54:28 +0800），`docs/ZD-VSEAT-E4-AB-V2-PREREG-20261231.md`，SHA-256 `0065c5e16fc2f2feef6dbfe67b1f8994fbb15b195859975e75c5ddc178ac33e7`，163 行 |
+| 证据 + 报告首次提交 | commit `7213937`（`721393747691c7b2d729d60c3dee2b1a5a2647cd`，2026-12-31），183 files changed, 2756 insertions(+)，含报告首次版（历史版 SHA/行数见该提交信息）与 `docs/e4-ab-v2-20261231/` 全部证据（210 证据文件 + MANIFEST 共 211 文件） |
+| 报告回填提交（3559f44） | commit `3559f44fc9be78eafb890789914f8f0357d58f9d`（2026-12-31）：对报告实改 **4 处**（非“仅两行”）：§7 两行表 + §7 证据计数 210→211（210 证据文件 + MANIFEST）+ §7 perf 文件计数 58→77；未改数据/阈值/判定（历史版报告 SHA/行数见该提交信息） |
+| 本收口提交（docs-only） | 仅修改本报告以收口 7 项非阻断报告/留档问题（不动预注册/证据/产品）；当前报告 SHA-256 与行数记录在本次收口提交信息与交付回执中（不在报告内写入旧版或自指 SHA/行数） |
 
 **证据目录 `docs/e4-ab-v2-20261231/`（210 个证据文件 + `MANIFEST.sha256` 共 211 文件，约 128 MB；逐文件 SHA-256 见 `MANIFEST.sha256`，SHA-256 `d54949cc8ac3fbe3d49b04e960282e63323247f1b503296c450c14290e8194fb`；清单哈希按仓库内提交内容计算，文本文件已按 git 规范化为 LF）**
 
@@ -155,4 +162,4 @@ DONE
 
 **guest 脚本（`scripts/guest/`，SHA-256 前 12 位）**：`t3_tty.sh 85bdda11cb4f`、`t3b_tt12.sh ddf82208553a`、`t5_probe.sh fdc5703aeeb4`、`t6_cwd.sh 34651a4890a6`、`t11a_bg.sh 486aa2e8a8c1`、`t11b_check.sh 6db6b96a2f42`、`t12_codes.sh f6071cee4158`、`t13_curses.sh 821dc871d31f`、`t13py.py 3bc59f63c859`、`t14_bigout.sh d390cc936d9f`（全量哈希见 `MANIFEST.sha256`）。
 
-**提交状态**：全部改动留在分支 `feat/zd-vseat-e4-ab-v2-20261231`，工作树 clean；未 push、未 merge、未切默认、未打 tag、未发版。
+**提交状态**：全部改动留在分支 `feat/zd-vseat-e4-ab-v2-20261231`，工作树 clean；未 push、未 merge、未切默认、未打 tag、未发版。本次为 docs-only 收口提交，不重写 `2242e86`/`7213937`/`3559f44`。
