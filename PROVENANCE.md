@@ -75,13 +75,13 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 | 文件 | 模块/来源 | 字节 | SHA256（小写） |
 |---|---|---|---|
 | `terminal-core/.../libzd_proot.so` | `rust/proot` | 785960 | `c65711968e70a0076d84392e1b3d333d36e8dfb3057f474c3ce862f68fcda6a4` |
-| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d` + `rust/session`；候选适配层只读编入第一方 `tools/zd-sv/vseat-host` 与 `zd_vpath_launch`，运行时默认关闭） | 14226592 | `6376c588fb2b769698dbd69a59bd52a80cf218674300264c352ba8ec1922fcfc` |
+| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d` + `rust/session`；候选适配层只读编入第一方 `tools/zd-sv/vseat-host` 与 `zd_vpath_launch`，运行时默认关闭） | 14226592 | `f0b9fdb0619b9a7060338106aa893654114749df47e16f3d8ba595f4227858fd` |
 
 **QA 候选变体产物**（仅 `vseatqa` buildType 使用，不打包进生产 0.2.7；`native-core/src/vseatqa/jniLibs` 与 `terminal-core/src/vseatqa/jniLibs`，由 `rust/zdjni --no-default-features --features vseat-qa` 与 `tools/zd-sv/build-proto.sh` 重建；QA `libzd_jni.so` 编译期移除 `zd_pty`/`zd_session`/`pty_api`/`prootexec_api`，不导出 PTY/prootExec 符号）：
 
 | 变体路径 | 模块/来源 | 构建 | 字节 | SHA-256 |
 |---|---|---|---|---|
-| `native-core/src/vseatqa/jniLibs/arm64-v8a/libzd_jni.so` | `rust/zdjni`（`vseat-qa`，无 `zd_pty`/`zd_session`/`zd_proot`） | NDK r27.2.12479018，16KB 页对齐 | 14063864 | `a89182ed1befb4d72decb494df0f4f5fcf70aeecb8495e8c818dc46061008e8d` |
+| `native-core/src/vseatqa/jniLibs/arm64-v8a/libzd_jni.so` | `rust/zdjni`（`vseat-qa`，无 `zd_pty`/`zd_session`/`zd_proot`） | NDK r27.2.12479018，16KB 页对齐 | 14063864 | `4744dd2ea4e00f1929b89559ba586bdd8df5701e246ef16451fa27e6821dfca9` |
 | `terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv.so` | `tools/zd-sv/zd_sv.c`（虚径 LD_PRELOAD） | NDK r27.2.12479018 clang，16KB 页对齐 | 133312 | `f66a21dcd70ded9189de47a4d71c4897b7846f60967bd338f96603bcd59e8f9c` |
 | `terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv_launch.so` | `tools/zd-sv/zd_sv_launch.c`（`plan_launch` launcher，构建时名 `zd_sv_launch`） | NDK r27.2.12479018 clang，16KB 页对齐 | 6496 | `3cfd74ade24d24f674eafe8980ead8c494251726526c61f547f812622e4edf4a` |
 

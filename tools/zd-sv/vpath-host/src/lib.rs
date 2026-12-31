@@ -572,7 +572,10 @@ impl VpathSession {
 
     /// P0-3 加固：带截止时间的 `--input-file` 写入。`write_input` 的阻塞写循环
     /// 在 PTY 缓冲满且 guest 不消费时会无限阻塞；这里用 `poll(POLLOUT)` 限界，
-    /// 超过 `budget` 即返回错误（带已写字节数），由调用方按输入失败路径收尾。
+    /// 且写入窗口内临时把 fd 置为非阻塞，保证 poll 返回后的 `write` 也不会
+    /// 越过 deadline 继续阻塞。只有把 `data` **全部**写完才返回 `Ok`；
+    /// 超时 / EIO / revents 异常一律返回 `Err`（错误信息带已写字节数），
+    /// 调用方不得把部分写入当成功。
     pub fn write_input_until(&self, data: &[u8], budget: Duration) -> Result<usize, HostError> {
         if data.is_empty() {
             return Ok(0);
@@ -580,6 +583,35 @@ impl VpathSession {
         if self.write_fd < 0 {
             return Err(HostError::Io("PTY write fd 无效".to_string()));
         }
+        // 临时置 O_NONBLOCK：poll 报告可写后，write 仍可能在剩余缓冲收敛时阻塞
+        // （评审阻断 1 的根因之一）。O_NONBLOCK 属 open file description，
+        // reader 线程经 dup 共享同一描述；读线程先 poll 再 read 且已处理
+        // EAGAIN，本窗口内非阻塞不改变其语义。结束时恢复原 flags，
+        // `write_input` 的阻塞语义不变。
+        let flags = unsafe { libc::fcntl(self.write_fd, libc::F_GETFL) };
+        if flags < 0 {
+            let err = io::Error::last_os_error();
+            return Err(HostError::Io(format!("fcntl(F_GETFL) 失败: {err}")));
+        }
+        if unsafe { libc::fcntl(self.write_fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            let err = io::Error::last_os_error();
+            return Err(HostError::Io(format!(
+                "fcntl(F_SETFL O_NONBLOCK) 失败: {err}"
+            )));
+        }
+        let r = self.write_input_until_nb(data, budget);
+        // 无论成败都恢复原 flags；恢复失败按 IO 错误上报，避免留下半非阻塞状态。
+        if unsafe { libc::fcntl(self.write_fd, libc::F_SETFL, flags) } < 0 {
+            let err = io::Error::last_os_error();
+            return Err(HostError::Io(format!(
+                "fcntl(F_SETFL 恢复 flags) 失败: {err}"
+            )));
+        }
+        r
+    }
+
+    /// 前提：fd 已置 O_NONBLOCK。deadline 内有界的写循环，见 `write_input_until`。
+    fn write_input_until_nb(&self, data: &[u8], budget: Duration) -> Result<usize, HostError> {
         let deadline = Instant::now() + budget;
         let timeout_err = |written: usize| {
             HostError::Io(format!(
@@ -609,7 +641,20 @@ impl VpathSession {
                 return Err(HostError::Io(format!("poll(pty) 失败: {err}")));
             }
             if pr == 0 {
+                // 剩余时间内不可写：超时失败，绝不返回部分成功。
                 return Err(timeout_err(written));
+            }
+            // revents 必须检查：POLLERR/POLLHUP/POLLNVAL 时 POLLOUT 不可信，
+            // 继续写只会拿到 EIO 或在坏 fd 上打转（评审阻断 1 根因之一）。
+            if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                return Err(HostError::Io(format!(
+                    "poll(pty) revents 异常: {:#x}（已写 {written}/{} 字节）",
+                    pfd.revents,
+                    data.len()
+                )));
+            }
+            if pfd.revents & libc::POLLOUT == 0 {
+                continue;
             }
             let n = unsafe {
                 libc::write(
@@ -623,17 +668,27 @@ impl VpathSession {
                 continue;
             }
             if n == 0 {
-                break;
+                // write 返回 0 不是成功也不是部分成功，按错误收尾。
+                return Err(HostError::Io(format!(
+                    "write(pty) 返回 0（已写 {written}/{} 字节）",
+                    data.len()
+                )));
             }
             let err = io::Error::last_os_error();
-            if err.raw_os_error() == Some(libc::EINTR) {
-                continue;
+            match err.raw_os_error() {
+                Some(libc::EINTR) => continue,
+                // 非阻塞 fd 缓冲满：回 poll 等剩余时间，不忙等。
+                // （Linux 上 EWOULDBLOCK == EAGAIN，单臂即可。）
+                Some(libc::EAGAIN) => continue,
+                _ => {
+                    return Err(HostError::Io(format!(
+                        "write(pty) 失败: {err}（已写 {written}/{} 字节）",
+                        data.len()
+                    )))
+                }
             }
-            if written > 0 {
-                break;
-            }
-            return Err(HostError::Io(format!("write(pty) 失败: {err}")));
         }
+        debug_assert_eq!(written, data.len());
         Ok(written)
     }
 
@@ -751,15 +806,15 @@ mod input_deadline_tests {
     use super::*;
     use std::time::Duration;
 
-    /// 直接构造宿主侧 `sleep 30` 会话（不经过 plan_launch/rootfs），
+    /// 直接构造宿主侧会话（不经过 plan_launch/rootfs），
     /// 用于验证带截止时间的输入写入。
-    fn sleep_spec() -> SessionSpec {
+    fn spec_for(cmd: &str, arg: &str) -> SessionSpec {
         let plan = zd_vpath_launch::LaunchPlan {
-            cmd: "/bin/sleep".to_string(),
+            cmd: cmd.to_string(),
             cwd: std::env::temp_dir().to_string_lossy().to_string(),
-            args: vec!["/bin/sleep".to_string(), "30".to_string()],
+            args: vec![cmd.to_string(), arg.to_string()],
             env: vec!["PATH=/usr/bin:/bin".to_string()],
-            guest_program: "/bin/sleep".to_string(),
+            guest_program: cmd.to_string(),
             guest_cwd: "/tmp".to_string(),
             rootfs: "/".to_string(),
             home: "/root".to_string(),
@@ -782,18 +837,44 @@ mod input_deadline_tests {
         }
     }
 
+    fn sleep_spec() -> SessionSpec {
+        spec_for("/bin/sleep", "30")
+    }
+
+    /// 构造 canonical tty 下能真实反压的输入：每行 64 字节、成行才入队。
+    /// 纯无换行流会被内核 n_tty 的 canonical 溢出路径直接丢弃（永不反压），
+    /// 那样超时场景根本不成立——评审阻断 1 的实测 Ok(524288) 即此假象。
+    fn line_input(len: usize) -> Vec<u8> {
+        let mut data = Vec::with_capacity(len + 64);
+        while data.len() < len {
+            data.extend_from_slice(&[b'a'; 63]);
+            data.push(b'\n');
+        }
+        data
+    }
+
     /// P0-3 加固回归：guest 不消费输入且 PTY 缓冲写满时，write_input_until 必须在
-    /// 截止时间内返回错误（而不是像 write_input 一样无限阻塞在超时计时之前）。
+    /// 截止时间内返回错误（而不是像 write_input 一样无限阻塞在超时计时之前），
+    /// 且错误不能是"全量写入成功"的假成功（评审阻断 1）。
     #[test]
     fn write_input_until_times_out_when_guest_not_consuming() {
         let mut s = VpathSession::start(sleep_spec()).expect("启动 sleep 会话");
-        // 512 KiB 远超 PTY 内核缓冲；sleep 不读 stdin，写满后阻塞。
-        let data = vec![b'a'; 512 * 1024];
+        // 512 KiB 成行输入远超 PTY 输入队列（4 KiB 级）+ flip 缓冲；sleep 不读
+        // stdin，反压后非阻塞写应拿 EAGAIN，poll 无可写直至超时。
+        let data = line_input(512 * 1024);
         let started = std::time::Instant::now();
         let r = s.write_input_until(&data, Duration::from_millis(400));
         let elapsed = started.elapsed();
         match r {
-            Err(HostError::Io(m)) => assert!(m.contains("超时"), "应报超时: {m}"),
+            Err(HostError::Io(m)) => {
+                assert!(m.contains("超时"), "应报超时: {m}");
+                // 超时必须是"未写完"的超时：消息里的已写字节数必须少于总量，
+                // 防止把全量写完（含内核丢弃输入的假象）误判为超时。
+                assert!(
+                    !m.contains(&format!("{}/{}", data.len(), data.len())),
+                    "超时消息不应声称写完全部字节: {m}"
+                );
+            }
             other => panic!("应超时失败，实际 {:?}", other.map(|n| n)),
         }
         assert!(
@@ -809,6 +890,18 @@ mod input_deadline_tests {
         let mut s = VpathSession::start(sleep_spec()).expect("启动 sleep 会话");
         let r = s.write_input_until(b"hello", Duration::from_millis(2000));
         assert!(matches!(r, Ok(5)), "应写入 5 字节: {r:?}");
+        s.shutdown();
+    }
+
+    /// revents/EOF 错误路径回归：guest 退出（PTY slave 全部关闭）后，master 写
+    /// 必须报错（POLLHUP → revents 异常，或 EIO），不得返回 Ok、不得挂死。
+    /// 同时覆盖"deadline 到仍未写完必须 Err"契约的错误侧实现。
+    #[test]
+    fn write_input_until_errors_after_guest_exit() {
+        let mut s = VpathSession::start(spec_for("/bin/true", "")).expect("启动 true 会话");
+        assert!(s.wait_exit_for(5000).is_some(), "/bin/true 应立即退出并被回收");
+        let r = s.write_input_until(b"hi", Duration::from_millis(1000));
+        assert!(r.is_err(), "guest 退出后写入应报错，实际 {r:?}");
         s.shutdown();
     }
 }

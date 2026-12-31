@@ -67,22 +67,27 @@
 - 5 个既有 `RestrictedApi` error（`ComposeTerminalActivity.kt` dispatchKeyEvent 覆写 + 两处 super 调用）处理：androidx.core 的 `ComponentActivity.dispatchKeyEvent` 标了 `@RestrictTo(LIBRARY_GROUP_PREFIX)`，但它是带 `@CallSuper` 的框架回调，应用层覆写合法（覆盖 + super 均被误报）。修复 = **只在该函数上加 `@SuppressLint("RestrictedApi")` 并注释理由**，不全局放宽 RestrictedApi 检查（其余受限 API 用法仍会被拦截）；替代方案（去掉 dispatchKeyEvent 挂钩会丢硬件键盘预拦截；升级 androidx 属依赖变更按用户惯例不擅自做）。
 - 复跑 `:app:lintDebug`：**0 errors, 76 warnings, 13 hints**（warnings/hints 与 052a116 基线相同）。
 - 单测复跑（Kotlin 改动后）：`:app:testDebugUnitTest` 167/0/0/1 skipped；`:terminal-core:testDebugUnitTest` 436/0/0/94 skipped —— 与基线读数一致。
+- 独立复审阻断修复（§9）无 Kotlin / 构建脚本改动，lint 与 Kotlin 单测读数沿用上表，未重跑。
 - 静态门禁全绿（本单最终源码复跑）：`check-security-gates.py` 通过（新 .so 指纹/PROVENANCE/PINNED 一致、QA 导出面干净）；`jni_bridge_manifest.py --check` 88 项；`check_jni_signatures.py` 88 个描述符一致；`check-unsafe.py` 258 处；`check-purity-and-deps.py` 通过；`check-declarations.sh` files=44；`git diff --check` 0。
 - detekt：仓库未配置，如实记录（不伪称通过）。
 
 ## 5. 项4：P0-3 加固（本单落地）
 
-1. **`vpath-host --input-file` 计时前阻塞**（`tools/zd-sv/vpath-host/src/main.rs` + `lib.rs`）：
+1. **`vpath-host --input-file` 计时前阻塞**（`tools/zd-sv/vpath-host/src/main.rs` + `lib.rs`；独立复审阻断 1 已按 §9.1 修复）：
    - 超时计时起点（`Instant::now`）前移到 `--input-file` 处理之前，输入耗时计入同一 timeout 预算；
-   - 新增 `VpathSession::write_input_until(data, budget)`：`poll(POLLOUT)` 限界的写循环，PTY 缓冲满且 guest 不消费时在预算内返回错误（带已写字节数），不再无限阻塞；
-   - 读取前先 `fs::metadata` 拒绝非普通文件（FIFO 等会让 `fs::read` 阻塞）；
-   - 新增 2 个 `#[cfg(unix)]` 单测（512KiB 写入 + 400ms 预算必须超时返回；小额写入正常成功）——本机 Windows 无 Linux 运行环境，**测试已编译通过、执行 NOT_RUN，需 Linux CI/评审环境复跑**。
-2. **`vpath-launch` rootfs 中间路径软链校验**（`tools/zd-sv/vpath-launch/src/lib.rs`）：
-   - 新增 `ensure_real_dir_under(rootfs, path, create, what)`：从 rootfs 向下逐段 `symlink_metadata` 拒绝软链、缺段逐级补建；
-   - 应用到全部 rootfs 内锚点：`rootfs/root`、`rootfs/tmp`、`rootfs/run/zd-shm`（/dev/shm 私有绑定源）、`rootfs/run/zd-proc`（身份落盘）、`rootfs/etc`、guest store 锚点、guest cwd 锚点 —— 堵住 `rootfs/run → 宿主任意目录` 这类中间软链把绑定/落盘导向 rootfs 外的通道；rootfs 本体仍走 `canonical_real_dir`（canonicalize 已消解宿主侧中间软链，无旁路）；
-   - 新增 3 个 `#[cfg(unix)]` 回归测试（中间软链 run/opt/root 各场景拒绝 + 正常逐级可建）——测试在 Windows 宿主编译通过、执行 NOT_RUN，需 Linux CI/评审环境复跑（沿用 052a116 口径：vpath-launch 宿主单测 9/9 为 Linux 读数）。
-3. **旁路复核**：QA 无手填 launcher/root/binds/transport（`SessionManager.startQaVseat` 只传 rootfs/home/workspace/storeRoot/nativeDir/guestCwd/memLimit/flags/seatDir，cmd/args/env 由 JNI 内 `plan_launch` 生成）；真机启动日志与 `libzd_sv_launch.so /bin/bash -lc exec /bin/bash -l` 进程行证明真实 plan 链生效。
+   - `VpathSession::write_input_until(data, budget)`（`lib.rs:579-672`）：写入窗口内临时把 fd 置 `O_NONBLOCK`（fcntl 置/恢复，结束恢复原 flags），`poll(POLLOUT)` 限界且**检查 revents**（POLLERR/POLLHUP/POLLNVAL 报错、EINTR 重试、pr==0 超时报错）；write `n==0` 报错；EAGAIN 回 poll 剩余时间不忙等；**只有全量写完才返回 Ok**，超时/错误一律 Err（带已写字节数）——不再出现「部分写后 break 返回 Ok」的假成功；
+   - `main.rs` `--input-file` 处理（`main.rs:386-393`）写后经 `ensure_input_complete`（`main.rs:237`）校验完整写入，不完整即报错并 125 退出，不再把 n 静默记入 input_bytes；
+   - 读取前先 `fs::metadata` 拒绝非普通文件（FIFO 等会让 `fs::read` 阻塞；沿 81a2fa3，未改）；
+   - 测试（`#[cfg(unix)]`）：512 KiB **成行**输入 + 400 ms 预算必须超时 Err 且消息不得声称写完（`lib.rs:860`；原纯无换行 `'a'` 流会被 canonical tty 的内核溢出路径直接丢弃、永不反压，复审 Linux 实跑 `Ok(524288)` 即此假象）；小额写入成功（`lib.rs:889`）；guest 退出后写入必须报错（`lib.rs:900`，覆盖 POLLHUP/EIO 错误路径）；main 完整性校验单测（`main.rs` `input_complete_tests`）。EAGAIN/EINTR 分支无确定性故障注入测试，靠超时用例间接覆盖（如实登记）；
+   - 验证：三 crate `cargo check --target aarch64-unknown-linux-gnu --all-targets` 通过（仅类型检查，未链接未实跑）；**Linux 实跑 NOT_RUN**（本机无 Docker/云主机；WSL 已装但缺「虚拟机平台」功能，用户明确不授权启用，见 §8.1），`write_input_until_times_out_when_guest_not_consuming` 的 Linux 独立实跑确认仍留待 §9.5 清单。
+2. **`vpath-launch` rootfs 中间路径软链校验**（`tools/zd-sv/vpath-launch/src/lib.rs`；独立复审阻断 2 已按 §9.2 修复）：
+   - `ensure_real_dir_under(rootfs, path, create, what)`：从 rootfs 向下逐段 `symlink_metadata` 拒绝软链、缺段逐级补建（沿 81a2fa3，未改）；
+   - 应用到全部 rootfs 内锚点：`rootfs/root`、`rootfs/tmp`、`rootfs/run/zd-shm`（/dev/shm 私有绑定源）、`rootfs/run/zd-proc`（身份落盘）、`rootfs/etc`、guest store 锚点、guest cwd 锚点（沿 81a2fa3，未改）；
+   - 阻断 2 修复：`TempTree::new` 预建 `rootfs/run`、`rootfs/root`（`lib.rs:948-949`），两个 `#[cfg(unix)]` 回归用例（`lib.rs:1258` 中间软链 run/opt 拒绝、`lib.rs:1286` cwd 锚点逐级校验）的 `remove_dir_all` 不再 NotFound；未删测试、未改断言；
+   - 验证：Windows 宿主实跑 7/7 通过（非 unix 用例）；unix 门控 4 用例 Linux 实跑 NOT_RUN（原因同上）；Linux 目标类型检查通过。
+3. **旁路复核**：QA 无手填 launcher/root/binds/transport（`SessionManager.startQaVseat` 只传 rootfs/home/workspace/storeRoot/nativeDir/guestCwd/memLimit/flags/seatDir，cmd/args/env 由 JNI 内 `plan_launch` 生成）；真机启动日志与 `libzd_sv_launch.so /bin/bash -lc exec /bin/bash -l` 进程行证明真实 plan 链生效（沿 81a2fa3 实测，未重跑）。
 4. 本单未把旧 kernel PTY 带回（QA 变体特性集与 JNI 导出面未变）。
+5. **产物边界依据**：本轮阻断修复仅触及 `tools/zd-sv` 宿主测试/候选代码——`zd_vpath_host` 不是任何 .so 的依赖（`rust/zdjni` 只依赖 `zd_vseat_host` 与 `zd_vpath_launch`）；`zd_vpath_launch` 的改动全部位于 `#[cfg(test)]` 测试模块，**生产行为零改动**。但 `tools/zd-sv/vpath-launch/src` 在 `check-security-gates.py` 的 `zd-jni-source` 源码指纹口径内（实测：修复后指纹 `ddfc194b…` 失配、回退基线后门禁通过），按 AGENTS §1 与原构建链**重编两个变体 `libzd_jni.so`**（NDK r27.2.12479018、16KB 页对齐、`--release --locked`，本机同提交）：字节数不变（14,226,592 / 14,063,864），仅内嵌指纹与 SHA-256 前进——生产 `f0b9fdb0…`、QA `4744dd2e…`；`PROVENANCE.md` §4 两行已同步；`libzd_proot.so` / `ProotBinaries.kt PINNED` / `libzd_sv.so` / `libzd_sv_launch.so` 未动。复跑 `check-security-gates.py` 通过、`check_jni_signatures.py` 88 项一致。§6 两个 QA APK 按 81a2fa3 产物保留（重编仅前进测试源码指纹，运行行为与重编后 .so 等价）；如需重新出 E4 对照包，从修复后 HEAD 重建并更新 §6 哈希。
 
 ## 6. 项5：Release/R8 与同条件对照准备
 
@@ -98,21 +103,21 @@
 - 构建命令：`./gradlew :app:assembleVseatqa :app:assembleVseatqaRel --offline --max-workers=2`；Rust 产物重建见 §7。
 - 真机冒烟（AD3J023824001723）：R8 包安装后主界面/授权检查/「安装 Debian 环境 已完成」/打开终端 → 会话 `root@localhost:~#` 正常、`libzd_sv_launch.so /bin/bash` 子进程存在 —— **R8/ProGuard 未破坏 JNI 与虚席链**。
 - legacy 对照方案：同机同 rootfs 用已安装生产 `com.example.zhengdao.term` 0.2.7（versionCode 28，卸载前实测在位）作为 legacy/proot+内核 PTY 侧；正式 E4 A/B 需单独预注册、同机同 rootfs 同日交替顺序、独立复审 —— 本单不自行宣称 E4 A/B 通过。
-- 设备收尾：QA 包（debug/R8 两轮）测试后已卸载、探针脚本与输出文件已删、无 `libzd_sv_launch.so`/proot 残留进程；生产 0.2.7 保留在位（`versionCode=28 versionName=0.2.7` 实测）。
+- 设备收尾：QA 包（debug/R8 两轮）测试后已卸载、无 `libzd_sv_launch.so`/proot 残留进程；生产 0.2.7 保留在位（`versionCode=28 versionName=0.2.7` 实测）。**修正（独立复审发现，前文「探针脚本与输出文件已删」表述不实）**：作者自建的探针脚本 `/sdcard/Download/证道/e4probe.sh`（1,742 B，2026-12-31 10:26）未删，本轮设备未连接（`adb devices` 空列表）无法执行删除，残留如实登记，待设备在线后删除并补回执；其余用户文件不动（详见 §9.4）。
 
 ## 7. 原生产物重建（NDK r27.2.12479018，本机同提交）
 
 | 产物 | 大小 (B) | SHA-256 |
 |---|---:|---|
-| 生产 `libzd_jni.so`（`native-core/src/main/jniLibs`） | 14,226,592 | `6376c588fb2b769698dbd69a59bd52a80cf218674300264c352ba8ec1922fcfc` |
-| QA `libzd_jni.so`（`native-core/src/vseatqa/jniLibs`，`--no-default-features --features vseat-qa`） | 14,063,864 | `a89182ed1befb4d72decb494df0f4f5fcf70aeecb8495e8c818dc46061008e8d` |
+| 生产 `libzd_jni.so`（`native-core/src/main/jniLibs`） | 14,226,592 | `f0b9fdb0619b9a7060338106aa893654114749df47e16f3d8ba595f4227858fd` |
+| QA `libzd_jni.so`（`native-core/src/vseatqa/jniLibs`，`--no-default-features --features vseat-qa`） | 14,063,864 | `4744dd2ea4e00f1929b89559ba586bdd8df5701e246ef16451fa27e6821dfca9` |
 | QA `libzd_sv.so`（`terminal-core/src/vseatqa/jniLibs`，`tools/zd-sv/build-proto.sh`） | 133,312 | `f66a21dcd70ded9189de47a4d71c4897b7846f60967bd338f96603bcd59e8f9c` |
 
 `libzd_sv_launch.so` 未改（SHA `3cfd74ad…` 不变）；`ProotBinaries.kt PINNED` 与生产 `libzd_proot.so`（`c6571196…`）未动；`PROVENANCE.md` §4 三行已同步。Rust 重建命令：QA `cargo build --release --locked --target aarch64-linux-android --no-default-features --features vseat-qa`；生产同命令（默认 features）；`RUSTFLAGS` 16KB 页对齐（`max/common-page-size=16384`）。注意：本机 cargo 构建 ring 需 `TMP/TEMP` 指向工作区内目录（NDK clang 对 `%TEMP%` 建临时文件被拒），已在新构建中实测规避。
 
 ## 8. 未做项与残余（生产前清单，接 052a116 §6）
 
-1. **Linux 单测执行 NOT_RUN**：本机无 Linux/WSL；`vpath-launch` 9 个既有用例 + 本单 5 个新用例、`vseat-host` 45 用例需 Linux CI/评审环境复跑（新用例编译通过已验）。
+1. **Linux 单测执行 NOT_RUN（口径修正）**：`vseat-host` 源码实数 **53** 个 `#[test]`（本报告原写 45 是 Windows 下可见数，漏计 `#[cfg(unix)]` 门控用例，已按源码计数修正）；`vpath-launch` 共 11 = 9 既有 + 本单新增 2 个 `#[cfg(unix)]` 回归用例（中间软链 run/opt 拒绝、cwd 锚点逐级校验）；`vpath-host` 共 5 = `write_input_until` 3 + 输入完整性校验 2。Linux 实跑全部 **NOT_RUN**，原因：本机无 Docker、无云主机 SSH；WSL 2.6.1 已装但缺「虚拟机平台」Windows 功能，用户本轮明确选择不授权启用。已做的替代验证（不等价于 Linux 实跑，不冒充实跑）：三 crate `cargo check --target aarch64-unknown-linux-gnu --all-targets` 全部通过（类型检查，未链接未实跑）；`vpath-launch` 非 unix 用例 Windows 宿主实跑 7/7 通过。
 2. **prootexec/runtime_launch 物理裁剪未做**：隔离证明与审计路径见 §3；物理清理需动 `rust/core` 多模块并重编双变体 .so，列后续单。
 3. **`id` 补充组 / `uname` / `realpath(/sdcard)` / `/dev/pts` 遍历 / `top`（/proc 语义）**：支持面限制，见 §2.3，不写「已完全兼容」。
 4. **真实 agent CLI**：设备与 rootfs 均无，AGENT_CLI=NOT_RUN。
@@ -120,8 +125,38 @@
 6. **052a116 未验项沿用**：字体缩放捏合、锁屏/后台长保活/Activity 重建、读超时/EOF 2s 兜底、App 用户可见开关、生产默认切换 —— 均未在本单范围。
 7. **独立复审**：本单为作者续作，需作者外独立复审门禁与设备矩阵后再谈合并/切默认/发版；生产 NO-GO 不变。
 
-## 9. 交付回执
+## 9. 独立复审阻断修复回执（2026-12-31 追加提交）
+
+独立复审（作者外）判 `81a2fa3` 退回、阻断 2 项；本节为修复回执。修复范围仅限两项阻断 + 报告/残留修正，不新增范围、不合并、不切默认、不发版、不 push。报告首行维持 `PARTIAL`：Linux 实跑缺失且独立复审未通过，不写 DONE、不宣称「加载完成/E4 通过」。
+
+### 9.1 阻断 1：`write_input_until` 阻塞写与假成功 —— 代码层已修，Linux 实跑 NOT_RUN
+- 根因：① `poll(POLLOUT)` 后未检查 revents；② master fd 阻塞模式，poll 返回后 write 仍可越过 deadline 阻塞；③ n==0 / 部分写后 EAGAIN 直接 break 返回 `Ok(written)`，是假成功；④ main 未校验完整写入，n 被静默记入 input_bytes；⑤ 原超时测试用纯无换行 512 KiB `'a'` 流，canonical tty 内核溢出路径直接丢弃该输入（永不反压），复审 Linux 实跑 `Ok(524288)` 即此假象。
+- 修法（file:line）：`vpath-host/src/lib.rs:579-612` fcntl 临时置 `O_NONBLOCK`、结束恢复原 flags；`lib.rs:614-672` 重写有界写循环：revents 异常（POLLERR/POLLHUP/POLLNVAL）报错、poll EINTR 重试、pr==0 超时 Err、write n==0 Err、EAGAIN 回 poll 剩余时间（不忙等）、**仅全量写完才 Ok**；`main.rs:386-393` + `ensure_input_complete`（`main.rs:237-245`）校验完整写入，不完整 Err → 125 退出；测试数据改 64 字节成行（`lib.rs:847-857`）使反压真实成立。不改 QTA/终端协议，不回退旧路径，`write_input` 阻塞语义不变。
+- 测试：超时回归（`lib.rs:860`，含「超时消息不得声称写完」反假成功断言）、小额成功（`lib.rs:889`）、guest 退出后必须报错（`lib.rs:900`，覆盖 POLLHUP/EIO 路径）、main 完整性校验单测（`main.rs` `input_complete_tests`）。
+- 验证：`cargo check --target aarch64-unknown-linux-gnu --all-targets` 通过；**Linux 实跑 NOT_RUN**（原因 §8.1），该用例 Linux 实跑读数留待 §9.5。
+
+### 9.2 阻断 2：TempTree 缺目录 —— 已修
+- 根因：`TempTree::new` 只建 `rootfs/{bin,etc,tmp,usr/share/zoneinfo/Asia}`，缺 `rootfs/run` 与 `rootfs/root`，两个新增 unix 用例 `remove_dir_all` NotFound。
+- 修法：`vpath-launch/src/lib.rs:948-949` 预建 `run`、`root` 两目录；其余用例不受影响，未删测试、未改断言、无假绿。
+- 验证：Windows 宿主实跑 7/7 通过；unix 门控 4 用例 Linux NOT_RUN（§8.1）。
+
+### 9.3 报告与产物修正
+- §5/§8 按实际改写：删除「编译通过」式的 Linux 表述，改为「Linux 目标类型检查通过（未链接未实跑）」；`vseat-host` 45 → 53（按源码 `#[test]` 计数）；`vpath-launch` 用例构成写清「9 既有 + 本单新增 2」；§5「P0-3 加固已完成」改为以本轮实际证据口径陈述（加固代码落地，Linux 实跑未做）；§6「探针脚本与输出文件已删」为不实表述，已改为残留登记。
+- 产物连锁（AGENTS §1）：修复触及 `tools/zd-sv/vpath-launch/src`（`#[cfg(test)]` 模块），该目录在 `zd-jni-source` 指纹口径内，按原构建链重编两个变体 `libzd_jni.so` 并同步 `PROVENANCE.md` §4（生产 `f0b9fdb0…`、QA `4744dd2e…`，字节数不变）；复跑安全门禁与 JNI 签名检查通过（§5.5）。
+
+### 9.4 设备清理回执
+- `/sdcard/Download/证道/e4probe.sh`（1,742 B，2026-12-31 10:26，作者本单生成）：**未删**。当前设备未连接（`adb devices` 返回空列表，2026-12-31 本轮实测），无法执行删除；残留如实登记，不碰用户其它文件。设备在线后删除并补回执（`adb shell rm /sdcard/Download/证道/e4probe.sh`）。
+
+### 9.5 仍留清单（E4/生产前，不因本单关闭）
+1. Linux 实跑三 crate 全量单测（目标读数：vseat-host 53/53、vpath-launch 11/11、vpath-host 5/5）与 `write_input_until_times_out_when_guest_not_consuming` 独立实跑确认——待 Linux 环境或 CI。
+2. `/sdcard/Download/证道/e4probe.sh` 删除回执——待设备在线。
+3. 正式 E4 A/B（预注册 + 同机同 rootfs 同日交替 + 独立复审）、真实 agent CLI、prootexec/runtime_launch 物理裁剪、`id` 补充组/`uname`/`realpath(/sdcard)`/`/dev/pts` 遍历/`top` 支持面限制、052a116 未验项（字体缩放捏合、锁屏/后台保活、读超时 EOF 兜底、App 开关、生产默认切换）——均沿 §8。
+4. 状态维持 `PARTIAL` + 独立复审未通过；生产仍 proot + 内核 PTY，NO-GO 不变。
+
+## 10. 交付回执
 
 - 分支：`feat/zd-vseat-e4-prep-20261231`（基线 `052a116c7bd2b79e8a0903a7d198e321fc1e07e4`）；工作树 `wt-zd-vseat-e4-prep` 提交后 clean。
-- 改动清单：`tools/zd-sv/zd_sv.c`（fstat 虚拟 tty 身份）；`tools/zd-sv/vpath-launch/src/lib.rs`（逐级软链校验 + 3 测试）；`tools/zd-sv/vpath-host/src/{main.rs,lib.rs}`（计时前移 + `write_input_until` + 2 测试）；`ComposeTerminalActivity.kt`（定向 `@SuppressLint("RestrictedApi")`）；四模块 build.gradle.kts（`vseatqaRel`）；`PROVENANCE.md` §4 三行；三个 .so 同提交。
-- 验证：lint 0 error、Kotlin 单测 436+167 全绿、静态门禁 7 项全绿、真机 tty/TUI/作业控制/进程面实测（§2.3/§3/§5）、R8 包冒烟；未执行范围（Linux 单测、正式 E4 A/B、agent CLI）如实标注。
+- 改动清单（81a2fa3 主体）：`tools/zd-sv/zd_sv.c`（fstat 虚拟 tty 身份）；`tools/zd-sv/vpath-launch/src/lib.rs`（逐级软链校验 + 2 测试）；`tools/zd-sv/vpath-host/src/{main.rs,lib.rs}`（计时前移 + `write_input_until`）；`ComposeTerminalActivity.kt`（定向 `@SuppressLint("RestrictedApi")`）；四模块 build.gradle.kts（`vseatqaRel`）；`PROVENANCE.md` §4 三行；三个 .so 同提交。
+- 改动清单（§9 阻断修复追加提交）：`tools/zd-sv/vpath-host/src/lib.rs`（O_NONBLOCK 窗口 + revents/超时/部分写修复 + 测试 3 个）；`tools/zd-sv/vpath-host/src/main.rs`（`ensure_input_complete` 完整写入校验 + 测试 2 个）；`tools/zd-sv/vpath-launch/src/lib.rs`（TempTree 预建 run/root）；`native-core/src/{main,vseatqa}/jniLibs/arm64-v8a/libzd_jni.so`（指纹前进重编，字节数不变）；`PROVENANCE.md` §4 两行（生产/QA `libzd_jni.so` SHA-256）；`docs/ZD-VSEAT-E4-PREP-20261231.md`（§4/§5/§6/§7/§8 修正 + §9 回执）。Kotlin / 构建脚本 / `libzd_proot.so` / `PINNED` / `libzd_sv*.so` 无改动（依据见 §5.5）。
+- 验证（81a2fa3 主体）：lint 0 error、Kotlin 单测 436+167 全绿、静态门禁 7 项全绿、真机 tty/TUI/作业控制/进程面实测（§2.3/§3/§5）、R8 包冒烟；未执行范围（Linux 单测、正式 E4 A/B、agent CLI）如实标注。
+- 验证（§9 追加提交）：vpath-launch Windows 实跑 7/7；三 crate Linux 目标（aarch64-unknown-linux-gnu）`cargo check --all-targets` 通过；双变体 `libzd_jni.so` NDK r27 重编（`--release --locked`，16KB 页对齐）并复跑 `check-security-gates.py`（通过）与 `check_jni_signatures.py`（88 项一致）；**Linux 实跑 NOT_RUN（§8.1 原因）**；设备残留未删（§9.4）；lint/Kotlin 单测未受影响未重跑（§4）。

@@ -230,6 +230,37 @@ fn push_kv(lines: &mut Vec<(String, String)>, k: &str, v: impl ToString) {
     lines.push((k.to_string(), v.to_string()));
 }
 
+/// 输入完整性校验（评审阻断 1）：`--input-file` 的写入必须全量落账，
+/// 不完整即报错并由调用方非零退出，不得静默截断后把 n 记入 input_bytes。
+/// `write_input_until` 的契约是"只有全量写完才返回 Ok"，这里再拦一道，
+/// 防止未来实现回归时输入被截断。
+fn ensure_input_complete(written: usize, total: usize) -> Result<usize, String> {
+    if written == total {
+        Ok(written)
+    } else {
+        Err(format!(
+            "输入写入不完整：{total} 字节仅写入 {written}，拒绝截断"
+        ))
+    }
+}
+
+#[cfg(test)]
+mod input_complete_tests {
+    use super::ensure_input_complete;
+
+    #[test]
+    fn full_write_is_ok() {
+        assert_eq!(ensure_input_complete(5, 5), Ok(5));
+        assert_eq!(ensure_input_complete(0, 0), Ok(0));
+    }
+
+    #[test]
+    fn partial_write_is_rejected() {
+        assert!(ensure_input_complete(3, 5).is_err());
+        assert!(ensure_input_complete(0, 5).is_err());
+    }
+}
+
 fn run() -> i32 {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     let a = match parse_args(&raw_args) {
@@ -355,9 +386,10 @@ fn run() -> i32 {
                 return Err(format!("--input-file 过大（{} > 65536）", bytes.len()));
             }
             let budget = timeout.saturating_sub(start.elapsed());
-            session
+            let n = session
                 .write_input_until(&bytes, budget)
-                .map_err(|e| format!("写入 PTY 输入失败: {e}"))
+                .map_err(|e| format!("写入 PTY 输入失败: {e}"))?;
+            ensure_input_complete(n, bytes.len())
         })();
         match input_res {
             Ok(n) => input_bytes = n,

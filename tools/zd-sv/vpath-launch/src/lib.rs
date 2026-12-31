@@ -943,6 +943,10 @@ mod tests {
                 rootfs.join("bin"),
                 rootfs.join("etc"),
                 rootfs.join("tmp"),
+                // run/root 是逐级软链校验用例的操作锚点：TempTree 必须预建真实目录，
+                // 否则用例里的 remove_dir_all 会 NotFound（评审阻断 2 根因）。
+                rootfs.join("run"),
+                rootfs.join("root"),
                 rootfs.join("usr/share/zoneinfo/Asia"),
                 home.clone(),
                 workspace.clone(),
