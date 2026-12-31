@@ -8,7 +8,7 @@
 //!   其代码头与共享布局**不等于最终生产接口**；
 //! - 本 crate 按 §2 模块映射逐族搬迁，每族须过对应 smoke/probe 真机硬门 + 差分语料；
 //! - 全部族迁移并重建后，C 版才降为纯 oracle、最终从 APK/构建路径移除；
-//!  在此之前不得宣称"虚径已 Rust 化"或"已可替换 C 版 zd_sv"。
+//!   在此之前不得宣称"虚径已 Rust 化"或"已可替换 C 版 zd_sv"。
 //!
 //! 代码头边界说明（逐条对应 `tools/zd-sv/zd_sv.c:1-19`，迁移中不得丢失）：
 //! - aarch64 Android 原型（进程内 SECCOMP_RET_TRAP + SIGSYS 系统调用虚拟化）；
@@ -30,14 +30,35 @@
 //! - fail-closed：初始化/安装 filter 失败退出 127 或 SECCOMP_RET_KILL_PROCESS，
 //!   不降级为 ALLOW。
 
+#![cfg_attr(not(feature = "std"), no_std)]
+
+pub mod abi;
 pub mod policy;
 pub mod util;
 
+pub mod resolve;
+pub mod sys;
+
 pub use policy::{
-    open_flags_need_write, policy_check_resolved, policy_comp_eq, policy_guest_path_protected,
-    proc_self_subpath_allowed, proc_suffix_allowed, sys_suffix_allowed, PolicyCheck,
+    open_flags_need_write, policy_check_resolved_raw, policy_comp_eq, policy_guest_path_protected,
+    proc_self_subpath_allowed, proc_suffix_allowed_with, sys_suffix_allowed, PolicyCheck,
 };
+#[cfg(feature = "std")]
+pub use policy::{policy_check_resolved, proc_suffix_allowed};
 pub use util::{
-    claim_internal_fd_raw, close_range_skip_internal, getdents64_filter, proc_lex_trim_dots,
-    zlex_norm, zscat, zscmp, zscpy, zslen, zsncmp, BindEntry, BindTable, CloseRangePlan, Gate6Call,
+    proc_lex_trim_dots, zlex_norm, zscat, zscmp, zscpy, zslen, zsncmp, Gate6Call, ZD_MAX_BINDS,
+    ZD_MAX_PATH,
 };
+#[cfg(feature = "std")]
+pub use util::{
+    claim_internal_fd_raw, close_range_skip_internal, getdents64_filter, BindEntry, BindTable,
+    CloseRangePlan,
+};
+
+/// no_std（引擎内嵌 staticlib）下的 panic 兜底：fail-closed 直接退出 127，
+/// 不允许展开/回落到未定义行为。
+#[cfg(not(feature = "std"))]
+#[panic_handler]
+fn zd_rs_panic(_info: &core::panic::PanicInfo) -> ! {
+    sys::abort()
+}

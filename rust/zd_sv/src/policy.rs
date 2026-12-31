@@ -6,13 +6,12 @@
 //! 等价性口径：
 //! - 白名单/隐藏/只读/fail-closed 语义逐项对应，不扩大允许面、不丢拒绝分支；
 //! - `zgettid`/`zgetpid`/`is_internal_fd` 在 C 侧为全局态，Rust 侧以参数
-//!   （`tid`/`pid`）与 `BindTable` 注入（差分驱动两侧注入相同值）；
-//! - `policy_check_resolved` 的 `fd_to_host_path` 为内核回查 glue（M3+ 接入），
-//!   本层以注入的目录宿主路径代替，决策核逐字节等价。
+//!   （`pid`/`tid`）与谓词 `is_internal` 注入（差分驱动与 M3 引擎桥各自注入真实值）；
+//! - `policy_check_resolved` 的 `fd_to_host_path` 为内核回查 glue：M2 差分驱动注入
+//!   目录宿主路径，M3 引擎桥（`resolve.rs`）注入 Rust 侧 `fd_to_host_path` 结果；
+//!   决策核 `policy_check_resolved_raw` 二者共用，逐字节等价。
 
-use crate::util::{
-    proc_lex_trim_dots, proc_parse_fd_digits, zscmp, zslen, zsncmp, BindEntry, BindTable,
-};
+use crate::util::{proc_lex_trim_dots, proc_parse_fd_digits, zscmp, zslen, zsncmp};
 
 /// C `policy_comp_eq`（zd_sv.c:1213）。
 pub fn policy_comp_eq(s: &[u8], lit: &[u8]) -> bool {
@@ -105,9 +104,14 @@ pub fn proc_self_subpath_allowed(sub: &[u8], tid: i32) -> i32 {
     0
 }
 
-/// C `proc_suffix_allowed`（zd_sv.c:1267）：/proc bind 内宿主路径后缀决策。
-/// 含内部 fd 目录项隐藏（/proc/**/fd/<internal> → 0）。
-pub fn proc_suffix_allowed(suf: &[u8], pid: i32, tid: i32, table: &BindTable) -> i32 {
+/// C `proc_suffix_allowed`（zd_sv.c:1267）决策核：/proc bind 内宿主路径后缀决策。
+/// 含内部 fd 目录项隐藏（/proc/**/fd/<internal> → 0）。零分配（引擎 no_std 路径共用）。
+pub fn proc_suffix_allowed_with(
+    suf: &[u8],
+    pid: i32,
+    tid: i32,
+    is_internal: &dyn Fn(i32) -> bool,
+) -> i32 {
     if suf.is_empty() || suf[0] != b'/' {
         return 0;
     }
@@ -137,7 +141,7 @@ pub fn proc_suffix_allowed(suf: &[u8], pid: i32, tid: i32, table: &BindTable) ->
                     fdn = fdn * 10 + (suf[q] - b'0') as i32;
                     q += 1;
                 }
-                if digits > 0 && q == suf.len() && table.is_internal_fd(fdn) {
+                if digits > 0 && q == suf.len() && is_internal(fdn) {
                     return 0;
                 }
                 break;
@@ -168,7 +172,7 @@ pub fn proc_suffix_allowed(suf: &[u8], pid: i32, tid: i32, table: &BindTable) ->
             }
         }
     }
-    // own-pid 分支：全数字、≤10 位（C: ++digits > 9 即拒）、等于 getpid。
+    // own-pid 分支：全数字、≤9 位（C: ++digits > 9 即拒）、等于 getpid。
     let mut pidv: i32 = 0;
     let mut digits = 0;
     for &c in c1.iter() {
@@ -191,6 +195,17 @@ pub fn proc_suffix_allowed(suf: &[u8], pid: i32, tid: i32, table: &BindTable) ->
         return 0;
     }
     proc_self_subpath_allowed(&rest[1..], tid)
+}
+
+/// C `proc_suffix_allowed`（zd_sv.c:1267）的 `BindTable` 版（M2 差分驱动/host 测试用）。
+#[cfg(feature = "std")]
+pub fn proc_suffix_allowed(
+    suf: &[u8],
+    pid: i32,
+    tid: i32,
+    table: &crate::util::BindTable,
+) -> i32 {
+    proc_suffix_allowed_with(suf, pid, tid, &|fd| table.is_internal_fd(fd))
 }
 
 /// C `sys_suffix_allowed`（zd_sv.c:1321）：/sys bind 内仅三个 CPU 静态文件。
@@ -217,16 +232,24 @@ pub enum PolicyCheck {
     Hidden,
 }
 
-/// C `policy_check_resolved` 决策核（zd_sv.c:1338-1391）：
-/// `dir_host` 注入 `fd_to_host_path(dirfd)` 的结果（None = 查询失败 → 隐藏，
-/// fail-closed）；`name` 为最终组件（空串或 "." 视作目录本身）。
-pub fn policy_check_resolved(
-    entry: &BindEntry,
+/// C `policy_check_resolved`（zd_sv.c:1338-1391）决策核（零分配；M2 差分驱动与
+/// M3 引擎桥共用）：
+/// - `kind`/`bind_host` 来自当前 bind（调用方已处理 NULL/NORMAL 早退语义——
+///   这里同样先判 `kind == ZD_BIND_NORMAL` 返回 Allowed{0}）；
+/// - `dir_host` 注入 `fd_to_host_path(dirfd)` 的结果（None = 查询失败 → 隐藏，
+///   fail-closed；切片长度即 C 的 `zslen(dir)`，调用方负责为其内容）；
+/// - `name` 为最终组件内容（空串或 "." 视作目录本身）；
+/// - `pid`/`tid` 为 C `zgetpid()`/`zgettid()`；`is_internal` 为 C `is_internal_fd()`。
+pub fn policy_check_resolved_raw(
+    kind: i32,
+    bind_host: &[u8],
     dir_host: Option<&[u8]>,
     name: &[u8],
-    table: &BindTable,
+    pid: i32,
+    tid: i32,
+    is_internal: &dyn Fn(i32) -> bool,
 ) -> PolicyCheck {
-    if entry.kind == crate::util::ZD_BIND_NORMAL {
+    if kind == crate::util::ZD_BIND_NORMAL {
         return PolicyCheck::Allowed { out_ro: 0 };
     }
     // char dir[1024]
@@ -235,45 +258,46 @@ pub fn policy_check_resolved(
         _ => return PolicyCheck::Hidden,
     };
     let mut dl = zslen(dir);
-    // while (dl > 1 && dir[dl-1] == '/') dir[--dl] = 0;
+    // while (dl > 1 && dir[dl-1] == '/') dl--;
     while dl > 1 && dir[dl - 1] == b'/' {
         dl -= 1;
     }
     let dir = &dir[..dl];
     let dot = name.is_empty() || zscmp(name, b".") == 0;
     // char host[2048]
-    let host: Vec<u8> = if !dot {
+    let mut host = [0u8; 2048];
+    let hlen: usize;
+    if !dot {
         let nl = zslen(name);
         if dl + 1 + nl + 1 > 2048 {
             return PolicyCheck::Hidden;
         }
-        let mut h = Vec::with_capacity(dl + 1 + nl);
-        h.extend_from_slice(dir);
-        h.push(b'/');
-        h.extend_from_slice(name);
-        h
+        host[..dl].copy_from_slice(dir);
+        host[dl] = b'/';
+        host[dl + 1..dl + 1 + nl].copy_from_slice(&name[..nl]);
+        hlen = dl + 1 + nl;
     } else {
         if dl + 1 > 2048 {
             return PolicyCheck::Hidden;
         }
-        dir.to_vec()
-    };
-    let mut bh = zslen(&entry.host);
-    while bh > 1 && entry.host[bh - 1] == b'/' {
+        host[..dl].copy_from_slice(dir);
+        hlen = dl;
+    }
+    let host = &host[..hlen];
+    let mut bh = zslen(bind_host);
+    while bh > 1 && bind_host[bh - 1] == b'/' {
         bh -= 1;
     }
-    if bh == 0 || host.len() < bh || zsncmp(&host, &entry.host[..bh], bh) != 0 {
+    if bh == 0 || host.len() < bh || zsncmp(host, bind_host, bh) != 0 {
         return PolicyCheck::Hidden;
     }
-    // C: host[bh] 读缓冲内 NUL（host==bind host 时 host[bh]=='\0' 合法通过）；
-    // Rust 越界等价于 NUL。
-    let at = host.get(bh).copied().unwrap_or(0);
-    if at != 0 && at != b'/' {
+    // C: host[bh] != 0 && host[bh] != '/' → 隐藏（host 为 NUL 结尾缓冲）。
+    if host.len() > bh && host[bh] != b'/' {
         return PolicyCheck::Hidden;
     }
-    let suf = &host[bh.min(host.len())..];
-    let ok = if entry.kind == crate::util::ZD_BIND_PROC {
-        proc_suffix_allowed(suf, table_pid_of(table), table_tid_of(table), table)
+    let suf: &[u8] = if bh < host.len() { &host[bh..] } else { &[] };
+    let ok = if kind == crate::util::ZD_BIND_PROC {
+        proc_suffix_allowed_with(suf, pid, tid, is_internal)
     } else {
         sys_suffix_allowed(suf)
     };
@@ -283,14 +307,24 @@ pub fn policy_check_resolved(
     PolicyCheck::Allowed { out_ro: 1 }
 }
 
-// C 侧 zgetpid/zgettid 由引擎 syscall 提供；M2 模型下 policy_check_resolved
-// 的 proc 分支经由 proc_suffix_allowed 需要注入 pid/tid。差分驱动两侧注入
-// 同值（默认 0 与引擎接入无关，只影响 own-pid/task 分支的决策一致性）。
-fn table_pid_of(_t: &BindTable) -> i32 {
-    0
-}
-fn table_tid_of(_t: &BindTable) -> i32 {
-    0
+/// C `policy_check_resolved` 的 M2 差分/host 测试版（注入 `BindTable`，pid/tid=0，
+/// 与 M2 差分驱动口径一致；引擎路径用 `policy_check_resolved_raw` 注入真实值）。
+#[cfg(feature = "std")]
+pub fn policy_check_resolved(
+    entry: &crate::util::BindEntry,
+    dir_host: Option<&[u8]>,
+    name: &[u8],
+    table: &crate::util::BindTable,
+) -> PolicyCheck {
+    policy_check_resolved_raw(
+        entry.kind,
+        &entry.host,
+        dir_host,
+        name,
+        0,
+        0,
+        &|fd| table.is_internal_fd(fd),
+    )
 }
 
 /// C `open_flags_need_write`（zd_sv.c:1374）。
@@ -321,7 +355,7 @@ pub fn policy_guest_path_protected(gp: &[u8]) -> i32 {
 // 引用保持：proc_lex_trim_dots 属同 crate util（词法层回归仍由其差分覆盖）。
 const _: fn(&[u8], &mut [u8]) -> i32 = proc_lex_trim_dots;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
     use crate::util::{BindEntry, BindTable, ZD_BIND_PROC};
@@ -446,6 +480,79 @@ mod tests {
         assert_eq!(
             policy_check_resolved(&e, Some(b"/hostroot/proc"), b"uptime", &t),
             PolicyCheck::Hidden
+        );
+    }
+
+    #[test]
+    fn raw_decision_core_reports_ro_and_internal_fd() {
+        let is_internal = |fd: i32| fd == 2050;
+        // 引擎路径：真实 pid/tid 注入 + is_internal 谓词。
+        assert_eq!(
+            policy_check_resolved_raw(
+                ZD_BIND_PROC,
+                b"/hostroot/proc",
+                Some(b"/hostroot/proc/self"),
+                b"fd",
+                4242,
+                4242,
+                &is_internal
+            ),
+            PolicyCheck::Allowed { out_ro: 1 }
+        );
+        assert_eq!(
+            policy_check_resolved_raw(
+                ZD_BIND_PROC,
+                b"/hostroot/proc",
+                Some(b"/hostroot/proc/self/fd"),
+                b"2050",
+                4242,
+                4242,
+                &is_internal
+            ),
+            PolicyCheck::Hidden
+        );
+        // 尾部斜杠裁剪 + bind_host 带尾斜杠。
+        assert_eq!(
+            policy_check_resolved_raw(
+                ZD_BIND_PROC,
+                b"/hostroot/proc/",
+                Some(b"/hostroot/proc/self/"),
+                b"maps",
+                4242,
+                4242,
+                &is_internal
+            ),
+            PolicyCheck::Allowed { out_ro: 1 }
+        );
+        // own-pid 分支用注入 pid 匹配。
+        assert_eq!(
+            policy_check_resolved_raw(
+                ZD_BIND_PROC,
+                b"/hostroot/proc",
+                Some(b"/hostroot/proc/4242"),
+                b"maps",
+                4242,
+                4242,
+                &is_internal
+            ),
+            PolicyCheck::Allowed { out_ro: 1 }
+        );
+        assert_eq!(
+            policy_check_resolved_raw(
+                ZD_BIND_PROC,
+                b"/hostroot/proc",
+                Some(b"/hostroot/proc/4243"),
+                b"maps",
+                4242,
+                4242,
+                &is_internal
+            ),
+            PolicyCheck::Hidden
+        );
+        // NORMAL bind 不置 ro。
+        assert_eq!(
+            policy_check_resolved_raw(0, b"", None, b".", 1, 1, &is_internal),
+            PolicyCheck::Allowed { out_ro: 0 }
         );
     }
 }

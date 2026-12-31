@@ -20,3 +20,19 @@
 决策 + 词法/内部 fd 行为）。43 项 M3+ 接线层检查（fd 虚拟视图/变体路径
 解析/magic-link reopen 等）不在本证据范围内，见
 docs/ZD-VSEAT-RUSTIFY-PHASE2-M2GATE-AMENDMENT-20261231.md（待批草案）。
+
+M3（resolve Rust 化 + 行为门禁）证据（2026-12-31，真机 AD3J023824001723）：
+- m3_c_baseline_app_result.txt   C 基线全量 app_result（b983ff3 探针，C 引擎）：
+  PATH_OK=114 / PATHFUZZ_CASES=950(COV_CELLS=503,NOVEL=142,ESCAPE=211) / POLICY_CHECKS=98；
+  SHA-256 38bf0e5dc6af0b8ce4cad8a0c71370ec83d53223587d3ad1584e78517bdeb1f0。
+- m3_rust_path_app_result.txt    Rust resolve 混合构建（ZD_RESOLVE_RUST）全量
+  run-probe app_result：三套件区块与 C 基线逐行一致；SHA-256
+  0d97bd6c79aa99b087f59ed0ccfab362fa114f00b246588186c88e9c11e424eb。
+- m3_rust_path_run_probe.txt     该次 run-probe 完整日志（含 build-probe 构建标识
+  ZD_RESOLVE_IMPL=rust-resolve-m3、ZD_RS_EXPORTED_SYMBOLS=38、ZD_ORACLE_C_SYMBOLS=36、
+  文件 SHA-256、固定硬门标记结果与最终 ALL_EXIT_OK=0/缺 ALL_EXIT_OK=1）。
+- m3_rust_path_direct_{paths,pathfuzz,policy}.out 与
+  m3_c_oracle_recheck_direct_{paths,pathfuzz,policy}.out：同机直跑三套件原始输出，
+  两臂逐字节一致（PATH_OK=114 / 950(503,142,211) / POLICY_CHECKS=98）。
+- m3_c_rust_direct_suite_diff.txt 对照汇总（构建哈希、读数、run-probe 说明、缺陷复记）。
+- 复现对照：python3 tools/zd-sv/diff/m3-compare-readings.py <c_app_result> <rust_app_result>。

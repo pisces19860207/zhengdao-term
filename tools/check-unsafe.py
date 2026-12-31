@@ -32,6 +32,8 @@ ALLOWED_PREFIXES = (
     "rust/pty/src/",            # openpty/ioctl/termios 系统调用 ABI
     "rust/session/src/host.rs", # 会话宿主进程组/信号/PTY syscall
     "rust/zd_vseat/src/unix.rs", # 虚席 host 共享页 mmap/volatile、fork/kill/waitpid/poll/recv 薄封装
+    "rust/zd_sv/src/sys.rs",    # zd_sv M3 resolve 桥唯一 unsafe 边界：C 引擎态 FFI/raw syscall 门薄封装
+    "rust/zd_sv_launch/src/main.rs", # 启动器 Rust 等价：execv/perror 薄 FFI（M1 新增，M3 补登记）
     "rust/zdjni/src/",          # JNI FFI：唯一 Kotlin↔Rust 边界
     "rust/core/src/android_jni.rs",  # jni 0.21 指针桥接（仅平台证书验证器初始化）
     "rust/scene3d/src/renderer.rs",  # wgpu 外部句柄/GPU 资源 FFI

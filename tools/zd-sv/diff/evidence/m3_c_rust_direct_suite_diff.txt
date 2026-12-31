@@ -1,0 +1,52 @@
+M3 C oracle vs Rust resolve 混合构建 · 三套件直接对跑对照（独立开发声明：本文件为本项目原创）
+==========================================================================================
+
+环境：真机 AD3J023824001723（arm64-v8a / PAGE_SIZE=4096 / Android App 域）
+      probe 包 com.example.zdsvprobe（2026-12-31 M3 探针），guest rootfs
+      /data/user/0/com.example.zdsvprobe/files/rootfs（debian-13.8-base-arm64，
+      202,999,860 B zst，SHA-256 da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db）
+驱动：run-as com.example.zdsvprobe → libzd_sv_launch.so（LD_PRELOAD=files/libzd_sv.so）→
+      /bin/bash --noprofile --norc <smoke 脚本>（脚本由 run-probe 部署到 rootfs/tmp/）。
+
+一、两个被测构建（同源 tools/zd-sv/zd_sv.c + rust/zd_sv）
+  C oracle（当前树，ZD_RESOLVE_IMPL=c，无 -DZD_RESOLVE_RUST）：
+    libzd_sv_c2.so  133,440 B  SHA-256 e0801a1b31fa355aa2e30dce991741c2fd70d872b852911ce3748ec0cdbc3368
+    标识串：ZD_RESOLVE_IMPL=oracle-c
+  Rust 混合（当前树，-DZD_RESOLVE_RUST + libzd_sv.a staticlib）：
+    libzd_sv_rust.so 1,265,792 B SHA-256 8f1b9dcc71fdf639ef4d7c0bd5812ae1aae6d71825bd38f1ec48a82a80fb4b97
+    标识串：ZD_RESOLVE_IMPL=rust-resolve-m3
+    符号：T zd_rs_* 37 个（36 个 resolve 分发目标 + zd_rs_resolve_abi_selfcheck）；
+          *_oracle_c 36 个（C oracle 原函数保留编译，经 used 锚点表钉住）
+    （同 SHA 也即 run-probe 全量运行 .tmp-build/probe-run2/arm64/libzd_sv.so 与
+      files/libzd_sv.so 部署件）
+
+二、三套件直接对跑读数（每次由 run_suite 直跑；输出文件见同目录）
+  套件              C oracle (m3_c_oracle_recheck_direct_*.out)      Rust 混合 (m3_rust_path_direct_*.out)   diff
+  smoke-paths       PATH_OK=114、ZD_SV_PATHS_SMOKE_OK（117 行）     PATH_OK=114、ZD_SV_PATHS_SMOKE_OK（117 行） 逐字节一致（空 diff）
+  smoke-pathfuzz    CASES=950 CORPUS=240 COV_CELLS=503              CASES=950 CORPUS=240 COV_CELLS=503          逐字节一致（空 diff）
+                    COV_NOVEL=142 ESCAPE_CHECKS=211、OK               COV_NOVEL=142 ESCAPE_CHECKS=211、OK
+  smoke-policy      POLICY_OK=98、POLICY_CHECKS=98、OK（102 行）    POLICY_OK=98、POLICY_CHECKS=98、OK（102 行） 逐字节一致（空 diff）
+
+  （diff 命令：diff .tmp-build/c-<suite>.out .tmp-build/rust-<suite>.out → 三者均无输出、rc=0）
+
+三、全量 run-probe（am start MainActivity，probe-run2）
+  app_result：tools/zd-sv/diff/evidence/m3_rust_path_app_result.txt（93,129 B，
+              SHA-256 0d97bd6c79aa99b087f59ed0ccfab362fa114f00b246588186c88e9c11e424eb）
+  日志：      tools/zd-sv/diff/evidence/m3_rust_path_run_probe.txt
+  三套件区块与 C 基线 m3_c_baseline_app_result.txt 逐行一致（仅 PATHFUZZ_SEED 行按忽略处理，
+  实际该行数值亦相同）；全量行 diff 仅剩 APP_UID/进程号/ASLR 地址/计时/并发 shell 顺序等噪声。
+  run-probe 固定硬门标记全部在位（含 ZD_SV_FULL_ROOTFS_SMOKE_OK / ZD_SV_PATHS_SMOKE_OK /
+  ZD_SV_PATHFUZZ_SMOKE_OK / ZD_SV_POLICY_SMOKE_OK / ZD_SV_PROC_FD_VIEW_OK / ZD_SV_PROC_FD_VARIANT_OK /
+  ZD_SV_EXEC_SMOKE_OK / HOTPATH_ADV_OK / ZD_VSEAT_* 等），仅最终 ALL_EXIT_OK=1 未满足：
+  ALL_EXIT_OK=0，失败项与 C 基线完全相同（ARGV_NODE_FAIL 24_paths_executable /opt/zd-node24/bin/node，
+  本 rootfs 未装 node24；VPATH_P03_SUITE_HOST_EXIT=1），属已知环境差而非三套件失败。
+
+四、备注
+  - 最初一次 Rust 路径全量运行（probe-run1，lib 哈希已废弃）暴露 1 个实现缺陷：resolve.rs 把
+    ".."/"." 传给 openat 时使用了非 NUL 结尾的字节字面量指针（b"..".as_ptr()/b".".as_ptr()），
+    导致 `..` 分量 openat 读到越界名字（ENOENT）；修正为 b"..\0"/b".\0" 后在真机复验
+    paths 114 / pathfuzz 950(503/142/211) / policy 98 全同读数，随后完成本证据的运行。
+    该缺陷未用任何放宽/替代手段掩盖；probe-run1 结果不入库。
+  - 复现：bash tools/zd-sv/probe/run-probe.sh（默认 ZD_RESOLVE_IMPL=rust）；C oracle 对照构建
+    用 ZD_RESOLVE_IMPL=c bash tools/zd-sv/probe/build-probe.sh；三套件逐字节对照可用
+    tools/zd-sv/diff/m3-compare-readings.py 对两份 app_result 做区块比对。

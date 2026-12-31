@@ -1,44 +1,69 @@
 <!-- 独立开发声明：本文件为本项目原创生成，不含对第三方源码的拷贝。 -->
-<!-- ZD-VSEAT Rustify Phase 3 测试/门禁读数（复工版；生成于 2026-12-31T21:58:57） -->
-<testsuites name="ZD-VSEAT-RUSTIFY-PHASE3" tests="1172" failures="0" errors="0">
-  <testsuite name="c_baseline_smoke_paths" tests="114" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T21:57:52">
+<!-- ZD-VSEAT Rustify Phase 3 测试/门禁读数（完成版 M3 DONE；生成于 2026-12-31T23:03:07） -->
+<testsuites name="ZD-VSEAT-RUSTIFY-PHASE3" tests="2358" failures="0" errors="0">
+  <testsuite name="c_baseline_smoke_paths" tests="114" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T23:03:07">
     <properties>
-      <property name="notes" value="真机 AD3J023824001723 实测（b0fcbee 探针 + rootfs-13.8）：PATH_OK=114、ZD_SV_PATHS_SMOKE_OK、SMOKE_PATHS_EXIT=0"/>
+      <property name="notes" value="真机 AD3J023824001723 C 基线（b983ff3 证据复用，m3_c_baseline_app_result.txt SHA-256 38bf0e5d…b1f0）：PATH_OK=114、ZD_SV_PATHS_SMOKE_OK、SMOKE_PATHS_EXIT=0"/>
     </properties>
   </testsuite>
-  <testsuite name="c_baseline_smoke_pathfuzz" tests="950" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T21:57:52">
+  <testsuite name="c_baseline_smoke_pathfuzz" tests="950" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T23:03:07">
     <properties>
-      <property name="notes" value="真机实测：PATHFUZZ_CASES=950 CORPUS=240 COV_CELLS=503 COV_NOVEL=142 ESCAPE_CHECKS=211、ZD_SV_PATHFUZZ_SMOKE_OK、SMOKE_PATHFUZZ_EXIT=0"/>
+      <property name="notes" value="C 基线：PATHFUZZ_CASES=950 CORPUS=240 COV_CELLS=503 COV_NOVEL=142 ESCAPE_CHECKS=211、ZD_SV_PATHFUZZ_SMOKE_OK、SMOKE_PATHFUZZ_EXIT=0"/>
     </properties>
   </testsuite>
-  <testsuite name="c_baseline_smoke_policy" tests="98" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T21:57:52">
+  <testsuite name="c_baseline_smoke_policy" tests="98" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T23:03:07">
     <properties>
-      <property name="notes" value="真机实测：POLICY_CHECKS=98、ZD_SV_POLICY_SMOKE_OK、SMOKE_POLICY_EXIT=0"/>
+      <property name="notes" value="C 基线：POLICY_CHECKS=98、ZD_SV_POLICY_SMOKE_OK、SMOKE_POLICY_EXIT=0（含 M2b 43 项 GLUE）"/>
     </properties>
   </testsuite>
-  <testsuite name="m3_rust_path_smoke_pathfuzz_950" tests="1" failures="0" errors="0" skipped="1" time="0.00" mtime="2026-12-31T21:57:52">
+  <testsuite name="c_oracle_recheck_direct_current_tree" tests="3" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T23:03:07">
     <properties>
-      <property name="notes" value="NOT_RUN：zd_sv::resolve Rust 迁移未实施（非环境问题；环境已解阻，C 基线已跑通）"/>
+      <property name="notes" value="当前树 C oracle 构建（ZD_RESOLVE_IMPL=c，libzd_sv_c2.so e0801a1b…3368）直跑三套件：paths 114 / pathfuzz 950(503,142,211) / policy 98，与基线一致（m3_c_oracle_recheck_direct_*.out）"/>
     </properties>
   </testsuite>
-  <testsuite name="m3_rust_path_paths_114" tests="1" failures="0" errors="0" skipped="1" time="0.00" mtime="2026-12-31T21:57:52">
+  <testsuite name="m3_rust_path_smoke_paths_114" tests="114" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T23:03:07">
     <properties>
-      <property name="notes" value="NOT_RUN：同上"/>
+      <property name="notes" value="Rust resolve 混合构建（ZD_RESOLVE_RUST，libzd_sv.so 8f1b9dcc…b97，标识 ZD_RESOLVE_IMPL=rust-resolve-m3）run-probe 全量 app_result：PATH_OK=114、区块与 C 基线逐行一致、ZD_SV_PATHS_SMOKE_OK、SMOKE_PATHS_EXIT=0（m3_rust_path_app_result.txt SHA-256 0d97bd6c…24eb）"/>
     </properties>
   </testsuite>
-  <testsuite name="m3_rust_path_smoke_policy_98" tests="1" failures="0" errors="0" skipped="1" time="0.00" mtime="2026-12-31T21:57:52">
+  <testsuite name="m3_rust_path_smoke_pathfuzz_950" tests="950" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T23:03:07">
     <properties>
-      <property name="notes" value="NOT_RUN：同上（含 M2b 43 项 GLUE）"/>
+      <property name="notes" value="Rust 路径：PATHFUZZ_CASES=950 CORPUS=240 COV_CELLS=503 COV_NOVEL=142 ESCAPE_CHECKS=211、区块与 C 基线逐行一致、ZD_SV_PATHFUZZ_SMOKE_OK、SMOKE_PATHFUZZ_EXIT=0"/>
     </properties>
   </testsuite>
-  <testsuite name="static_gates" tests="6" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T21:57:52">
+  <testsuite name="m3_rust_path_smoke_policy_98" tests="98" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T23:03:07">
     <properties>
-      <property name="notes" value="check-security-gates PASS / check-unsafe PASS / check-purity-and-deps PASS / jni_bridge_manifest --check 88 项 PASS / check-declarations files=41 PASS / git diff --check PASS"/>
+      <property name="notes" value="Rust 路径：POLICY_CHECKS=98、区块与 C 基线逐行一致（含 43 GLUE）、ZD_SV_POLICY_SMOKE_OK、SMOKE_POLICY_EXIT=0"/>
     </properties>
   </testsuite>
-  <testsuite name="kotlin_gradle_tests" tests="1" failures="0" errors="0" skipped="1" time="0.00" mtime="2026-12-31T21:57:52">
+  <testsuite name="m3_direct_suite_byte_identical" tests="3" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T23:03:07">
+    <properties>
+      <property name="notes" value="同机直跑 C oracle 臂 vs Rust 臂原始输出逐字节一致（paths 17dedf18… / pathfuzz bf880dc7… / policy 4a14c64d…，cmp 无差异）"/>
+    </properties>
+  </testsuite>
+  <testsuite name="m3_full_run_probe_markers" tests="1" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T23:03:07">
+    <properties>
+      <property name="notes" value="run-probe.sh 全量：PROBE_DONE=1、固定硬门标记全部在位；ALL_EXIT_OK=0（两臂相同环境失败：ARGV node24 缺失 / VPATH_P03_SUITE_HOST_EXIT=1），run-probe 末尾报『缺少标记: ALL_EXIT_OK=1』；三套件本身全绿（见上）"/>
+    </properties>
+  </testsuite>
+  <testsuite name="rust_host_cargo_tests" tests="19" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T23:03:07">
+    <properties>
+      <property name="notes" value="rust/zd_sv：cargo test --offline --locked host 19 passed / 0 failed（policy raw 核、resolve 纯函数/边界、sys ABI fail-closed）；cargo check --all-targets --target aarch64-linux-android PASS；ffi staticlib 构建 PASS（libzd_sv.a 8,538,892 B 64a5bb4e…69e7）"/>
+    </properties>
+  </testsuite>
+  <testsuite name="static_gates" tests="6" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T23:03:07">
+    <properties>
+      <property name="notes" value="check-security-gates PASS / check-unsafe PASS（363 处，224 带 SAFETY；补登记 zd_sv_launch/main.rs）/ check-purity-and-deps PASS / jni_bridge_manifest --check 88 项 PASS / check-declarations files=43 PASS / git diff --check PASS"/>
+    </properties>
+  </testsuite>
+  <testsuite name="kotlin_gradle_tests" tests="1" failures="0" errors="0" skipped="1" time="0.00" mtime="2026-12-31T23:03:07">
     <properties>
       <property name="notes" value="NOT_RUN：无 Kotlin 改动"/>
+    </properties>
+  </testsuite>
+  <testsuite name="check_jni_signatures" tests="1" failures="0" errors="0" skipped="1" time="0.00" mtime="2026-12-31T23:03:07">
+    <properties>
+      <property name="notes" value="NOT_RUN：需 Gradle classes，本单未改 JNI 声明"/>
     </properties>
   </testsuite>
 </testsuites>

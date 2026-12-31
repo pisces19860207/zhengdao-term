@@ -1,0 +1,16 @@
+PATHFUZZ_SEED=1515803734
+PATHFUZZ_ROUNDS=420
+PATHFUZZ_CASES=950
+PATHFUZZ_CORPUS=240
+PATHFUZZ_COV_CELLS=503
+PATHFUZZ_COV_NOVEL=142
+PATHFUZZ_ESCAPE_CHECKS=211
+PATHFUZZ_ESCAPE_MATRIX_OK=1
+PATHFUZZ_BLOCKERS_OK=1
+PATHFUZZ_GUEST_OPS_OK=1
+BLOCK_IO_URING_SETUP_OK
+BLOCK_IO_URING_ENTER_OK
+ZD_SV_PIDFD_GETFD_DENIED
+PATHFUZZ_APIS=chdir,faccessat2,getxattr,io_uring_enter,io_uring_setup,lgetxattr,listxattr,llistxattr,lremovexattr,lsetxattr,open,open_tree,openat2,pidfd_getfd,readlink,removexattr,sendmmsg,sendmsg,sendto,setxattr,stat,statfs,truncate
+PATHFUZZ_LOCATION=/data/user/0/com.example.zdsvprobe/files/rootfs
+ZD_SV_PATHFUZZ_SMOKE_OK

@@ -124,6 +124,14 @@ pub fn zslen(s: &[u8]) -> usize {
     s.len()
 }
 
+/// 取 NUL 结尾缓冲的 C 字符串内容（不含终止符）；无 NUL 时返回整段。
+pub fn zslen_slice(s: &[u8]) -> &[u8] {
+    match s.iter().position(|&b| b == 0) {
+        Some(n) => &s[..n],
+        None => s,
+    }
+}
+
 /// C `zscmp`：逐字节比较，返回差值（u8 视角，与 C 的 unsigned char 相减一致）。
 pub fn zscmp(a: &[u8], b: &[u8]) -> i32 {
     let mut i = 0;
@@ -261,6 +269,8 @@ pub fn proc_parse_fd_digits(s: &[u8]) -> Option<i32> {
 }
 
 /// C `bind_ent`（zd_sv.c:653）：guest/host 路径、目录 fd、bind 类别。
+/// std-only：引擎内嵌路径（M3 resolve 桥）直接经 `sys::bind_*` 读取 C 侧 `g_binds`。
+#[cfg(feature = "std")]
 #[derive(Clone, Debug)]
 pub struct BindEntry {
     pub guest: Vec<u8>,
@@ -271,6 +281,7 @@ pub struct BindEntry {
 
 /// C 侧 `g_rootfd`/`g_vseat.seat_fd`/`g_binds` 的 M2 静态模型：guest 引擎
 /// 完整接入（M3+）前由差分驱动注入与 C harness 相同的状态。
+#[cfg(feature = "std")]
 #[derive(Clone, Debug, Default)]
 pub struct BindTable {
     pub root_fd: i32,
@@ -278,6 +289,7 @@ pub struct BindTable {
     pub binds: Vec<BindEntry>,
 }
 
+#[cfg(feature = "std")]
 impl BindTable {
     /// C `is_internal_fd`（zd_sv.c:1041）。
     pub fn is_internal_fd(&self, fd: i32) -> bool {
@@ -324,6 +336,7 @@ impl BindTable {
 /// fd<0 或 fd>=ZD_INTERNAL_FD_MIN 原样返回（无 syscall）；
 /// 否则先 fcntl(F_DUPFD_CLOEXEC, min) 再 close(fd)，dup 结果由调用方注入
 /// （C harness 的 gate6 记录器提供）。返回 (最终 fd, gate6 调用序列)。
+#[cfg(feature = "std")]
 pub fn claim_internal_fd_raw(fd: i32, dup_result: Option<i32>) -> (i32, Vec<Gate6Call>) {
     if fd < 0 || fd >= ZD_INTERNAL_FD_MIN {
         return (fd, Vec::new());
@@ -345,6 +358,7 @@ pub fn claim_internal_fd_raw(fd: i32, dup_result: Option<i32>) -> (i32, Vec<Gate
 /// close_range，而是产出与 C 完全相同的 gate6 调用序列（内核执行由
 /// M3+ 引擎接入时下沉）。
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg(feature = "std")]
 pub enum CloseRangePlan {
     /// flags 含未识别位 → -EINVAL（C 在 gate6 之前返回，无调用记录）。
     ErrEinval,
@@ -358,6 +372,7 @@ pub enum CloseRangePlan {
 
 /// C `close_range_skip_internal` 的逐分支等价实现（未含 ensure_rootfd 的
 /// 重开 glue；root_fd < 0 且需 UNSHARE 时按重开失败处理 → -EBADF）。
+#[cfg(feature = "std")]
 pub fn close_range_skip_internal(
     table: &BindTable,
     first: u32,
@@ -429,6 +444,7 @@ pub fn close_range_skip_internal(
     CloseRangePlan::Sequence(calls, ret)
 }
 
+#[cfg(feature = "std")]
 fn subrange_calls(first: u32, last: u32, flags: u32, internal: &[u32]) -> (Vec<Gate6Call>, i64) {
     let mut sorted = internal.to_vec();
     sorted.sort_unstable();
@@ -471,6 +487,7 @@ fn subrange_calls(first: u32, last: u32, flags: u32, internal: &[u32]) -> (Vec<G
 /// C `getdents64_filter`（zd_sv.c:6531）的过滤核：getd 由调用方注入
 /// （差分驱动以预制 dirent 缓冲重放；M3+ 引擎接入时为真实 syscall）。
 /// `host_path` 为 fd_to_host_path 的注入结果（None = 失败 → filter=0）。
+#[cfg(feature = "std")]
 pub fn getdents64_filter(
     host_path: Option<&[u8]>,
     buf: &mut [u8],
@@ -531,7 +548,7 @@ pub fn getdents64_filter(
 }
 
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
 

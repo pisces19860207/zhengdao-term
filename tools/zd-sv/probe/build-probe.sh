@@ -131,14 +131,51 @@ mkdir -p "$OUT/arm64" "$OUT/x86_64" "$OUT/build/classes" "$OUT/build/dex" \
          "$OUT/build/apkroot/lib/arm64-v8a" "$OUT/build/apkroot/lib/x86_64"
 
 echo "== build native libs + launcher"
+# M3 resolve 实现选择：默认 rust（arm64= C+Rust 混合构建，被测）；ZD_RESOLVE_IMPL=c 构建
+# 纯 C oracle（对照/基线复现）。x86_64 始终构建 C oracle（设备为 arm64；探针产物）。
+ZD_RESOLVE_IMPL="${ZD_RESOLVE_IMPL:-rust}"
+case "$ZD_RESOLVE_IMPL" in
+  rust|c) ;;
+  *) echo "ZD_RESOLVE_IMPL 只支持 rust|c（当前 $ZD_RESOLVE_IMPL）" >&2; exit 2 ;;
+esac
+echo "== resolve impl selector: ZD_RESOLVE_IMPL=$ZD_RESOLVE_IMPL (arm64)"
+RUST_ZDSV_A="$REPO_ROOT/rust/zd_sv/target/aarch64-linux-android/release/libzd_sv.a"
+if [ "$ZD_RESOLVE_IMPL" = "rust" ]; then
+  if ! command -v cargo >/dev/null 2>&1; then
+    echo "找不到 cargo（ZD_RESOLVE_IMPL=rust 需要 Rust 工具链）" >&2
+    exit 2
+  fi
+  mkdir -p "$OUT/.rust-tmp"
+  echo "== build zd_sv Rust no_std staticlib (ffi, arm64)"
+  (
+    cd "$REPO_ROOT/rust/zd_sv"
+    TMP="$(host_path "$OUT/.rust-tmp")" TEMP="$(host_path "$OUT/.rust-tmp")" \
+    TMPDIR="$(host_path "$OUT/.rust-tmp")" \
+    cargo build --lib --no-default-features --features ffi --release --offline --locked \
+      --target aarch64-linux-android -j 2
+  )
+  if [ ! -f "$RUST_ZDSV_A" ]; then
+    echo "缺少 Rust staticlib: $RUST_ZDSV_A" >&2
+    exit 2
+  fi
+  echo "== zd_sv Rust staticlib: $(ls -l "$RUST_ZDSV_A" | awk '{print $5}') bytes"
+fi
 for abi_target in \
   "arm64:aarch64-linux-android35" \
   "x86_64:x86_64-linux-android35"; do
   abi="${abi_target%%:*}"
   target="${abi_target#*:}"
-  "$CLANG" "--target=$target" -O2 -fno-stack-protector -fno-builtin \
-    -Wl,-z,max-page-size=16384 -shared -fPIC \
-    -o "$OUT/$abi/libzd_sv.so" "$ZDSV_DIR/zd_sv.c"
+  if [ "$abi" = "arm64" ] && [ "$ZD_RESOLVE_IMPL" = "rust" ]; then
+    echo "== link arm64 libzd_sv.so: C engine + Rust resolve (ZD_RESOLVE_RUST)"
+    "$CLANG" "--target=$target" -O2 -fno-stack-protector -fno-builtin \
+      -Wl,-z,max-page-size=16384 -shared -fPIC -DZD_RESOLVE_RUST \
+      -o "$OUT/$abi/libzd_sv.so" "$ZDSV_DIR/zd_sv.c" "$RUST_ZDSV_A"
+  else
+    echo "== link $abi libzd_sv.so: C oracle (no ZD_RESOLVE_RUST)"
+    "$CLANG" "--target=$target" -O2 -fno-stack-protector -fno-builtin \
+      -Wl,-z,max-page-size=16384 -shared -fPIC \
+      -o "$OUT/$abi/libzd_sv.so" "$ZDSV_DIR/zd_sv.c"
+  fi
   "$CLANG" "--target=$target" -O2 -fno-stack-protector -fno-builtin \
     -Wl,-z,max-page-size=16384 \
     -o "$OUT/$abi/libzd_sv_launch.so" "$ZDSV_DIR/zd_sv_launch.c"
@@ -266,6 +303,21 @@ fi
   --ks-key-alias androiddebugkey \
   --out "$(host_path "$OUT/zdsv-probe.apk")" \
   "$(host_path "$OUT/build/aligned.apk")"
+
+echo "== resolve build identification (arm64/libzd_sv.so)"
+echo "ZD_RESOLVE_IMPL_SELECTOR=$ZD_RESOLVE_IMPL"
+grep -ao 'ZD_RESOLVE_IMPL=[a-z0-9-]*' "$OUT/arm64/libzd_sv.so" | sort -u || true
+# 符号证据：Rust 导出 zd_rs_* 与 C oracle 保留函数 _oracle_c 是否在位。
+CLANG_BIN_DIR_NM="$(dirname "$CLANG")"
+if [ -f "$CLANG_BIN_DIR_NM/llvm-nm.exe" ]; then NM_BIN="$CLANG_BIN_DIR_NM/llvm-nm.exe";
+elif [ -f "$CLANG_BIN_DIR_NM/llvm-nm" ]; then NM_BIN="$CLANG_BIN_DIR_NM/llvm-nm";
+else NM_BIN=""; fi
+if [ -n "$NM_BIN" ]; then
+  ZD_RS_SYMS="$("$NM_BIN" --defined-only "$OUT/arm64/libzd_sv.so" 2>/dev/null | grep -c ' zd_rs_' || true)"
+  ZD_ORACLE_SYMS="$("$NM_BIN" --defined-only "$OUT/arm64/libzd_sv.so" 2>/dev/null | grep -c '_oracle_c$' || true)"
+  echo "ZD_RS_EXPORTED_SYMBOLS=$ZD_RS_SYMS"
+  echo "ZD_ORACLE_C_SYMBOLS=$ZD_ORACLE_SYMS"
+fi
 
 echo "== done"
 ls -l "$OUT/zdsv-probe.apk" \

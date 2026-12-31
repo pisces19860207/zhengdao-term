@@ -44,6 +44,7 @@
 #include <unistd.h>
 #include <sys/wait.h>
 #include "zd_vseat_seat.h"
+#include "zd_resolve_bridge.h"
 #ifndef FUTEX_WAIT
 #define FUTEX_WAIT 0
 #endif
@@ -1390,6 +1391,116 @@ static int policy_guest_path_protected(const char *gp)
 }
 
 
+#ifdef ZD_RESOLVE_RUST
+/* M3 resolve Rust 桥：oracle C 区（本文件 1395-2631 原代码原样保留）逐函数改名为
+ * <name>_oracle_c 保留编译作为 oracle 参照；调用点改经紧随本区之后定义的同名
+ * 分发函数进入 Rust（zd_rs_*，见 zd_resolve_bridge.h / rust/zd_sv/src/resolve.rs）。
+ * 未定义 ZD_RESOLVE_RUST 时（C oracle 构建）本段不生效，zd_sv.c 原样即 oracle。 */
+#define resolve_abs_ex resolve_abs_ex_oracle_c
+#define resolve_abs resolve_abs_oracle_c
+#define fd_to_host_path fd_to_host_path_oracle_c
+#define fd_proc_path fd_proc_path_oracle_c
+#define resolution_proc_path resolution_proc_path_oracle_c
+#define open_pinned_final open_pinned_final_oracle_c
+#define open_final_atomic open_final_atomic_oracle_c
+#define final_is_symlink_at final_is_symlink_at_oracle_c
+#define fd_is_memfd fd_is_memfd_oracle_c
+#define host_path_to_guest host_path_to_guest_oracle_c
+#define capture_exec_guest_path capture_exec_guest_path_oracle_c
+#define fd_to_guest_path fd_to_guest_path_oracle_c
+#define proc_comp_is proc_comp_is_oracle_c
+#define proc_parse_fd_digits proc_parse_fd_digits_oracle_c
+#define proc_fd_target_to_guest proc_fd_target_to_guest_oracle_c
+#define proc_fd_guest_path_parse proc_fd_guest_path_parse_oracle_c
+#define proc_lex_trim_dots proc_lex_trim_dots_oracle_c
+#define proc_fd_readlink_view proc_fd_readlink_view_oracle_c
+#define proc_fd_dir_path_comp_is_magic proc_fd_dir_path_comp_is_magic_oracle_c
+#define proc_fd_dir_comp_is_magic proc_fd_dir_comp_is_magic_oracle_c
+#define proc_virtual_link_target_at proc_virtual_link_target_at_oracle_c
+#define proc_virtual_readlink_try proc_virtual_readlink_try_oracle_c
+#define cwd_to_guest_base cwd_to_guest_base_oracle_c
+#define guest_abs_for_at guest_abs_for_at_oracle_c
+#define resolve_at_ex_flags_xdev resolve_at_ex_flags_xdev_oracle_c
+#define resolve_at_ex_flags resolve_at_ex_flags_oracle_c
+#define resolve_at_ex resolve_at_ex_oracle_c
+#define resolve_at resolve_at_oracle_c
+#define guest_base_for_dirfd guest_base_for_dirfd_oracle_c
+#define guest_matches_bind guest_matches_bind_oracle_c
+#define guest_is_under_any_bind guest_is_under_any_bind_oracle_c
+#define guest_mount_index guest_mount_index_oracle_c
+#define guest_is_bind_root guest_is_bind_root_oracle_c
+#define guest_path_from_resolution guest_path_from_resolution_oracle_c
+#define resolve_rooted_ex resolve_rooted_ex_oracle_c
+#define make_guest_abs make_guest_abs_oracle_c
+/* oracle 函数前向声明（宏改名后原区内的相互调用按 _oracle_c 解析）。 */
+static int resolve_abs_ex_oracle_c(const char *path, int follow_final, int reject_symlinks,
+                          int no_magiclinks, int no_xdev,
+                          int *out_dirfd, int *out_owned,
+                          char *out_name, size_t out_cap, int *out_ro);
+static int resolve_abs_oracle_c(const char *path, int follow_final,
+                       int *out_dirfd, int *out_owned,
+                       char *out_name, size_t out_cap);
+static int fd_to_host_path_oracle_c(int fd, char *out, size_t cap);
+static int fd_proc_path_oracle_c(int fd, char *out, size_t cap);
+static int resolution_proc_path_oracle_c(int dfd, const char *name, int with_name,
+                                char *out, size_t cap);
+static int open_pinned_final_oracle_c(int dfd, const char *name, int *out_fd);
+static long open_final_atomic_oracle_c(int dfd, const char *name, int flags,
+                              unsigned long mode, int follow, int *retry);
+static int final_is_symlink_at_oracle_c(int dfd, const char *name);
+static int fd_is_memfd_oracle_c(int fd);
+static int host_path_to_guest_oracle_c(const char *host, char *out, size_t cap);
+static int capture_exec_guest_path_oracle_c(int fd, const char *guest_path);
+static int fd_to_guest_path_oracle_c(int fd, char *out, size_t cap);
+static int proc_comp_is_oracle_c(const char *p, size_t n, const char *lit);
+static int proc_parse_fd_digits_oracle_c(const char *s, size_t n, int *out_fd);
+static int proc_fd_target_to_guest_oracle_c(const char *raw, char *out, size_t cap,
+                                   int *out_is_path, int *out_deleted);
+static int proc_fd_guest_path_parse_oracle_c(const char *abs, int *out_fd);
+static int proc_lex_trim_dots_oracle_c(const char *in, char *out, size_t outsz);
+static long proc_fd_readlink_view_oracle_c(int pvfd, void *ubuf, size_t ubufsz);
+static int proc_fd_dir_path_comp_is_magic_oracle_c(int dirfd, const char *comp,
+                                          int *out_fd);
+static int proc_fd_dir_comp_is_magic_oracle_c(const struct bind_ent *b, int dirfd,
+                                     const char *comp, int *out_fd);
+static int proc_virtual_link_target_at_oracle_c(int dirfd, const char *comp,
+                                       char *out, size_t cap, int *out_err);
+static __attribute__((noinline)) int proc_virtual_readlink_try_oracle_c(
+    int dirfd, const char *comp, void *ubuf, size_t ubufsz, long *out_ret);
+static int cwd_to_guest_base_oracle_c(char *out, size_t cap);
+static int guest_abs_for_at_oracle_c(int dirfd, const char *path, char *out, size_t cap);
+static int resolve_at_ex_flags_xdev_oracle_c(int dirfd, const char *path, int follow_final,
+                                    int reject_symlinks, int no_magiclinks,
+                                    int no_xdev,
+                                    int *out_dirfd, int *out_owned,
+                                    char *out_name, size_t out_cap, int *out_ro);
+static int resolve_at_ex_flags_oracle_c(int dirfd, const char *path, int follow_final,
+                               int reject_symlinks, int no_magiclinks,
+                               int *out_dirfd, int *out_owned,
+                               char *out_name, size_t out_cap, int *out_ro);
+static int resolve_at_ex_oracle_c(int dirfd, const char *path, int follow_final,
+                         int reject_symlinks,
+                         int *out_dirfd, int *out_owned,
+                         char *out_name, size_t out_cap, int *out_ro);
+static int resolve_at_oracle_c(int dirfd, const char *path, int follow_final,
+                      int *out_dirfd, int *out_owned,
+                      char *out_name, size_t out_cap, int *out_ro);
+static int guest_base_for_dirfd_oracle_c(int dirfd, char *out, size_t cap);
+static int guest_matches_bind_oracle_c(const char *gp, const char *bguest);
+static int guest_is_under_any_bind_oracle_c(const char *gp);
+static int guest_mount_index_oracle_c(const char *gp);
+static int guest_is_bind_root_oracle_c(const char *gp);
+static int guest_path_from_resolution_oracle_c(int dfd, const char *name,
+                                      char *out, size_t cap);
+static int resolve_rooted_ex_oracle_c(int dirfd, int in_root, const char *path,
+                             int follow_final, int reject_symlinks,
+                             int no_magiclinks,
+                             int *out_dirfd, int *out_owned,
+                             char *out_name, size_t out_cap, int *out_ro);
+static int make_guest_abs_oracle_c(const char *base, const char *rel,
+                          char *out, size_t cap);
+#endif /* ZD_RESOLVE_RUST */
+
 // Resolve an absolute guest path into (dirfd, final component).
 // On success returns 0 and sets *out_owned to 1 if caller must close *out_dirfd.
 static int resolve_abs_ex(const char *path, int follow_final, int reject_symlinks,
@@ -2629,6 +2740,294 @@ static int make_guest_abs(const char *base, const char *rel,
     // "symlink/../prog" follows "symlink" before applying "..".
     return zscpy(out, cap, tmp) != 0 ? -ENAMETOOLONG : 0;
 }
+
+#ifdef ZD_RESOLVE_RUST
+/* ===== M3 resolve 分发函数（同名替代 oracle C）：转调 Rust 导出 zd_rs_* ===== */
+#undef resolve_abs_ex
+#undef resolve_abs
+#undef fd_to_host_path
+#undef fd_proc_path
+#undef resolution_proc_path
+#undef open_pinned_final
+#undef open_final_atomic
+#undef final_is_symlink_at
+#undef fd_is_memfd
+#undef host_path_to_guest
+#undef capture_exec_guest_path
+#undef fd_to_guest_path
+#undef proc_comp_is
+#undef proc_parse_fd_digits
+#undef proc_fd_target_to_guest
+#undef proc_fd_guest_path_parse
+#undef proc_lex_trim_dots
+#undef proc_fd_readlink_view
+#undef proc_fd_dir_path_comp_is_magic
+#undef proc_fd_dir_comp_is_magic
+#undef proc_virtual_link_target_at
+#undef proc_virtual_readlink_try
+#undef cwd_to_guest_base
+#undef guest_abs_for_at
+#undef resolve_at_ex_flags_xdev
+#undef resolve_at_ex_flags
+#undef resolve_at_ex
+#undef resolve_at
+#undef guest_base_for_dirfd
+#undef guest_matches_bind
+#undef guest_is_under_any_bind
+#undef guest_mount_index
+#undef guest_is_bind_root
+#undef guest_path_from_resolution
+#undef resolve_rooted_ex
+#undef make_guest_abs
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int resolve_abs_ex(const char *path, int follow_final, int reject_symlinks,
+                          int no_magiclinks, int no_xdev,
+                          int *out_dirfd, int *out_owned,
+                          char *out_name, size_t out_cap, int *out_ro)
+{
+    return zd_rs_resolve_abs_ex(path, follow_final, reject_symlinks, no_magiclinks, no_xdev, out_dirfd, out_owned, out_name, out_cap, out_ro);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int resolve_abs(const char *path, int follow_final,
+                       int *out_dirfd, int *out_owned,
+                       char *out_name, size_t out_cap)
+{
+    return zd_rs_resolve_abs(path, follow_final, out_dirfd, out_owned, out_name, out_cap);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int fd_to_host_path(int fd, char *out, size_t cap)
+{
+    return zd_rs_fd_to_host_path(fd, out, cap);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int fd_proc_path(int fd, char *out, size_t cap)
+{
+    return zd_rs_fd_proc_path(fd, out, cap);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int resolution_proc_path(int dfd, const char *name, int with_name,
+                                char *out, size_t cap)
+{
+    return zd_rs_resolution_proc_path(dfd, name, with_name, out, cap);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int open_pinned_final(int dfd, const char *name, int *out_fd)
+{
+    return zd_rs_open_pinned_final(dfd, name, out_fd);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static long open_final_atomic(int dfd, const char *name, int flags,
+                              unsigned long mode, int follow, int *retry)
+{
+    return zd_rs_open_final_atomic(dfd, name, flags, mode, follow, retry);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int final_is_symlink_at(int dfd, const char *name)
+{
+    return zd_rs_final_is_symlink_at(dfd, name);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int fd_is_memfd(int fd)
+{
+    return zd_rs_fd_is_memfd(fd);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int host_path_to_guest(const char *host, char *out, size_t cap)
+{
+    return zd_rs_host_path_to_guest(host, out, cap);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int capture_exec_guest_path(int fd, const char *guest_path)
+{
+    return zd_rs_capture_exec_guest_path(fd, guest_path);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int fd_to_guest_path(int fd, char *out, size_t cap)
+{
+    return zd_rs_fd_to_guest_path(fd, out, cap);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int proc_comp_is(const char *p, size_t n, const char *lit)
+{
+    return zd_rs_proc_comp_is(p, n, lit);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int proc_parse_fd_digits(const char *s, size_t n, int *out_fd)
+{
+    return zd_rs_proc_parse_fd_digits(s, n, out_fd);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int proc_fd_target_to_guest(const char *raw, char *out, size_t cap,
+                                   int *out_is_path, int *out_deleted)
+{
+    return zd_rs_proc_fd_target_to_guest(raw, out, cap, out_is_path, out_deleted);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int proc_fd_guest_path_parse(const char *abs, int *out_fd)
+{
+    return zd_rs_proc_fd_guest_path_parse(abs, out_fd);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int proc_lex_trim_dots(const char *in, char *out, size_t outsz)
+{
+    return zd_rs_proc_lex_trim_dots(in, out, outsz);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static long proc_fd_readlink_view(int pvfd, void *ubuf, size_t ubufsz)
+{
+    return zd_rs_proc_fd_readlink_view(pvfd, ubuf, ubufsz);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int proc_fd_dir_path_comp_is_magic(int dirfd, const char *comp,
+                                          int *out_fd)
+{
+    return zd_rs_proc_fd_dir_path_comp_is_magic(dirfd, comp, out_fd);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int proc_fd_dir_comp_is_magic(const struct bind_ent *b, int dirfd,
+                                     const char *comp, int *out_fd)
+{
+    return zd_rs_proc_fd_dir_comp_is_magic(b ? (int)(b - g_binds) : -1,
+                                          dirfd, comp, out_fd);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int proc_virtual_link_target_at(int dirfd, const char *comp,
+                                       char *out, size_t cap, int *out_err)
+{
+    return zd_rs_proc_virtual_link_target_at(dirfd, comp, out, cap, out_err);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static __attribute__((noinline)) int proc_virtual_readlink_try(
+    int dirfd, const char *comp, void *ubuf, size_t ubufsz, long *out_ret)
+{
+    return zd_rs_proc_virtual_readlink_try(dirfd, comp, ubuf, ubufsz, out_ret);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int cwd_to_guest_base(char *out, size_t cap)
+{
+    return zd_rs_cwd_to_guest_base(out, cap);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int guest_abs_for_at(int dirfd, const char *path, char *out, size_t cap)
+{
+    return zd_rs_guest_abs_for_at(dirfd, path, out, cap);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int resolve_at_ex_flags_xdev(int dirfd, const char *path, int follow_final,
+                                    int reject_symlinks, int no_magiclinks,
+                                    int no_xdev,
+                                    int *out_dirfd, int *out_owned,
+                                    char *out_name, size_t out_cap, int *out_ro)
+{
+    return zd_rs_resolve_at_ex_flags_xdev(dirfd, path, follow_final, reject_symlinks, no_magiclinks, no_xdev, out_dirfd, out_owned, out_name, out_cap, out_ro);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int resolve_at_ex_flags(int dirfd, const char *path, int follow_final,
+                               int reject_symlinks, int no_magiclinks,
+                               int *out_dirfd, int *out_owned,
+                               char *out_name, size_t out_cap, int *out_ro)
+{
+    return zd_rs_resolve_at_ex_flags(dirfd, path, follow_final, reject_symlinks, no_magiclinks, out_dirfd, out_owned, out_name, out_cap, out_ro);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int resolve_at_ex(int dirfd, const char *path, int follow_final,
+                         int reject_symlinks,
+                         int *out_dirfd, int *out_owned,
+                         char *out_name, size_t out_cap, int *out_ro)
+{
+    return zd_rs_resolve_at_ex(dirfd, path, follow_final, reject_symlinks, out_dirfd, out_owned, out_name, out_cap, out_ro);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int resolve_at(int dirfd, const char *path, int follow_final,
+                      int *out_dirfd, int *out_owned,
+                      char *out_name, size_t out_cap, int *out_ro)
+{
+    return zd_rs_resolve_at(dirfd, path, follow_final, out_dirfd, out_owned, out_name, out_cap, out_ro);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int guest_base_for_dirfd(int dirfd, char *out, size_t cap)
+{
+    return zd_rs_guest_base_for_dirfd(dirfd, out, cap);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int guest_matches_bind(const char *gp, const char *bguest)
+{
+    return zd_rs_guest_matches_bind(gp, bguest);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int guest_is_under_any_bind(const char *gp)
+{
+    return zd_rs_guest_is_under_any_bind(gp);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int guest_mount_index(const char *gp)
+{
+    return zd_rs_guest_mount_index(gp);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int guest_is_bind_root(const char *gp)
+{
+    return zd_rs_guest_is_bind_root(gp);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int guest_path_from_resolution(int dfd, const char *name,
+                                      char *out, size_t cap)
+{
+    return zd_rs_guest_path_from_resolution(dfd, name, out, cap);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int resolve_rooted_ex(int dirfd, int in_root, const char *path,
+                             int follow_final, int reject_symlinks,
+                             int no_magiclinks,
+                             int *out_dirfd, int *out_owned,
+                             char *out_name, size_t out_cap, int *out_ro)
+{
+    return zd_rs_resolve_rooted_ex(dirfd, in_root, path, follow_final, reject_symlinks, no_magiclinks, out_dirfd, out_owned, out_name, out_cap, out_ro);
+}
+
+/** 独立开发声明：本分发函数为本项目原创（M3 resolve Rust 桥）。 */
+static int make_guest_abs(const char *base, const char *rel,
+                          char *out, size_t cap)
+{
+    return zd_rs_make_guest_abs(base, rel, out, cap);
+}
+
+#endif /* ZD_RESOLVE_RUST */
 
 struct mapped_obj {
     uint64_t base;
@@ -9528,3 +9927,240 @@ static void zdsv_init(void)
     if (sigaction(SIGSYS, &sa, NULL) != 0) _exit(127);
     if (install_filter() != 0) _exit(127);
 }
+
+/* ===========================================================================
+ * M3 resolve Rust 桥：C 引擎态 -> Rust 的 glue（仅 ZD_RESOLVE_RUST 混合构建编译）
+ * 独立开发声明：本段为本项目原创，不含对第三方源码的拷贝。
+ * 说明：Rust 侧（rust/zd_sv/src/sys.rs）经 zd_c_* 读取/受限写入引擎宿主态；
+ * gate6 必须经本段 zd_c_gate6 走引擎私有 raw syscall 门（不得自行发 svc）。
+ * 函数与 const 顺序与 zd_resolve_bridge.h / abi::ABI_EXPECT 逐项对应。
+ * =========================================================================== */
+#ifdef ZD_RESOLVE_RUST
+_Static_assert(sizeof(struct zd_rs_bind_ent) == sizeof(struct bind_ent) &&
+                   offsetof(struct zd_rs_bind_ent, guest) == offsetof(struct bind_ent, guest) &&
+                   offsetof(struct zd_rs_bind_ent, host) == offsetof(struct bind_ent, host) &&
+                   offsetof(struct zd_rs_bind_ent, fd) == offsetof(struct bind_ent, fd) &&
+                   offsetof(struct zd_rs_bind_ent, kind) == offsetof(struct bind_ent, kind),
+               "zd_rs_bind_ent must mirror struct bind_ent");
+#if defined(__aarch64__)
+_Static_assert(sizeof(struct zd_rs_stat) == sizeof(struct stat) &&
+                   offsetof(struct zd_rs_stat, st_mode) == offsetof(struct stat, st_mode),
+               "zd_rs_stat must mirror arm64 struct stat");
+#endif
+
+long zd_c_gate6(long nr, long a0, long a1, long a2, long a3, long a4, long a5)
+{
+    return gate6(nr, a0, a1, a2, a3, a4, a5);
+}
+
+/* Rust no_std staticlib 的 .eh_frame 引用该符号（panic=abort，从不展开）；空桩满足
+ * BIND_NOW 加载期解析，不提供任何异常展开行为。 */
+void rust_eh_personality(void)
+{
+}
+
+void zd_c_abort(void)
+{
+    gate6(__NR_exit_group, 127, 0, 0, 0, 0, 0);
+    for (;;) {
+    }
+}
+
+void zd_c_stat_inc(int which)
+{
+    if (!g_stats_enabled) return;
+    switch (which) {
+    case 0: g_stats.resolve_calls++; break;
+    case 1: g_stats.resolve_steps++; break;
+    case 2: g_stats.symlinks++; break;
+    case 3: g_stats.fd_lookups++; break;
+    case 4: g_stats.policy_checks++; break;
+    default: break;
+    }
+}
+
+long zd_c_abi_const(int idx)
+{
+    switch (idx) {
+    case ZD_RS_ABI_ZD_MAX_PATH: return (long)ZD_MAX_PATH;
+    case ZD_RS_ABI_ZD_MAX_BINDS: return (long)ZD_MAX_BINDS;
+    case ZD_RS_ABI_ZD_MAX_LINKS: return (long)ZD_MAX_LINKS;
+    case ZD_RS_ABI_ZD_INTERNAL_FD_MIN: return (long)ZD_INTERNAL_FD_MIN;
+    case ZD_RS_ABI_ZD_BIND_NORMAL: return (long)ZD_BIND_NORMAL;
+    case ZD_RS_ABI_ZD_BIND_PROC: return (long)ZD_BIND_PROC;
+    case ZD_RS_ABI_ZD_BIND_SYS: return (long)ZD_BIND_SYS;
+    case ZD_RS_ABI_O_PATH: return (long)O_PATH;
+    case ZD_RS_ABI_O_DIRECTORY: return (long)O_DIRECTORY;
+    case ZD_RS_ABI_O_NOFOLLOW: return (long)O_NOFOLLOW;
+    case ZD_RS_ABI_O_CLOEXEC: return (long)O_CLOEXEC;
+    case ZD_RS_ABI_O_ACCMODE: return (long)O_ACCMODE;
+    case ZD_RS_ABI_O_CREAT: return (long)O_CREAT;
+    case ZD_RS_ABI_O_TRUNC: return (long)O_TRUNC;
+    case ZD_RS_ABI_O_APPEND: return (long)O_APPEND;
+    case ZD_RS_ABI_O_TMPFILE: return (long)O_TMPFILE;
+    case ZD_RS_ABI_AT_FDCWD: return (long)AT_FDCWD;
+    case ZD_RS_ABI_AT_SYMLINK_NOFOLLOW: return (long)AT_SYMLINK_NOFOLLOW;
+    case ZD_RS_ABI_NR_OPENAT: return (long)__NR_openat;
+    case ZD_RS_ABI_NR_CLOSE: return (long)__NR_close;
+    case ZD_RS_ABI_NR_FSTAT: return (long)__NR_fstat;
+    case ZD_RS_ABI_NR_READLINKAT: return (long)__NR_readlinkat;
+    case ZD_RS_ABI_NR_NEWFSTATAT: return (long)__NR_newfstatat;
+    case ZD_RS_ABI_NR_GETCWD: return (long)__NR_getcwd;
+    case ZD_RS_ABI_NR_GETPID: return (long)__NR_getpid;
+    case ZD_RS_ABI_NR_GETTID: return (long)__NR_gettid;
+    case ZD_RS_ABI_ENOENT: return (long)ENOENT;
+    case ZD_RS_ABI_EBADF: return (long)EBADF;
+    case ZD_RS_ABI_EACCES: return (long)EACCES;
+    case ZD_RS_ABI_ENXIO: return (long)ENXIO;
+    case ZD_RS_ABI_ENAMETOOLONG: return (long)ENAMETOOLONG;
+    case ZD_RS_ABI_ELOOP: return (long)ELOOP;
+    case ZD_RS_ABI_EXDEV: return (long)EXDEV;
+    case ZD_RS_ABI_EINVAL: return (long)EINVAL;
+    case ZD_RS_ABI_EFAULT: return (long)EFAULT;
+    case ZD_RS_ABI_EIO: return (long)EIO;
+    case ZD_RS_ABI_EAGAIN: return (long)EAGAIN;
+    case ZD_RS_ABI_SIZEOF_BIND_ENT: return (long)sizeof(struct zd_rs_bind_ent);
+    case ZD_RS_ABI_OFF_BIND_ENT_FD: return (long)offsetof(struct zd_rs_bind_ent, fd);
+    case ZD_RS_ABI_SIZEOF_STAT: return (long)sizeof(struct zd_rs_stat);
+    case ZD_RS_ABI_OFF_STAT_MODE: return (long)offsetof(struct zd_rs_stat, st_mode);
+    case ZD_RS_ABI_LEN_VSEAT_TTY_PATH: return (long)(sizeof(ZD_VSEAT_TTY_PATH) - 1);
+    case ZD_RS_ABI_S_IFMT: return (long)S_IFMT;
+    case ZD_RS_ABI_S_IFLNK: return (long)S_IFLNK;
+    default: return -1;
+    }
+}
+
+int zd_c_nbinds(void)
+{
+    return g_nbinds;
+}
+
+const struct zd_rs_bind_ent *zd_c_binds_ptr(void)
+{
+    return (const struct zd_rs_bind_ent *)g_binds;
+}
+
+void zd_c_ensure_bindfd(int idx)
+{
+    if (idx >= 0 && idx < g_nbinds) ensure_bindfd(&g_binds[idx]);
+}
+
+int zd_c_rootfd(void)
+{
+    return g_rootfd;
+}
+
+void zd_c_ensure_rootfd(void)
+{
+    ensure_rootfd();
+}
+
+const char *zd_c_root_host_ptr(void)
+{
+    return g_root_host;
+}
+
+const char *zd_c_guest_cwd_ptr(void)
+{
+    return g_guest_cwd;
+}
+
+const char *zd_c_guest_exe_ptr(void)
+{
+    return g_guest_exe;
+}
+
+char *zd_c_exec_exe_host_ptr(void)
+{
+    return g_exec_exe_host;
+}
+
+char *zd_c_exec_exe_guest_ptr(void)
+{
+    return g_exec_exe_guest;
+}
+
+int zd_c_is_internal_fd(int fd)
+{
+    return is_internal_fd(fd);
+}
+
+int zd_c_zfd_alive(int fd)
+{
+    return zfd_alive(fd);
+}
+
+int zd_c_vseat_fd_is_seat(int fd)
+{
+    return vseat_fd_is_seat(fd);
+}
+
+int zd_c_vseat_configured(void)
+{
+    return g_vseat.configured;
+}
+
+int zd_c_vseat_active_ok(void)
+{
+    return g_vseat.active && !g_vseat.failed;
+}
+
+int zd_c_zgetpid(void)
+{
+    return zgetpid();
+}
+
+int zd_c_zgettid(void)
+{
+    return zgettid();
+}
+
+int zd_c_user_write(void *udst, const void *src, size_t len)
+{
+    return zdsv_user_write(udst, src, len);
+}
+
+/* oracle C 区保留锚点：把 36 个 *_oracle_c 入口钉进 used 表，防止 -O2 丢弃未被
+ * 调用的 static 函数（oracle 源码保留编译，供差分/回溯对照；不参与分发路径）。 */
+void (*const zd_resolve_oracle_anchor[])(void) __attribute__((used)) = {
+    (void (*)(void))resolve_abs_ex_oracle_c,
+    (void (*)(void))resolve_abs_oracle_c,
+    (void (*)(void))fd_to_host_path_oracle_c,
+    (void (*)(void))fd_proc_path_oracle_c,
+    (void (*)(void))resolution_proc_path_oracle_c,
+    (void (*)(void))open_pinned_final_oracle_c,
+    (void (*)(void))open_final_atomic_oracle_c,
+    (void (*)(void))final_is_symlink_at_oracle_c,
+    (void (*)(void))fd_is_memfd_oracle_c,
+    (void (*)(void))host_path_to_guest_oracle_c,
+    (void (*)(void))capture_exec_guest_path_oracle_c,
+    (void (*)(void))fd_to_guest_path_oracle_c,
+    (void (*)(void))proc_comp_is_oracle_c,
+    (void (*)(void))proc_parse_fd_digits_oracle_c,
+    (void (*)(void))proc_fd_target_to_guest_oracle_c,
+    (void (*)(void))proc_fd_guest_path_parse_oracle_c,
+    (void (*)(void))proc_lex_trim_dots_oracle_c,
+    (void (*)(void))proc_fd_readlink_view_oracle_c,
+    (void (*)(void))proc_fd_dir_path_comp_is_magic_oracle_c,
+    (void (*)(void))proc_fd_dir_comp_is_magic_oracle_c,
+    (void (*)(void))proc_virtual_link_target_at_oracle_c,
+    (void (*)(void))proc_virtual_readlink_try_oracle_c,
+    (void (*)(void))cwd_to_guest_base_oracle_c,
+    (void (*)(void))guest_abs_for_at_oracle_c,
+    (void (*)(void))resolve_at_ex_flags_xdev_oracle_c,
+    (void (*)(void))resolve_at_ex_flags_oracle_c,
+    (void (*)(void))resolve_at_ex_oracle_c,
+    (void (*)(void))resolve_at_oracle_c,
+    (void (*)(void))guest_base_for_dirfd_oracle_c,
+    (void (*)(void))guest_matches_bind_oracle_c,
+    (void (*)(void))guest_is_under_any_bind_oracle_c,
+    (void (*)(void))guest_mount_index_oracle_c,
+    (void (*)(void))guest_is_bind_root_oracle_c,
+    (void (*)(void))guest_path_from_resolution_oracle_c,
+    (void (*)(void))resolve_rooted_ex_oracle_c,
+    (void (*)(void))make_guest_abs_oracle_c,
+};
+#else
+/* C oracle 构建的构建标识（与 Rust 混合构建的 ZD_RESOLVE_IMPL=rust-resolve-m3 区分）。 */
+__attribute__((used)) const char zd_resolve_impl_id[] = "ZD_RESOLVE_IMPL=oracle-c";
+#endif
