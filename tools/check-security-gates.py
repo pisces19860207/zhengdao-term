@@ -57,11 +57,11 @@ JNI_SOURCE_DIRS = (
     "rust/pty/src",
     "rust/probe/src",
     "rust/session/src",
-    "tools/zd-sv/vseat-host/src",
+    "rust/zd_vseat/src",
     "tools/zd-sv/vpath-launch/src",
 )
-JNI_CRATES = ("zdjni", "core", "scene3d", "vt", "pty", "probe", "session")
-JNI_EXTRA_CRATE_PATHS = ("tools/zd-sv/vseat-host", "tools/zd-sv/vpath-launch")
+JNI_CRATES = ("zdjni", "core", "scene3d", "vt", "pty", "probe", "session", "zd_vseat")
+JNI_EXTRA_CRATE_PATHS = ("tools/zd-sv/vpath-launch",)
 
 ACTION_VIEW_ALLOWLIST = {
     "app/src/main/kotlin/com/example/zhengdao/ExternalLinkOpener.kt",

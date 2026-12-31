@@ -189,7 +189,7 @@ for abi_target in \
 done
 
 echo "== build zd_vseat Rust host (first-party, zero third-party crates, arm64)"
-HOST_CRATE="$ZDSV_DIR/vseat-host"
+HOST_CRATE="$REPO_ROOT/rust/zd_vseat"
 if ! command -v cargo >/dev/null 2>&1; then
   echo "找不到 cargo（T35 A vseat host 需要 Rust 工具链）" >&2
   exit 2

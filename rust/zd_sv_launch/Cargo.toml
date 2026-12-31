@@ -1,0 +1,22 @@
+[package]
+name = "zd_sv_launch"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "First-party zd_sv guest launcher (Rust equivalent of tools/zd-sv/zd_sv_launch.c, no third-party crates)"
+license = "LicenseRef-Zhengdao-Proprietary"
+
+[[bin]]
+name = "zd_sv_launch"
+path = "src/main.rs"
+
+[lib]
+name = "zd_sv_launch"
+path = "src/lib.rs"
+
+[profile.release]
+codegen-units = 1
+lto = true
+panic = "abort"
+strip = true
+opt-level = "z"

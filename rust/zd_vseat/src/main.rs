@@ -84,7 +84,7 @@ fn main() -> ExitCode {
         usage();
     }
     if suite_mode {
-        let base = zd_vseat_host::suite::BaseConfig {
+        let base = zd_vseat::suite::BaseConfig {
             launcher,
             preload,
             root,
@@ -92,7 +92,7 @@ fn main() -> ExitCode {
             host_root,
             seat_file,
         };
-        let mut s = zd_vseat_host::suite::Suite::new(base);
+        let mut s = zd_vseat::suite::Suite::new(base);
         let ok = s.run();
         return if ok {
             ExitCode::SUCCESS
@@ -102,7 +102,7 @@ fn main() -> ExitCode {
     }
     if host_mode {
         let guest = guest.unwrap_or_else(|| usage());
-        let cfg = zd_vseat_host::unix::SessionConfig {
+        let cfg = zd_vseat::unix::SessionConfig {
             launcher,
             preload,
             root,
@@ -116,7 +116,7 @@ fn main() -> ExitCode {
             cell_width: 0,
             cell_height: 0,
         };
-        let mut session = match zd_vseat_host::unix::Session::spawn(&cfg, true) {
+        let mut session = match zd_vseat::unix::Session::spawn(&cfg, true) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("zd_vseat_host: spawn failed: {}", e);

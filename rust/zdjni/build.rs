@@ -57,14 +57,14 @@ fn main() {
         "rust/pty/src",
         "rust/probe/src",
         "rust/session/src",
-        "tools/zd-sv/vseat-host/src",
+        "rust/zd_vseat/src",
         "tools/zd-sv/vpath-launch/src",
     ] {
         let path = repo.join(dir);
         println!("cargo:rerun-if-changed={}", path.display());
         collect_rs(&path, &mut files);
     }
-    for crate_name in ["zdjni", "core", "scene3d", "vt", "pty", "probe", "session"] {
+    for crate_name in ["zdjni", "core", "scene3d", "vt", "pty", "probe", "session", "zd_vseat"] {
         for file_name in ["Cargo.toml", "Cargo.lock"] {
             let path = repo.join("rust").join(crate_name).join(file_name);
             if path.is_file() {
@@ -73,7 +73,7 @@ fn main() {
             }
         }
     }
-    for crate_dir in ["tools/zd-sv/vseat-host", "tools/zd-sv/vpath-launch"] {
+    for crate_dir in ["tools/zd-sv/vpath-launch"] {
         for file_name in ["Cargo.toml", "Cargo.lock"] {
             let path = repo.join(crate_dir).join(file_name);
             if path.is_file() {

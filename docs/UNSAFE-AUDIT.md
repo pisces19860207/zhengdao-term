@@ -1,6 +1,6 @@
 # unsafe 边界审计清单（P5 第 30 项）
 
-审计日期：2026-12-20。范围：`rust/*/src/**/*.rs`（不含 `target/`）。
+审计日期：2026-12-20（2026-12-31 增补 `rust/zd_vseat`）。范围：`rust/*/src/**/*.rs`（不含 `target/`）。
 本仓目标**不是零 unsafe**：JNI/FFI、ptrace、syscall、GPU 外部句柄本来就必须 unsafe；
 要求的是边界少而集中、调用前提写清、新增可被 CI 拦住。
 
@@ -34,6 +34,7 @@ GPU/JNI 资源；**低**＝固定 ABI 探测与只读 syscall。
 | `rust/pty/src/bin/zd_pty_selftest.rs` | 3 | 低 | PTY 自测二进制中的 `isatty`/`tcgetattr` 调用 | 通过（仅测试工具） |
 | `rust/probe/src/linux.rs` | 8 | 低 | `pipe/fork/exec/waitpid/ptrace` 探测内核能力；子进程路径固定 | 通过：探测失败返回 unknown 不阻断启动 |
 | `rust/session/src/host.rs` | 7 | 中 | 会话宿主 `setsid/setpgid/kill/waitpid/dup2`；pid/pgid 来自本进程创建的子进程 | 已复核：信号只发给同会话子进程组，不做任意 pid kill |
+| `rust/zd_vseat/src/unix.rs` | 32 | 中 | 虚席 host（原 `tools/zd-sv/vseat-host`，2026-12-31 Rustify Phase 1 收编）：共享页 `mmap/munmap` + `read_volatile/write_volatile` seqlock 读写、`memfd_create`、fork/setsid/waitpid/waitid/kill/poll/recv/send/`_exit`；共享页只经原子/volatile 访问并与 guest 按 seqlock/CAS 协议同步，kill 目标来自本模块创建的会话/进程组或经 /proc stat 核验的成员 | 2026-12-31 收编时逐处补 `// SAFETY:` 并登记本表；行为与收编前逐字节等价（仅注释新增），vseat-host 全部单测与套件回归不变 |
 | `rust/core/src/prootexec.rs` | 4 | 中 | ACP/宿主 exec 子进程 `spawn`、`killpg`、等待；argv 直传不经 shell，进程组由本模块创建 | 已复核：超时/取消走 killpg，子进程失败回报结构化错误；4 项单测 |
 | `rust/core/src/acpsession.rs` | 4 | 中 | ACP 子进程管道读写/关闭与进程组清理；ffi 句柄均来自 `File`/`Child` 自有对象 | 已复核：独立 stdout/stderr 管道非 PTY，关闭句柄后不再读写 |
 | `rust/core/src/acpterm.rs` | 4 | 中 | ACP `terminal/*` 子进程创建、输出读取与终止；cwd/env 校验后 argv 直传 | 已复核：输出按上限截断，超时/取消清理进程组 |

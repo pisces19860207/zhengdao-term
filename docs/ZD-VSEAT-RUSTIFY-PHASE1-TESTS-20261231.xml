@@ -1,0 +1,76 @@
+<!-- 独立开发声明：本文件为本项目原创生成，不含对第三方源码的拷贝。 -->
+<!-- ZD-VSEAT Rustify Phase 1 测试报告（JUnit XML 形态；生成于 2026-12-31T20:12:26） -->
+<testsuites name="ZD-VSEAT-RUSTIFY-PHASE1" tests="112" failures="0" errors="0">
+  <testsuite name="zd_vseat_host_cargo_test_windows_host" tests="46" failures="0" errors="0" skipped="0" time="0.07" mtime="2026-12-31T19:50:26">
+    <properties>
+      <property name="notes" value="Windows host cargo test --quiet (portable modules ldisc/seat/output/panes; unix 模块经 aarch64 cargo check 覆盖)"/>
+      <property name="artifact:native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so" value="mtime=2026-12-31T20:04:23 sha256=6dac61a08622ff38b45852dafe450160c7bdd2a7de11bc36c126556f6dcbb8d6"/>
+      <property name="artifact:native-core/src/vseatqa/jniLibs/arm64-v8a/libzd_jni.so" value="mtime=2026-12-31T20:04:40 sha256=862848aea0f823269b43143dcf6757c8d02eba86e6e054a2d42f0003efb0c796"/>
+      <property name="artifact:terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv.so" value="mtime=2026-12-31T19:32:31 sha256=f66a21dcd70ded9189de47a4d71c4897b7846f60967bd338f96603bcd59e8f9c"/>
+      <property name="artifact:terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv_launch.so" value="mtime=2026-12-31T20:06:22 sha256=caeb44bb518a9c0c38fb9d90e27b72d0c362dfe291d946c8f41408b38f310e8e"/>
+    </properties>
+  </testsuite>
+  <testsuite name="zd_sv_launch_cargo_test_windows_host" tests="4" failures="0" errors="0" skipped="0" time="0.01" mtime="2026-12-31T19:52:24">
+    <properties>
+      <property name="notes" value="plan 纯逻辑单测（usage/exec/argv 透传/空串）"/>
+      <property name="artifact:native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so" value="mtime=2026-12-31T20:04:23 sha256=6dac61a08622ff38b45852dafe450160c7bdd2a7de11bc36c126556f6dcbb8d6"/>
+      <property name="artifact:native-core/src/vseatqa/jniLibs/arm64-v8a/libzd_jni.so" value="mtime=2026-12-31T20:04:40 sha256=862848aea0f823269b43143dcf6757c8d02eba86e6e054a2d42f0003efb0c796"/>
+      <property name="artifact:terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv.so" value="mtime=2026-12-31T19:32:31 sha256=f66a21dcd70ded9189de47a4d71c4897b7846f60967bd338f96603bcd59e8f9c"/>
+      <property name="artifact:terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv_launch.so" value="mtime=2026-12-31T20:06:22 sha256=caeb44bb518a9c0c38fb9d90e27b72d0c362dfe291d946c8f41408b38f310e8e"/>
+    </properties>
+  </testsuite>
+  <testsuite name="zd_sv_cargo_test_windows_host" tests="5" failures="0" errors="0" skipped="0" time="0.01" mtime="2026-12-31T19:54:58">
+    <properties>
+      <property name="notes" value="proc_lex_trim_dots 形状/拒绝/容量/边界单测"/>
+      <property name="artifact:native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so" value="mtime=2026-12-31T20:04:23 sha256=6dac61a08622ff38b45852dafe450160c7bdd2a7de11bc36c126556f6dcbb8d6"/>
+      <property name="artifact:native-core/src/vseatqa/jniLibs/arm64-v8a/libzd_jni.so" value="mtime=2026-12-31T20:04:40 sha256=862848aea0f823269b43143dcf6757c8d02eba86e6e054a2d42f0003efb0c796"/>
+      <property name="artifact:terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv.so" value="mtime=2026-12-31T19:32:31 sha256=f66a21dcd70ded9189de47a4d71c4897b7846f60967bd338f96603bcd59e8f9c"/>
+      <property name="artifact:terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv_launch.so" value="mtime=2026-12-31T20:06:22 sha256=caeb44bb518a9c0c38fb9d90e27b72d0c362dfe291d946c8f41408b38f310e8e"/>
+    </properties>
+  </testsuite>
+  <testsuite name="launch_diff_device_AD3J023824001723" tests="5" failures="0" errors="0" skipped="0" time="11.70" mtime="2026-12-31T20:09:03">
+    <properties>
+      <property name="notes" value="LAUNCH_DIFF_OK：no-args rc=2 / missing-target rc=127 / empty-path rc=127 / exec-true rc=0 / argv-passthrough rc=7，exit+stderr 逐字节一致"/>
+      <property name="artifact:native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so" value="mtime=2026-12-31T20:04:23 sha256=6dac61a08622ff38b45852dafe450160c7bdd2a7de11bc36c126556f6dcbb8d6"/>
+      <property name="artifact:native-core/src/vseatqa/jniLibs/arm64-v8a/libzd_jni.so" value="mtime=2026-12-31T20:04:40 sha256=862848aea0f823269b43143dcf6757c8d02eba86e6e054a2d42f0003efb0c796"/>
+      <property name="artifact:terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv.so" value="mtime=2026-12-31T19:32:31 sha256=f66a21dcd70ded9189de47a4d71c4897b7846f60967bd338f96603bcd59e8f9c"/>
+      <property name="artifact:terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv_launch.so" value="mtime=2026-12-31T20:06:22 sha256=caeb44bb518a9c0c38fb9d90e27b72d0c362dfe291d946c8f41408b38f310e8e"/>
+    </properties>
+  </testsuite>
+  <testsuite name="lextrim_diff_device_AD3J023824001723" tests="42" failures="0" errors="0" skipped="0" time="9.60" mtime="2026-12-31T20:09:20">
+    <properties>
+      <property name="notes" value="LEXTRIM_DIFF_OK cases=42：C oracle（zd_sv.c 原样提取）与 Rust 移植同语料逐行一致"/>
+      <property name="artifact:native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so" value="mtime=2026-12-31T20:04:23 sha256=6dac61a08622ff38b45852dafe450160c7bdd2a7de11bc36c126556f6dcbb8d6"/>
+      <property name="artifact:native-core/src/vseatqa/jniLibs/arm64-v8a/libzd_jni.so" value="mtime=2026-12-31T20:04:40 sha256=862848aea0f823269b43143dcf6757c8d02eba86e6e054a2d42f0003efb0c796"/>
+      <property name="artifact:terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv.so" value="mtime=2026-12-31T19:32:31 sha256=f66a21dcd70ded9189de47a4d71c4897b7846f60967bd338f96603bcd59e8f9c"/>
+      <property name="artifact:terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv_launch.so" value="mtime=2026-12-31T20:06:22 sha256=caeb44bb518a9c0c38fb9d90e27b72d0c362dfe291d946c8f41408b38f310e8e"/>
+    </properties>
+  </testsuite>
+  <testsuite name="aarch64_cross_check" tests="3" failures="0" errors="0" skipped="0" time="5.30" mtime="2026-12-31T19:42:29">
+    <properties>
+      <property name="notes" value="cargo check --target aarch64-linux-android：zd_vseat / zd_sv 通过；zdjni default+vseat-qa release 构建通过"/>
+      <property name="artifact:native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so" value="mtime=2026-12-31T20:04:23 sha256=6dac61a08622ff38b45852dafe450160c7bdd2a7de11bc36c126556f6dcbb8d6"/>
+      <property name="artifact:native-core/src/vseatqa/jniLibs/arm64-v8a/libzd_jni.so" value="mtime=2026-12-31T20:04:40 sha256=862848aea0f823269b43143dcf6757c8d02eba86e6e054a2d42f0003efb0c796"/>
+      <property name="artifact:terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv.so" value="mtime=2026-12-31T19:32:31 sha256=f66a21dcd70ded9189de47a4d71c4897b7846f60967bd338f96603bcd59e8f9c"/>
+      <property name="artifact:terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv_launch.so" value="mtime=2026-12-31T20:06:22 sha256=caeb44bb518a9c0c38fb9d90e27b72d0c362dfe291d946c8f41408b38f310e8e"/>
+    </properties>
+  </testsuite>
+  <testsuite name="static_gates" tests="7" failures="0" errors="0" skipped="0" time="20.00" mtime="2026-12-31T19:42:48">
+    <properties>
+      <property name="notes" value="check-security-gates PASS / check-unsafe PASS(290 处) / check-purity-and-deps PASS / jni_bridge_manifest --check 88 项 PASS / check-declarations files=38 / git diff --check PASS / check_jni_signatures NOT_RUN(需 :native-core:compileDebugKotlin，本机未跑 Gradle)"/>
+      <property name="artifact:native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so" value="mtime=2026-12-31T20:04:23 sha256=6dac61a08622ff38b45852dafe450160c7bdd2a7de11bc36c126556f6dcbb8d6"/>
+      <property name="artifact:native-core/src/vseatqa/jniLibs/arm64-v8a/libzd_jni.so" value="mtime=2026-12-31T20:04:40 sha256=862848aea0f823269b43143dcf6757c8d02eba86e6e054a2d42f0003efb0c796"/>
+      <property name="artifact:terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv.so" value="mtime=2026-12-31T19:32:31 sha256=f66a21dcd70ded9189de47a4d71c4897b7846f60967bd338f96603bcd59e8f9c"/>
+      <property name="artifact:terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv_launch.so" value="mtime=2026-12-31T20:06:22 sha256=caeb44bb518a9c0c38fb9d90e27b72d0c362dfe291d946c8f41408b38f310e8e"/>
+    </properties>
+  </testsuite>
+  <testsuite name="kotlin_gradle_tests" tests="0" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T19:32:31">
+    <properties>
+      <property name="notes" value="NOT_RUN：本单无 Kotlin 改动；:terminal-core/:app testDebugUnitTest 待 CI 或后续单执行"/>
+      <property name="artifact:native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so" value="mtime=2026-12-31T20:04:23 sha256=6dac61a08622ff38b45852dafe450160c7bdd2a7de11bc36c126556f6dcbb8d6"/>
+      <property name="artifact:native-core/src/vseatqa/jniLibs/arm64-v8a/libzd_jni.so" value="mtime=2026-12-31T20:04:40 sha256=862848aea0f823269b43143dcf6757c8d02eba86e6e054a2d42f0003efb0c796"/>
+      <property name="artifact:terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv.so" value="mtime=2026-12-31T19:32:31 sha256=f66a21dcd70ded9189de47a4d71c4897b7846f60967bd338f96603bcd59e8f9c"/>
+      <property name="artifact:terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv_launch.so" value="mtime=2026-12-31T20:06:22 sha256=caeb44bb518a9c0c38fb9d90e27b72d0c362dfe291d946c8f41408b38f310e8e"/>
+    </properties>
+  </testsuite>
+</testsuites>

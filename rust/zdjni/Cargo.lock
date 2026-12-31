@@ -1589,7 +1589,7 @@ dependencies = [
  "zd_pty",
  "zd_session",
  "zd_vpath_launch",
- "zd_vseat_host",
+ "zd_vseat",
  "zd_vt",
  "zhengdao_core",
  "zhengdao_scene3d",
@@ -1622,7 +1622,7 @@ name = "zd_vpath_launch"
 version = "0.1.0"
 
 [[package]]
-name = "zd_vseat_host"
+name = "zd_vseat"
 version = "0.1.0"
 
 [[package]]

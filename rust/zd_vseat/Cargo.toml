@@ -1,9 +1,9 @@
 [package]
-name = "zd_vseat_host"
+name = "zd_vseat"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "First-party T35 A vseat host prototype for zd_sv (test-only, no third-party crates)"
+description = "First-party vseat host for zd_sv (ldisc/seat/output/panes/session/suite, no third-party crates)"
 license = "LicenseRef-Zhengdao-Proprietary"
 
 [[bin]]
@@ -11,7 +11,7 @@ name = "zd_vseat_host"
 path = "src/main.rs"
 
 [lib]
-name = "zd_vseat_host"
+name = "zd_vseat"
 path = "src/lib.rs"
 
 [profile.release]

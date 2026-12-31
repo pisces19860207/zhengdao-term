@@ -25,7 +25,7 @@ use zd_session::buffer::OutputQueue;
 #[cfg(feature = "legacy-pty")]
 use zd_session::host::{ExitCell, LaunchSpec, SessionHost};
 
-type VseatSession = zd_vseat_host::unix::Session;
+type VseatSession = zd_vseat::unix::Session;
 
 enum HostBackend {
     #[cfg(feature = "legacy-pty")]
@@ -924,8 +924,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc;
     use std::thread;
-    use zd_vseat_host::panes::PaneSpawnInfo;
-    use zd_vseat_host::unix::{Session, SessionConfig};
+    use zd_vseat::panes::PaneSpawnInfo;
+    use zd_vseat::unix::{Session, SessionConfig};
 
     /// 预注册的有界时间：任何单次候选 `sessionHostWrite` 调用都必须在 500ms 内返回。
     const PREDECLARED_WRITE_CALL_BOUND: Duration = Duration::from_millis(500);

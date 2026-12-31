@@ -31,6 +31,7 @@ ALLOWED_PREFIXES = (
     "rust/probe/src/linux.rs",  # 内核能力探测（ptrace/pipe）
     "rust/pty/src/",            # openpty/ioctl/termios 系统调用 ABI
     "rust/session/src/host.rs", # 会话宿主进程组/信号/PTY syscall
+    "rust/zd_vseat/src/unix.rs", # 虚席 host 共享页 mmap/volatile、fork/kill/waitpid/poll/recv 薄封装
     "rust/zdjni/src/",          # JNI FFI：唯一 Kotlin↔Rust 边界
     "rust/core/src/android_jni.rs",  # jni 0.21 指针桥接（仅平台证书验证器初始化）
     "rust/scene3d/src/renderer.rs",  # wgpu 外部句柄/GPU 资源 FFI

@@ -1,7 +1,7 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 //! 虚席 host 生产等价适配层（候选，默认关闭）。
 //!
-//! 本模块只复用既有 `zd_vseat_host` crate（不改其实现），把主 pane + split pane
+//! 本模块复用第一方 `zd_vseat` crate（原 tools/zd-sv/vseat-host，收编后不改其行为），把主 pane + split pane
 //! 的 seat/行规程/输出队列/重启/关闭语义适配成与 `zd_session::SessionHost` 同形的
 //! 后端；JNI 层通过显式引擎选择开关决定走旧 SessionHost（默认）还是本候选。
 
@@ -9,12 +9,12 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use zd_vseat_host::panes::{PaneBackend, PaneError, PaneExit, PaneId, PaneManager, PaneSpawnInfo};
+use zd_vseat::panes::{PaneBackend, PaneError, PaneExit, PaneId, PaneManager, PaneSpawnInfo};
 
 pub const ENGINE_LEGACY: u8 = 0;
 pub const ENGINE_VSEAT: u8 = 1;
 
-/// 与 `zd_vseat_host::output::TakeResult` / 旧 `zd_session` 输出队列解耦的
+/// 与 `zd_vseat::output::TakeResult` / 旧 `zd_session` 输出队列解耦的
 /// 统一输出读取结果，供 JNI 层在 legacy / vseat / vseat-qa 三种构建下共用。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TakeResult {
@@ -31,11 +31,11 @@ pub struct PaneGeometry {
     pub rows: u16,
 }
 
-fn convert_take_result(result: zd_vseat_host::output::TakeResult) -> TakeResult {
+fn convert_take_result(result: zd_vseat::output::TakeResult) -> TakeResult {
     match result {
-        zd_vseat_host::output::TakeResult::Data(bytes) => TakeResult::Data(bytes),
-        zd_vseat_host::output::TakeResult::Timeout => TakeResult::Timeout,
-        zd_vseat_host::output::TakeResult::Eof => TakeResult::Eof,
+        zd_vseat::output::TakeResult::Data(bytes) => TakeResult::Data(bytes),
+        zd_vseat::output::TakeResult::Timeout => TakeResult::Timeout,
+        zd_vseat::output::TakeResult::Eof => TakeResult::Eof,
     }
 }
 
@@ -111,7 +111,7 @@ impl VseatTransport {
 /// 每次 `sessionHostCreate` 基于模板复制一份并分配独立 seat 路径。
 #[derive(Clone, Debug)]
 pub struct PlanConfig {
-    pub config: zd_vseat_host::unix::SessionConfig,
+    pub config: zd_vseat::unix::SessionConfig,
     pub seat_dir: String,
 }
 
@@ -193,7 +193,7 @@ pub fn current_plan() -> Option<PlanConfig> {
 }
 
 /// 为一次新建会话生成带独立 seat 文件路径的 `SessionConfig`。
-pub fn plan_session_config() -> Result<zd_vseat_host::unix::SessionConfig, String> {
+pub fn plan_session_config() -> Result<zd_vseat::unix::SessionConfig, String> {
     let plan = current_plan().ok_or_else(|| "vseat plan is not configured".to_string())?;
     let mut cfg = plan.config.clone();
     cfg.seat_file = build_seat_file(&plan.seat_dir);
@@ -238,7 +238,7 @@ pub fn parse_extra_env(env: &[String]) -> Result<Vec<(String, String)>, String> 
 pub fn session_config_from_launch(
     transport: &VseatTransport,
     spec: &zd_session::host::LaunchSpec,
-) -> Result<zd_vseat_host::unix::SessionConfig, String> {
+) -> Result<zd_vseat::unix::SessionConfig, String> {
     transport.validate()?;
     if spec.cmd.is_empty() {
         return Err("launch cmd must not be empty".to_string());
@@ -252,7 +252,7 @@ pub fn session_config_from_launch(
     } else {
         spec.cwd.clone()
     };
-    Ok(zd_vseat_host::unix::SessionConfig {
+    Ok(zd_vseat::unix::SessionConfig {
         launcher: transport.launcher.clone(),
         preload: transport.preload.clone(),
         root: transport.root.clone(),
@@ -276,7 +276,7 @@ pub fn session_config_from_plan(
     seat_file: &str,
     cell_width: i32,
     cell_height: i32,
-) -> Result<zd_vseat_host::unix::SessionConfig, String> {
+) -> Result<zd_vseat::unix::SessionConfig, String> {
     if plan.cmd.is_empty() || plan.args.len() < 2 {
         return Err("launch plan missing launcher/guest program".to_string());
     }
@@ -343,7 +343,7 @@ pub fn session_config_from_plan(
     if cell_width < 0 || cell_height < 0 {
         return Err("cell dimensions must not be negative".to_string());
     }
-    Ok(zd_vseat_host::unix::SessionConfig {
+    Ok(zd_vseat::unix::SessionConfig {
         launcher,
         preload,
         root,
@@ -547,7 +547,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering as AtomicOrdering};
     use std::sync::{Arc, Mutex};
-    use zd_vseat_host::panes::{PaneCommand, PaneSpawnSpec};
+    use zd_vseat::panes::{PaneCommand, PaneSpawnSpec};
 
     #[derive(Clone)]
     struct FakeConfig {
@@ -622,17 +622,17 @@ mod tests {
             self.output.lock().unwrap().clone()
         }
 
-        fn take_output(&self, max: usize, _timeout_ms: i32) -> zd_vseat_host::output::TakeResult {
+        fn take_output(&self, max: usize, _timeout_ms: i32) -> zd_vseat::output::TakeResult {
             let mut out = self.output.lock().unwrap();
             if !out.is_empty() {
                 let n = out.len().min(max);
                 let data: Vec<u8> = out.drain(..n).collect();
-                return zd_vseat_host::output::TakeResult::Data(data);
+                return zd_vseat::output::TakeResult::Data(data);
             }
             if !self.alive {
-                return zd_vseat_host::output::TakeResult::Eof;
+                return zd_vseat::output::TakeResult::Eof;
             }
-            zd_vseat_host::output::TakeResult::Timeout
+            zd_vseat::output::TakeResult::Timeout
         }
 
         fn exit_status(&self) -> Option<PaneExit> {
@@ -888,7 +888,7 @@ mod tests {
     fn real_vseat_session_adapter_split_io_resize_close_restart_exit() {
         use std::fs;
         use std::time::Instant;
-        use zd_vseat_host::unix::{Session, SessionConfig};
+        use zd_vseat::unix::{Session, SessionConfig};
 
         let dir = std::path::PathBuf::from("/data/local/tmp")
             .join(format!("zd-vseat-it-{}", std::process::id()));

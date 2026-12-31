@@ -10,6 +10,7 @@ pub const FD_ENV: &str = "ZD_VSEAT_FD";
 /// domain (>= 2048) and closes 198 before guest code starts.
 pub const BOOTSTRAP_FD: i32 = 198;
 pub const TTY_PATH: &str = "/dev/pts/0";
+pub const TTY_NAME: &str = "pts/0";
 pub const TTY_MAJOR: u32 = 136;
 pub const TTY_MINOR: u32 = 0;
 pub const ST_DEV: u64 = 0x5a;
@@ -299,6 +300,13 @@ pub fn decode_page(page: &[u8; PAGE_SIZE]) -> Option<SeatState> {
     })
 }
 
+// 编译期布局断言（与 tools/zd-sv/zd_vseat_seat.h 的 _Static_assert 逐条镜像）。
+const _: () = assert!(OFF_TERMIOS + TERMIOS_SIZE <= OFF_WINSIZE);
+const _: () = assert!(OFF_WINSIZE + WINSIZE_SIZE <= OFF_FG_PGID);
+const _: () = assert!(OFF_HOST_PID + 4 <= OFF_EOF_SEQ);
+const _: () = assert!(OFF_EOF_ACK + 4 <= PAGE_SIZE);
+const _: () = assert!(OFF_PENDING_LEN + 4 <= CONTROL_END);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,5 +408,80 @@ mod tests {
         let rd = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
         assert_eq!(rd & IUTF8, IUTF8);
         assert_eq!(rd & (IXON | IXOFF), 0);
+    }
+
+    /// C↔Rust parity：与 tools/zd-sv/zd_vseat_seat.h 逐项核对的 oracle 测试。
+    /// 任何一侧改动魔数/版本/布局/偏移/大小都必须同提交同步两侧并更新本测试。
+    #[test]
+    fn zd_vseat_seat_h_parity() {
+        // 身份与全局常量（zd_vseat_seat.h:11-22）
+        assert_eq!(MAGIC, b"ZDVSEAT1");
+        assert_eq!(MAGIC.len(), 8);
+        assert_eq!(VERSION, 1);
+        assert_eq!(PAGE_SIZE, 4096);
+        assert_eq!(BOOTSTRAP_FD, 198);
+        assert_eq!(TTY_PATH, "/dev/pts/0");
+        assert_eq!(TTY_NAME, "pts/0");
+        assert_eq!(TTY_MAJOR, 136);
+        assert_eq!(TTY_MINOR, 0);
+        assert_eq!(ST_DEV, 0x5a);
+        assert_eq!(ST_INO, 1);
+        // offset 表（zd_vseat_seat.h:24-43）
+        assert_eq!(OFF_MAGIC, 0);
+        assert_eq!(OFF_VERSION, 8);
+        assert_eq!(OFF_PAGE_SIZE, 12);
+        assert_eq!(OFF_SEQ, 16);
+        assert_eq!(OFF_LOCK, 20);
+        assert_eq!(OFF_TERMIOS, 64);
+        assert_eq!(OFF_WINSIZE, 104);
+        assert_eq!(OFF_FG_PGID, 112);
+        assert_eq!(OFF_FLUSH_SEQ, 116);
+        assert_eq!(OFF_HOST_PID, 120);
+        assert_eq!(OFF_GUEST_PID, 124);
+        assert_eq!(OFF_EOF_SEQ, 128);
+        assert_eq!(OFF_EOF_ACK, 132);
+        assert_eq!(OFF_OUTPUT_FLUSH_SEQ, 136);
+        assert_eq!(OFF_OUTPUT_FLUSH_ACK, 140);
+        assert_eq!(OFF_DRAIN_SEQ, 144);
+        assert_eq!(OFF_DRAIN_ACK, 148);
+        assert_eq!(OFF_OUTPUT_FLOW, 152);
+        assert_eq!(OFF_PENDING_LEN, 156);
+        assert_eq!(CONTROL_END, 160);
+        // 尺寸（zd_vseat_seat.h:44-46）
+        assert_eq!(EOF_FIELDS_SIZE, 8);
+        assert_eq!(TERMIOS_SIZE, 36);
+        assert_eq!(WINSIZE_SIZE, 8);
+        // Linux/arm64 asm-generic c_cc 索引（zd_vseat_seat.h:48-61）
+        assert_eq!(VINTR, 0);
+        assert_eq!(VQUIT, 1);
+        assert_eq!(VERASE, 2);
+        assert_eq!(VKILL, 3);
+        assert_eq!(VEOF, 4);
+        assert_eq!(VTIME, 5);
+        assert_eq!(VMIN, 6);
+        assert_eq!(VSUSP, 10);
+        assert_eq!(VEOL, 11);
+        assert_eq!(VREPRINT, 12);
+        assert_eq!(VWERASE, 14);
+        assert_eq!(VLNEXT, 15);
+        assert_eq!(VEOL2, 16);
+        // termios flag 位（zd_vseat_seat.h:63-80）
+        assert_eq!(ICRNL, 0x100);
+        assert_eq!(IXON, 0x400);
+        assert_eq!(IXOFF, 0x1000);
+        assert_eq!(IUTF8, 0x4000);
+        assert_eq!(OPOST, 0x1);
+        assert_eq!(ONLCR, 0x4);
+        assert_eq!(ISIG, 0x1);
+        assert_eq!(ICANON, 0x2);
+        assert_eq!(ECHO, 0x8);
+        assert_eq!(ECHOE, 0x10);
+        assert_eq!(ECHOK, 0x20);
+        assert_eq!(ECHONL, 0x40);
+        assert_eq!(NOFLSH, 0x80);
+        assert_eq!(TOSTOP, 0x100);
+        assert_eq!(ECHOCTL, 0x200);
+        assert_eq!(ECHOKE, 0x800);
+        assert_eq!(IEXTEN, 0x8000);
     }
 }

@@ -1,0 +1,22 @@
+[package]
+name = "zd_sv"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "First-party zd_sv guest engine Rust foundation (block-by-block replacement of tools/zd-sv/zd_sv.c, no third-party crates)"
+license = "LicenseRef-Zhengdao-Proprietary"
+
+[lib]
+name = "zd_sv"
+path = "src/lib.rs"
+
+# 真机差分驱动：与 tools/zd-sv/diff/ 生成的 C 驱动同 stdin 语料逐行对比。
+[[bin]]
+name = "zd_sv_lextrim_driver"
+path = "src/bin/lextrim_driver.rs"
+
+[profile.release]
+codegen-units = 1
+lto = true
+panic = "abort"
+strip = true

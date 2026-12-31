@@ -85,6 +85,7 @@ mod ffi {
 extern "C" fn canary_on_winch_exit(_sig: c_int) {
     // Async-signal-safe exit: lets ownership tests observe a leaked SIGWINCH
     // even though the default SIGWINCH disposition is ignore.
+    // SAFETY: _exit is async-signal-safe and takes no pointer arguments.
     unsafe { ffi::_exit(42) }
 }
 
@@ -112,6 +113,7 @@ impl TestCanary {
         }
         let mut status: c_int = 0;
         loop {
+            // SAFETY: status is a valid writable c_int; self.pid is our own child.
             let r = unsafe { ffi::waitpid(self.pid, &mut status, WNOHANG) };
             if r == 0 {
                 return true;
@@ -139,6 +141,7 @@ impl TestCanary {
         }
         let mut status: c_int = 0;
         loop {
+            // SAFETY: status is a valid writable c_int; self.pid is our own child.
             let r = unsafe { ffi::waitpid(self.pid, &mut status, 0) };
             if r < 0 {
                 let e = io::Error::last_os_error();
@@ -182,6 +185,7 @@ impl SharedSeat {
     pub fn create(fallback_path: &str) -> io::Result<Self> {
         let mut path_used = None;
         let name = CString::new("zd-vseat-seat").expect("static cstring");
+        // SAFETY: name is a valid NUL-terminated C string; flags is a valid mask.
         let fd = unsafe { ffi::memfd_create(name.as_ptr(), MFD_CLOEXEC) };
         let file = if fd >= 0 {
             // SAFETY: fd is a freshly created memfd owned by us.
@@ -196,6 +200,8 @@ impl SharedSeat {
                 .open(fallback_path)?
         };
         file.set_len(PAGE_SIZE as u64)?;
+        // SAFETY: mmap maps PAGE_SIZE bytes of the file we own; the returned
+        // pointer is page-aligned and kept alive in SharedSeat until munmap.
         let ptr = unsafe {
             ffi::mmap(
                 null_mut(),
@@ -227,6 +233,7 @@ impl SharedSeat {
         let page = encode_page(&st);
         // Before the child exists there is no concurrent reader; write raw bytes.
         for (i, b) in page.iter().enumerate() {
+            // SAFETY: i < PAGE_SIZE, and map covers exactly PAGE_SIZE bytes.
             unsafe { write_volatile(self.map.add(i), *b) };
         }
         let seq = atomic_at(self.map, crate::seat::OFF_SEQ);
@@ -246,6 +253,7 @@ impl SharedSeat {
                 continue;
             }
             for (i, slot) in dst.iter_mut().enumerate() {
+                // SAFETY: off+i stays within the PAGE_SIZE mapping for known fields.
                 *slot = unsafe { read_volatile(self.map.add(off + i)) };
             }
             // Hardware acquire fence + acquire load of the second sequence
@@ -281,6 +289,7 @@ impl SharedSeat {
         seq.store(s.wrapping_add(1), Ordering::Relaxed);
         fence(Ordering::Release);
         for (i, b) in src.iter().enumerate() {
+            // SAFETY: off+i stays within the PAGE_SIZE mapping for known fields.
             unsafe { write_volatile(self.map.add(off + i), *b) };
         }
         fence(Ordering::Release);
@@ -405,6 +414,7 @@ impl SharedSeat {
 impl Drop for SharedSeat {
     fn drop(&mut self) {
         if !self.map.is_null() {
+            // SAFETY: map is a live PAGE_SIZE mapping we own; freed exactly once here.
             unsafe {
                 ffi::munmap(self.map as *mut c_void, PAGE_SIZE);
             }
@@ -519,6 +529,8 @@ fn input_writer_loop(stream: UnixStream, queue: Arc<InputQueue>) {
                     break 'writer;
                 }
             }
+            // SAFETY: fd is the live master socket; the pointer/len slice is valid
+            // for the duration of the call and MSG_DONTWAIT is a valid flag.
             let r = unsafe {
                 ffi::send(
                     fd,
@@ -554,6 +566,7 @@ fn input_writer_loop(stream: UnixStream, queue: Arc<InputQueue>) {
                     events: POLLOUT | POLLERR | POLLHUP,
                     revents: 0,
                 };
+                // SAFETY: pfd is a valid stack PollFd with nfds=1 and a positive timeout.
                 let pr = unsafe { ffi::poll(&mut pfd as *mut PollFd, 1, INPUT_POLL_TIMEOUT_MS) };
                 if pr < 0 {
                     let pe = io::Error::last_os_error();
@@ -708,6 +721,7 @@ fn signal_guest_session_kill(guest_pid: i32, host_pid: i32) -> bool {
         // Only fall back to the leader pid if its /proc entry still exists
         // (it has not been reaped, so its pid cannot have been recycled).
         if std::path::Path::new(&format!("/proc/{}", guest_pid)).exists() {
+            // SAFETY: kill takes plain ints; guest_pid is a verified live pid.
             unsafe {
                 let _ = ffi::kill(guest_pid, SIGKILL);
             }
@@ -722,12 +736,14 @@ fn signal_guest_session_kill(guest_pid: i32, host_pid: i32) -> bool {
         }
     }
     for pg in pgrps {
+        // SAFETY: kill takes plain ints; pg is a pgrp observed in this session.
         unsafe {
             let _ = ffi::kill(-pg, SIGKILL);
         }
     }
     for m in &members {
         if m.state != b'Z' && m.state != b'X' {
+            // SAFETY: kill takes plain ints; m.pid is a session member pid.
             unsafe {
                 let _ = ffi::kill(m.pid, SIGKILL);
             }
@@ -783,6 +799,7 @@ fn reaper_loop(
     if guest_pid > 1 && guest_pid != host_pid {
         let mut info = SigInfo { _raw: [0u8; 128] };
         loop {
+            // SAFETY: info is a writable stack buffer; guest_pid is our child.
             let r = unsafe {
                 ffi::waitid(
                     P_PID,
@@ -824,11 +841,14 @@ fn reaper_loop(
 /// session (not the guest session), used by signal-ownership tests. The child
 /// only calls async-signal-safe setpgid/pause after fork.
 pub fn spawn_test_canary() -> io::Result<TestCanary> {
+    // SAFETY: fork is safe here; both branches below use async-signal-safe calls
+    // and the parent immediately wraps the pid in TestCanary.
     let pid = unsafe { ffi::fork() };
     if pid < 0 {
         return Err(io::Error::last_os_error());
     }
     if pid == 0 {
+        // SAFETY: child branch only calls async-signal-safe setpgid/signal/pause.
         unsafe {
             let _ = ffi::setpgid(0, 0);
             let _ = ffi::signal(SIGWINCH, canary_on_winch_exit as *const () as usize);
@@ -841,6 +861,7 @@ pub fn spawn_test_canary() -> io::Result<TestCanary> {
 }
 
 pub fn test_kill(pid: i32, sig: i32) -> i32 {
+    // SAFETY: kill takes plain int arguments with no pointer lifetime concerns.
     unsafe { ffi::kill(pid, sig) }
 }
 
@@ -919,6 +940,7 @@ impl Session {
             SpawnMode::BadSeatPage => {
                 // Controlled fault injection: corrupt the magic byte in the host's
                 // shared page before the guest zdsv constructor validates it.
+                // SAFETY: seat.map is a live PAGE_SIZE mapping owned by this host.
                 unsafe { write_volatile(seat.map, b'X') };
                 fence(Ordering::SeqCst);
             }
@@ -1025,6 +1047,7 @@ impl Session {
         })();
         if let Err(e) = repair {
             if guest_pid > 1 && guest_pid != host_pid {
+                // SAFETY: kill takes plain ints; guest_pid is the child we spawned.
                 unsafe {
                     let _ = ffi::kill(-guest_pid, SIGKILL);
                     let _ = ffi::kill(guest_pid, SIGKILL);
@@ -1275,6 +1298,7 @@ impl Session {
         for sig in out.signals {
             let fresh = self.seat.read_state()?.fg_pgid;
             self.check_guest_signal_target(fresh)?;
+            // SAFETY: kill takes plain ints; fresh is the validated fg pgid.
             let rc = unsafe { ffi::kill(-fresh, sig) };
             if rc < 0 {
                 return Err(-(io::Error::last_os_error().raw_os_error().unwrap_or(5)));
@@ -1415,6 +1439,7 @@ impl Session {
                 let _ = self.seat.write_winsize(&st.winsize);
                 return Err(rc);
             }
+            // SAFETY: kill takes plain ints; fresh is the validated fg pgid.
             let rc = unsafe { ffi::kill(-fresh, SIGWINCH) };
             if rc < 0 {
                 let _ = self.seat.write_winsize(&st.winsize);
@@ -1697,6 +1722,7 @@ impl PaneBackend for Session {
 fn discard_socket_fd(fd: RawFd) {
     let mut buf = [0u8; 4096];
     loop {
+        // SAFETY: fd is a live socket; buf is a valid stack buffer of buf.len().
         let n = unsafe { ffi::recv(fd, buf.as_mut_ptr() as *mut c_void, buf.len(), MSG_DONTWAIT) };
         if n <= 0 {
             break;
@@ -1713,6 +1739,7 @@ fn drain_socket_to_output(
 ) {
     let mut buf = [0u8; 4096];
     loop {
+        // SAFETY: fd is a live socket; buf is a valid stack buffer of buf.len().
         let n = unsafe { ffi::recv(fd, buf.as_mut_ptr() as *mut c_void, buf.len(), MSG_DONTWAIT) };
         if n <= 0 {
             break;
@@ -1762,11 +1789,13 @@ fn reader_loop(
                     events: POLLIN | POLLHUP | POLLERR,
                     revents: 0,
                 };
+                // SAFETY: pfd is a valid stack PollFd with nfds=1 and zero timeout.
                 let pr = unsafe { ffi::poll(&mut pfd as *mut PollFd, 1, 0) };
                 if pr > 0 && (pfd.revents & (POLLHUP | POLLERR)) != 0 {
                     break;
                 }
                 let mut peek = [0u8; 1];
+                // SAFETY: fd is a live socket; peek is a valid 1-byte stack buffer.
                 let n = unsafe {
                     ffi::recv(
                         fd,
@@ -1793,6 +1822,7 @@ fn reader_loop(
             events: POLLIN | POLLHUP | POLLERR,
             revents: 0,
         };
+        // SAFETY: pfd is a valid stack PollFd with nfds=1 and a positive timeout.
         let pr = unsafe { ffi::poll(&mut pfd as *mut PollFd, 1, 20) };
         if pr < 0 {
             let e = io::Error::last_os_error();

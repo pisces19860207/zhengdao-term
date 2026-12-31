@@ -34,6 +34,11 @@ Thumbs.db
 
 # Rust 构建产物（rust/core、rust/pty 的 target/；产物 .so 另行预编入库到 jniLibs）
 target/
+# 本阶段交叉构建的 CARGO_TARGET_DIR 与临时构建目录
+/target-zdjni/
+/.tmp-build/
+# 差分脚本的本地产物目录（脚本可重复生成）
+/tools/zd-sv/diff/out/
 
 # 日志
 *.log

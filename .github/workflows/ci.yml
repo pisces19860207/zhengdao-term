@@ -69,7 +69,7 @@ jobs:
       # 规格驱动测试在 rust/vt/src/tests.rs），不再依赖旧第三方衍生 crate。
       - name: Rust 核心单元测试
         run: |
-          for crate in rust/core rust/pty rust/probe rust/vt rust/zdjni rust/proot rust/session; do
+          for crate in rust/core rust/pty rust/probe rust/vt rust/zdjni rust/proot rust/session rust/zd_vseat; do
             echo "== $crate =="
             (cd "$crate" && cargo test --quiet --locked)
           done
@@ -126,12 +126,17 @@ jobs:
 
           # 与 rust/zdjni/build.rs 同口径计算源码指纹：rust 源码 + 各 crate Cargo.toml/lock。
           files = {}
-          for d in ("rust/zdjni/src", "rust/core/src", "rust/scene3d/src", "rust/vt/src", "rust/pty/src", "rust/probe/src", "rust/session/src"):
+          for d in ("rust/zdjni/src", "rust/core/src", "rust/scene3d/src", "rust/vt/src", "rust/pty/src", "rust/probe/src", "rust/session/src", "rust/zd_vseat/src", "tools/zd-sv/vpath-launch/src"):
               for p in pathlib.Path(d).rglob("*.rs"):
                   files[p.as_posix()] = p
-          for crate in ("zdjni", "core", "scene3d", "vt", "pty", "probe", "session"):
+          for crate in ("zdjni", "core", "scene3d", "vt", "pty", "probe", "session", "zd_vseat"):
               for name in ("Cargo.toml", "Cargo.lock"):
                   p = pathlib.Path("rust") / crate / name
+                  if p.is_file():
+                      files[p.as_posix()] = p
+          for crate_dir in ("tools/zd-sv/vpath-launch",):
+              for name in ("Cargo.toml", "Cargo.lock"):
+                  p = pathlib.Path(crate_dir) / name
                   if p.is_file():
                       files[p.as_posix()] = p
           h = hashlib.sha256()
