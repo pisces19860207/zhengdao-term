@@ -1,0 +1,16 @@
+
+running 11 tests
+test policy::tests::check_resolved_hidden_when_host_outside_bind ... ok
+test policy::tests::guest_path_protected_prefixes ... ok
+test policy::tests::proc_suffix_internal_fd_hidden ... ok
+test policy::tests::proc_self_whitelist_matches_c ... ok
+test policy::tests::sys_allowlist_exact_only ... ok
+test policy::tests::write_flag_matrix_matches_c ... ok
+test util::tests::basic_shapes_match_c_oracle ... ok
+test util::tests::capacity_checks_match_c_bounds ... ok
+test util::tests::dot_components_do_not_confuse_byte_prefixes ... ok
+test util::tests::long_input_within_zd_max_path ... ok
+test util::tests::rejects_dotdot_and_relative_and_empty ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

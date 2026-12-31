@@ -1,8 +1,15 @@
-DONE
+PARTIAL
 
 # 证道终端虚径/虚席 Rust 化第二阶段（M2：policy/util）交付报告（2026-12-31）
 
-> **本单状态：DONE**（M2 计划内全部交付完成并验证；Phase 1 两个缺口闭合）。口径不变：**整体 Rust 化仍未完成**——本单不替换 C 版 `zd_sv`、不产最终 APK、不重跑 E4、不宣称可生产；M5/M6 前不得宣称虚径/虚席 Rust 化完成或可替换 C 版。
+> **本单状态：PARTIAL（2026-12-31 收口更正，预验收口单判定）。** M2a（policy/util 决策层迁移）已完成并经 175 例真机差分验证；但**设计文档 §6 的 M2 gate 原文「smoke-policy.sh 98 项在 Rust 路径同读数」未满足**：
+> - 行为级 `smoke-policy.sh` 98 项在 Rust 路径 NOT_RUN（探针环境未重建；且 43 项检查依赖 M3+ 才存在的 Rust 接线层——fd 虚拟视图/变体路径解析/magic-link reopen，M2 阶段客观不可运行）；
+> - 实际交付为 98 项**静态分类**（55 M2 决策 + 43 GLUE），43 项行为覆盖未完成；
+> - Rust policy/util 只在独立 Rust driver/差分 harness 中运行，**未接入 C zd_sv 真实执行路径**；
+> - 测试 XML 的 358 tests 口径含 98 条 mapping（静态分类，不是行为测试）、175 条差分、54+11+11 单测，skipped=2（smoke_policy_behavioral_rerun、Kotlin 各 1）。
+>
+> 处置：选择收口单交付项 **B**——提交 M2 gate 修订草案 `docs/ZD-VSEAT-RUSTIFY-PHASE2-M2GATE-AMENDMENT-20261231.md`（**待用户批准，未生效**）；设计文档 §6 原 M2 gate 原文未改动。用户批准前本报告保持 PARTIAL。整体 Rust 化仍未完成：不替换 C 版 `zd_sv`、不产最终 APK、不重跑 E4、不宣称可生产；M5/M6 前不得宣称虚径/虚席 Rust 化完成或可替换 C 版。
+> 本节以下保留的 175/54/11/11 等读数均为真实证据（位置见 §6），未删改。
 
 - **分支**：`feat/zd-vseat-rustify-phase2-20261231`（工作树 `wt-zd-vseat-rustify-phase2`）
 - **基线**：`feat/zd-vseat-rustify-phase1-20261231 @ cfcaa6953b33f4e1ad189d8c614b284adf6a5413`
@@ -54,3 +61,19 @@ DONE
 
 - **未做**：`zd_sv::resolve`/exec/ELF/vseat guest 大模块（M3+/M4）；`libzd_sv.so`/`libzd_sv_launch.so` 替换；E4；C 降 oracle 时点（M5）不变；生产默认/版本/PINNED 不变；无裁剪分支合并。
 - **M3 入口**：`zd_sv::resolve`（zd_sv.c:1395-2653，逐组件解析/openat2/final-component pin）按设计文档 §6 搬迁，验收 = pathfuzz 950 语料 + `PATH_OK` 113 项同读数；差分框架（`tools/zd-sv/diff/`）与 policy/util 已就绪可直接扩展 fd_to_host_path 真实实现。
+
+## 6. M2 收口回执（预验收口单，2026-12-31 追加）
+
+- **分支/HEAD**：`feat/zd-vseat-rustify-phase2-20261231` @ `661a6cc`（收口追加提交见 git log 最新）；基线 `phase1 @ cfcaa69`；旧树/E4/`0124a9f` 只读；未 push/merge/tag；生产默认/版本/PINNED/`libzd_sv`/E4 结论未动。
+- **二选一选择**：**B**（设计修订草案，待批未生效）。依据：43 项 GLUE 依赖 M3+ 的 Rust 接线层（`zd_sv::resolve` 1395-2653 内的 proc fd 虚拟视图 2003-2305、openat2 跟随、magic-link reopen），该层 Rust 实现不存在，"真实 Rust 路径运行 smoke-policy.sh 98 项"在 M2 阶段客观不可满足；按收口单 A 项要求如实声明"无法在本阶段满足原 gate 及原因"，不用 C 引擎结果冒充 Rust 路径。
+- **原 gate 未满足事实**：行为级 98 项 NOT_RUN；仅静态分类 98（55 M2 + 43 GLUE）；Rust 路径限于独立 driver/差分 harness。
+- **证据位置（原始读数未删改）**：
+  - 175 例差分：`tools/zd-sv/diff/evidence/{c_result.txt,rust_result.txt,policy_extract.inc,README.txt}`（C/Rust 输出 SHA-256 同为 `cba5d918…f0c4`，提取文本 `8fb53b6f…18ec`；复现命令见 README；`POLICY_DIFF_OK cases=175`）；
+  - 54 项真机测试：`tools/zd-sv/diff/evidence/zd_vseat_device_54_tests.txt`（`54 passed; 0 failed`，exit=0，真机 AD3J023824001723）；
+  - 11 项 zd_sv 真机：`tools/zd-sv/diff/evidence/zd_sv_device_11_tests.txt`（exit=0）；Windows host 11/11 见 `cargo test --offline --locked`（rust/zd_sv）；
+  - 98 项映射：`tools/zd-sv/diff/smoke-policy-mapping.txt`（生成器 `gen-policy-mapping.py`，`SMOKE_POLICY_CHECKS_TOTAL=98 / M2=55 / GLUE=43 / UNCLASSIFIED=0`）；
+  - 门禁：安全门禁/unsafe/purity/JNI 桥 88 项/`ZD_SV_DECLARATIONS_OK files=41`/`git diff --check` 在 661a6cc 与收口提交各跑一次全 PASS。
+- **XML 口径更正**：`docs/ZD-VSEAT-RUSTIFY-PHASE2-TESTS-20261231.xml` 的 358 = 98 mapping（静态分类，非行为测试）+ 175 差分 + 54+11+11 单测 + 7 门禁组；skipped=2（行为级 smoke 重跑、Kotlin）。XML 本身不改（历史产物），以本节口径为准。
+- **NOT_RUN 原因**：行为级 smoke-policy.sh 重跑（探针 `com.example.zdsvprobe` 未安装、rootfs 链重建超出 M2 范围，且 43 项依赖 M3+ Rust 实现）；`check_jni_signatures.py`（需 `:native-core:compileDebugKotlin`）；Kotlin 单测（无 Kotlin 改动）。
+- **设计修订草案状态**：`docs/ZD-VSEAT-RUSTIFY-PHASE2-M2GATE-AMENDMENT-20261231.md` —— **待用户批准，未生效**；设计文档 §6 原 M2 gate 原文未改。
+- **未做边界**：不搬 M3+ 模块、不重打 APK、不跑/改 E4、不改生产默认/版本/PINNED、不宣称 Rust 化完成或可替换 C 版；生产仍 proot+内核 PTY。
