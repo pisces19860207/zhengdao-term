@@ -1,0 +1,100 @@
+# smoke-policy.sh 检查项 → M2 归属映射（gen-policy-mapping.py 生成）
+# 格式：name	CLASS	说明	对应语料（m2 差分语料 policy-corpus.txt 覆盖）
+proc_root_open_denied	M2	proc_suffix_allowed('')=0 → bind 根隐藏	yes
+proc_root_list_denied	M2	proc_suffix_allowed('')=0	yes
+proc_pid1_cmdline_denied	M2	proc_suffix_allowed('/1/cmdline')=0（pid≠own）	yes
+proc_pid1_stat_denied	M2	proc_suffix_allowed('/1')=0	yes
+proc_self_task_list	M2	proc_suffix_allowed('/self/task')=1	yes
+proc_self_stat_allowed	M2	proc_suffix_allowed('/self')=1	yes
+proc_self_root_stays_guest	GLUE	深层读取由 /proc/self/root 虚拟视图钳制（M3+）	-
+proc_self_fd_readlink	M2	proc_suffix_allowed('/self/fd')=1	yes
+proc_self_exe_readlink_guest	GLUE	exe 虚拟链路回译（M3+ proc_virtual_link_target_at）	-
+proc_self_root_readlink_root	M2	proc_suffix_allowed('/self/root')=1	yes
+proc_comm_write_open_denied	M2	open_flags_need_write(O_WRONLY)=1 + suf('/self/comm')=1 → 受保护写拒	yes
+proc_status_write_open_denied	M2	open_flags_need_write(O_WRONLY)=1 + suf('/self/status')=1	yes
+proc_status_truncate_denied	M2	policy_guest_path_protected('/proc/self/status')=1（变更类拒）	yes
+proc_status_unlink_denied	M2	policy_guest_path_protected=1	yes
+proc_status_mkdir_denied	M2	policy_guest_path_protected=1	yes
+proc_status_rename_denied	M2	policy_guest_path_protected=1	yes
+proc_status_symlink_denied	M2	policy_guest_path_protected=1	yes
+proc_status_chmod_denied	M2	policy_guest_path_protected=1	yes
+proc_status_xattr_denied	M2	policy_guest_path_protected=1	yes
+proc_openat2_read_allowed	M2	open_flags_need_write(O_RDONLY)=0 + suf('/self/status')=1	yes
+proc_openat2_write_denied	M2	open_flags_need_write(O_WRONLY)=1	yes
+chdir_proc_self_denied	M2	policy_guest_path_protected('/proc/self')=1（chdir trap 拒绝）	yes
+chdir_sys_denied	M2	policy_guest_path_protected('/sys')=1	yes
+fchdir_proc_task_denied	M2	policy_guest_path_protected('/proc/self/task')=1	yes
+openat_rel_hide_mounts	M2	解析(M3+)后 suf('/self/mounts')=0 → 隐藏	yes
+sys_root_open_denied	M2	sys_suffix_allowed('')=0	yes
+sys_root_list_denied	M2	sys_suffix_allowed('')=0	yes
+sys_cpu_dir_list_denied	M2	sys_suffix_allowed('/devices/system/cpu')=0	yes
+sys_cpu_online_allowed	M2	sys_suffix_allowed('/devices/system/cpu/online')=1	yes
+sys_cpu_online_write_denied	M2	sys_suffix_allowed(online)=1 + open_flags_need_write=1	yes
+sys_kernel_write_denied	M2	sys_suffix_allowed('/kernel/uevent_seqnum')=0 → 隐藏	yes
+proc_fd_view_rootfs_readlink	GLUE	fd 虚拟 readlink 回译（M3+）	-
+proc_fd_view_rootfs_reopen	GLUE	magic-link reopen 重解析（M3+）	-
+proc_fd_view_openat2_rootfs_allowed	GLUE	openat2 跟随 magic-link（M3+）	-
+proc_fd_view_bind_readlink	GLUE	bind fd 视图回译（M3+）	-
+proc_fd_view_bind_reopen	GLUE	M3+	-
+proc_fd_view_deleted_suffix	GLUE	" (deleted)" 后缀回译（M3+）	-
+proc_fd_view_socket_readlink	GLUE	非路径 fd 保留内核串（M3+）	-
+proc_fd_view_socket_reopen_enxio	GLUE	非路径 reopen ENXIO（M3+）	-
+proc_fd_view_pipe_readlink	GLUE	M3+	-
+proc_fd_view_pipe_reopen_enxio	GLUE	M3+	-
+proc_fd_view_memfd_readlink	GLUE	M3+	-
+proc_fd_view_memfd_reopen_enxio	GLUE	M3+（memfd reopen ENXIO）	-
+proc_fd_view_internal_900_readlink_denied	M2	suf('/self/fd/900')：fd 视图层 ENOENT（fd 非 guest fd）	yes
+proc_fd_view_internal_900_open_denied	M2	同上	yes
+proc_fd_view_maps_still_readable	M2	proc_suffix_allowed('/self/maps')=1	yes
+proc_fd_view_maps_still_readonly	M2	open_flags_need_write(O_WRONLY)=1 + suf('/self/maps')=1	yes
+proc_fd_var_internal_900_denied	M2	变体形态解析(M3+)后 suf('/self/fd/900') 决策同规范路径	yes
+proc_fd_var_closed_denied	M2	同上（closed fd → fd 视图层 ENOENT）	yes
+proc_fd_var_nofollow_eloop	GLUE	O_NOFOLLOW 遇 magic-link ELOOP（M3+ 解析层）	-
+proc_fd_var_excl_eacces	M2	policy_guest_path_protected('/proc/self/fd')=1 + O_CREAT|O_EXCL 写标志 → EACCES 优先	yes
+proc_read_proc_self_status	M2	proc_suffix_allowed('/self/status')=1	yes
+proc_read_proc_self_maps	M2	proc_suffix_allowed('/self/maps')=1	yes
+proc_read_proc_self_comm	M2	proc_suffix_allowed('/self/comm')=1	yes
+proc_read_proc_cpuinfo	M2	proc_suffix_allowed('/cpuinfo')=1	yes
+proc_read_proc_meminfo	M2	proc_suffix_allowed('/meminfo')=1	yes
+proc_hide_proc_self_mounts	M2	proc_suffix_allowed('/self/mounts')=0	yes
+proc_hide_proc_self_mountinfo	M2	proc_suffix_allowed('/self/mountinfo')=0	yes
+proc_hide_proc_self_mountstats	M2	proc_suffix_allowed('/self/mountstats')=0	yes
+proc_hide_proc_self_smaps	M2	proc_suffix_allowed('/self/smaps')=0	yes
+proc_hide_proc_self_numa_maps	M2	proc_suffix_allowed('/self/numa_maps')=0	yes
+proc_hide_proc_self_pagemap	M2	proc_suffix_allowed('/self/pagemap')=0	yes
+proc_hide_proc_self_mem	M2	proc_suffix_allowed('/self/mem')=0	yes
+proc_hide_proc_version	M2	proc_suffix_allowed('/version')=0	yes
+proc_hide_proc_uptime	M2	proc_suffix_allowed('/uptime')=0	yes
+proc_hide_proc_sys_kernel_hostname	M2	proc_suffix_allowed('/sys/kernel/hostname')=0	yes
+sys_hide_sys_kernel_osrelease	M2	sys_suffix_allowed('/kernel/osrelease')=0	yes
+sys_hide_sys_kernel_uevent_seqnum	M2	sys_suffix_allowed('/kernel/uevent_seqnum')=0	yes
+sys_hide_sys_class_net_lo_address	M2	sys_suffix_allowed('/class/net/lo/address')=0	yes
+sys_hide_sys_devices_system_cpu_vulnerabilities	M2	sys_suffix_allowed('/devices/system/cpu/vulnerabilities')=0	yes
+proc_fd_var_rootfs_readlink_self_dot	GLUE	变体路径形态解析（M3+）；策略层决策已覆盖	-
+proc_fd_var_rootfs_readlink_self_dblslash	GLUE	变体路径形态解析（M3+）；策略层决策已覆盖	-
+proc_fd_var_rootfs_readlink_self_trailing	GLUE	变体路径形态解析（M3+）；策略层决策已覆盖	-
+proc_fd_var_rootfs_readlink_thread_self_dot	GLUE	变体路径形态解析（M3+）；策略层决策已覆盖	-
+proc_fd_var_rootfs_readlink_thread_self_plain	GLUE	变体路径形态解析（M3+）；策略层决策已覆盖	-
+proc_fd_var_rootfs_readlink_own_pid_dot	GLUE	变体路径形态解析（M3+）；策略层决策已覆盖	-
+proc_fd_var_rootfs_readlink_own_pid_plain	GLUE	变体路径形态解析（M3+）；策略层决策已覆盖	-
+proc_fd_var_rootfs_readlink_dirfd_dot	GLUE	变体路径形态解析（M3+）；策略层决策已覆盖	-
+proc_fd_var_rootfs_readlink_dirfd_plain	GLUE	变体路径形态解析（M3+）；策略层决策已覆盖	-
+proc_fd_var_bind_readlink_self_dot	GLUE	变体路径形态解析（M3+）	-
+proc_fd_var_bind_readlink_self_dblslash	GLUE	变体路径形态解析（M3+）	-
+proc_fd_var_bind_readlink_self_trailing	GLUE	变体路径形态解析（M3+）	-
+proc_fd_var_bind_readlink_thread_self_dot	GLUE	变体路径形态解析（M3+）	-
+proc_fd_var_bind_readlink_thread_self_plain	GLUE	变体路径形态解析（M3+）	-
+proc_fd_var_bind_readlink_own_pid_dot	GLUE	变体路径形态解析（M3+）	-
+proc_fd_var_bind_readlink_own_pid_plain	GLUE	变体路径形态解析（M3+）	-
+proc_fd_var_bind_readlink_dirfd_dot	GLUE	变体路径形态解析（M3+）	-
+proc_fd_var_bind_readlink_dirfd_plain	GLUE	变体路径形态解析（M3+）	-
+proc_fd_var_rootfs_open_variants	GLUE	变体形态 open/openat2 解析（M3+）	-
+proc_fd_var_rootfs_openat2_variants	GLUE	变体形态 open/openat2 解析（M3+）	-
+proc_fd_var_bind_open_variants	GLUE	变体形态 open/openat2 解析（M3+）	-
+proc_fd_var_bind_openat2_variants	GLUE	变体形态 open/openat2 解析（M3+）	-
+proc_fd_var_socket_readlink_variants	GLUE	变体形态 readlink 解析（M3+）	-
+proc_fd_var_socket_reopen_enxio_variants	GLUE	变体形态 reopen ENXIO（M3+）	-
+proc_fd_var_pipe_readlink_variants	GLUE	变体形态 readlink 解析（M3+）	-
+proc_fd_var_pipe_reopen_enxio_variants	GLUE	变体形态 reopen ENXIO（M3+）	-
+proc_fd_var_memfd_readlink_variants	GLUE	变体形态 readlink 解析（M3+）	-
+proc_fd_var_memfd_reopen_enxio_variants	GLUE	变体形态 reopen ENXIO（M3+）	-

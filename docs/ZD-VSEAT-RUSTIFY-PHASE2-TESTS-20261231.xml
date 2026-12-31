@@ -1,0 +1,44 @@
+<!-- 独立开发声明：本文件为本项目原创生成，不含对第三方源码的拷贝。 -->
+<!-- ZD-VSEAT Rustify Phase 2 测试报告（JUnit XML 形态；生成于 2026-12-31T21:09:44） -->
+<testsuites name="ZD-VSEAT-RUSTIFY-PHASE2" tests="358" failures="0" errors="0">
+  <testsuite name="zd_vseat_device_tests_AD3J023824001723" tests="54" failures="0" errors="0" skipped="0" time="0.25" mtime="2026-12-31T20:23:01">
+    <properties>
+      <property name="notes" value="Phase1 缺口1闭合：aarch64 测试二进制真机实跑（--test-threads=4），含 unix.rs 8 项 unix-only（reaper/resize/seqlock/EOF 等）；命令 adb push + /data/local/tmp/zd_vseat_tests；exit=0"/>
+    </properties>
+  </testsuite>
+  <testsuite name="zd_sv_host_tests_windows" tests="11" failures="0" errors="0" skipped="0" time="0.01" mtime="2026-12-31T21:08:44">
+    <properties>
+      <property name="notes" value="rust/zd_sv 单测：util 词法 5 + policy 6"/>
+    </properties>
+  </testsuite>
+  <testsuite name="zd_sv_device_tests_AD3J023824001723" tests="11" failures="0" errors="0" skipped="0" time="0.01" mtime="2026-12-31T21:08:44">
+    <properties>
+      <property name="notes" value="同一测试二进制真机实跑，exit=0"/>
+    </properties>
+  </testsuite>
+  <testsuite name="policy_diff_device_AD3J023824001723" tests="175" failures="0" errors="0" skipped="0" time="7.10" mtime="2026-12-31T21:08:44">
+    <properties>
+      <property name="notes" value="POLICY_DIFF_OK cases=175：C oracle（zd_sv.c 原样提取 935-1116/1213-1391/2009-2020/2103-2128/6465-6582）与 rust/zd_sv policy_driver 同语料逐例逐字节一致；覆盖 policy 允许/拒绝、proc/sys 白名单、写标志、内部 fd、match_bind、claim/close_range 调用序列（含 UNSHARE 预调用）、getdents64 过滤、lexnorm/ltrim"/>
+    </properties>
+  </testsuite>
+  <testsuite name="smoke_policy_mapping" tests="98" failures="0" errors="0" skipped="0" time="0.10" mtime="2026-12-31T21:08:44">
+    <properties>
+      <property name="notes" value="SMOKE_POLICY_CHECKS_TOTAL=98（与基线 POLICY_CHECKS=98 一致）：M2 决策覆盖 55（差分语料覆盖）+ M3+ 引擎接线层登记 43（GLUE，不改语义）+ UNCLASSIFIED=0；生成 tools/zd-sv/diff/smoke-policy-mapping.txt"/>
+    </properties>
+  </testsuite>
+  <testsuite name="static_gates" tests="7" failures="0" errors="0" skipped="0" time="20.00" mtime="2026-12-31T20:23:01">
+    <properties>
+      <property name="notes" value="check-security-gates PASS（指纹一致、无需重编 .so）/ check-unsafe PASS / check-purity-and-deps PASS / jni_bridge_manifest 88 项 PASS / check-declarations files=41 / git diff --check PASS / aarch64 cargo check PASS"/>
+    </properties>
+  </testsuite>
+  <testsuite name="smoke_policy_behavioral_rerun" tests="1" failures="0" errors="0" skipped="1" time="0.00" mtime="2026-12-31T21:08:44">
+    <properties>
+      <property name="notes" value="NOT_RUN：探针 com.example.zdsvprobe 未安装（run-as: unknown package），rootfs/探针链重建超出 M2 范围；行为级 98 项读数沿用 E4 v2 证据（C 引擎未改动），Rust 决策层读数见 policy_diff_device 与 smoke_policy_mapping"/>
+    </properties>
+  </testsuite>
+  <testsuite name="kotlin_gradle_tests" tests="1" failures="0" errors="0" skipped="1" time="0.00" mtime="2026-12-31T20:23:01">
+    <properties>
+      <property name="notes" value="NOT_RUN：本单无 Kotlin 改动；zdjni 未触碰，无指纹变化"/>
+    </properties>
+  </testsuite>
+</testsuites>

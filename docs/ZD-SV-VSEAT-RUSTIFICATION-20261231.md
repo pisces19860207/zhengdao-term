@@ -1,8 +1,8 @@
 # zd_sv / vseat Rust 化设计与差分计划（第一阶段，2026-12-31）
 
-> **状态：本阶段进行中（PARTIAL 属预期，见 §8）。** 本文是 Rust 化第一阶段（Rustify Phase 1）的设计与差分计划，**不宣称虚径/虚席 Rust 化完成**，不改变 `docs/ZD-SV-CONTRACT.md` 冻结契约、E4 v1/v2 报告与预注册、生产默认 `ENGINE_LEGACY`、`versionCode`/`versionName`、`libzd_proot.so`/PINNED。
+> **状态：Phase 1（M1）本阶段交付完成（2026-12-31，见 `docs/ZD-VSEAT-RUSTIFY-PHASE1-20261231.md` 首行 DONE）；整体 Rust 化未完成——C guest 引擎（`zd_sv.c` 9,530 行）未搬迁，虚径/虚席未 Rust 化、不可替换 C 版。** M1→M2 衔接：M2（policy/util 迁移 + policy 差分）见 §6 里程碑表，入口为 `rust/zd_sv` 的 `policy`/`util` 模块与 `tools/zd-sv/diff` 差分框架。本文不改变"替换/淘汰 C 版"口径；不改变 `docs/ZD-SV-CONTRACT.md` 冻结契约、E4 v1/v2 报告与预注册、生产默认 `ENGINE_LEGACY`、`versionCode`/`versionName`、`libzd_proot.so`/PINNED。
 >
-> 基线：`feat/zd-vseat-e4-ab-v2-20261231 @ 15c53d0c41359ad16e9c1c79c039b3d352babcc9`（E4 v2 收口）；工作分支 `feat/zd-vseat-rustify-phase1-20261231`；工作树 `wt-zd-vseat-rustify-phase1`。行号均基于该基线的 `tools/zd-sv/zd_sv.c`（9,530 行）。
+> 基线：`feat/zd-vseat-e4-ab-v2-20261231 @ 15c53d0c41359ad16e9c1c79c039b3d352babcc9`（E4 v2 收口）；Phase 1 工作分支 `feat/zd-vseat-rustify-phase1-20261231`（@ cfcaa69）；Phase 2 工作分支 `feat/zd-vseat-rustify-phase2-20261231`。M1 交付行号基于该基线的 `tools/zd-sv/zd_sv.c`（9,530 行），Phase 2 迁移行号同此基线（M2 未改 `zd_sv.c`）。
 
 ## 1. 目标与非目标
 

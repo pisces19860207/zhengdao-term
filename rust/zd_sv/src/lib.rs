@@ -30,6 +30,14 @@
 //! - fail-closed：初始化/安装 filter 失败退出 127 或 SECCOMP_RET_KILL_PROCESS，
 //!   不降级为 ALLOW。
 
+pub mod policy;
 pub mod util;
 
-pub use util::proc_lex_trim_dots;
+pub use policy::{
+    open_flags_need_write, policy_check_resolved, policy_comp_eq, policy_guest_path_protected,
+    proc_self_subpath_allowed, proc_suffix_allowed, sys_suffix_allowed, PolicyCheck,
+};
+pub use util::{
+    claim_internal_fd_raw, close_range_skip_internal, getdents64_filter, proc_lex_trim_dots,
+    zlex_norm, zscat, zscmp, zscpy, zslen, zsncmp, BindEntry, BindTable, CloseRangePlan, Gate6Call,
+};
