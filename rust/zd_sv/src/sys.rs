@@ -107,6 +107,11 @@ pub fn gate6(nr: i64, a0: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64) -> i
     unsafe { zd_c_gate6(nr, a0, a1, a2, a3, a4, a5) }
 }
 
+/// M5 dispatch：C `gate5`（zd_sv.c:934）。
+pub fn gate5(nr: i64, a0: i64, a1: i64, a2: i64, a3: i64) -> i64 {
+    gate6(nr, a0, a1, a2, a3, 0, 0)
+}
+
 /// 统计计数自增（`g_stats_enabled` 关闭时为空操作，与 C 一致）。
 pub fn stat_inc(which: i32) {
     // SAFETY: 无指针参数；which 取自本模块 STAT_* 常量。
@@ -1117,6 +1122,8 @@ extern "C" {
     fn zd_c_ntimers_ptr() -> *mut i32;
     fn zd_c_timer_ids_ptr() -> *mut i32;
     fn zd_c_guest_exe_mut_ptr() -> *mut u8;
+    // M5 dispatch 专用 glue：仅纯 Rust 构建提供（pure.rs）；混合构建不链接 dispatch 对象。
+    fn zd_c_guest_cwd_mut_ptr() -> *mut u8;
     fn zd_c_vseat_seat_pre_exec();
     fn zd_c_vseat_seat_remap_after_exec();
     fn zd_c_uc_set_sp(uc: *mut u8, sp: u64);
@@ -1285,6 +1292,10 @@ impl ExecCellU64 {
     pub fn set(&self, v: u64) {
         // SAFETY: 同上。
         unsafe { *self.ptr = v }
+    }
+    pub fn atomic_load(&self) -> u64 {
+        // SAFETY: ptr 指向引擎静态 u64（g_exec_kill_owner）；Release 原子读取。
+        unsafe { (*(self.ptr as *const core::sync::atomic::AtomicU64)).load(Ordering::Acquire) }
     }
     pub fn atomic_store(&self, v: u64) {
         // SAFETY: ptr 为对齐的 C 静态全局 u64；Release 原子存储。
@@ -1490,6 +1501,10 @@ pub struct PtrMutList {
     cap: usize,
 }
 impl PtrMutList {
+    /// M5：以已知引擎态基址构造可写指针槽数组句柄（state.rs 的 Rust 静态缓冲）。
+    pub fn new_raw(base: *mut usize, cap: usize) -> PtrMutList {
+        PtrMutList { base, cap }
+    }
     pub fn cap(&self) -> usize {
         self.cap
     }
@@ -1507,6 +1522,22 @@ impl PtrMutList {
             // SAFETY: i < cap；零初始化指针槽（对应 C memset(out, 0, max_out*sizeof)）。
             unsafe { *self.base.add(i) = 0 }
         }
+    }
+}
+
+/// 以地址读取进程生命周期内有效的 NUL 结尾 C 串（environ / 引擎静态缓冲）。
+pub fn cstr_bytes_static(addr: usize) -> &'static [u8] {
+    if addr == 0 {
+        return &[];
+    }
+    // SAFETY: addr 为进程生命周期有效的 NUL 结尾 C 串（getenv 结果/静态缓冲）；
+    // 扫描语义与 C zslen 一致（无界，遇 NUL 停）。
+    unsafe {
+        let mut n = 0usize;
+        while *(addr as *const u8).add(n) != 0 {
+            n += 1;
+        }
+        core::slice::from_raw_parts(addr as *const u8, n)
     }
 }
 
@@ -1701,6 +1732,25 @@ pub fn timer_id_get(i: usize) -> i32 {
     // SAFETY: i < ZD_MAX_TIMERS；g_timer_ids 为静态 int 数组。
     unsafe { *(zd_c_timer_ids_ptr().add(i)) }
 }
+
+/// M5 dispatch：写 g_timer_ids 槽（timer_create 登记）。
+pub fn timer_id_set(i: usize, v: i32) {
+    if i >= crate::exec_abi::ZD_MAX_TIMERS as usize {
+        return;
+    }
+    // SAFETY: i < ZD_MAX_TIMERS；g_timer_ids 为静态 int 数组，exec 锁/单线程下写。
+    unsafe { zd_c_timer_ids_ptr().add(i).write(v) }
+}
+
+/// M5 dispatch（fchdir/chdir）：g_guest_cwd 可写句柄（2048 字节静态缓冲）。
+pub fn guest_cwd_mut() -> GlobalBuf {
+    GlobalBuf {
+        // SAFETY: 纯 Rust 构建返回 state.rs 的 g_guest_cwd 静态缓冲基址；
+        // 混合构建不链接本调用点（仅 dispatch.rs 使用）。
+        ptr: unsafe { zd_c_guest_cwd_mut_ptr() },
+        cap: abi::ZD_MAX_PATH,
+    }
+}
 pub fn guest_exe_mut() -> GlobalBuf {
     GlobalBuf {
         // SAFETY: 返回 g_guest_exe（ZD_MAX_PATH 字节静态缓冲）。
@@ -1785,6 +1835,68 @@ pub fn read_i32_at(addr: usize) -> i32 {
     }
     // SAFETY: 调用方保证 addr 为已映射可读 4 字节。
     unsafe { *(addr as *const i32) }
+}
+/// M5 dispatch（recvmmsg 本地结构）：4 字节小端写。
+pub fn write_u32_at(addr: usize, v: u32) {
+    if addr == 0 {
+        return;
+    }
+    // SAFETY: 调用方保证 addr 为已映射可写 4 字节（本模块 mmap 的 recvmmsg 缓冲）。
+    unsafe { (addr as *mut u32).write(v) }
+}
+/// M5 dispatch（recvmmsg 本地结构）：4 字节小端读。
+pub fn read_u32_at(addr: usize) -> u32 {
+    if addr == 0 {
+        return 0;
+    }
+    // SAFETY: 调用方保证 addr 为已映射可读 4 字节。
+    unsafe { (addr as *const u32).read() }
+}
+/// M5 dispatch（recvmmsg 本地结构）：8 字节读。
+pub fn read_u64_at(addr: usize) -> u64 {
+    if addr == 0 {
+        return 0;
+    }
+    // SAFETY: 调用方保证 addr 为已映射可读 8 字节。
+    unsafe { (addr as *const u64).read() }
+}
+/// M5 dispatch（recvmmsg）：从引擎 mmap 缓冲拷 nbuf.len() 字节（ names[i] 快照）。
+pub fn seat_copy_names(src: usize, nbuf: &mut [u8]) {
+    if src == 0 || nbuf.is_empty() {
+        return;
+    }
+    // SAFETY: src 指向本模块 mmap 缓冲内 [names + i*110, +110) 区段，长度即 nbuf.len()。
+    unsafe { core::ptr::copy_nonoverlapping(src as *const u8, nbuf.as_mut_ptr(), nbuf.len()) }
+}
+
+/// M5 signal（dispatch_guest_sigsys）：拷贝 ucontext 到本地栈缓冲（与 C zmemcpy 等价）。
+pub fn copy_mem(dst: &mut [u8], src: usize, len: usize) {
+    if src == 0 || len == 0 || len > dst.len() {
+        return;
+    }
+    // SAFETY: src 指向 SIGSYS handler 传入的 ucontext（调用期间有效）；len ≤ dst.len()。
+    unsafe { core::ptr::copy_nonoverlapping(src as *const u8, dst.as_mut_ptr(), len) }
+}
+
+/// M5 signal：以地址调用 guest 注册的 SA_SIGINFO 信号处理函数。
+pub fn call_guest_handler3(h: usize, sig: i32, info: usize, uc: usize) {
+    if h == 0 {
+        return;
+    }
+    // SAFETY: h 为 guest 经 rt_sigaction 登记、且 exec 重置前有效的 handler 地址；
+    // 调用契约与 C dispatch_guest_sigsys 的函数指针调用逐项一致。
+    let f: extern "C" fn(i32, usize, usize) = unsafe { core::mem::transmute(h) };
+    f(sig, info, uc)
+}
+
+/// M5 signal：以地址调用 guest 注册的无 siginfo 信号处理函数。
+pub fn call_guest_handler1(h: usize, sig: i32) {
+    if h == 0 {
+        return;
+    }
+    // SAFETY: 同 call_guest_handler3。
+    let f: extern "C" fn(i32) = unsafe { core::mem::transmute(h) };
+    f(sig)
 }
 pub fn zero_mem(addr: usize, len: usize) {
     if addr == 0 || len == 0 {
@@ -2857,6 +2969,11 @@ mod host_stubs {
     #[export_name = "zd_c_guest_exe_mut_ptr"]
     pub extern "C" fn stub_guest_exe_mut_ptr() -> *mut u8 {
         core::ptr::null_mut()
+    }
+    #[export_name = "zd_c_guest_cwd_mut_ptr"]
+    pub extern "C" fn stub_guest_cwd_mut_ptr() -> *mut u8 {
+        // SAFETY: 返回宿主桩 b"/ " 静态缓冲（非 Android 构建的 fail-closed 语义）。
+        b"/ ".as_ptr() as *mut u8
     }
     #[export_name = "zd_c_vseat_seat_pre_exec"]
     pub extern "C" fn stub_vseat_seat_pre_exec() {

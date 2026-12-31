@@ -134,9 +134,23 @@ echo "== build native libs + launcher"
 # M3/M4/M4.5 实现选择：默认 rust（arm64 = C+Rust 混合构建，被测）；ZD_RESOLVE_IMPL /
 # ZD_EXEC_IMPL / ZD_VSEAT_IMPL 可分别置 c 构建纯 C oracle（对照/基线复现）。
 # x86_64 始终构建 C oracle（设备为 arm64）。
+# M5 引擎构建选择：hybrid（默认，C 引擎 + Rust resolve/exec/vseat 桥，M3-M4.5 口径）/
+# pure（纯 Rust cdylib libzd_sv.so，无 C 对象，M5 官方候选）/ oracle（纯 C 对照）。
+# hybrid/oracle 由 ZD_RESOLVE_IMPL/ZD_EXEC_IMPL/ZD_VSEAT_IMPL 分别控制；pure 忽略三者。
+ZD_ENGINE_IMPL="${ZD_ENGINE_IMPL:-hybrid}"
 ZD_RESOLVE_IMPL="${ZD_RESOLVE_IMPL:-rust}"
 ZD_EXEC_IMPL="${ZD_EXEC_IMPL:-rust}"
 ZD_VSEAT_IMPL="${ZD_VSEAT_IMPL:-rust}"
+case "$ZD_ENGINE_IMPL" in
+  hybrid|pure|oracle) ;;
+  *) echo "ZD_ENGINE_IMPL 只支持 hybrid|pure|oracle（当前 $ZD_ENGINE_IMPL）" >&2; exit 2 ;;
+esac
+if [ "$ZD_ENGINE_IMPL" = "pure" ]; then
+  ZD_RESOLVE_IMPL=rust; ZD_EXEC_IMPL=rust; ZD_VSEAT_IMPL=rust
+fi
+if [ "$ZD_ENGINE_IMPL" = "oracle" ]; then
+  ZD_RESOLVE_IMPL=c; ZD_EXEC_IMPL=c; ZD_VSEAT_IMPL=c
+fi
 case "$ZD_RESOLVE_IMPL" in
   rust|c) ;;
   *) echo "ZD_RESOLVE_IMPL 只支持 rust|c（当前 $ZD_RESOLVE_IMPL）" >&2; exit 2 ;;
@@ -149,7 +163,7 @@ case "$ZD_VSEAT_IMPL" in
   rust|c) ;;
   *) echo "ZD_VSEAT_IMPL 只支持 rust|c（当前 $ZD_VSEAT_IMPL）" >&2; exit 2 ;;
 esac
-echo "== impl selectors: ZD_RESOLVE_IMPL=$ZD_RESOLVE_IMPL ZD_EXEC_IMPL=$ZD_EXEC_IMPL ZD_VSEAT_IMPL=$ZD_VSEAT_IMPL (arm64)"
+echo "== impl selectors: ZD_ENGINE_IMPL=$ZD_ENGINE_IMPL ZD_RESOLVE_IMPL=$ZD_RESOLVE_IMPL ZD_EXEC_IMPL=$ZD_EXEC_IMPL ZD_VSEAT_IMPL=$ZD_VSEAT_IMPL (arm64)"
 RUST_ZDSV_A="$REPO_ROOT/rust/zd_sv/target/aarch64-linux-android/release/libzd_sv.a"
 RUST_NEEDED=0
 if [ "$ZD_RESOLVE_IMPL" = "rust" ] || [ "$ZD_EXEC_IMPL" = "rust" ] || [ "$ZD_VSEAT_IMPL" = "rust" ]; then
@@ -164,6 +178,7 @@ if [ "$ZD_RESOLVE_IMPL" = "rust" ] || [ "$ZD_EXEC_IMPL" = "rust" ] || [ "$ZD_VSE
     cd "$REPO_ROOT/rust/zd_sv"
     TMP="$(host_path "$OUT/.rust-tmp")" TEMP="$(host_path "$OUT/.rust-tmp")" \
     TMPDIR="$(host_path "$OUT/.rust-tmp")" \
+    RUSTFLAGS="-C linker=$CLANG -C link-arg=--target=aarch64-linux-android35 -C link-arg=-Wl,-z,max-page-size=16384" \
     cargo build --lib --no-default-features --features ffi --release --offline --locked \
       --target aarch64-linux-android -j 2
   )
@@ -173,12 +188,33 @@ if [ "$ZD_RESOLVE_IMPL" = "rust" ] || [ "$ZD_EXEC_IMPL" = "rust" ] || [ "$ZD_VSE
   fi
   echo "== zd_sv Rust staticlib: $(ls -l "$RUST_ZDSV_A" | awk '{print $5}') bytes"
 fi
+if [ "$ZD_ENGINE_IMPL" = "pure" ]; then
+  # M5 纯 Rust 引擎：cdylib 直接产出 arm64 libzd_sv.so（无 C 对象/无 oracle 符号）。
+  echo "== build zd_sv pure Rust cdylib (ffi,pure, arm64)"
+  (
+    cd "$REPO_ROOT/rust/zd_sv"
+    TMP="$(host_path "$OUT/.rust-tmp")" TEMP="$(host_path "$OUT/.rust-tmp")" \
+    TMPDIR="$(host_path "$OUT/.rust-tmp")" \
+    RUSTFLAGS="-C linker=$CLANG -C link-arg=--target=aarch64-linux-android35 -C link-arg=-Wl,-z,max-page-size=16384" \
+    cargo build --lib --no-default-features --features ffi,pure --release --offline --locked \
+      --target aarch64-linux-android -j 2
+  )
+  RUST_ZDSV_SO="$REPO_ROOT/rust/zd_sv/target/aarch64-linux-android/release/libzd_sv.so"
+  if [ ! -f "$RUST_ZDSV_SO" ]; then
+    echo "缺少纯 Rust cdylib: $RUST_ZDSV_SO" >&2
+    exit 2
+  fi
+  echo "== zd_sv pure Rust cdylib: $(ls -l "$RUST_ZDSV_SO" | awk '{print $5}') bytes"
+fi
 for abi_target in \
   "arm64:aarch64-linux-android35" \
   "x86_64:x86_64-linux-android35"; do
   abi="${abi_target%%:*}"
   target="${abi_target#*:}"
-  if [ "$abi" = "arm64" ] && [ "$RUST_NEEDED" = "1" ]; then
+  if [ "$abi" = "arm64" ] && [ "$ZD_ENGINE_IMPL" = "pure" ]; then
+    echo "== install arm64 libzd_sv.so: pure Rust cdylib (ZD_ENGINE_IMPL=pure)"
+    cp "$RUST_ZDSV_SO" "$OUT/$abi/libzd_sv.so"
+  elif [ "$abi" = "arm64" ] && [ "$RUST_NEEDED" = "1" ]; then
     RUST_DEFS=""
     if [ "$ZD_RESOLVE_IMPL" = "rust" ]; then RUST_DEFS="$RUST_DEFS -DZD_RESOLVE_RUST"; fi
     if [ "$ZD_EXEC_IMPL" = "rust" ]; then RUST_DEFS="$RUST_DEFS -DZD_EXEC_RUST"; fi
@@ -338,6 +374,13 @@ if [ -n "$NM_BIN" ]; then
   ZD_ORACLE_SYMS="$("$NM_BIN" --defined-only "$OUT/arm64/libzd_sv.so" 2>/dev/null | grep -c '_oracle_c$' || true)"
   echo "ZD_RS_EXPORTED_SYMBOLS=$ZD_RS_SYMS"
   echo "ZD_ORACLE_C_SYMBOLS=$ZD_ORACLE_SYMS"
+  if [ "$ZD_ENGINE_IMPL" = "pure" ]; then
+    ZD_C_GLUE="$("$NM_BIN" --defined-only "$OUT/arm64/libzd_sv.so" 2>/dev/null | grep -c ' zd_c_' || true)"
+    ZD_ENGINE_SELF="$("$NM_BIN" --defined-only "$OUT/arm64/libzd_sv.so" 2>/dev/null | grep -c ' zd_rs_engine_selfcheck' || true)"
+    echo "ZD_ENGINE_IMPL_SELECTOR=pure"
+    echo "ZD_C_GLUE_SYMBOLS=$ZD_C_GLUE"
+    echo "ZD_ENGINE_SELFCHECK_SYMBOL=$ZD_ENGINE_SELF"
+  fi
 fi
 
 echo "== done"

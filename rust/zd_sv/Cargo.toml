@@ -11,7 +11,8 @@ name = "zd_sv"
 path = "src/lib.rs"
 # staticlib：M3 resolve 桥（--no-default-features --features ffi）产出 libzd_sv.a 链接进
 # 探针用 libzd_sv.so；rlib 供 host 测试/差分驱动。
-crate-type = ["rlib", "staticlib"]
+# cdylib：M5 纯 Rust 构建（--features ffi,pure）直接产出无 C 对象的 libzd_sv.so。
+crate-type = ["rlib", "staticlib", "cdylib"]
 
 [features]
 # 默认 std：host 单测、差分驱动（policy_driver/lextrim_driver）使用。
@@ -19,6 +20,10 @@ default = ["std"]
 std = []
 # ffi：no_std 构建（staticlib 链入 C 引擎，不依赖任何 libc 符号）。
 ffi = []
+# pure：M5 纯 Rust 引擎构建（ffi+pure 产出无 C 对象的 libzd_sv.a/.so；
+# 含 dispatch/signal/filter/init/identity/unixsock/fastpath/stats/state/tramp 与
+# pure.rs 的 zd_c_* glue、.init_array 构造器）。仅 Android aarch64 目标。
+pure = []
 
 # 真机差分驱动：与 tools/zd-sv/diff/ 生成的 C 驱动同 stdin 语料逐行对比。
 [[bin]]

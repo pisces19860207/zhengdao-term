@@ -33,6 +33,12 @@ ALLOWED_PREFIXES = (
     "rust/session/src/host.rs", # 会话宿主进程组/信号/PTY syscall
     "rust/zd_vseat/src/unix.rs", # 虚席 host 共享页 mmap/volatile、fork/kill/waitpid/poll/recv 薄封装
     "rust/zd_sv/src/sys.rs",    # zd_sv M3 resolve 桥唯一 unsafe 边界：C 引擎态 FFI/raw syscall 门薄封装
+    "rust/zd_sv/src/state.rs",  # zd_sv M5 引擎全局态：Raw<T> 静态裸访问器（语义与 C static 读写等价，调用方持独占语义）
+    "rust/zd_sv/src/dispatch.rs", # zd_sv M5 dispatch：u64/字节栈视图（bytes_u64/bytes_mut_of 语义）与 dirent 带界字段读取的裸视图
+    "rust/zd_sv/src/init.rs",   # zd_sv M5 构造器：libc getenv/realpath/getauxval FFI、.init_array 登记、引擎态初始化
+    "rust/zd_sv/src/pure.rs",   # zd_sv M5 纯 Rust glue：zd_c_* 引擎态基址/uc 字段/ucontext 访问（布局经 _Static_assert/const assert 锁定）
+    "rust/zd_sv/src/tramp.rs",  # zd_sv M5 gate/跳板汇编（global_asm!）与 extern 符号声明
+    "rust/zd_sv/src/signal.rs", # zd_sv M5 SIGSYS handler：guest handler 函数指针调用经 sys.rs transmute 封装、rt_sigreturn 信号帧清洗
     "rust/zd_sv_launch/src/main.rs", # 启动器 Rust 等价：execv/perror 薄 FFI（M1 新增，M3 补登记）
     "rust/zdjni/src/",          # JNI FFI：唯一 Kotlin↔Rust 边界
     "rust/core/src/android_jni.rs",  # jni 0.21 指针桥接（仅平台证书验证器初始化）

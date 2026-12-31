@@ -120,6 +120,12 @@ impl Gate6Call {
 }
 
 /// C `zslen`：NUL 前长度。Rust 侧输入为无 NUL 内容字节串，长度即语义等价。
+/// NUL 结尾缓冲的内容视图（首个 NUL 前字节；无 NUL 时取全缓冲）。
+pub fn content(s: &[u8]) -> &[u8] {
+    let n = s.iter().position(|&c| c == 0).unwrap_or(s.len());
+    &s[..n]
+}
+
 pub fn zslen(s: &[u8]) -> usize {
     s.len()
 }

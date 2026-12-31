@@ -33,6 +33,7 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
 pub mod abi;
+pub mod m5abi;
 pub mod exec;
 pub mod exec_abi;
 pub mod policy;
@@ -43,6 +44,32 @@ pub mod resolve;
 pub mod sys;
 pub mod vseat;
 pub mod vseat_abi;
+
+// M5 剩余模块（dispatch/signal/filter/init/identity/unixsock/fastpath/stats/state/
+// tramp）：host 测试（std）与纯 Rust 构建（pure）编译；混合构建（仅 ffi）不编译，
+// 以免 LTO 把新增 zd_c_* 引用带进 C+Rust 混合 staticlib。
+#[cfg(any(feature = "std", feature = "pure"))]
+pub mod state;
+#[cfg(any(feature = "std", feature = "pure"))]
+pub mod stats;
+#[cfg(any(feature = "std", feature = "pure"))]
+pub mod identity;
+#[cfg(any(feature = "std", feature = "pure"))]
+pub mod unixsock;
+#[cfg(any(feature = "std", feature = "pure"))]
+pub mod fastpath;
+#[cfg(any(feature = "std", feature = "pure"))]
+pub mod dispatch;
+#[cfg(any(feature = "std", feature = "pure"))]
+pub mod signal;
+#[cfg(any(feature = "std", feature = "pure"))]
+pub mod filter;
+#[cfg(any(feature = "std", feature = "pure"))]
+pub mod init;
+#[cfg(all(feature = "pure", target_os = "android"))]
+pub mod tramp;
+#[cfg(all(feature = "pure", target_os = "android"))]
+pub mod pure;
 
 pub use policy::{
     open_flags_need_write, policy_check_resolved_raw, policy_comp_eq, policy_guest_path_protected,

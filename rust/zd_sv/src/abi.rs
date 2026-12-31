@@ -22,6 +22,13 @@ pub const ZD_BIND_SYS: i32 = 2;
 
 /// arm64 `<fcntl.h>`（asm-generic，已由 NDK clang 探测，C 侧同口径比对）。
 pub const O_ACCMODE: i32 = 3;
+pub const O_RDONLY: i32 = 0;
+pub const O_WRONLY: i32 = 1;
+pub const O_RDWR: i32 = 2;
+pub const O_EXCL: i32 = 0x80;
+pub const S_IFREG: u32 = 0o100000;
+pub const S_IFSOCK: u32 = 0o140000;
+pub const S_IFCHR: u32 = 0o020000;
 pub const O_CREAT: i32 = 0x40;
 pub const O_TRUNC: i32 = 0x200;
 pub const O_APPEND: i32 = 0x400;
@@ -78,6 +85,19 @@ pub const EACCES: i32 = 13;
 pub const EFAULT: i32 = 14;
 pub const EXDEV: i32 = 18;
 pub const EINVAL: i32 = 22;
+pub const E2BIG: i32 = 7;
+pub const ECHILD: i32 = 10;
+pub const EEXIST: i32 = 17;
+pub const EINTR: i32 = 4;
+pub const ENOMEM: i32 = 12;
+pub const ENOTDIR: i32 = 20;
+pub const ENOTSOCK: i32 = 88;
+pub const ENOTTY: i32 = 25;
+pub const EOPNOTSUPP: i32 = 95;
+pub const EPERM: i32 = 1;
+pub const ERANGE: i32 = 34;
+pub const ESRCH: i32 = 3;
+pub const EMSGSIZE: i32 = 90;
 pub const ENAMETOOLONG: i32 = 36;
 pub const ELOOP: i32 = 40;
 pub const ENOSYS: i32 = 38;
@@ -101,6 +121,10 @@ pub struct BindEnt {
 }
 
 impl BindEnt {
+    /// 全零槽（M5 state.rs 静态初始化用）。
+    pub const fn zeroed() -> BindEnt {
+        BindEnt { guest: [0; 128], host: [0; 512], fd: 0, kind: 0 }
+    }
     /// guest 路径（NUL 前内容）。
     pub fn guest_str(&self) -> &[u8] {
         crate::util::zslen_slice(&self.guest)
@@ -158,6 +182,12 @@ pub struct ExecRegion {
     pub len: u64,
 }
 
+impl ExecRegion {
+    pub const fn zeroed() -> ExecRegion {
+        ExecRegion { addr: 0, len: 0 }
+    }
+}
+
 /// C `struct zd_guest_sigaction`（zd_sv.c:583）：4×8 字节（32 字节）。
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -166,6 +196,12 @@ pub struct GuestSigaction {
     pub flags: usize,
     pub restorer: usize,
     pub mask: usize,
+}
+
+impl GuestSigaction {
+    pub const fn zeroed() -> GuestSigaction {
+        GuestSigaction { handler: 0, flags: 0, restorer: 0, mask: 0 }
+    }
 }
 
 /// C `struct zd_ksigaction`（zd_sv.c:5835）：内核 rt_sigaction ABI（32 字节）。

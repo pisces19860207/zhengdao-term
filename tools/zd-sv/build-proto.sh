@@ -31,8 +31,22 @@ if [[ ! -x "$CC_BIN" && ! -f "$CC_BIN" ]]; then
 fi
 
 mkdir -p "$OUT"
-CFLAGS=("--target=$TARGET" -O2 -fno-stack-protector -fno-builtin -Wl,-z,max-page-size=16384)
-"$CC_BIN" "${CFLAGS[@]}" -shared -fPIC -o "$OUT/libzd_sv.so" "$HERE/zd_sv.c"
-"$CC_BIN" "${CFLAGS[@]}" -o "$OUT/zd_sv_launch" "$HERE/zd_sv_launch.c"
-echo "已构建: $OUT/libzd_sv.so"
+# M5：官方 libzd_sv.so 一律为纯 Rust 构建（rust/zd_sv cdylib，ffi,pure feature）；
+# zd_sv.c 仅保留为 oracle/档案参照，不再参与官方库构建。
+if [[ ! -x "$CC_BIN" ]]; then echo "找不到 clang: $CC_BIN" >&2; exit 2; fi
+CLANG_HOST="$CC_BIN"
+if [[ "$CLANG_HOST" != *.exe && -f "$CLANG_HOST.exe" ]]; then CLANG_HOST="$CLANG_HOST.exe"; fi
+echo "== build zd_sv pure Rust cdylib (ffi,pure, arm64)"
+(
+  cd "$HERE/../../rust/zd_sv"
+  RUSTFLAGS="-C linker=$CLANG_HOST -C link-arg=--target=$TARGET -C link-arg=-Wl,-z,max-page-size=16384" \
+  cargo build --lib --no-default-features --features ffi,pure --release --offline --locked \
+    --target aarch64-linux-android -j 2
+)
+RUST_SO="$HERE/../../rust/zd_sv/target/aarch64-linux-android/release/libzd_sv.so"
+if [[ ! -f "$RUST_SO" ]]; then echo "缺少纯 Rust cdylib: $RUST_SO" >&2; exit 2; fi
+cp "$RUST_SO" "$OUT/libzd_sv.so"
+"$CC_BIN" --target=$TARGET -O2 -fno-stack-protector -fno-builtin -Wl,-z,max-page-size=16384 \
+  -o "$OUT/zd_sv_launch" "$HERE/zd_sv_launch.c"
+echo "已构建（纯 Rust）: $OUT/libzd_sv.so"
 echo "已构建: $OUT/zd_sv_launch"
