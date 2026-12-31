@@ -8,6 +8,12 @@ DONE
 >
 > 分支 `feat/zd-vseat-rustify-phase3-20261231`（工作树 `wt-zd-vseat-rustify-phase3`），基线 `b983ff32a3b7297b34731e8b36093245682e21a0`；前序提交 `b0fcbee`、`b983ff3` 保留不改写；未 push/merge/tag。
 
+## 0. 提交链
+
+- 基线：`b983ff32a3b7297b34731e8b36093245682e21a0`（M3 复工提交；`b0fcbee` 等前序提交保留不改写）。
+- 本单实现提交：`f34b2e8ade767dc1dfe32d96736ea68b6a28d480`（26 文件：resolve/sys/abi Rust 实现、`zd_resolve_bridge.h`、`zd_sv.c` 桥接、`build-probe.sh`、policy/util 零分配核、check-unsafe/UNSAFE-AUDIT、design §6、报告/XML/证据、`m3-compare-readings.py`）。
+- 说明：会话期间分支上另有 `570c5799367789890b6222839736c6a2ec54144f`（"蓝总管—Rust化剩余C模块清单与体积台账"，仅新增 `docs/ZD-SV-VSEAT-RUSTIFICATION-REMAINING-20261231.md` 1 文件；该文档写于本单完成前、称"M3 resolve 未完成"），**非本单产出**；按其当时状态如实属未完成，本单完成后以本报告 §3 为准。本单未改写历史，`f34b2e8` 置于其上，26 个文件与 `570c579` 无重叠。
+
 ## 1. 环境、基线与 C 基线复验
 
 - 设备 AD3J023824001723（arm64-v8a / ABI arm64 / PAGE_SIZE=4096）；rootfs 资产沿用 `/sdcard/Download/证道/rootfs/debian-13.8-base-arm64.tar.zst`（201,999,860 B，SHA-256 `da37be1d…41db`，本机复核同 SHA），**未重下、未重建**。
