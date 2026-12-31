@@ -1,34 +1,44 @@
 <!-- 独立开发声明：本文件为本项目原创生成，不含对第三方源码的拷贝。 -->
-<!-- ZD-VSEAT Rustify Phase 3 测试/门禁读数（JUnit XML 形态；生成于 2026-12-31T21:33:23） -->
-<testsuites name="ZD-VSEAT-RUSTIFY-PHASE3" tests="8" failures="0" errors="0">
-  <testsuite name="phase3_m2_approval_docs" tests="0" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T21:32:33">
+<!-- ZD-VSEAT Rustify Phase 3 测试/门禁读数（复工版；生成于 2026-12-31T21:58:57） -->
+<testsuites name="ZD-VSEAT-RUSTIFY-PHASE3" tests="1172" failures="0" errors="0">
+  <testsuite name="c_baseline_smoke_paths" tests="114" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T21:57:52">
     <properties>
-      <property name="notes" value="已批 M2 拆分文档更新完成：设计 §6 M2/M3 行按批准修订（原 gate 原文保留历史）+ §6 修订记录；amendment 状态改已批准并生效（含批准记录）；Phase2 报告状态更新（M2a 通过/M2b 并入 M3）。原 M2a 证据（175 差分/54/11）未改写"/>
+      <property name="notes" value="真机 AD3J023824001723 实测（b0fcbee 探针 + rootfs-13.8）：PATH_OK=114、ZD_SV_PATHS_SMOKE_OK、SMOKE_PATHS_EXIT=0"/>
     </properties>
   </testsuite>
-  <testsuite name="m3_resolve_migration" tests="1" failures="0" errors="0" skipped="1" time="0.00" mtime="2026-12-31T21:32:33">
+  <testsuite name="c_baseline_smoke_pathfuzz" tests="950" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T21:57:52">
     <properties>
-      <property name="notes" value="NOT_RUN：zd_sv::resolve（zd_sv.c:1395-2653，35 函数/约 1,260 行 C）Rust 迁移本单未实施（见报告 §2 阻塞与评估）"/>
+      <property name="notes" value="真机实测：PATHFUZZ_CASES=950 CORPUS=240 COV_CELLS=503 COV_NOVEL=142 ESCAPE_CHECKS=211、ZD_SV_PATHFUZZ_SMOKE_OK、SMOKE_PATHFUZZ_EXIT=0"/>
     </properties>
   </testsuite>
-  <testsuite name="m3_gate_pathfuzz_950" tests="1" failures="0" errors="0" skipped="1" time="0.00" mtime="2026-12-31T21:32:33">
+  <testsuite name="c_baseline_smoke_policy" tests="98" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T21:57:52">
     <properties>
-      <property name="notes" value="NOT_RUN：smoke-pathfuzz.sh 950 语料需 guest Debian rootfs + 探针 App 在 App 域加载引擎执行；本机环境不成立（设备无 rootfs/探针，GitHub release 不可达 http=000，无 WSL/Linux 跑 build-rootfs.sh，AVD 为 x86_64 引擎 fail-closed）"/>
+      <property name="notes" value="真机实测：POLICY_CHECKS=98、ZD_SV_POLICY_SMOKE_OK、SMOKE_POLICY_EXIT=0"/>
     </properties>
   </testsuite>
-  <testsuite name="m3_gate_paths_113" tests="1" failures="0" errors="0" skipped="1" time="0.00" mtime="2026-12-31T21:32:33">
+  <testsuite name="m3_rust_path_smoke_pathfuzz_950" tests="1" failures="0" errors="0" skipped="1" time="0.00" mtime="2026-12-31T21:57:52">
     <properties>
-      <property name="notes" value="NOT_RUN：smoke-paths.sh PATH_OK 113 同上环境阻塞"/>
+      <property name="notes" value="NOT_RUN：zd_sv::resolve Rust 迁移未实施（非环境问题；环境已解阻，C 基线已跑通）"/>
     </properties>
   </testsuite>
-  <testsuite name="m3_gate_smoke_policy_98_rust_path" tests="1" failures="0" errors="0" skipped="1" time="0.00" mtime="2026-12-31T21:32:33">
+  <testsuite name="m3_rust_path_paths_114" tests="1" failures="0" errors="0" skipped="1" time="0.00" mtime="2026-12-31T21:57:52">
     <properties>
-      <property name="notes" value="NOT_RUN：含 M2b 43 项 GLUE 在内 98 项在 Rust 路径行为同读数——需 Rust resolve 迁移 + 真实引擎路径桥接 + 环境，本单均未具备"/>
+      <property name="notes" value="NOT_RUN：同上"/>
     </properties>
   </testsuite>
-  <testsuite name="static_gates" tests="4" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T21:32:33">
+  <testsuite name="m3_rust_path_smoke_policy_98" tests="1" failures="0" errors="0" skipped="1" time="0.00" mtime="2026-12-31T21:57:52">
     <properties>
-      <property name="notes" value="check-security-gates PASS / check-declarations / git diff --check PASS（仅 docs 改动，无 Rust/产物改动；无 .so 重编）"/>
+      <property name="notes" value="NOT_RUN：同上（含 M2b 43 项 GLUE）"/>
+    </properties>
+  </testsuite>
+  <testsuite name="static_gates" tests="6" failures="0" errors="0" skipped="0" time="0.00" mtime="2026-12-31T21:57:52">
+    <properties>
+      <property name="notes" value="check-security-gates PASS / check-unsafe PASS / check-purity-and-deps PASS / jni_bridge_manifest --check 88 项 PASS / check-declarations files=41 PASS / git diff --check PASS"/>
+    </properties>
+  </testsuite>
+  <testsuite name="kotlin_gradle_tests" tests="1" failures="0" errors="0" skipped="1" time="0.00" mtime="2026-12-31T21:57:52">
+    <properties>
+      <property name="notes" value="NOT_RUN：无 Kotlin 改动"/>
     </properties>
   </testsuite>
 </testsuites>

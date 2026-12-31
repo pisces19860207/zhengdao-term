@@ -1,0 +1,2147 @@
+APP_ABI=arm64-v8a
+APP_UID=10311
+APP_DOMAIN=u:r:untrusted_app_34:s0:c55,c257,c512,c768
+APP_SECCOMP=NoNewPrivs:	0;Seccomp:	2;Seccomp_filters:	1;
+--DIAG--
+uid=10311(u0_a311) gid=10311(u0_a311) groups=10311(u0_a311),9997(everybody),20311(u0_a311_cache),50311(all_a311),12801023,12809997,12901023,12909997,13001023,13009997,13101023,13109997,13201023,13209997 context=u:r:untrusted_app_34:s0:c55,c257,c512,c768
+u:r:untrusted_app_34:s0:c55,c257,c512,c768NoNewPrivs:	0
+Seccomp:	2
+Seccomp_filters:	1
+4096
+DIAG_EXIT=0
+--BINDS_DUP_GUEST--
+BINDS_DUP_GUEST_EXIT=127
+--BINDS_DUP_HOST--
+BINDS_DUP_HOST_EXIT=127
+--BINDS_ROOTFS_ALIAS--
+BINDS_ROOTFS_ALIAS_EXIT=127
+--TRUE--
+TRUE_EXIT=0
+--ECHO--
+ECHO_OK
+ECHO_EXIT=0
+--BASH_C--
+BUILTIN_OK
+EXT_OK
+BASH_C_EXIT=0
+--BUSYBOX--
+uid=10311 gid=10311 groups=10311,9997,20311,50311,12801023,12809997,12901023,12909997,13001023,13009997,13101023,13109997,13201023,13209997
+BB_ECHO_OK
+Linux
+-rwxr-xr-x. 1 10311 10311 920280 Jul 13 01:11 /bin/busybox
+hello
+x
+BUSYBOX_16K_OK
+BUSYBOX_EXIT=0
+--SMOKE--
+== identity
+13.8
+aarch64
+uid=10311 gid=10311 groups=10311,9997,20311,50311,12801023,12809997,12901023,12909997,13001023,13009997,13101023,13109997,13201023,13209997
+2026
+== coreutils
+/bin/bash 1412096 regular file
+/usr/bin/bash
+DASH_OK
+18
+/etc/debian_version
+GREP_OK
+13.8
+a,b,c,
+3bb928134ac9aa36
+== fs ops
+c
+alpha
+600 6
+1700000000
+3
+== relative + root clamp
+REL_OK
+/
+/
+== script + env
+SCRIPT_OK
+SCRIPT_OK
+PATH=/usr/bin:/bin
+FOO=bar
+== mktemp + find exec
+hi
+13.8
+ZD_SV_DEBIAN_SMOKE_OK
+SMOKE_EXIT=0
+--SMOKE_FULL--
+== apt/dpkg
+apt 3.0.4 (arm64)
+bash	5.2.37-2+b10
+== python
+PY_OK 3.13.5 True PY_IO_OK
+== node/npm
+NODE_OK v26.15.1 true
+11.21.3
+== uv
+uv 0.14.0 (aarch64-unknown-linux-gnu)
+ZD_SV_FULL_ROOTFS_SMOKE_OK
+SMOKE_FULL_EXIT=0
+--SMOKE_MT--
+== shell parallel jobs
+SHELL_JOB_OK 5
+SHELL_JOB_OK 1
+SHELL_JOB_OK 7
+SHELL_JOB_OK 2
+SHELL_JOB_OK 8
+SHELL_JOB_OK 3
+SHELL_JOB_OK 6
+SHELL_JOB_OK 4
+== python threads + concurrent exec
+<stdin>:37: DeprecationWarning: This process (pid=25449) is multi-threaded, use of fork() may lead to deadlocks in the child.
+MT_SPAWN_OK threads=8
+MT_PY_OK threads=8
+ZD_SV_MT_SMOKE_OK
+SMOKE_MT_EXIT=0
+--SMOKE_EXEC--
+== execveat / execve
+EXEC_REGRESS_START
+EVAT_ABS_OK
+EXEC_OK execveat_abs
+EVAT_FD_OK
+EXEC_OK execveat_empty_fd
+EVAT_OPATH_OK
+EXEC_OK execveat_empty_opath
+EVAT_REL_OK
+EXEC_OK execveat_rel_cwd
+EVAT_DIRFD_OK
+EXEC_OK execveat_dirfd
+EVAT_SYM_OK
+EXEC_OK execveat_symlink_follow
+EXEC_OK execveat_symlink_nofollow
+EXEC_OK execveat_missing
+EXEC_OK execveat_badfd
+EVEC_REL_OK
+EXEC_OK execve_relative_path
+EXEC_OK malformed_empty
+EXEC_OK malformed_bad_magic
+EXEC_OK malformed_truncated_ehdr
+EXEC_OK malformed_bad_class
+EXEC_OK malformed_bad_machine
+EXEC_OK malformed_bad_phentsize
+EXEC_OK malformed_zero_phnum
+EXEC_OK malformed_too_many_phnum
+EXEC_OK malformed_phoff_oob
+EXEC_OK malformed_no_load
+EXEC_OK malformed_filesz_gt_memsz
+EXEC_OK malformed_offset_oob
+EXEC_OK malformed_bad_align
+EXEC_OK malformed_entry_not_exec
+EXEC_OK malformed_phdr_outside_load
+EXEC_OK malformed_interp_relative
+EXEC_OK malformed_interp_no_nul
+EXEC_OK malformed_interp_dup
+EXEC_OK malformed_span_too_large
+EXEC_OK exec_closes_cloexec_fd
+EXEC_OK exec_resets_sigaction
+EXEC_OK exec_preserves_sigmask_block
+EXEC_OK exec_sigmask_unblock_persists
+EXEC_OK vfork_spawn_error_reported
+EXEC_OK sigmask_per_thread_independent
+SET_ROBUST_LIST_ABI_OK
+EXEC_AT_RANDOM_FRESH_OK
+EXEC_OK exec_mode_elf_0644_denied
+MODE_ELF_OK
+EXEC_OK exec_mode_elf_0755_allowed
+EXEC_OK exec_mode_shebang_0644_denied
+MODE_SCRIPT_OK
+EXEC_OK exec_mode_shebang_0755_allowed
+EXEC_OK exec_mode_execveat_path_0644_denied
+MODE_EVAT_OK
+EXEC_OK exec_mode_execveat_path_0755_allowed
+EXEC_OK exec_mode_execveat_empty_fd_0644_denied
+EXEC_OK exec_mode_execveat_empty_opath_0644_denied
+MODE_EMPTY_OK
+EXEC_OK exec_mode_execveat_empty_fd_0755_allowed
+EXEC_MODE_CHECK_OK
+EXEC_TESTS_FAIL=0
+== signal handler / mask regressions
+ZD_SV_SIG_REGRESS_OK
+== bad guest pointer EFAULT regressions
+ZD_SV_USERPTR_REGRESS_OK
+== review4 P1/P2 regressions
+PASS sig_temp_masks
+PASS sigsuspend_exec_kills_thread
+PASS exec_mask_cleared
+PASS signal_bad_ptrs
+PASS unix_accept_close_crossproc
+PASS unix_dup_close_range_exec
+PASS unix_cap_300_sockets
+PASS unix_recvmmsg_peer
+PASS unix_sendmmsg_vlen1025_sentinel
+PASS unix_bind_root_dotdot
+PASS exec_concurrent_stress
+PASS open_excl_symlink
+PASS exec_many_args_env_shebang
+PASS exec_relative_symlink_dotdot
+PASS cloexec_low_high_fds
+ZD_SV_CLOEXEC_RAW_OK
+PASS cloexec_raw_helper
+PASS guest_sigsys_virtual
+PASS sigprocmask_validate_order
+PASS unix_writeback_error
+PASS close_range_unshare
+PASS empty_path_pipe_socket
+ZD_SV_REVIEW4_REGRESS_OK
+== review5 P1/P2 regressions
+PASS p1a_fork_exec_overlap
+PASS p1a_posix_spawn_exec_overlap
+PASS p1a_fork_exec_signal_overlap
+PASS p1b_rt_sigreturn_readonly
+PASS p1b_rt_sigreturn_crosspage
+P1C_IO_SETUP_OK
+P1C_IO_PGETEVENTS_THREAD_ENOSYS (outer App seccomp; blocking temp-mask path unreachable)
+P1C_IO_PGETEVENTS_TRAP_BAD_USIG_OK
+P1C_IO_PGETEVENTS_BLOCK_PATH_UNVERIFIED (App domain ENOSYS; trap entry/bad-usig EFAULT verified, clear-bit path static-only)
+PASS p1c_io_pgetevents_mask
+SUNPATH_ROOTFS_CONTRACT_OK host_prefix=45 guest_max=62
+SUNPATH_SHM_CONTRACT_OK H_bind=56 G_bind=8 guest_max=59 (rootfs guest_max=62)
+SUNPATH_CONTRACT_OK host_prefix=45 guest_max=62 shm_max=59
+PASS p2_4_sun_path_contract
+PASS p2_5_addrlen_truncation
+PASS p2_6_deleted_literal_socket
+PASS p2_7_sigsys_ign_after_exec
+PASS p2_8_sendmmsg_partial_fd_order
+PASS p2_9_argv_envp_e2big
+ZD_SV_REVIEW5_REGRESS_OK
+== review6 P1/P2 regressions
+P1_1_NESTED_EAGAIN_LOCK_HELD_AND_RELEASED_OK nested_errno=11 a_errno=29 b_errno=29
+PASS p1_1_nested_signal_exec_lock
+P1C_IO_PGETEVENTS_PRIORITY_OK
+PASS p1c_io_pgetevents_priority
+P2C_FORK_KILL_WINDOW_OK children=12
+PASS p2c_fork_kill_window
+P2D_ACCEPT_WRITEBACK_EDGES_OK
+PASS p2d_accept_writeback_edges
+P2E_BIND_ROUNDTRIP_OK
+PASS p2e_bind_roundtrip
+P2E_BIND_PEER_OK
+PASS p2e_bind_peer_rewrite
+P2F_SENDMMSG_EDGES_OK
+PASS p2f_sendmmsg_edges
+P2G_ARGV_ENVP_LIMITS_OK direct=16382/16383 shebang=16381/16382
+PASS p2g_argv_envp_limits
+ZD_SV_REVIEW6_REGRESS_OK
+== shebang script exec
+EXEC_SHEBANG_OK
+== bash exec builtin
+EXEC_BUILTIN_OK
+== repeated self-exec (ET_EXEC python)
+EXEC_CHAIN n=8 total_maps=191 rootfs_maps=0 anon_maps=91 file_maps=0 vmsize_kb=12414444
+EXEC_CHAIN n=7 total_maps=190 rootfs_maps=0 anon_maps=90 file_maps=0 vmsize_kb=12414432
+EXEC_CHAIN n=6 total_maps=190 rootfs_maps=0 anon_maps=90 file_maps=0 vmsize_kb=12414440
+EXEC_CHAIN n=5 total_maps=190 rootfs_maps=0 anon_maps=90 file_maps=0 vmsize_kb=12414432
+EXEC_CHAIN n=4 total_maps=190 rootfs_maps=0 anon_maps=90 file_maps=0 vmsize_kb=12414440
+EXEC_CHAIN n=3 total_maps=190 rootfs_maps=0 anon_maps=90 file_maps=0 vmsize_kb=12414432
+EXEC_CHAIN n=2 total_maps=190 rootfs_maps=0 anon_maps=90 file_maps=0 vmsize_kb=12414440
+EXEC_CHAIN n=1 total_maps=190 rootfs_maps=0 anon_maps=90 file_maps=0 vmsize_kb=12414432
+EXEC_CHAIN n=0 total_maps=190 rootfs_maps=0 anon_maps=90 file_maps=0 vmsize_kb=12414440
+EXEC_CHAIN_DONE
+EXEC_CHAIN_total_maps_SPREAD=1
+EXEC_CHAIN_anon_maps_SPREAD=1
+EXEC_CHAIN_vmsize_kb_SPREAD=12
+EXEC_CHAIN_file_maps_MAX=0
+EXEC_CHAIN_MAPS_STABLE=1
+== repeated self-exec (PIE bash)
+BASH_CHAIN n=0 maps=154
+BASH_CHAIN_DONE
+BASH_CHAIN_MAPS_SPREAD=2
+BASH_CHAIN_MAPS_STABLE=1
+== multi-thread exec cleanup
+EXEC_MT_BEFORE=5
+EXEC_MT_AFTER=1
+EXEC_MT_DONE
+ZD_SV_EXEC_SMOKE_OK
+SMOKE_EXEC_EXIT=0
+--SMOKE_GAPS--
+GAP_OK cwd_relative_at_start
+GAP_OK statfs_root_tmp_same_fs
+GAP_OK statfs_root_space_available
+GAP_OK statfs_guest_file_path
+GAP_OK openat2_abs_guest
+GAP_OK openat2_dotdot_normalized
+GAP_OK openat2_no_host_escape
+GAP_OK openat2_beneath_abs_exdev
+GAP_OK openat2_symlink_allowed
+GAP_OK openat2_no_symlinks
+GAP_OK inotify_guest_event
+GAP_OK unix_abs_bind_connect
+GAP_OK unix_rel_bind_connect
+GAP_OK hardlink_fallback_copy
+GAP_OK hardlink_eexist
+GAP_OK hardlink_symlink_fallback
+ZD_SV_GAPS_SMOKE_OK
+SMOKE_GAPS_EXIT=0
+--SMOKE_INSTALL--
+== dpkg build + install
+DPKG_INSTALL_OK
+== dpkg postinst offline minimal
+Selecting previously unselected package zd-postinst-probe.
+(Reading database ... 0 files and directories currently installed.)
+Preparing to unpack .../zd-postinst-probe.deb ...
+Unpacking zd-postinst-probe (1.0) ...
+Setting up zd-postinst-probe (1.0) ...
+dpkg (subprocess): failed to chroot to '/tmp/zd_sv_install_26333/dpkg_root_postinst': Function not implemented
+dpkg: error processing package zd-postinst-probe (--install):
+ installed zd-postinst-probe package post-installation script subprocess returned error exit status 2
+Errors were encountered while processing:
+ zd-postinst-probe
+DPKG_POSTINST_INSTALL_RC=1
+DPKG_POSTINST_UNVERIFIED_DETAIL rc=1 marker_absent=1
+SMOKE_INSTALL_POSTINST_UNVERIFIED
+== dpkg hardlink entry extract
+DPKG_HARDLINK_EXTRACT_OK
+== npm offline local install
+NPM_INSTALL_OK 42
+== uv offline venv
+UV_VENV_OK
+== python tempfile + disk usage
+PYTHON_TMP_DISK_OK 238165164032 48778772480
+== node statfs
+NODE_STATFS_OK 58145792 11908880
+== apt check + simulate
+APT_SIM_OK
+ZD_SV_INSTALL_SMOKE_OK
+SMOKE_INSTALL_EXIT=0
+--SMOKE_PATHS--
+PATH_OK rel_root_dotdot_read
+PATH_OK rel_tmp_dotdot_read
+PATH_OK rel_dot_slash_fuzz_read
+PATH_OK rel_host_system_not_reachable
+PATH_OK rel_dotdot_legit_file
+PATH_OK rel_write_root_clamped
+PATH_OK rel_mkdir_root_clamped
+PATH_OK rel_rename_root_clamped
+PATH_OK rel_symlink_root_clamped
+PATH_OK rel_chmod_root_clamped
+PATH_OK rel_link_root_clamped
+PATH_OK rel_unlink_rmdir_root_clamped
+PATH_OK dirfd_dotdot_read
+PATH_OK dirfd_dotdot_create_clamped
+PATH_OK dirfd_stat_clamped
+PATH_OK dirfd_readlink_clamped
+PATH_OK invalid_dirfd_ebadf
+PATH_OK dirfd_host_system_not_reachable
+PATH_OK chdir_rel_clamped
+PATH_OK fchdir_root_sync
+PATH_OK fchdir_then_rel_read
+PATH_OK fchdir_tmp_sync
+PATH_OK fchdir_rel_after_sync
+PATH_OK symlink_dotdot_target_parent
+PATH_OK rel_statfs_clamped
+PATH_OK rel_statfs_host_no_escape
+PATH_OK rel_inotify_clamped
+PATH_OK rel_openat2_clamped_read
+PATH_OK rel_openat2_host_no_escape
+PATH_OK openat2_beneath_inside_ok
+PATH_OK openat2_beneath_dotdot_exdev
+PATH_OK openat2_beneath_symlink_exdev
+PATH_OK openat2_beneath_abs_exdev
+PATH_OK openat2_in_root_abs_ok
+PATH_OK openat2_in_root_dotdot_clamped
+PATH_OK openat2_in_root_abs_symlink_ok
+PATH_OK openat2_in_root_no_escape
+PATH_OK openat2_no_xdev_bind_exdev
+PATH_OK openat2_no_xdev_rootfs_ok
+PATH_OK openat2_no_magiclinks_eloop
+PATH_OK openat2_no_magiclinks_normal_ok
+PATH_OK openat2_cached_retry
+PATH_OK openat2_in_root_beneath_einval
+PATH_OK openat2_unknown_flag_einval
+PATH_OK openat2_in_root_bind_base_denied
+PATH_OK openat2_in_root_no_xdev_bind_denied
+PATH_OK openat2_beneath_bind_root_exdev
+PATH_OK openat2_in_root_bind_root_exdev
+PATH_OK openat2_beneath_dev_shm_dirfd_eacces
+PATH_OK openat2_in_root_dev_shm_dirfd_eacces
+PATH_OK openat2_no_xdev_root_to_bind_exdev
+PATH_OK rel_unix_root_clamped
+PATH_OK rel_unix_tmp_clamped
+PATH_OK unix_recvfrom_peer_rewrite
+PATH_OK unix_recvmsg_peer_rewrite
+PATH_OK unix_accept4_peer_rewrite
+PATH_OK unix_accept_raw_peer_rewrite
+PATH_OK fuzz_long_path
+PATH_OK fuzz_symlink_loop
+PATH_OK fuzz_openat2_rel_no_symlinks
+PATH_OK internal_fd_close_denied
+PATH_OK internal_fd_readlink_denied
+PATH_OK close_range_skips_internal
+PATH_OK rootfd_alive_after_close_range
+PATH_OK bindfd_alive_after_close_range
+PATH_OK toctou_final_swap_no_escape
+PATH_OK openat2_no_xdev_mid_mount
+PATH_OK error_path_fd_no_leak
+PATH_OK proc_self_new_denied
+PATH_OK proc_self_cwd_link_guest
+PATH_OK unix_bind_retained_fd_released
+PATH_OK unix_bind_final_symlink_no_follow
+PATH_OK internal_fd_dirent_hidden
+PATH_OK lxattr_dot_directory
+PATH_OK fdmeta_guest_ftruncate
+PATH_OK fdmeta_guest_ftruncate_grow
+PATH_OK fdmeta_guest_fchmod
+PATH_OK fdmeta_guest_fchown
+PATH_OK fdmeta_guest_fstatfs
+PATH_OK fdmeta_guest_xattr
+PATH_OK fdmeta_bind_ftruncate
+PATH_OK fdmeta_bind_ftruncate_grow
+PATH_OK fdmeta_bind_fchmod
+PATH_OK fdmeta_bind_fchown
+PATH_OK fdmeta_bind_fstatfs
+PATH_OK fdmeta_bind_xattr
+PATH_OK fdmeta_memfd_ftruncate
+PATH_OK fdmeta_memfd_fstatfs
+PATH_OK fdmeta_pipe_fstatfs
+PATH_OK fdmeta_socket_fstatfs
+PATH_OK fdmeta_proc_fchmod_eacces
+PATH_OK fdmeta_proc_fchown_eacces
+PATH_OK fdmeta_proc_ftruncate_eacces
+PATH_OK fdmeta_proc_fsetxattr_eacces
+PATH_OK fdmeta_proc_fremovexattr_eacces
+PATH_OK fdmeta_proc_fstatfs_allowed
+PATH_OK fdmeta_sys_fchmod_eacces
+PATH_OK fdmeta_sys_fchown_eacces
+PATH_OK fdmeta_sys_ftruncate_eacces
+PATH_OK fdmeta_sys_fsetxattr_eacces
+PATH_OK fdmeta_sys_fremovexattr_eacces
+PATH_OK fdmeta_sys_fstatfs_allowed
+PATH_OK fdmeta_internal900_fstatfs_ebadf
+PATH_OK fdmeta_internal900_fchmod_ebadf
+PATH_OK fdmeta_internal900_fchown_ebadf
+PATH_OK fdmeta_internal900_ftruncate_ebadf
+PATH_OK fdmeta_internal900_fsetxattr_ebadf
+PATH_OK fdmeta_internal900_fremovexattr_ebadf
+PATH_OK fdmeta_invalid_fstatfs_ebadf
+PATH_OK fdmeta_invalid_fchmod_ebadf
+PATH_OK fdmeta_invalid_fchown_ebadf
+PATH_OK fdmeta_invalid_ftruncate_ebadf
+PATH_OK fdmeta_invalid_fsetxattr_ebadf
+PATH_OK fdmeta_invalid_fremovexattr_ebadf
+BINDS_OPENAT2_ROOT_EXDEV_OK
+ZD_SV_FD_META_OK
+ZD_SV_PATHS_SMOKE_OK
+SMOKE_PATHS_EXIT=0
+--SMOKE_PATHFUZZ--
+PATHFUZZ_SEED=1515803734
+PATHFUZZ_ROUNDS=420
+PATHFUZZ_CASES=950
+PATHFUZZ_CORPUS=240
+PATHFUZZ_COV_CELLS=503
+PATHFUZZ_COV_NOVEL=142
+PATHFUZZ_ESCAPE_CHECKS=211
+PATHFUZZ_ESCAPE_MATRIX_OK=1
+PATHFUZZ_BLOCKERS_OK=1
+PATHFUZZ_GUEST_OPS_OK=1
+BLOCK_IO_URING_SETUP_OK
+BLOCK_IO_URING_ENTER_OK
+ZD_SV_PIDFD_GETFD_DENIED
+PATHFUZZ_APIS=chdir,faccessat2,getxattr,io_uring_enter,io_uring_setup,lgetxattr,listxattr,llistxattr,lremovexattr,lsetxattr,open,open_tree,openat2,pidfd_getfd,readlink,removexattr,sendmmsg,sendmsg,sendto,setxattr,stat,statfs,truncate
+PATHFUZZ_LOCATION=/data/user/0/com.example.zdsvprobe/files/rootfs
+ZD_SV_PATHFUZZ_SMOKE_OK
+SMOKE_PATHFUZZ_EXIT=0
+--SMOKE_POLICY--
+POLICY_OK proc_root_open_denied
+POLICY_OK proc_root_list_denied
+POLICY_OK proc_pid1_cmdline_denied
+POLICY_OK proc_pid1_stat_denied
+POLICY_OK proc_read_proc_self_status
+POLICY_OK proc_read_proc_self_maps
+POLICY_OK proc_read_proc_self_comm
+POLICY_OK proc_read_proc_cpuinfo
+POLICY_OK proc_read_proc_meminfo
+POLICY_OK proc_self_task_list
+POLICY_OK proc_self_stat_allowed
+POLICY_OK proc_self_root_stays_guest
+POLICY_OK proc_self_fd_readlink
+POLICY_OK proc_hide_proc_self_mounts
+POLICY_OK proc_hide_proc_self_mountinfo
+POLICY_OK proc_hide_proc_self_mountstats
+POLICY_OK proc_hide_proc_self_smaps
+POLICY_OK proc_hide_proc_self_numa_maps
+POLICY_OK proc_hide_proc_self_pagemap
+POLICY_OK proc_hide_proc_self_mem
+POLICY_OK proc_hide_proc_version
+POLICY_OK proc_hide_proc_uptime
+POLICY_OK proc_hide_proc_sys_kernel_hostname
+POLICY_OK proc_self_exe_readlink_guest
+POLICY_OK proc_self_root_readlink_root
+POLICY_OK proc_comm_write_open_denied
+POLICY_OK proc_status_write_open_denied
+POLICY_OK proc_status_truncate_denied
+POLICY_OK proc_status_unlink_denied
+POLICY_OK proc_status_mkdir_denied
+POLICY_OK proc_status_rename_denied
+POLICY_OK proc_status_symlink_denied
+POLICY_OK proc_status_chmod_denied
+POLICY_OK proc_status_xattr_denied
+POLICY_OK proc_openat2_read_allowed
+POLICY_OK proc_openat2_write_denied
+POLICY_OK chdir_proc_self_denied
+POLICY_OK chdir_sys_denied
+POLICY_OK fchdir_proc_task_denied
+POLICY_OK openat_rel_hide_mounts
+POLICY_OK sys_root_open_denied
+POLICY_OK sys_root_list_denied
+POLICY_OK sys_cpu_dir_list_denied
+POLICY_OK sys_hide_sys_kernel_osrelease
+POLICY_OK sys_hide_sys_kernel_uevent_seqnum
+POLICY_OK sys_hide_sys_class_net_lo_address
+POLICY_OK sys_hide_sys_devices_system_cpu_vulnerabilities
+POLICY_OK sys_cpu_online_allowed
+POLICY_OK sys_cpu_online_write_denied
+POLICY_OK sys_kernel_write_denied
+POLICY_OK proc_fd_view_rootfs_readlink
+POLICY_OK proc_fd_view_rootfs_reopen
+POLICY_OK proc_fd_view_openat2_rootfs_allowed
+POLICY_OK proc_fd_view_bind_readlink
+POLICY_OK proc_fd_view_bind_reopen
+POLICY_OK proc_fd_view_deleted_suffix
+POLICY_OK proc_fd_view_socket_readlink
+POLICY_OK proc_fd_view_socket_reopen_enxio
+POLICY_OK proc_fd_view_pipe_readlink
+POLICY_OK proc_fd_view_pipe_reopen_enxio
+POLICY_OK proc_fd_view_memfd_readlink
+POLICY_OK proc_fd_view_memfd_reopen_enxio
+POLICY_OK proc_fd_view_internal_900_readlink_denied
+POLICY_OK proc_fd_view_internal_900_open_denied
+POLICY_OK proc_fd_view_maps_still_readable
+POLICY_OK proc_fd_view_maps_still_readonly
+POLICY_OK proc_fd_var_rootfs_readlink_self_dot
+POLICY_OK proc_fd_var_rootfs_readlink_self_dblslash
+POLICY_OK proc_fd_var_rootfs_readlink_self_trailing
+POLICY_OK proc_fd_var_rootfs_readlink_thread_self_dot
+POLICY_OK proc_fd_var_rootfs_readlink_thread_self_plain
+POLICY_OK proc_fd_var_rootfs_readlink_own_pid_dot
+POLICY_OK proc_fd_var_rootfs_readlink_own_pid_plain
+POLICY_OK proc_fd_var_rootfs_readlink_dirfd_dot
+POLICY_OK proc_fd_var_rootfs_readlink_dirfd_plain
+POLICY_OK proc_fd_var_bind_readlink_self_dot
+POLICY_OK proc_fd_var_bind_readlink_self_dblslash
+POLICY_OK proc_fd_var_bind_readlink_self_trailing
+POLICY_OK proc_fd_var_bind_readlink_thread_self_dot
+POLICY_OK proc_fd_var_bind_readlink_thread_self_plain
+POLICY_OK proc_fd_var_bind_readlink_own_pid_dot
+POLICY_OK proc_fd_var_bind_readlink_own_pid_plain
+POLICY_OK proc_fd_var_bind_readlink_dirfd_dot
+POLICY_OK proc_fd_var_bind_readlink_dirfd_plain
+POLICY_OK proc_fd_var_rootfs_open_variants
+POLICY_OK proc_fd_var_rootfs_openat2_variants
+POLICY_OK proc_fd_var_bind_open_variants
+POLICY_OK proc_fd_var_bind_openat2_variants
+POLICY_OK proc_fd_var_socket_readlink_variants
+POLICY_OK proc_fd_var_socket_reopen_enxio_variants
+POLICY_OK proc_fd_var_pipe_readlink_variants
+POLICY_OK proc_fd_var_pipe_reopen_enxio_variants
+POLICY_OK proc_fd_var_memfd_readlink_variants
+POLICY_OK proc_fd_var_memfd_reopen_enxio_variants
+POLICY_OK proc_fd_var_internal_900_denied
+POLICY_OK proc_fd_var_closed_denied
+POLICY_OK proc_fd_var_nofollow_eloop
+POLICY_OK proc_fd_var_excl_eacces
+ZD_SV_PROC_FD_VARIANT_OK
+ZD_SV_PROC_FD_VIEW_OK
+POLICY_CHECKS=98
+ZD_SV_POLICY_SMOKE_OK
+SMOKE_POLICY_EXIT=0
+--HOTPATH_ADV--
+HOTPATH_PASS fast_write
+HOTPATH_PASS fast_open_read
+HOTPATH_PASS fast_stat
+HOTPATH_PASS fast_lstat
+HOTPATH_PASS fast_creat_excl_fail
+HOTPATH_PASS fast_dot_component
+HOTPATH_PASS fast_dotdot_component
+HOTPATH_PASS fast_double_slash
+HOTPATH_INFO trailing_slash_legacy_parity rc=0 errno=17
+HOTPATH_PASS fast_trailing_slash_legacy_parity
+HOTPATH_PASS fast_root_stat
+HOTPATH_PASS symlink_create
+HOTPATH_PASS symlink_open_follow
+HOTPATH_PASS symlink_stat_follow
+HOTPATH_PASS symlink_lstat_link
+HOTPATH_PASS symlink_readlink
+HOTPATH_PASS symlink_o_nofollow
+HOTPATH_PASS symlink_o_excl
+HOTPATH_PASS symlink_change_target
+HOTPATH_PASS symlink_to_regular
+HOTPATH_PASS readlink_nonsymlink_einval
+HOTPATH_PASS symlink_dangling_setup
+HOTPATH_PASS symlink_dangling_open_enoent
+HOTPATH_PASS symlink_dangling_stat_enoent
+HOTPATH_PASS symlink_dangling_lstat_ok
+HOTPATH_PASS symlink_loop_setup
+HOTPATH_PASS symlink_loop_open_eloop
+HOTPATH_PASS symlink_loop_stat_eloop
+HOTPATH_PASS symlink_loop_lstat_ok
+HOTPATH_PASS mkdir_d1
+HOTPATH_PASS dir_file_fast
+HOTPATH_PASS dir_rename
+HOTPATH_PASS dir_rename_old_enoent
+HOTPATH_PASS dir_rename_new_ok
+HOTPATH_PASS dir_symlink_ref_change
+HOTPATH_PASS dir_delete
+HOTPATH_PASS bind_shm_create_open
+HOTPATH_PASS bind_shm_stat
+HOTPATH_PASS bind_dev_null
+HOTPATH_PASS bind_proc_status_allowed
+HOTPATH_PASS bind_proc_attr_denied
+HOTPATH_PASS bind_dotdot_back_to_root
+HOTPATH_PASS dirfd_open
+HOTPATH_PASS dirfd_openat_read
+HOTPATH_PASS dirfd_fstatat
+HOTPATH_PASS dirfd_lstat_link
+HOTPATH_PASS dirfd_readlinkat
+HOTPATH_PASS dirfd_openat_symlink
+HOTPATH_PASS dirfd_relative_dotdot
+HOTPATH_PASS dirfd_symlink_change
+HOTPATH_PASS escape_dotdot_guard_enoent
+HOTPATH_PASS escape_many_dotdot_clamped
+HOTPATH_PASS escape_host_path_enoent
+HOTPATH_PASS escape_symlink_guard_enoent
+HOTPATH_PASS escape_symlink_abs_host_enoent
+HOTPATH_PASS escape_long_component_enametoolong
+HOTPATH_PASS escape_deep_missing_enoent
+HOTPATH_PASS badptr_stat_efault
+HOTPATH_PASS badptr_readlink_efault
+HOTPATH_PASS badptr_open_efault
+HOTPATH_MT checks=960 fails=0
+HOTPATH_ADV_CHECKS=1019
+HOTPATH_ADV_FAILS=0
+HOTPATH_ADV_OK
+HOTPATH_ADV_EXIT=0
+HOTPATH_ADV_PARSED_CHECKS=1019
+HOTPATH_ADV_PARSED_MT_CHECKS=960
+ZD_SV_HOTPATH_REGRESS_OK
+--ZD_VSEAT_T35A_BATCH1--
+--ZD_VSEAT_T35A_BATCH2--
+--ZD_VSEAT_T35A_BATCH3--
+--ZD_VSEAT_T35A_BATCH4--
+--ZD_VSEAT_T35A_PARITY_P0--
+--ZD_VSEAT_T35A_P0S_SPLIT--
+--ZD_VSEAT_T35A_P0S_CLOSEOUT--
+ZD_VSEAT_HOST_SECCOMP_FILTERS=1
+--ZD_VSEAT_TRANSCRIPT static_raw_basic--
+ZD_VSEAT_GUEST_PID=26546
+ZD_VSEAT_GUEST_PGRP=26546
+ZD_VSEAT_GUEST_SECCOMP_FILTERS=2
+ZD_VSEAT_HELPER_STATIC=1
+ZD_VSEAT_OK:TCGETS
+ZD_VSEAT_OK:TIOCGWINSZ
+ZD_VSEAT_WINSIZE rows=24 cols=80
+ZD_VSEAT_OK:TIOCGPGRP
+ZD_VSEAT_OK:TIOCGPTN
+ZD_VSEAT_OK:readlink_proc_self_fd0
+ZD_VSEAT_READLINK0=/dev/pts/0
+ZD_VSEAT_OK:fstat0_char_identity
+ZD_VSEAT_OK:stat_pts0_char_identity
+ZD_VSEAT_OK:fstat_stat_identity_match
+ZD_VSEAT_IDENTITY_MATCH=1
+ZD_VSEAT_OK:stat_proc_self_fd0_identity
+ZD_VSEAT_OK:statx_pts0_identity
+ZD_VSEAT_OK:badptr_TCGETS_EFAULT
+ZD_VSEAT_OK:badptr_TCSETS_EFAULT
+ZD_VSEAT_OK:badptr_TCSETSW_EFAULT
+ZD_VSEAT_OK:badptr_TCSETSF_EFAULT
+ZD_VSEAT_OK:badptr_TIOCGWINSZ_EFAULT
+ZD_VSEAT_OK:badptr_TIOCSWINSZ_EFAULT
+ZD_VSEAT_OK:badptr_TIOCGPGRP_EFAULT
+ZD_VSEAT_OK:badptr_TIOCSPGRP_EFAULT
+ZD_VSEAT_OK:badptr_TIOCGPTN_EFAULT
+ZD_VSEAT_OK:badptr_TIOCSPTLCK_EFAULT
+ZD_VSEAT_OK:nullptr_TIOCSPGRP_EFAULT
+ZD_VSEAT_OK:unknown_seat_ioctl_ENOTTY
+ZD_VSEAT_OK:non_seat_FIONBIO_passthrough
+ZD_VSEAT_OK:non_seat_TCGETS_kernel_ENOTTY
+ZD_VSEAT_BIONIC_TTYNAME=/dev/pts/0
+ZD_VSEAT_BIONIC_TTYNAME_OK=1
+ZD_VSEAT_OK:dev_tty_open_fstat_identity
+ZD_VSEAT_DEVT_TTY_OPEN_OK=1
+ZD_VSEAT_OK:dev_tty_write
+ZD_VSEAT_OK:dev_pts0_open_fstat_identity
+ZD_VSEAT_DEVPTS0_OPEN_OK=1
+ZD_VSEAT_OK:dev_pts0_write
+ZD_VSEAT_BASIC_FAILS=0
+ZD_VSEAT_BASIC_PROCFD_BADPTR=1
+ZD_VSEAT_BASIC_DONE=1
+--ZD_VSEAT_TRANSCRIPT_END static_raw_basic--
+ZD_VSEAT_STATIC_RAW_READINGS exit_ok=true basic_fails=0 guest_filters=2 host_filters=1 guest_pid=26546 host_pid=26545
+ZD_VSEAT_STATIC_RAW_OK
+ZD_VSEAT_TTY_IDENTITY_OK
+ZD_VSEAT_CASE static_raw_basic=PASS
+ZD_VSEAT_CRASH_EXIT=signal=31
+ZD_VSEAT_CRASH_REAP_OK=1 crash_status=signal=31
+ZD_VSEAT_HOST_SURVIVED_OK
+ZD_VSEAT_CASE crash_reap=PASS
+--ZD_VSEAT_TRANSCRIPT exec_seat--
+ZD_VSEAT_EXEC_STAGE0=set verase=8 rows=37 cols=111 pgrp=26558
+ZD_VSEAT_EXEC_STAGE1_SEAT_OK=1 verase=8 rows=37 cols=111 pgrp=26558 getpgrp=26558
+ZD_VSEAT_EXEC_STAGE2_SEAT_OK=1 verase=127 rows=41 cols=99 pgrp=26558
+ZD_VSEAT_EXEC_FINAL_VERASE=127
+ZD_VSEAT_EXEC_FINAL_ROWS=41
+ZD_VSEAT_EXEC_FINAL_COLS=99
+ZD_VSEAT_EXEC_FINAL_PGRP=26558
+ZD_VSEAT_EXEC_STAGE2_DONE=1
+--ZD_VSEAT_TRANSCRIPT_END exec_seat--
+ZD_VSEAT_HOST_SEAT_SNAPSHOT rows=41 cols=99 verase=127 fg_pgid=26558
+ZD_VSEAT_EXEC_SEAT_OK
+ZD_VSEAT_CASE exec_seat=PASS
+--ZD_VSEAT_TRANSCRIPT seat_lost_fault_injected--
+ZD_VSEAT_OK:lost_bridge_fd_closed
+ZD_VSEAT_OK:lost_TCGETS_EIO
+ZD_VSEAT_OK:lost_fstat_EIO
+ZD_VSEAT_OK:lost_readlink_EIO
+ZD_VSEAT_OK:lost_stat_EIO
+ZD_VSEAT_OK:lost_statx_EIO
+ZD_VSEAT_OK:lost_open_devtty_EIO
+ZD_VSEAT_OK:lost_open_pts0_EIO
+ZD_VSEAT_OK:lost_read_EIO
+ZD_VSEAT_OK:lost_readv_EIO
+ZD_VSEAT_OK:lost_write_EIO
+ZD_VSEAT_OK:lost_writev_EIO
+ZD_VSEAT_OK:lost_TIOCGSID_EIO
+ZD_VSEAT_OK:lost_TIOCSCTTY_EIO
+ZD_VSEAT_SEAT_LOST_FAILS=0
+ZD_VSEAT_SEAT_LOST_FAIL_CLOSED_OK
+ZD_VSEAT_B4_SEAT_FAULT_OK=1
+--ZD_VSEAT_TRANSCRIPT_END seat_lost_fault_injected--
+ZD_VSEAT_SEAT_LOST_FAIL_CLOSED_OK
+ZD_VSEAT_CASE seat_lost=PASS
+--ZD_VSEAT_TRANSCRIPT winch_host--
+ZD_VSEAT_WINCH_READY=1 pid=26565 pgrp=26565
+ZD_VSEAT_WINCH_OK=1 rows=40 cols=100
+--ZD_VSEAT_TRANSCRIPT_END winch_host--
+--ZD_VSEAT_TRANSCRIPT winch_ioctl--
+ZD_VSEAT_WINCH_IOCTL_OK=1 got=1 timeout=0 rows=33 cols=101 r1=0 r2=0
+--ZD_VSEAT_TRANSCRIPT_END winch_ioctl--
+ZD_VSEAT_WINCH_OK
+ZD_VSEAT_WINCH_IOCTL_PASS=1
+ZD_VSEAT_CASE winch=PASS
+ZD_VSEAT_BASH_PROMPT_SEEN=true
+ZD_VSEAT_INTR_ELAPSED_MS=418
+--ZD_VSEAT_TRANSCRIPT bash_interactive--
+I have no name!@localhost:/$ echo ZD_VSEAT_BASH_I_OK=1
+ZD_VSEAT_BASH_I_OK=1
+I have no name!@localhost:/$ test -t 0 && echo ZD_VSEAT_BASH_ISATTY_OK=1
+ZD_VSEAT_BASH_ISATTY_OK=1
+I have no name!@localhost:/$ echo "ZD_VSEAT_TTY_CMD=$(tty)"
+ZD_VSEAT_TTY_CMD=/dev/pts/0
+I have no name!@localhost:/$ stty -a
+speed 38400 baud; rows 24; columns 80; line = 0;
+intr = ^C; quit = ^\; erase = ^?; kill = ^U; eof = ^D; eol = <undef>;
+eol2 = <undef>; swtch = <undef>; start = ^Q; stop = ^S; susp = ^Z; rprnt = ^R;
+werase = ^W; lnext = ^V; discard = ^O; min = 1; time = 0;
+-parenb -parodd -cmspar cs8 -hupcl -cstopb cread -clocal -crtscts
+-ignbrk -brkint -ignpar -parmrk -inpck -istrip -inlcr -igncr icrnl -ixon -ixoff
+-iuclc -ixany -imaxbel iutf8
+opost -olcuc -ocrnl onlcr -onocr -onlret -ofill -ofdel nl0 cr0 tab0 bs0 vt0 ff0
+isig icanon iexten echo echoe echok -echonl -noflsh -xcase -tostop -echoprt
+echoctl echoke -flusho -extproc
+/usr/bin/python3 -c "import os; print('ZD_VSEAT_PYTTY', os.isatty(0), os.ttyname(0), os.tcgetpgrp(0))"
+I have no name!@localhost:/$ /usr/bin/python3 -c "import os; print('ZD_VSEAT_PYTTY', os.isatty(0), os.ttyname(0), os.tcgetpgrp(0))"
+ZD_VSEAT_PYTTY True /dev/pts/0 26578
+read x; printf 'ZD_VSEAT_READ_RESULT=[%s]\n' "$x"
+I have no name!@localhost:/$ read x; printf 'ZD_VSEAT_READ_RESULT=[%s]\n' "$x"
+abX Y
+ZD_VSEAT_READ_RESULT=[abY]
+I have no name!@localhost:/$ echo ZD_VSEAT_DEVT_TTY_SHELL_OK=1 > /dev/tty
+ZD_VSEAT_DEVT_TTY_SHELL_OK=1
+I have no name!@localhost:/$ sleep 20 & echo ZD_VSEAT_BG_STARTED=$!
+[1] 26579
+ZD_VSEAT_BG_STARTED=26579
+I have no name!@localhost:/$ jobs | sed 's/^/ZD_VSEAT_JOB: /'
+ZD_VSEAT_JOB: [1]+  Running                 sleep 20 &
+I have no name!@localhost:/$ sleep 30
+^C
+I have no name!@localhost:/$ echo ZD_VSEAT_AFTER_INTR_OK=1
+ZD_VSEAT_AFTER_INTR_OK=1
+I have no name!@localhost:/$ kill -0 %1 2>/dev/null && echo ZD_VSEAT_BG_ALIVE_AFTER_INTR=1
+ZD_VSEAT_BG_ALIVE_AFTER_INTR=1
+kill %1 2>/dev/null; wait 2>/dev/null; echo ZD_VSEAT_BG_CLEANED=1
+exit
+I have no name!@localhost:/$ kill %1 2>/dev/null; wait 2>/dev/null; echo ZD_VSEAT_BG_CLEANED=1
+ZD_VSEAT_BG_CLEANED=1
+I have no name!@localhost:/$ exit
+exit
+--ZD_VSEAT_TRANSCRIPT_END bash_interactive--
+ZD_VSEAT_BASH_I_OK
+ZD_VSEAT_INTR_OK
+ZD_VSEAT_JOBS_OK
+ZD_VSEAT_CASE bash_interactive=PASS
+--ZD_VSEAT_TRANSCRIPT dash_interactive--
+$ echo ZD_VSEAT_DASH_I_OK=1
+test -t 0 && echo ZD_VSEAT_DASH_ISATTY_OK=1
+ZD_VSEAT_DASH_I_OK=1
+$ ZD_VSEAT_DASH_ISATTY_OK=1
+$ echo "ZD_VSEAT_DASH_TTY=$(tty)"
+ZD_VSEAT_DASH_TTY=/dev/pts/0
+$ exit
+--ZD_VSEAT_TRANSCRIPT_END dash_interactive--
+ZD_VSEAT_DASH_I_OK
+ZD_VSEAT_CASE dash_interactive=PASS
+--ZD_VSEAT_TRANSCRIPT read_line_static--
+abX Y
+ZD_VSEAT_READ_LINE_OK=1 len=4
+ZD_VSEAT_READ_LINE_VAL=[abY
+]
+--ZD_VSEAT_TRANSCRIPT_END read_line_static--
+ZD_VSEAT_READ_LINE_OK
+ZD_VSEAT_CASE read_line_static=PASS
+--ZD_VSEAT_TRANSCRIPT seat_close_range_exec--
+ZD_VSEAT_CLOSE_RANGE_PREP=1 verase=8 rows=37 cols=111 pgrp=26594
+ZD_VSEAT_CLOSE_RANGE_RC=0
+ZD_VSEAT_CLOSE_RANGE_SH_TTY_OK=1
+ZD_VSEAT_CLOSE_RANGE_SH_STTY_OK=1
+ZD_VSEAT_OK:close_range_TCGETS
+ZD_VSEAT_OK:close_range_winsize
+ZD_VSEAT_OK:close_range_fg_pgid
+ZD_VSEAT_OK:close_range_fstat0
+ZD_VSEAT_OK:close_range_open_devtty
+ZD_VSEAT_OK:close_range_devtty_TCGETS
+ZD_VSEAT_CLOSE_RANGE_FINAL verase=8 rows=37 cols=111 pgrp=26594 getpgrp=26594
+ZD_VSEAT_CLOSE_RANGE_FAILS=0
+ZD_VSEAT_CLOSE_RANGE_AFTER_OK=1
+--ZD_VSEAT_TRANSCRIPT_END seat_close_range_exec--
+ZD_VSEAT_CLOSE_RANGE_EXEC_OK
+ZD_VSEAT_CASE seat_close_range_exec=PASS
+--ZD_VSEAT_TRANSCRIPT seat_py_subprocess--
+I have no name!@localhost:/$ /usr/bin/python3 -c "import os, subprocess; p = subprocess.run(['/bin/sh', '-c', 'test -t 0 && echo ZD_VSEAT_SUBPROC_ISATTY_OK=1; tty | sed s/^/ZD_VSEAT_SUBPROC_CHILD_TTY=/; stty -a | grep -q icanon && echo ZD_VSEAT_SUBPROC_STTY_OK=1'], capture_output=True, text=True); print('ZD_VSEAT_SUBPROC_PARENT_TTY', os.isatty(0), os.ttyname(0)); print('ZD_VSEAT_SUBPROC_RC=' + str(p.returncode)); print(p.stdout)"
+ZD_VSEAT_SUBPROC_PARENT_TTY True /dev/pts/0
+ZD_VSEAT_SUBPROC_RC=0
+ZD_VSEAT_SUBPROC_ISATTY_OK=1
+ZD_VSEAT_SUBPROC_CHILD_TTY=/dev/pts/0
+ZD_VSEAT_SUBPROC_STTY_OK=1
+exit
+I have no name!@localhost:/$ exit
+exit
+--ZD_VSEAT_TRANSCRIPT_END seat_py_subprocess--
+ZD_VSEAT_PY_SUBPROCESS_OK
+ZD_VSEAT_CASE seat_py_subprocess=PASS
+--ZD_VSEAT_TRANSCRIPT seat_fd_hidden--
+ZD_VSEAT_OK:hidden_open_proc_fd
+ZD_VSEAT_PROC_FD_SCAN numeric=4 has0=1 has1=1 has2=1 sees198=0 sees_ge900=0 list=0,1,2,4
+ZD_VSEAT_OK:hidden_bootstrap_env_absent
+ZD_VSEAT_OK:hidden_fcntl198_EBADF
+ZD_VSEAT_OK:hidden_close198_EBADF
+ZD_VSEAT_OK:hidden_cloexec198_EBADF
+ZD_VSEAT_OK:hidden_dup198_EBADF
+ZD_VSEAT_OK:hidden_proc_198_ENOENT
+ZD_VSEAT_OK:hidden_seat_ioctl_after_198
+ZD_VSEAT_OK:hidden_seat_fstat_after_198
+ZD_VSEAT_SEAT_FD_HIDDEN_FAILS=0
+ZD_VSEAT_SEAT_FD_HIDDEN_OK=1
+--ZD_VSEAT_TRANSCRIPT_END seat_fd_hidden--
+ZD_VSEAT_SEAT_FD_HIDDEN_OK
+ZD_VSEAT_CASE seat_fd_hidden=PASS
+ZD_VSEAT_B2_STTY_READING mod_seen=true rest_seen=true mod_ok=true rest_ok=true mod_len=1313 rest_len=1313
+--ZD_VSEAT_TRANSCRIPT b2_termios_set--
+ZD_VSEAT_B2_TERMIOS_SET_OK=1
+--ZD_VSEAT_TRANSCRIPT_END b2_termios_set--
+ZD_VSEAT_B2_TERMIOS_SNAPSHOT vmin=3 vtime=2 vEOF=5 verase=8 vkill=21 vwerase=23 vrprnt=18 lflag=0xb oflag=0x1
+ZD_VSEAT_B2_TERMIOS_ROUNDTRIP_OK
+ZD_VSEAT_CASE b2_termios_roundtrip=PASS
+--ZD_VSEAT_TRANSCRIPT b2_termios_edit--
+abX Y
+ZD_VSEAT_B2_EDIT_LINE_0_LEN=4 HEX=6162590a
+junk    ok
+ZD_VSEAT_B2_EDIT_LINE_1_LEN=3 HEX=6f6b0a
+one two   three
+ZD_VSEAT_B2_EDIT_LINE_2_LEN=10 HEX=6f6e652074687265650a
+par^R
+partial
+ZD_VSEAT_B2_EDIT_LINE_3_LEN=8 HEX=7061727469616c0a
+ZD_VSEAT_B2_EDIT_READY5=1
+
+ZD_VSEAT_B2_EDIT_LINE_4_LEN=2 HEX=010a
+ZD_VSEAT_B2_TERMIOS_EDIT_OK=1
+--ZD_VSEAT_TRANSCRIPT_END b2_termios_edit--
+ZD_VSEAT_B2_TERMIOS_EDIT_OK
+ZD_VSEAT_CASE b2_termios_edit=PASS
+ZD_VSEAT_B2_VT_M0T1_EMPTY_MS=102
+ZD_VSEAT_B2_VT_M2T2_PARTIAL_MS=205
+--ZD_VSEAT_TRANSCRIPT b2_vmin_vtime--
+ZD_VSEAT_B2_VT_READY=m2t0
+ZD_VSEAT_B2_VT_M2T0_LEN=2 HEX=6162
+ZD_VSEAT_B2_VT_READY=m0t1
+ZD_VSEAT_B2_VT_M0T1_EMPTY_LEN=0 HEX=
+ZD_VSEAT_B2_VT_READY=m0t1_data
+ZD_VSEAT_B2_VT_M0T1_DATA_LEN=1 HEX=5a
+ZD_VSEAT_B2_VT_READY=m2t2
+ZD_VSEAT_B2_VT_M2T2_PARTIAL_LEN=1 HEX=78
+ZD_VSEAT_B2_VMIN_VTIME_HELPER_OK=1
+--ZD_VSEAT_TRANSCRIPT_END b2_vmin_vtime--
+ZD_VSEAT_B2_VMIN_VTIME_OK
+ZD_VSEAT_CASE b2_vmin_vtime=PASS
+ZD_VSEAT_B2_VEOF_EMPTY_MS=50
+--ZD_VSEAT_TRANSCRIPT b2_veof--
+ZD_VSEAT_B2_VEOF_READY=partial
+abcZD_VSEAT_B2_VEOF_PARTIAL_LEN=3 HEX=616263
+ZD_VSEAT_B2_VEOF_READY=empty
+ZD_VSEAT_B2_VEOF_EMPTY_LEN=0 HEX=
+ZD_VSEAT_B2_VEOF_READY=after
+after
+ZD_VSEAT_B2_VEOF_AFTER_LEN=6 HEX=61667465720a
+ZD_VSEAT_B2_VEOF_HELPER_OK=1
+--ZD_VSEAT_TRANSCRIPT_END b2_veof--
+ZD_VSEAT_B2_VEOF_OK
+ZD_VSEAT_CASE b2_veof=PASS
+--ZD_VSEAT_TRANSCRIPT b2_signals_quit--
+ZD_VSEAT_B2_QUIT_READY=1
+^\
+ZD_VSEAT_B2_QUIT_SIGNAL_OK=1
+--ZD_VSEAT_TRANSCRIPT_END b2_signals_quit--
+ZD_VSEAT_B2_SIGNALS_OK
+ZD_VSEAT_CASE b2_signals=PASS
+ZD_VSEAT_B2_JOB_JOBS_AFTER_SUSP stopped=true chunk_len=182
+ZD_VSEAT_B2_JOB_JOBS_AFTER_BG running=true
+--ZD_VSEAT_TRANSCRIPT b2_job_control--
+I have no name!@localhost:/$ echo ZD_VSEAT_B2_BASH_PID=$$
+ZD_VSEAT_B2_BASH_PID=26666
+I have no name!@localhost:/$ sleep 30 & echo ZD_VSEAT_B2_BG1=$!
+[1] 26670
+ZD_VSEAT_B2_BG1=26670
+I have no name!@localhost:/$ sh -c 'echo ZD_VSEAT_B2_FG_PID=$$; exec sleep 30'
+ZD_VSEAT_B2_FG_PID=26671
+^Z
+[2]+  Stopped                 sh -c 'echo ZD_VSEAT_B2_FG_PID=$$; exec sleep 30'
+I have no name!@localhost:/$ echo ZD_VSEAT_B2_AFTER_"SUSP=1"
+ZD_VSEAT_B2_AFTER_SUSP=1
+I have no name!@localhost:/$ jobs; echo ZD_VSEAT_B2_JOBS_"DONE=1"
+[1]-  Running                 sleep 30 &
+[2]+  Stopped                 sh -c 'echo ZD_VSEAT_B2_FG_PID=$$; exec sleep 30'
+ZD_VSEAT_B2_JOBS_DONE=1
+I have no name!@localhost:/$ bg %+
+[2]+ sh -c 'echo ZD_VSEAT_B2_FG_PID=$$; exec sleep 30' &
+I have no name!@localhost:/$ jobs; echo ZD_VSEAT_B2_JOBS_"RUN=1"
+[1]-  Running                 sleep 30 &
+[2]+  Running                 sh -c 'echo ZD_VSEAT_B2_FG_PID=$$; exec sleep 30' &
+ZD_VSEAT_B2_JOBS_RUN=1
+I have no name!@localhost:/$ fg %+
+sh -c 'echo ZD_VSEAT_B2_FG_PID=$$; exec sleep 30'
+^C
+I have no name!@localhost:/$ echo ZD_VSEAT_B2_AFTER_FG_"INTR=1"
+ZD_VSEAT_B2_AFTER_FG_INTR=1
+I have no name!@localhost:/$ kill %1 2>/dev/null; wait 2>/dev/null; echo ZD_VSEAT_B2_JOB_"CLEAN=1"
+ZD_VSEAT_B2_JOB_CLEAN=1
+exit
+I have no name!@localhost:/$ exit
+exit
+--ZD_VSEAT_TRANSCRIPT_END b2_job_control--
+ZD_VSEAT_B2_JOB_CONTROL_OK
+ZD_VSEAT_CASE b2_job_control=PASS
+ZD_VSEAT_B2_SIGTTIN_JOBS stopped=true
+--ZD_VSEAT_TRANSCRIPT b2_bg_read_sigttin--
+I have no name!@localhost:/$ echo ZD_VSEAT_B2_BGREAD_"BASH=$$"
+ZD_VSEAT_B2_BGREAD_BASH=26689
+I have no name!@localhost:/$ /tmp/zd_sv_vseat_test bg-read & echo ZD_VSEAT_B2_BGREAD_"STARTED=$!"
+[1] 26693
+ZD_VSEAT_B2_BGREAD_STARTED=26693
+I have no name!@localhost:/$ ZD_VSEAT_B2_BG_READ_READY=1
+jobs; echo ZD_VSEAT_B2_BGREAD_"JOBS=1"
+[1]+  Stopped                 /tmp/zd_sv_vseat_test bg-read
+ZD_VSEAT_B2_BGREAD_JOBS=1
+fg %+
+I have no name!@localhost:/$ fg %+
+/tmp/zd_sv_vseat_test bg-read
+hello
+ZD_VSEAT_B2_BG_READ_LEN=6 HEX=68656c6c6f0a
+ZD_VSEAT_B2_BG_READ_RESUMED_OK=1
+echo ZD_VSEAT_B2_BGREAD_"DONE=1"
+I have no name!@localhost:/$ echo ZD_VSEAT_B2_BGREAD_"DONE=1"
+ZD_VSEAT_B2_BGREAD_DONE=1
+I have no name!@localhost:/$ exit
+exit
+--ZD_VSEAT_TRANSCRIPT_END b2_bg_read_sigttin--
+ZD_VSEAT_B2_SIGTTIN_OK
+ZD_VSEAT_CASE b2_sigttin=PASS
+ZD_VSEAT_B2_TOSTOP_SNAPSHOT tostop=true fg=26698
+ZD_VSEAT_B2_SIGTTOU_JOBS stopped=true
+--ZD_VSEAT_TRANSCRIPT b2_tostop_sigttou--
+I have no name!@localhost:/$ /tmp/zd_sv_vseat_test bg-write & echo ZD_VSEAT_B2_TOSTOP_"STARTED=$!"
+[1] 26702
+ZD_VSEAT_B2_TOSTOP_STARTED=26702
+I have no name!@localhost:/$ jobs; echo ZD_VSEAT_B2_TOSTOP_"JOBS=1"
+[1]+  Stopped                 /tmp/zd_sv_vseat_test bg-write
+ZD_VSEAT_B2_TOSTOP_JOBS=1
+I have no name!@localhost:/$ fg %+
+/tmp/zd_sv_vseat_test bg-write
+ZD_VSEAT_B2_BG_WRITE_RESUMED_OK=1
+I have no name!@localhost:/$ echo ZD_VSEAT_B2_TOSTOP_"DONE=1"
+ZD_VSEAT_B2_TOSTOP_DONE=1
+I have no name!@localhost:/$ exit
+exit
+--ZD_VSEAT_TRANSCRIPT_END b2_tostop_sigttou--
+ZD_VSEAT_B2_SIGTTOU_TOSTOP_OK
+ZD_VSEAT_CASE b2_sigttou_tostop=PASS
+ZD_VSEAT_B2_BG_TCSET_JOBS stopped=true
+--ZD_VSEAT_TRANSCRIPT b2_bg_tcsetpgrp--
+I have no name!@localhost:/$ /tmp/zd_sv_vseat_test bg-tcsetpgrp & echo ZD_VSEAT_B2_TCSET_"STARTED=$!"
+[1] 26708
+ZD_VSEAT_B2_TCSET_STARTED=26708
+I have no name!@localhost:/$ ZD_VSEAT_B2_BG_TCSET_READY=1 pgrp=26708
+jobs; echo ZD_VSEAT_B2_TCSET_"JOBS=1"
+[1]+  Stopped                 /tmp/zd_sv_vseat_test bg-tcsetpgrp
+ZD_VSEAT_B2_TCSET_JOBS=1
+I have no name!@localhost:/$ fg %+
+/tmp/zd_sv_vseat_test bg-tcsetpgrp
+ZD_VSEAT_B2_BG_TCSET_RESUMED_OK=1
+echo ZD_VSEAT_B2_TCSET_"DONE=1"
+I have no name!@localhost:/$ echo ZD_VSEAT_B2_TCSET_"DONE=1"
+ZD_VSEAT_B2_TCSET_DONE=1
+I have no name!@localhost:/$ exit
+exit
+--ZD_VSEAT_TRANSCRIPT_END b2_bg_tcsetpgrp--
+ZD_VSEAT_B2_BG_TCSETPGRP_OK
+ZD_VSEAT_CASE b2_bg_tcsetpgrp=PASS
+ZD_VSEAT_B2_TUI_WATCH_START enter_fullscreen=true initial_bytes=358 fg_pgid=26713 bash_pid=26709 lflag=0x8a31 isig=true
+ZD_VSEAT_B2_TUI_WATCH_SUSPEND shell=true stopped=true reclaim=true
+ZD_VSEAT_B2_TUI_WATCH_RESUME bytes=389 fg_ok=true
+ZD_VSEAT_B2_TUI_WATCH_RESIZE n=1 rows=30 cols=100 snap=true grew=true
+ZD_VSEAT_B2_TUI_WATCH_RESIZE n=2 rows=34 cols=108 snap=true grew=true
+ZD_VSEAT_B2_TUI_WATCH_RESIZE n=3 rows=28 cols=92 snap=true grew=true
+ZD_VSEAT_B2_TUI_WATCH_RESIZE n=4 rows=38 cols=118 snap=true grew=true
+ZD_VSEAT_B2_TUI_WATCH_RESIZE n=5 rows=30 cols=100 snap=true grew=true
+ZD_VSEAT_B2_TUI_WATCH_RESIZE n=6 rows=34 cols=108 snap=true grew=true
+ZD_VSEAT_B2_TUI_WATCH_RESIZE n=7 rows=28 cols=92 snap=true grew=true
+ZD_VSEAT_B2_TUI_WATCH_SUMMARY elapsed_ms=126467 keys=0 key_growth=77 resizes=7 snap_ok=7 resize_grew=7 exit_fullscreen=true max_less_line=0
+ZD_VSEAT_CASE b2_tui_watch=PASS
+ZD_VSEAT_B2_TUI_WATCH_OK
+ZD_VSEAT_B2_TUI_LESS_START enter_fullscreen=true initial_bytes=699 fg_pgid=27710 bash_pid=27706 lflag=0x8a01 isig=true
+ZD_VSEAT_B2_TUI_LESS_SUSPEND shell=true stopped=true reclaim=true
+ZD_VSEAT_B2_TUI_LESS_RESUME bytes=693 fg_ok=true
+ZD_VSEAT_B2_TUI_LESS_RESIZE n=1 rows=30 cols=100 snap=true grew=true
+ZD_VSEAT_B2_TUI_LESS_RESIZE n=2 rows=34 cols=108 snap=true grew=true
+ZD_VSEAT_B2_TUI_LESS_RESIZE n=3 rows=28 cols=92 snap=true grew=true
+ZD_VSEAT_B2_TUI_LESS_RESIZE n=4 rows=38 cols=118 snap=true grew=true
+ZD_VSEAT_B2_TUI_LESS_RESIZE n=5 rows=30 cols=100 snap=true grew=true
+ZD_VSEAT_B2_TUI_LESS_RESIZE n=6 rows=34 cols=108 snap=true grew=true
+ZD_VSEAT_B2_TUI_LESS_RESIZE n=7 rows=28 cols=92 snap=true grew=true
+ZD_VSEAT_B2_TUI_LESS_MAX_LINE=80
+ZD_VSEAT_B2_TUI_LESS_SUMMARY elapsed_ms=126593 keys=77 key_growth=77 resizes=7 snap_ok=7 resize_grew=7 exit_fullscreen=true max_less_line=80
+ZD_VSEAT_CASE b2_tui_less=PASS
+ZD_VSEAT_B2_TUI_LESS_OK
+--ZD_VSEAT_TRANSCRIPT b3_session_ctty--
+ZD_VSEAT_B3_SESSION_PID=28407
+ZD_VSEAT_B3_SESSION_PGID=28407
+ZD_VSEAT_B3_SESSION_SID=28407
+ZD_VSEAT_B3_SESSION_GETSID_PID=28407
+ZD_VSEAT_OK:session_leader_sid_pgid_pid
+ZD_VSEAT_B3_SESSION_SELF_SETSID_RET=-1 ERRNO=1
+ZD_VSEAT_OK:setsid_denied_EPERM
+ZD_VSEAT_OK:setsid_leaves_sid
+ZD_VSEAT_B3_SESSION_TIOCSCTTY_SELF_RET=0 ERRNO=0
+ZD_VSEAT_OK:tiocsctty_leader_idempotent
+ZD_VSEAT_B3_SESSION_TIOCGSID_RAW_RET=0 SID=28407 ERRNO=0
+ZD_VSEAT_OK:tiocgsid_matches_session
+ZD_VSEAT_B3_SESSION_TCGETSID_LIBC=28407
+ZD_VSEAT_OK:tcgetsid_libc_matches_session
+ZD_VSEAT_B3_SESSION_DEVT_TTY_FD=3 OK=1 SID=28407
+ZD_VSEAT_OK:dev_tty_reopen_session_identity
+ZD_VSEAT_B3_SESSION_FG_PGID=28407
+ZD_VSEAT_OK:fg_pgrp_is_session_leader
+ZD_VSEAT_B3_SESSION_CHILD_PID=28410
+ZD_VSEAT_B3_SESSION_CHILD_SID=28407
+ZD_VSEAT_B3_SESSION_CHILD_PGID=28407
+ZD_VSEAT_B3_SESSION_CHILD_SETSID_RET=-1 ERRNO=1
+ZD_VSEAT_B3_SESSION_CHILD_TIOCSCTTY_RET=-1 ERRNO=1
+ZD_VSEAT_OK:session_child_reaped
+ZD_VSEAT_OK:session_parent_fg_unchanged_after_child
+ZD_VSEAT_B3_SESSION_CTTY_HELPER_OK=1
+--ZD_VSEAT_TRANSCRIPT_END b3_session_ctty--
+ZD_VSEAT_B3_SESSION_CTTY_OK
+ZD_VSEAT_CASE b3_session_ctty=PASS
+--ZD_VSEAT_TRANSCRIPT b3_veof_multi--
+I have no name!@localhost:/$ /tmp/zd_sv_vseat_test veof-multi
+ZD_VSEAT_B3_VEOF_MULTI_READY=1
+ZD_VSEAT_B3_VEOF_MULTI_FIRST_RET=0 ERRNO=0
+ZD_VSEAT_B3_VEOF_MULTI_SECOND_RET=0 ERRNO=0
+ZD_VSEAT_B3_VEOF_MULTI_TAIL_RET=5 ERRNO=0 TAIL=7461696c0a
+ZD_VSEAT_B3_VEOF_MULTI_HELPER_OK=1
+I have no name!@localhost:/$ exit
+exit
+--ZD_VSEAT_TRANSCRIPT_END b3_veof_multi--
+ZD_VSEAT_B3_VEOF_MULTI_OK
+ZD_VSEAT_CASE b3_veof_multi=PASS
+ZD_VSEAT_B3_READV_MIN ready=true waited=true ret2=true
+ZD_VSEAT_B3_READV_TIMEOUT ready=true ret0=true elapsed_ms=102
+ZD_VSEAT_B3_READV_EOF ready_empty=true eof0=true ready_partial=true partial2=true
+ZD_VSEAT_B3_READV_SEMANTICS_OK
+ZD_VSEAT_CASE b3_readv_semantics=PASS
+ZD_VSEAT_B4_EOF_ACK_FAULT_OK
+ZD_VSEAT_CASE b4_eof_ack_fault=PASS
+ZD_VSEAT_B4_SEAT_LOST_RW_OK
+ZD_VSEAT_CASE b4_seat_lost_rw=PASS
+ZD_VSEAT_B4_FD900_PASSTHROUGH_OK
+ZD_VSEAT_CASE b4_fd900_passthrough=PASS
+ZD_VSEAT_B4_ECHONL_OK
+ZD_VSEAT_CASE b4_echonl=PASS
+ZD_VSEAT_B4_NOFLSH_OK
+ZD_VSEAT_CASE b4_noflsh=PASS
+ZD_VSEAT_B4_SIGTTIN_IGNORE_BLOCK_OK
+ZD_VSEAT_CASE b4_sigttin_ignore_block=PASS
+ZD_VSEAT_B4_READV_EDGES_OK
+ZD_VSEAT_CASE b4_readv_edges=PASS
+ZD_VSEAT_B4_VTIME_RACE_OK
+ZD_VSEAT_CASE b4_vtime_race=PASS
+ZD_VSEAT_B4_VTIME_FIRST_BYTE_OK
+ZD_VSEAT_CASE b4_vtime_first_byte=PASS
+ZD_VSEAT_B4_SIGNALS_OWNERSHIP_OK
+ZD_VSEAT_CASE b4_signals_ownership=PASS
+ZD_VSEAT_B4_PREEXEC_PUBLISH_OK
+ZD_VSEAT_CASE b4_preexec_publish=PASS
+ZD_VSEAT_B4_HOST_EOF_PUBLISH_FAIL_OK
+ZD_VSEAT_CASE b4_host_eof_publish_fail=PASS
+ZD_VSEAT_P0_TERMIOS_DEFAULT_OK
+ZD_VSEAT_CASE p0_termios_default_utf8_edit=PASS
+ZD_VSEAT_P0_TCFLSH_INQ_OK
+ZD_VSEAT_CASE p0_tcflush_input_inq=PASS
+ZD_VSEAT_P0_TCFLSH_OUT_OK
+ZD_VSEAT_CASE p0_tcflush_output=PASS
+ZD_VSEAT_P0_TCSBRK_OK
+ZD_VSEAT_CASE p0_tcsbrk_tcdrain=PASS
+ZD_VSEAT_P0_TCXONC_OK
+ZD_VSEAT_CASE p0_tcxonc_flow=PASS
+ZD_VSEAT_P0_NONBLOCK_OK
+ZD_VSEAT_CASE p0_nonblock_read=PASS
+ZD_VSEAT_P0_POLL_EPOLL_OK
+ZD_VSEAT_CASE p0_poll_epoll=PASS
+ZD_VSEAT_P0_OUTPUT_QUEUE_OK
+ZD_VSEAT_CASE p0_output_queue=PASS
+ZD_VSEAT_P0_PROCESS_GROUP_OK
+ZD_VSEAT_CASE p0_process_group_cleanup=PASS
+ZD_VSEAT_P0S_SPLIT_ISOLATION_OK
+ZD_VSEAT_CASE p0s_split_dual_seat_isolation=PASS
+ZD_VSEAT_P0S_SPLIT_LIFECYCLE_OK
+ZD_VSEAT_CASE p0s_split_close_group_lifecycle=PASS
+ZD_VSEAT_P0S_SPLIT_ERRORS_OK
+ZD_VSEAT_CASE p0s_split_invalid_ops_fail_closed=PASS
+ZD_VSEAT_P0S_CLOSEOUT_GUARDS_OK
+ZD_VSEAT_CASE p0s_closeout_guards=PASS
+ZD_VSEAT_P0S_RESTART_OK
+ZD_VSEAT_CASE p0s_restart_pane=PASS
+ZD_VSEAT_SUITE failed_cases=0 all_pass=1
+ZD_VSEAT_T35A_BATCH1_OK
+ZD_VSEAT_T35A_B2_OK
+ZD_VSEAT_T35A_B3_OK
+ZD_VSEAT_T35A_B4_OK
+ZD_VSEAT_T35A_PARITY_P0_OK
+ZD_VSEAT_T35A_P0S_SPLIT_OK
+ZD_VSEAT_T35A_P0S_CLOSEOUT_OK
+ZD_VSEAT_HOST_EXIT=0
+ZD_VSEAT_T35A_BATCH1_HARD_GATE_OK
+ZD_VSEAT_T35A_B2_HARD_GATE_OK
+ZD_VSEAT_T35A_B3_HARD_GATE_OK
+ZD_VSEAT_T35A_B4_HARD_GATE_OK
+ZD_VSEAT_T35A_PARITY_P0_HARD_GATE_OK
+ZD_VSEAT_T35A_P0S_SPLIT_HARD_GATE_OK
+ZD_VSEAT_T35A_P0S_CLOSEOUT_HARD_GATE_OK
+--IDENTITY_FAKE--
+IDENTITY_FAKE_HOST_OWNER_BEFORE_UID=10311
+IDENTITY_FAKE_HOST_OWNER_BEFORE_GID=10311
+IDENTITY_OK status_read_before
+IDENTITY_HOST_UID=10311
+IDENTITY_HOST_GID=10311
+IDENTITY_OK host_uid_nonzero
+IDENTITY_OK host_uid_matches_probe
+IDENTITY_OK fake_getuid_0
+IDENTITY_OK fake_geteuid_0
+IDENTITY_OK fake_getgid_0
+IDENTITY_OK fake_getegid_0
+IDENTITY_OK fake_getresuid_zero
+IDENTITY_OK fake_getresgid_zero
+IDENTITY_OK fake_getresuid_badptr_efault
+IDENTITY_OK fake_getresgid_badptr_efault
+IDENTITY_OK fake_getresuid_null_efault
+IDENTITY_OK fake_getresgid_null_efault
+IDENTITY_OK fake_setuid_0
+IDENTITY_OK fake_setgid_0
+IDENTITY_OK fake_setreuid_0
+IDENTITY_OK fake_setregid_0
+IDENTITY_OK fake_setresuid_0
+IDENTITY_OK fake_setresgid_0
+IDENTITY_OK fake_setgroups_0_null
+IDENTITY_OK fake_setgroups_1_valid
+IDENTITY_OK fake_setgroups_badptr_efault
+IDENTITY_OK fake_setgroups_toobig_einval
+IDENTITY_OK fake_capset_null_null_0
+IDENTITY_OK fake_capset_badptr_efault
+IDENTITY_OK fake_capset_header_bad_data_efault
+IDENTITY_OK status_read_after
+IDENTITY_OK host_uid_gid_unchanged
+IDENTITY_HOST_STATUS_UNCHANGED=1
+IDENTITY_OK owner_file_open
+IDENTITY_OK fake_fstat_owner_zero
+IDENTITY_OK fake_fchown_fd_0
+IDENTITY_OK fake_fchownat_path_0
+IDENTITY_OK fake_fchownat_empty_0
+IDENTITY_OK fake_fstat_after_chown_zero
+IDENTITY_OK fake_newfstatat_owner_zero
+IDENTITY_OK fake_newfstatat_empty_zero
+IDENTITY_OK fake_statx_owner_zero
+IDENTITY_OK fake_fstat_badfd_ebadf
+IDENTITY_OK fake_fstat_null_efault
+IDENTITY_OK fake_newfstatat_missing_enoent
+IDENTITY_OK fake_newfstatat_null_efault
+IDENTITY_OK fake_statx_missing_enoent
+IDENTITY_OK fake_statx_null_efault
+IDENTITY_OK socketpair_ok
+IDENTITY_OK fake_peercred_zero_uid_gid_pid
+IDENTITY_OK fake_peercred_peer_direction
+IDENTITY_OK fake_nonpeercred_so_type_unchanged
+IDENTITY_OK fake_nonpeercred_so_sndbuf_ok
+IDENTITY_OK fake_peercred_short_len_no_uid_leak
+IDENTITY_OK fake_peercred_len8_uid_zero_gid_sentinel
+IDENTITY_OK fake_peercred_len5_uid_prefix_zero_tail_sentinel
+IDENTITY_OK fake_peercred_len11_uid_gid_zero_tail_sentinel
+IDENTITY_OK fake_peercred_len1_pid_prefix_tail_sentinel
+IDENTITY_OK fake_peercred_len2_pid_prefix_tail_sentinel
+IDENTITY_OK fake_peercred_len3_pid_prefix_tail_sentinel
+IDENTITY_OK fake_peercred_null_optval_efault
+IDENTITY_OK fake_peercred_bad_optlen_efault
+IDENTITY_OK fake_peercred_non_socket_denied
+IDENTITY_OK fake_chroot_root_0
+IDENTITY_OK fake_chroot_tmp_0
+IDENTITY_OK fake_chroot_view_unchanged
+IDENTITY_OK uname_before
+IDENTITY_OK fake_sethostname_0
+IDENTITY_OK fake_setdomainname_0
+IDENTITY_OK uname_after
+IDENTITY_OK host_uts_unchanged
+IDENTITY_CHECKS=66
+IDENTITY_FAILS=0
+ZD_SV_IDENTITY_FAKE_OK
+IDENTITY_FAKE_EXIT=0
+IDENTITY_FAKE_HOST_OWNER_AFTER_UID=10311
+IDENTITY_FAKE_HOST_OWNER_AFTER_GID=10311
+IDENTITY_FAKE_HOST_OWNER_CHECK=OK
+--IDENTITY_OFF--
+IDENTITY_OFF_HOST_OWNER_BEFORE_UID=10311
+IDENTITY_OFF_HOST_OWNER_BEFORE_GID=10311
+IDENTITY_OK off_status_read
+IDENTITY_OFF_HOST_UID=10311
+IDENTITY_OFF_HOST_GID=10311
+IDENTITY_OK off_host_uid_nonzero
+IDENTITY_OK off_getuid_real
+IDENTITY_OK off_geteuid_real
+IDENTITY_OK off_getgid_real
+IDENTITY_OK off_getegid_real
+IDENTITY_OK off_getresuid_real
+IDENTITY_OK off_getresgid_real
+IDENTITY_OK off_getresuid_badptr_efault
+IDENTITY_OK off_setuid_denied
+IDENTITY_OK off_setgid_denied
+IDENTITY_OK off_setgroups_denied
+IDENTITY_OK off_capset_denied
+IDENTITY_OK off_owner_file_open
+IDENTITY_OK off_fchown_denied
+IDENTITY_OK off_fchownat_denied
+IDENTITY_OK off_fstat_real_uid_gid
+IDENTITY_OK off_newfstatat_real_uid_gid
+IDENTITY_OK off_statx_real_uid_gid
+IDENTITY_OK off_socketpair_ok
+IDENTITY_OK off_peercred_real_uid_gid
+IDENTITY_OK off_sethostname_denied
+IDENTITY_OK off_setdomainname_denied
+IDENTITY_OK off_chroot_denied
+IDENTITY_OFF_CHECKS=24
+IDENTITY_OFF_FAILS=0
+ZD_SV_IDENTITY_OFF_OK
+IDENTITY_OFF_EXIT=0
+ZD_SV_IDENTITY_OK
+--PROC--
+PROC_SELF_EXE=/tmp/zd_sv_proc_test
+PROC_OK readlink_self_exe_nonempty
+PROC_OK readlink_self_exe_is_deployed_guest_path
+PROC_OK readlink_thread_self_exe
+PROC_OK readlink_own_pid_exe
+PROC_OK readlink_dev_fd_exe
+PROC_OK open_self_exe_reads_guest_elf
+PROC_OK stat_self_exe_same_guest_inode
+PROC_OK readlink_short_buffer
+PROC_OK readlink_exact_buffer
+PROC_OK readlink_larger_buffer_no_nul_tail
+PROC_OK readlink_bufsiz_zero_einval
+PROC_OK readlink_null_buf_efault
+PROC_OK readlink_bad_ptr_efault
+PROC_OK readlink_null_zero_einval
+PROC_OK readlink_short_buffer_tail_intact
+PROC_OK readlinkat_at_fdcwd_self_exe
+PROC_OK readlinkat_short_buffer_tail_intact
+PROC_OK readlinkat_bufsiz_zero_einval
+PROC_OK readlinkat_bad_ptr_efault
+PROC_OK open_proc_self_dir_for_readlinkat
+PROC_OK readlinkat_dirfd_self_exe
+PROC_OK readlinkat_dirfd_self_root
+PROC_OK chdir_tmp
+PROC_OK readlink_self_cwd_tmp
+PROC_OK readlink_thread_self_cwd_tmp
+PROC_OK readlink_own_pid_cwd_tmp
+PROC_OK readlink_self_root
+PROC_OK readlink_thread_self_root
+PROC_OK readlink_own_pid_root
+PROC_OK readlinkat_dirfd_self_cwd
+PROC_OK realpath_self_cwd_dotdot_usr_lib
+PROC_OK setup_guest_marker
+PROC_OK chdir_guest_sub
+PROC_OK readlink_self_cwd_guest_sub
+PROC_OK open_self_cwd_dotdot_marker
+PROC_OK open_thread_self_cwd_dotdot_marker
+PROC_OK open_own_pid_cwd_dotdot_marker
+PROC_OK open_self_root_guest_marker
+PROC_OK open_thread_self_root_guest_marker
+PROC_OK open_own_pid_root_guest_marker
+PROC_OK open_self_root_etc_debian_version
+PROC_OK open_self_root_dotdot_dotdot_clamped
+PROC_OK realpath_self_root_debian_version
+PROC_OK proc_self_root_host_abs_escaped_denied
+PROC_OK chdir_proc_self_root_usr_pwd_physical
+PROC_OK execve_proc_self_exe
+PROC_OK execve_proc_thread-self_exe
+PROC_OK execve_proc_own-pid_exe
+PROC_OK other_pid_exe_denied
+PROC_OK unknown_proc_leaf_denied
+PROC_OK proc_self_mounts_still_denied
+PROC_OK busybox_readlink_proc_self_exe
+PROC_OK node_process_execpath
+ZD_SV_PROC_P0_2_CHECKS=53
+ZD_SV_PROC_P0_2_FAILS=0
+ZD_SV_PROC_P0_2_OK
+PROC_EXIT=0
+--ARGV--
+ARGV_LAYOUT_START argc=4
+ARGV_ADDR i=0 ptr=0x7a0347be99 len=20
+ARGV_ADDR i=1 ptr=0x7a0347beae len=5
+ARGV_ADDR i=2 ptr=0x7a0347beb4 len=4
+ARGV_ADDR i=3 ptr=0x7a0347beb9 len=16
+ARGV_LAYOUT_OK argv_strings_bounded
+ARGV_LAYOUT_OK argv_string_contiguous_i1
+ARGV_LAYOUT_OK argv_string_contiguous_i2
+ARGV_LAYOUT_OK argv_string_contiguous_i3
+ARGV_LAYOUT_OK argv_total_span_matches_sum
+ARGV_RANGE first=0x7a0347be99 end=0x7a0347beca total=49 cap=49
+ARGV_LAYOUT_OK argv_null_terminator
+ARGV_LAYOUT_OK argv_pointer_array_not_overlapping_strings
+ARGV_LAYOUT_OK argv_pointer_array_contiguous
+ARGV_PTR_ARRAY start=0x7a0347bcc8 end_after_null=0x7a0347bcf0 entries=4
+ARGV_LAYOUT_OK envp_null_terminated
+ARGV_LAYOUT_OK envp_pointer_position_after_argv_null
+ARGV_LAYOUT_OK envp_strings_bounded
+ARGV_LAYOUT_OK envp_first_string_follows_argv_block
+ARGV_LAYOUT_OK envp_strings_ascending_contiguous
+ENVP_RANGE ptr_array=0x7a0347bcf0 end_after_null=0x7a0347bd20 first_str=0x7a0347beca end=0x7a0347c000 count=5 total=310
+ARGV_LAYOUT_OK auxv_null_terminated
+ARGV_LAYOUT_OK auxv_after_envp_null
+ARGV_LAYOUT_OK stack_regions_ordered
+ARGV_LAYOUT_OK auxv_has_3
+ARGV_LAYOUT_OK auxv_has_4
+ARGV_LAYOUT_OK auxv_has_5
+ARGV_LAYOUT_OK auxv_has_6
+ARGV_LAYOUT_OK auxv_has_7
+ARGV_LAYOUT_OK auxv_has_9
+ARGV_LAYOUT_OK auxv_has_11
+ARGV_LAYOUT_OK auxv_has_12
+ARGV_LAYOUT_OK auxv_has_13
+ARGV_LAYOUT_OK auxv_has_14
+ARGV_LAYOUT_OK auxv_has_15
+ARGV_LAYOUT_OK auxv_has_16
+ARGV_LAYOUT_OK auxv_has_17
+ARGV_LAYOUT_OK auxv_has_23
+ARGV_LAYOUT_OK auxv_has_25
+ARGV_LAYOUT_OK auxv_has_26
+ARGV_LAYOUT_OK auxv_has_31
+ARGV_LAYOUT_OK auxv_pagesz_matches_sysconf
+ARGV_LAYOUT_OK auxv_phdr_nonzero
+ARGV_LAYOUT_OK auxv_phnum_nonzero
+ARGV_LAYOUT_OK auxv_entry_nonzero
+ARGV_LAYOUT_OK auxv_clktck_nonzero
+ARGV_LAYOUT_OK auxv_secure_zero
+ARGV_LAYOUT_OK auxv_platform_aarch64
+AUXV_PLATFORM=aarch64
+ARGV_LAYOUT_OK auxv_at_random_ptr_outside_argv_auxv
+ARGV_LAYOUT_OK auxv_at_random_16_bytes_readable
+AUXV_AT_RANDOM=0x7a0347be6c
+ARGV_LAYOUT_OK auxv_at_execfn_guest_abs_path
+ARGV_LAYOUT_OK auxv_at_execfn_matches_argv0
+ARGV_LAYOUT_OK auxv_at_execfn_matches_proc_self_exe
+AUXV_AT_EXECFN=0x7a0347be84 path=/tmp/zd_sv_argv_test
+AUXV_RANGE start=0x7a0347bd20 pairs=20 end_after_null=0x7a0347be60
+ARGV_LAYOUT_OK libuv_memset_fill_within_argv_cap
+ARGV_LAYOUT_OK libuv_memset_keeps_before_guard
+ARGV_LAYOUT_OK libuv_memset_keeps_after_env_guard
+ARGV_LAYOUT_OK libuv_memset_keeps_env_strings
+ARGV_LAYOUT_OK libuv_memset_keeps_auxv
+ARGV_LAYOUT_OK libuv_memset_keeps_pointer_arrays
+ARGV_LAYOUT_OK libuv_memset_zero_within_argv_cap
+ARGV_LAYOUT_OK libuv_title_first_arg_is_npm
+ARGV_LAYOUT_OK libuv_title_last_arg_ptr_unchanged
+ARGV_LAYOUT_OK libuv_title_keeps_env_and_auxv
+ARGV_LAYOUT_OK libuv_title_keeps_random_16_bytes
+ARGV_MEMSET_OK first=0x7a0347be99 cap=49 title=npm
+ARGV_NODE_FAIL 24_paths_executable /opt/zd-node24/bin/node
+ARGV_NODE_NOT_RUN_24 missing executable
+ARGV_NODE_OK 26_paths_executable
+ARGV_NODE_OK 26_version_exit0
+NODE26_VERSION=v26.15.1
+ARGV_NODE_OK 26_process_title_npm_exit0_no_signal
+NODE26_TITLE_EXIT=0 SIGNAL=none OUT=TITLE_READ=npm PROCESS_VERSION=v26.15.1
+ZD_SV_ARGV_NODE26_TITLE_OK
+ARGV_NODE_OK 26_npm_version_exit0_no_signal
+NODE26_NPM_VERSION_EXIT=0 SIGNAL=none OUT=11.21.3
+ZD_SV_ARGV_NODE26_NPM_OK
+ARGV_NODE_OK 26_npx_version_exit0_no_signal
+NODE26_NPX_VERSION_EXIT=0 SIGNAL=none OUT=11.21.3
+ZD_SV_ARGV_NODE26_NPX_OK
+ZD_SV_ARGV_NODE26_OK
+ZD_SV_ARGV_LAYOUT_CHECKS=56
+ZD_SV_ARGV_LAYOUT_FAILS=0
+ZD_SV_ARGV_NODE_CHECKS=6
+ZD_SV_ARGV_NODE_FAILS=1
+ZD_SV_ARGV_LAYOUT_OK
+ARGV_EXIT=1
+--ZDSV_VPATH_P0_3_PROD_LAUNCH--
+--VPATH_P03_SUITE--
+ZD_VPATH_HOST_PLAN_cmd=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_PLAN_cwd=/data/data/com.example.zdsvprobe/files/rootfs/root
+ZD_VPATH_HOST_PLAN_guest_cwd=/root
+ZD_VPATH_HOST_PLAN_guest_program=/bin/bash
+ZD_VPATH_HOST_PLAN_args_count=3
+ZD_VPATH_HOST_PLAN_env_count=18
+ZD_VPATH_HOST_PLAN_bind_count=7
+ZD_VPATH_HOST_PLAN_binds_spec_bytes=266
+ZD_VPATH_HOST_PLAN_guest_hostname=zhengdao
+ZD_VPATH_HOST_PLAN_guest_mem_budget_kb=950563
+ZD_VPATH_HOST_PLAN_arg[0]=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_PLAN_arg[1]=/bin/bash
+ZD_VPATH_HOST_PLAN_arg[2]=/tmp/zd_sv_vpath_prod_suite.sh
+ZD_VPATH_HOST_PLAN_bind[/dev]=/dev <- /dev (host /dev passthrough)
+ZD_VPATH_HOST_PLAN_bind[/proc]=/proc <- /proc (host /proc passthrough)
+ZD_VPATH_HOST_PLAN_bind[/sys]=/sys <- /sys (host /sys passthrough)
+ZD_VPATH_HOST_PLAN_bind[/dev/shm]=/dev/shm <- /data/data/com.example.zdsvprobe/files/rootfs/run/zd-shm (private 1777 shm backing)
+ZD_VPATH_HOST_PLAN_bind[/root]=/root <- /data/data/com.example.zdsvprobe/files/home (home)
+ZD_VPATH_HOST_PLAN_bind[/workspace]=/workspace <- /data/data/com.example.zdsvprobe/files/workspace (private workspace)
+ZD_VPATH_HOST_PLAN_bind[/opt/zhengdao]=/opt/zhengdao <- /data/data/com.example.zdsvprobe/files/store (guest store root)
+ZD_VPATH_HOST_PLAN_warning=guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 与 /proc/sys/kernel/hostname 仍为宿主视图
+ZD_VPATH_HOST_PLAN_warning=guest_identity_uname=host_view: zd_sv 尚未实现 uname(2) nodename 改写
+ZD_VPATH_HOST_PLAN_warning=tmp_stale_cleanup=not_implemented: 仅保证 rootfs/tmp 真实目录且 1777
+ZD_VPATH_HOST_READY cmd=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so cwd=/data/data/com.example.zdsvprobe/files/rootfs/root guest_cwd=/root guest_program=/bin/bash binds=7 env=18
+ZD_VPATH_HOST_SPAWNED pane_pid=28696 cols=80 rows=24
+== session baseline (cwd/home/pty/binds)
+ZD_VPATH_P0_3_PWD=/root
+ZD_VPATH_P0_3_PROC_CWD=/root
+ZD_VPATH_P0_3_HOME=/root
+ZD_VPATH_P0_3_UID=0
+ZD_VPATH_P0_3_HOSTNAME_ENV=zhengdao
+ZD_VPATH_P0_3_ETC_HOSTNAME=zhengdao
+ZD_VPATH_P0_3_UNAME_N=localhost
+ZD_VPATH_P0_3_MEMINFO_TOTAL_KB=11406764
+ZD_VPATH_P0_3_PTY_SIZE=24 80
+ZD_VPATH_P0_3_DEV_SHM_MODE=1777
+ZD_VPATH_P0_3_TMP_MODE=1777
+ZD_VPATH_P0_3_WORKSPACE_STORE_DIRS_OK
+ZD_VPATH_P0_3_HOME_BIND_OK
+== bash/dash/coreutils
+ZD_VPATH_P0_3_BASH_VERSION=5.2.37(1)-release
+ZD_VPATH_P0_3_BASH_OK
+ZD_VPATH_P0_3_DASH_OK
+ZD_VPATH_P0_3_COREUTILS_LS=/tmp
+ZD_VPATH_P0_3_COREUTILS_OK
+== Node 24 LTS
+missing real Node 24 binary: /opt/zd-node24/bin/node
+ZD_VPATH_HOST_DONE wait_status=1 exit_code=1 signal=0 timed_out=0 wait_failed=0 bytes=698
+VPATH_P03_SUITE_HOST_EXIT=1
+VPATH_P03_SUITE_RESULT_BEGIN
+ZD_VPATH_HOST_RESULT=1
+ZD_VPATH_HOST_OK=1
+ZD_VPATH_HOST_PLAN_OK=1
+ZD_VPATH_HOST_SPAWN_OK=1
+ZD_VPATH_HOST_CMD=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_CWD=/data/data/com.example.zdsvprobe/files/rootfs/root
+ZD_VPATH_HOST_GUEST_CWD=/root
+ZD_VPATH_HOST_GUEST_PROGRAM=/bin/bash
+ZD_VPATH_HOST_ARGS_COUNT=3
+ZD_VPATH_HOST_ENV_COUNT=18
+ZD_VPATH_HOST_BINDS_COUNT=7
+ZD_VPATH_HOST_BINDS_SPEC_BYTES=266
+ZD_VPATH_HOST_BINDS_SPEC=/dev=/dev,/proc=/proc,/sys=/sys,/dev/shm=/data/data/com.example.zdsvprobe/files/rootfs/run/zd-shm,/root=/data/data/com.example.zdsvprobe/files/home,/workspace=/data/data/com.example.zdsvprobe/files/workspace,/opt/zhengdao=/data/data/com.example.zdsvprobe/files/store
+ZD_VPATH_HOST_FAKE_ROOT=1
+ZD_VPATH_HOST_WS_SHARED=0
+ZD_VPATH_HOST_STORAGE_GRANTED=0
+ZD_VPATH_HOST_COLS=80
+ZD_VPATH_HOST_ROWS=24
+ZD_VPATH_HOST_CELL_W=10
+ZD_VPATH_HOST_CELL_H=20
+ZD_VPATH_HOST_MEM_LIMIT_MB=0
+ZD_VPATH_HOST_SHELL_LOGIN=0
+ZD_VPATH_HOST_PANE_PID=28696
+ZD_VPATH_HOST_WAIT_STATUS=1
+ZD_VPATH_HOST_EXIT_CODE=1
+ZD_VPATH_HOST_SIGNAL=0
+ZD_VPATH_HOST_WAIT_FAILED=0
+ZD_VPATH_HOST_TIMED_OUT=0
+ZD_VPATH_HOST_OUTPUT_BYTES=698
+ZD_VPATH_HOST_INPUT_BYTES=0
+ZD_VPATH_HOST_PLAN_WARNINGS=guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 与 /proc/sys/kernel/hostname 仍为宿主视图 | guest_identity_uname=host_view: zd_sv 尚未实现 uname(2) nodename 改写 | tmp_stale_cleanup=not_implemented: 仅保证 rootfs/tmp 真实目录且 1777
+VPATH_P03_SUITE_RESULT_END
+ZD_VPATH_P0_3_PLAN_ENV_COUNT=18
+ZD_VPATH_P0_3_PLAN_BINDS_COUNT=7
+ZD_VPATH_P0_3_PLAN_BINDS_SPEC=/dev=/dev,/proc=/proc,/sys=/sys,/dev/shm=/data/data/com.example.zdsvprobe/files/rootfs/run/zd-shm,/root=/data/data/com.example.zdsvprobe/files/home,/workspace=/data/data/com.example.zdsvprobe/files/workspace,/opt/zhengdao=/data/data/com.example.zdsvprobe/files/store
+ZD_VPATH_P0_3_PLAN_MEM_LIMIT_MB=0
+ZD_VPATH_P0_3_PLAN_WARNINGS=guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 与 /proc/sys/kernel/hostname 仍为宿主视图 | guest_identity_uname=host_view: zd_sv 尚未实现 uname(2) nodename 改写 | tmp_stale_cleanup=not_implemented: 仅保证 rootfs/tmp 真实目录且 1777
+ZD_VPATH_P0_3_PLAN_FAIL=1
+ZD_VPATH_P0_3_TOOLCHAIN_FAIL=1
+--VPATH_P03_NODE24_TITLE_DIRECT--
+ZD_VPATH_HOST_ERROR=plan: guest program 在 guest 路径 /opt/zd-node24/bin/node 对应宿主文件不存在/不可读: /data/data/com.example.zdsvprobe/files/rootfs/opt/zd-node24/bin/node (No such file or directory (os error 2))
+VPATH_P03_NODE24_TITLE_DIRECT_HOST_EXIT=125
+VPATH_P03_NODE24_TITLE_DIRECT_RESULT_BEGIN
+ZD_VPATH_HOST_RESULT=1
+ZD_VPATH_HOST_OK=0
+ZD_VPATH_HOST_PLAN_OK=0
+ZD_VPATH_HOST_ERROR=guest program 在 guest 路径 /opt/zd-node24/bin/node 对应宿主文件不存在/不可读: /data/data/com.example.zdsvprobe/files/rootfs/opt/zd-node24/bin/node (No such file or directory (os error 2))
+VPATH_P03_NODE24_TITLE_DIRECT_RESULT_END
+ZD_VPATH_P0_3_NODE24_PROCESS_TITLE_FAIL=1
+--VPATH_P03_NODE26_TITLE_DIRECT--
+ZD_VPATH_HOST_PLAN_cmd=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_PLAN_cwd=/data/data/com.example.zdsvprobe/files/rootfs/root
+ZD_VPATH_HOST_PLAN_guest_cwd=/root
+ZD_VPATH_HOST_PLAN_guest_program=/usr/bin/node
+ZD_VPATH_HOST_PLAN_args_count=4
+ZD_VPATH_HOST_PLAN_env_count=18
+ZD_VPATH_HOST_PLAN_bind_count=7
+ZD_VPATH_HOST_PLAN_binds_spec_bytes=266
+ZD_VPATH_HOST_PLAN_guest_hostname=zhengdao
+ZD_VPATH_HOST_PLAN_guest_mem_budget_kb=950563
+ZD_VPATH_HOST_PLAN_arg[0]=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_PLAN_arg[1]=/usr/bin/node
+ZD_VPATH_HOST_PLAN_arg[2]=-e
+ZD_VPATH_HOST_PLAN_arg[3]=process.title='npm'; console.log('ZD_VPATH_NODE_TITLE_READ=' + process.title + ' ' + process.version)
+ZD_VPATH_HOST_PLAN_bind[/dev]=/dev <- /dev (host /dev passthrough)
+ZD_VPATH_HOST_PLAN_bind[/proc]=/proc <- /proc (host /proc passthrough)
+ZD_VPATH_HOST_PLAN_bind[/sys]=/sys <- /sys (host /sys passthrough)
+ZD_VPATH_HOST_PLAN_bind[/dev/shm]=/dev/shm <- /data/data/com.example.zdsvprobe/files/rootfs/run/zd-shm (private 1777 shm backing)
+ZD_VPATH_HOST_PLAN_bind[/root]=/root <- /data/data/com.example.zdsvprobe/files/home (home)
+ZD_VPATH_HOST_PLAN_bind[/workspace]=/workspace <- /data/data/com.example.zdsvprobe/files/workspace (private workspace)
+ZD_VPATH_HOST_PLAN_bind[/opt/zhengdao]=/opt/zhengdao <- /data/data/com.example.zdsvprobe/files/store (guest store root)
+ZD_VPATH_HOST_PLAN_warning=guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 与 /proc/sys/kernel/hostname 仍为宿主视图
+ZD_VPATH_HOST_PLAN_warning=guest_identity_uname=host_view: zd_sv 尚未实现 uname(2) nodename 改写
+ZD_VPATH_HOST_PLAN_warning=tmp_stale_cleanup=not_implemented: 仅保证 rootfs/tmp 真实目录且 1777
+ZD_VPATH_HOST_READY cmd=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so cwd=/data/data/com.example.zdsvprobe/files/rootfs/root guest_cwd=/root guest_program=/usr/bin/node binds=7 env=18
+ZD_VPATH_HOST_SPAWNED pane_pid=28723 cols=80 rows=24
+ZD_VPATH_NODE_TITLE_READ=npm v26.15.1
+ZD_VPATH_HOST_DONE wait_status=0 exit_code=0 signal=0 timed_out=0 wait_failed=0 bytes=39
+VPATH_P03_NODE26_TITLE_DIRECT_HOST_EXIT=0
+VPATH_P03_NODE26_TITLE_DIRECT_RESULT_BEGIN
+ZD_VPATH_HOST_RESULT=1
+ZD_VPATH_HOST_OK=1
+ZD_VPATH_HOST_PLAN_OK=1
+ZD_VPATH_HOST_SPAWN_OK=1
+ZD_VPATH_HOST_CMD=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_CWD=/data/data/com.example.zdsvprobe/files/rootfs/root
+ZD_VPATH_HOST_GUEST_CWD=/root
+ZD_VPATH_HOST_GUEST_PROGRAM=/usr/bin/node
+ZD_VPATH_HOST_ARGS_COUNT=4
+ZD_VPATH_HOST_ENV_COUNT=18
+ZD_VPATH_HOST_BINDS_COUNT=7
+ZD_VPATH_HOST_BINDS_SPEC_BYTES=266
+ZD_VPATH_HOST_BINDS_SPEC=/dev=/dev,/proc=/proc,/sys=/sys,/dev/shm=/data/data/com.example.zdsvprobe/files/rootfs/run/zd-shm,/root=/data/data/com.example.zdsvprobe/files/home,/workspace=/data/data/com.example.zdsvprobe/files/workspace,/opt/zhengdao=/data/data/com.example.zdsvprobe/files/store
+ZD_VPATH_HOST_FAKE_ROOT=1
+ZD_VPATH_HOST_WS_SHARED=0
+ZD_VPATH_HOST_STORAGE_GRANTED=0
+ZD_VPATH_HOST_COLS=80
+ZD_VPATH_HOST_ROWS=24
+ZD_VPATH_HOST_CELL_W=10
+ZD_VPATH_HOST_CELL_H=20
+ZD_VPATH_HOST_MEM_LIMIT_MB=0
+ZD_VPATH_HOST_SHELL_LOGIN=0
+ZD_VPATH_HOST_PANE_PID=28723
+ZD_VPATH_HOST_WAIT_STATUS=0
+ZD_VPATH_HOST_EXIT_CODE=0
+ZD_VPATH_HOST_SIGNAL=0
+ZD_VPATH_HOST_WAIT_FAILED=0
+ZD_VPATH_HOST_TIMED_OUT=0
+ZD_VPATH_HOST_OUTPUT_BYTES=39
+ZD_VPATH_HOST_INPUT_BYTES=0
+ZD_VPATH_HOST_PLAN_WARNINGS=guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 与 /proc/sys/kernel/hostname 仍为宿主视图 | guest_identity_uname=host_view: zd_sv 尚未实现 uname(2) nodename 改写 | tmp_stale_cleanup=not_implemented: 仅保证 rootfs/tmp 真实目录且 1777
+VPATH_P03_NODE26_TITLE_DIRECT_RESULT_END
+ZD_VPATH_P0_3_NODE26_PROCESS_TITLE_OK
+--VPATH_P03_NODE24_NPX_DIRECT--
+ZD_VPATH_HOST_ERROR=plan: guest program 在 guest 路径 /opt/zd-node24/bin/npx 对应宿主文件不存在/不可读: /data/data/com.example.zdsvprobe/files/rootfs/opt/zd-node24/bin/npx (No such file or directory (os error 2))
+VPATH_P03_NODE24_NPX_DIRECT_HOST_EXIT=125
+VPATH_P03_NODE24_NPX_DIRECT_RESULT_BEGIN
+ZD_VPATH_HOST_RESULT=1
+ZD_VPATH_HOST_OK=0
+ZD_VPATH_HOST_PLAN_OK=0
+ZD_VPATH_HOST_ERROR=guest program 在 guest 路径 /opt/zd-node24/bin/npx 对应宿主文件不存在/不可读: /data/data/com.example.zdsvprobe/files/rootfs/opt/zd-node24/bin/npx (No such file or directory (os error 2))
+VPATH_P03_NODE24_NPX_DIRECT_RESULT_END
+ZD_VPATH_P0_3_NODE24_DIRECT_NPX_FAIL=1
+--VPATH_P03_NODE26_NPX_DIRECT--
+ZD_VPATH_HOST_PLAN_cmd=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_PLAN_cwd=/data/data/com.example.zdsvprobe/files/rootfs/root
+ZD_VPATH_HOST_PLAN_guest_cwd=/root
+ZD_VPATH_HOST_PLAN_guest_program=/usr/bin/npx
+ZD_VPATH_HOST_PLAN_args_count=3
+ZD_VPATH_HOST_PLAN_env_count=18
+ZD_VPATH_HOST_PLAN_bind_count=7
+ZD_VPATH_HOST_PLAN_binds_spec_bytes=266
+ZD_VPATH_HOST_PLAN_guest_hostname=zhengdao
+ZD_VPATH_HOST_PLAN_guest_mem_budget_kb=950563
+ZD_VPATH_HOST_PLAN_arg[0]=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_PLAN_arg[1]=/usr/bin/npx
+ZD_VPATH_HOST_PLAN_arg[2]=--version
+ZD_VPATH_HOST_PLAN_bind[/dev]=/dev <- /dev (host /dev passthrough)
+ZD_VPATH_HOST_PLAN_bind[/proc]=/proc <- /proc (host /proc passthrough)
+ZD_VPATH_HOST_PLAN_bind[/sys]=/sys <- /sys (host /sys passthrough)
+ZD_VPATH_HOST_PLAN_bind[/dev/shm]=/dev/shm <- /data/data/com.example.zdsvprobe/files/rootfs/run/zd-shm (private 1777 shm backing)
+ZD_VPATH_HOST_PLAN_bind[/root]=/root <- /data/data/com.example.zdsvprobe/files/home (home)
+ZD_VPATH_HOST_PLAN_bind[/workspace]=/workspace <- /data/data/com.example.zdsvprobe/files/workspace (private workspace)
+ZD_VPATH_HOST_PLAN_bind[/opt/zhengdao]=/opt/zhengdao <- /data/data/com.example.zdsvprobe/files/store (guest store root)
+ZD_VPATH_HOST_PLAN_warning=guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 与 /proc/sys/kernel/hostname 仍为宿主视图
+ZD_VPATH_HOST_PLAN_warning=guest_identity_uname=host_view: zd_sv 尚未实现 uname(2) nodename 改写
+ZD_VPATH_HOST_PLAN_warning=tmp_stale_cleanup=not_implemented: 仅保证 rootfs/tmp 真实目录且 1777
+ZD_VPATH_HOST_READY cmd=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so cwd=/data/data/com.example.zdsvprobe/files/rootfs/root guest_cwd=/root guest_program=/usr/bin/npx binds=7 env=18
+ZD_VPATH_HOST_SPAWNED pane_pid=28740 cols=80 rows=24
+11.21.3
+ZD_VPATH_HOST_DONE wait_status=0 exit_code=0 signal=0 timed_out=0 wait_failed=0 bytes=9
+VPATH_P03_NODE26_NPX_DIRECT_HOST_EXIT=0
+VPATH_P03_NODE26_NPX_DIRECT_RESULT_BEGIN
+ZD_VPATH_HOST_RESULT=1
+ZD_VPATH_HOST_OK=1
+ZD_VPATH_HOST_PLAN_OK=1
+ZD_VPATH_HOST_SPAWN_OK=1
+ZD_VPATH_HOST_CMD=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_CWD=/data/data/com.example.zdsvprobe/files/rootfs/root
+ZD_VPATH_HOST_GUEST_CWD=/root
+ZD_VPATH_HOST_GUEST_PROGRAM=/usr/bin/npx
+ZD_VPATH_HOST_ARGS_COUNT=3
+ZD_VPATH_HOST_ENV_COUNT=18
+ZD_VPATH_HOST_BINDS_COUNT=7
+ZD_VPATH_HOST_BINDS_SPEC_BYTES=266
+ZD_VPATH_HOST_BINDS_SPEC=/dev=/dev,/proc=/proc,/sys=/sys,/dev/shm=/data/data/com.example.zdsvprobe/files/rootfs/run/zd-shm,/root=/data/data/com.example.zdsvprobe/files/home,/workspace=/data/data/com.example.zdsvprobe/files/workspace,/opt/zhengdao=/data/data/com.example.zdsvprobe/files/store
+ZD_VPATH_HOST_FAKE_ROOT=1
+ZD_VPATH_HOST_WS_SHARED=0
+ZD_VPATH_HOST_STORAGE_GRANTED=0
+ZD_VPATH_HOST_COLS=80
+ZD_VPATH_HOST_ROWS=24
+ZD_VPATH_HOST_CELL_W=10
+ZD_VPATH_HOST_CELL_H=20
+ZD_VPATH_HOST_MEM_LIMIT_MB=0
+ZD_VPATH_HOST_SHELL_LOGIN=0
+ZD_VPATH_HOST_PANE_PID=28740
+ZD_VPATH_HOST_WAIT_STATUS=0
+ZD_VPATH_HOST_EXIT_CODE=0
+ZD_VPATH_HOST_SIGNAL=0
+ZD_VPATH_HOST_WAIT_FAILED=0
+ZD_VPATH_HOST_TIMED_OUT=0
+ZD_VPATH_HOST_OUTPUT_BYTES=9
+ZD_VPATH_HOST_INPUT_BYTES=0
+ZD_VPATH_HOST_PLAN_WARNINGS=guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 与 /proc/sys/kernel/hostname 仍为宿主视图 | guest_identity_uname=host_view: zd_sv 尚未实现 uname(2) nodename 改写 | tmp_stale_cleanup=not_implemented: 仅保证 rootfs/tmp 真实目录且 1777
+VPATH_P03_NODE26_NPX_DIRECT_RESULT_END
+ZD_VPATH_P0_3_NODE26_DIRECT_NPX_OK
+--VPATH_P03_EXIT42--
+ZD_VPATH_HOST_PLAN_cmd=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_PLAN_cwd=/data/data/com.example.zdsvprobe/files/rootfs/root
+ZD_VPATH_HOST_PLAN_guest_cwd=/root
+ZD_VPATH_HOST_PLAN_guest_program=/bin/bash
+ZD_VPATH_HOST_PLAN_args_count=4
+ZD_VPATH_HOST_PLAN_env_count=18
+ZD_VPATH_HOST_PLAN_bind_count=7
+ZD_VPATH_HOST_PLAN_binds_spec_bytes=266
+ZD_VPATH_HOST_PLAN_guest_hostname=zhengdao
+ZD_VPATH_HOST_PLAN_guest_mem_budget_kb=950563
+ZD_VPATH_HOST_PLAN_arg[0]=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_PLAN_arg[1]=/bin/bash
+ZD_VPATH_HOST_PLAN_arg[2]=-c
+ZD_VPATH_HOST_PLAN_arg[3]=exit 42
+ZD_VPATH_HOST_PLAN_bind[/dev]=/dev <- /dev (host /dev passthrough)
+ZD_VPATH_HOST_PLAN_bind[/proc]=/proc <- /proc (host /proc passthrough)
+ZD_VPATH_HOST_PLAN_bind[/sys]=/sys <- /sys (host /sys passthrough)
+ZD_VPATH_HOST_PLAN_bind[/dev/shm]=/dev/shm <- /data/data/com.example.zdsvprobe/files/rootfs/run/zd-shm (private 1777 shm backing)
+ZD_VPATH_HOST_PLAN_bind[/root]=/root <- /data/data/com.example.zdsvprobe/files/home (home)
+ZD_VPATH_HOST_PLAN_bind[/workspace]=/workspace <- /data/data/com.example.zdsvprobe/files/workspace (private workspace)
+ZD_VPATH_HOST_PLAN_bind[/opt/zhengdao]=/opt/zhengdao <- /data/data/com.example.zdsvprobe/files/store (guest store root)
+ZD_VPATH_HOST_PLAN_warning=guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 与 /proc/sys/kernel/hostname 仍为宿主视图
+ZD_VPATH_HOST_PLAN_warning=guest_identity_uname=host_view: zd_sv 尚未实现 uname(2) nodename 改写
+ZD_VPATH_HOST_PLAN_warning=tmp_stale_cleanup=not_implemented: 仅保证 rootfs/tmp 真实目录且 1777
+ZD_VPATH_HOST_READY cmd=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so cwd=/data/data/com.example.zdsvprobe/files/rootfs/root guest_cwd=/root guest_program=/bin/bash binds=7 env=18
+ZD_VPATH_HOST_SPAWNED pane_pid=28755 cols=80 rows=24
+ZD_VPATH_HOST_DONE wait_status=42 exit_code=42 signal=0 timed_out=0 wait_failed=0 bytes=0
+VPATH_P03_EXIT42_HOST_EXIT=42
+VPATH_P03_EXIT42_RESULT_BEGIN
+ZD_VPATH_HOST_RESULT=1
+ZD_VPATH_HOST_OK=1
+ZD_VPATH_HOST_PLAN_OK=1
+ZD_VPATH_HOST_SPAWN_OK=1
+ZD_VPATH_HOST_CMD=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_CWD=/data/data/com.example.zdsvprobe/files/rootfs/root
+ZD_VPATH_HOST_GUEST_CWD=/root
+ZD_VPATH_HOST_GUEST_PROGRAM=/bin/bash
+ZD_VPATH_HOST_ARGS_COUNT=4
+ZD_VPATH_HOST_ENV_COUNT=18
+ZD_VPATH_HOST_BINDS_COUNT=7
+ZD_VPATH_HOST_BINDS_SPEC_BYTES=266
+ZD_VPATH_HOST_BINDS_SPEC=/dev=/dev,/proc=/proc,/sys=/sys,/dev/shm=/data/data/com.example.zdsvprobe/files/rootfs/run/zd-shm,/root=/data/data/com.example.zdsvprobe/files/home,/workspace=/data/data/com.example.zdsvprobe/files/workspace,/opt/zhengdao=/data/data/com.example.zdsvprobe/files/store
+ZD_VPATH_HOST_FAKE_ROOT=1
+ZD_VPATH_HOST_WS_SHARED=0
+ZD_VPATH_HOST_STORAGE_GRANTED=0
+ZD_VPATH_HOST_COLS=80
+ZD_VPATH_HOST_ROWS=24
+ZD_VPATH_HOST_CELL_W=10
+ZD_VPATH_HOST_CELL_H=20
+ZD_VPATH_HOST_MEM_LIMIT_MB=0
+ZD_VPATH_HOST_SHELL_LOGIN=0
+ZD_VPATH_HOST_PANE_PID=28755
+ZD_VPATH_HOST_WAIT_STATUS=42
+ZD_VPATH_HOST_EXIT_CODE=42
+ZD_VPATH_HOST_SIGNAL=0
+ZD_VPATH_HOST_WAIT_FAILED=0
+ZD_VPATH_HOST_TIMED_OUT=0
+ZD_VPATH_HOST_OUTPUT_BYTES=0
+ZD_VPATH_HOST_INPUT_BYTES=0
+ZD_VPATH_HOST_PLAN_WARNINGS=guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 与 /proc/sys/kernel/hostname 仍为宿主视图 | guest_identity_uname=host_view: zd_sv 尚未实现 uname(2) nodename 改写 | tmp_stale_cleanup=not_implemented: 仅保证 rootfs/tmp 真实目录且 1777
+VPATH_P03_EXIT42_RESULT_END
+ZD_VPATH_P0_3_EXIT_CODE_OK
+--VPATH_P03_SIGSEGV--
+ZD_VPATH_HOST_PLAN_cmd=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_PLAN_cwd=/data/data/com.example.zdsvprobe/files/rootfs/root
+ZD_VPATH_HOST_PLAN_guest_cwd=/root
+ZD_VPATH_HOST_PLAN_guest_program=/bin/bash
+ZD_VPATH_HOST_PLAN_args_count=4
+ZD_VPATH_HOST_PLAN_env_count=18
+ZD_VPATH_HOST_PLAN_bind_count=7
+ZD_VPATH_HOST_PLAN_binds_spec_bytes=266
+ZD_VPATH_HOST_PLAN_guest_hostname=zhengdao
+ZD_VPATH_HOST_PLAN_guest_mem_budget_kb=950563
+ZD_VPATH_HOST_PLAN_arg[0]=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_PLAN_arg[1]=/bin/bash
+ZD_VPATH_HOST_PLAN_arg[2]=-c
+ZD_VPATH_HOST_PLAN_arg[3]=kill -SEGV $$
+ZD_VPATH_HOST_PLAN_bind[/dev]=/dev <- /dev (host /dev passthrough)
+ZD_VPATH_HOST_PLAN_bind[/proc]=/proc <- /proc (host /proc passthrough)
+ZD_VPATH_HOST_PLAN_bind[/sys]=/sys <- /sys (host /sys passthrough)
+ZD_VPATH_HOST_PLAN_bind[/dev/shm]=/dev/shm <- /data/data/com.example.zdsvprobe/files/rootfs/run/zd-shm (private 1777 shm backing)
+ZD_VPATH_HOST_PLAN_bind[/root]=/root <- /data/data/com.example.zdsvprobe/files/home (home)
+ZD_VPATH_HOST_PLAN_bind[/workspace]=/workspace <- /data/data/com.example.zdsvprobe/files/workspace (private workspace)
+ZD_VPATH_HOST_PLAN_bind[/opt/zhengdao]=/opt/zhengdao <- /data/data/com.example.zdsvprobe/files/store (guest store root)
+ZD_VPATH_HOST_PLAN_warning=guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 与 /proc/sys/kernel/hostname 仍为宿主视图
+ZD_VPATH_HOST_PLAN_warning=guest_identity_uname=host_view: zd_sv 尚未实现 uname(2) nodename 改写
+ZD_VPATH_HOST_PLAN_warning=tmp_stale_cleanup=not_implemented: 仅保证 rootfs/tmp 真实目录且 1777
+ZD_VPATH_HOST_READY cmd=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so cwd=/data/data/com.example.zdsvprobe/files/rootfs/root guest_cwd=/root guest_program=/bin/bash binds=7 env=18
+ZD_VPATH_HOST_SPAWNED pane_pid=28760 cols=80 rows=24
+ZD_VPATH_HOST_DONE wait_status=-11 exit_code=139 signal=11 timed_out=0 wait_failed=0 bytes=0
+VPATH_P03_SIGSEGV_HOST_EXIT=139
+VPATH_P03_SIGSEGV_RESULT_BEGIN
+ZD_VPATH_HOST_RESULT=1
+ZD_VPATH_HOST_OK=1
+ZD_VPATH_HOST_PLAN_OK=1
+ZD_VPATH_HOST_SPAWN_OK=1
+ZD_VPATH_HOST_CMD=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_CWD=/data/data/com.example.zdsvprobe/files/rootfs/root
+ZD_VPATH_HOST_GUEST_CWD=/root
+ZD_VPATH_HOST_GUEST_PROGRAM=/bin/bash
+ZD_VPATH_HOST_ARGS_COUNT=4
+ZD_VPATH_HOST_ENV_COUNT=18
+ZD_VPATH_HOST_BINDS_COUNT=7
+ZD_VPATH_HOST_BINDS_SPEC_BYTES=266
+ZD_VPATH_HOST_BINDS_SPEC=/dev=/dev,/proc=/proc,/sys=/sys,/dev/shm=/data/data/com.example.zdsvprobe/files/rootfs/run/zd-shm,/root=/data/data/com.example.zdsvprobe/files/home,/workspace=/data/data/com.example.zdsvprobe/files/workspace,/opt/zhengdao=/data/data/com.example.zdsvprobe/files/store
+ZD_VPATH_HOST_FAKE_ROOT=1
+ZD_VPATH_HOST_WS_SHARED=0
+ZD_VPATH_HOST_STORAGE_GRANTED=0
+ZD_VPATH_HOST_COLS=80
+ZD_VPATH_HOST_ROWS=24
+ZD_VPATH_HOST_CELL_W=10
+ZD_VPATH_HOST_CELL_H=20
+ZD_VPATH_HOST_MEM_LIMIT_MB=0
+ZD_VPATH_HOST_SHELL_LOGIN=0
+ZD_VPATH_HOST_PANE_PID=28760
+ZD_VPATH_HOST_WAIT_STATUS=-11
+ZD_VPATH_HOST_EXIT_CODE=139
+ZD_VPATH_HOST_SIGNAL=11
+ZD_VPATH_HOST_WAIT_FAILED=0
+ZD_VPATH_HOST_TIMED_OUT=0
+ZD_VPATH_HOST_OUTPUT_BYTES=0
+ZD_VPATH_HOST_INPUT_BYTES=0
+ZD_VPATH_HOST_PLAN_WARNINGS=guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 与 /proc/sys/kernel/hostname 仍为宿主视图 | guest_identity_uname=host_view: zd_sv 尚未实现 uname(2) nodename 改写 | tmp_stale_cleanup=not_implemented: 仅保证 rootfs/tmp 真实目录且 1777
+VPATH_P03_SIGSEGV_RESULT_END
+ZD_VPATH_P0_3_SIGNAL_OK
+--VPATH_P03_BG_CLEANUP--
+ZD_VPATH_HOST_PLAN_cmd=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_PLAN_cwd=/data/data/com.example.zdsvprobe/files/rootfs/root
+ZD_VPATH_HOST_PLAN_guest_cwd=/root
+ZD_VPATH_HOST_PLAN_guest_program=/bin/bash
+ZD_VPATH_HOST_PLAN_args_count=4
+ZD_VPATH_HOST_PLAN_env_count=18
+ZD_VPATH_HOST_PLAN_bind_count=7
+ZD_VPATH_HOST_PLAN_binds_spec_bytes=266
+ZD_VPATH_HOST_PLAN_guest_hostname=zhengdao
+ZD_VPATH_HOST_PLAN_guest_mem_budget_kb=950563
+ZD_VPATH_HOST_PLAN_arg[0]=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_PLAN_arg[1]=/bin/bash
+ZD_VPATH_HOST_PLAN_arg[2]=-c
+ZD_VPATH_HOST_PLAN_arg[3]=sleep 300 & echo ZD_VPATH_BG_PID=$!; exit 0
+ZD_VPATH_HOST_PLAN_bind[/dev]=/dev <- /dev (host /dev passthrough)
+ZD_VPATH_HOST_PLAN_bind[/proc]=/proc <- /proc (host /proc passthrough)
+ZD_VPATH_HOST_PLAN_bind[/sys]=/sys <- /sys (host /sys passthrough)
+ZD_VPATH_HOST_PLAN_bind[/dev/shm]=/dev/shm <- /data/data/com.example.zdsvprobe/files/rootfs/run/zd-shm (private 1777 shm backing)
+ZD_VPATH_HOST_PLAN_bind[/root]=/root <- /data/data/com.example.zdsvprobe/files/home (home)
+ZD_VPATH_HOST_PLAN_bind[/workspace]=/workspace <- /data/data/com.example.zdsvprobe/files/workspace (private workspace)
+ZD_VPATH_HOST_PLAN_bind[/opt/zhengdao]=/opt/zhengdao <- /data/data/com.example.zdsvprobe/files/store (guest store root)
+ZD_VPATH_HOST_PLAN_warning=guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 与 /proc/sys/kernel/hostname 仍为宿主视图
+ZD_VPATH_HOST_PLAN_warning=guest_identity_uname=host_view: zd_sv 尚未实现 uname(2) nodename 改写
+ZD_VPATH_HOST_PLAN_warning=tmp_stale_cleanup=not_implemented: 仅保证 rootfs/tmp 真实目录且 1777
+ZD_VPATH_HOST_READY cmd=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so cwd=/data/data/com.example.zdsvprobe/files/rootfs/root guest_cwd=/root guest_program=/bin/bash binds=7 env=18
+ZD_VPATH_HOST_SPAWNED pane_pid=28764 cols=80 rows=24
+ZD_VPATH_BG_PID=28767
+ZD_VPATH_HOST_DONE wait_status=0 exit_code=0 signal=0 timed_out=0 wait_failed=0 bytes=23
+VPATH_P03_BG_CLEANUP_HOST_EXIT=0
+VPATH_P03_BG_CLEANUP_RESULT_BEGIN
+ZD_VPATH_HOST_RESULT=1
+ZD_VPATH_HOST_OK=1
+ZD_VPATH_HOST_PLAN_OK=1
+ZD_VPATH_HOST_SPAWN_OK=1
+ZD_VPATH_HOST_CMD=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_CWD=/data/data/com.example.zdsvprobe/files/rootfs/root
+ZD_VPATH_HOST_GUEST_CWD=/root
+ZD_VPATH_HOST_GUEST_PROGRAM=/bin/bash
+ZD_VPATH_HOST_ARGS_COUNT=4
+ZD_VPATH_HOST_ENV_COUNT=18
+ZD_VPATH_HOST_BINDS_COUNT=7
+ZD_VPATH_HOST_BINDS_SPEC_BYTES=266
+ZD_VPATH_HOST_BINDS_SPEC=/dev=/dev,/proc=/proc,/sys=/sys,/dev/shm=/data/data/com.example.zdsvprobe/files/rootfs/run/zd-shm,/root=/data/data/com.example.zdsvprobe/files/home,/workspace=/data/data/com.example.zdsvprobe/files/workspace,/opt/zhengdao=/data/data/com.example.zdsvprobe/files/store
+ZD_VPATH_HOST_FAKE_ROOT=1
+ZD_VPATH_HOST_WS_SHARED=0
+ZD_VPATH_HOST_STORAGE_GRANTED=0
+ZD_VPATH_HOST_COLS=80
+ZD_VPATH_HOST_ROWS=24
+ZD_VPATH_HOST_CELL_W=10
+ZD_VPATH_HOST_CELL_H=20
+ZD_VPATH_HOST_MEM_LIMIT_MB=0
+ZD_VPATH_HOST_SHELL_LOGIN=0
+ZD_VPATH_HOST_PANE_PID=28764
+ZD_VPATH_HOST_WAIT_STATUS=0
+ZD_VPATH_HOST_EXIT_CODE=0
+ZD_VPATH_HOST_SIGNAL=0
+ZD_VPATH_HOST_WAIT_FAILED=0
+ZD_VPATH_HOST_TIMED_OUT=0
+ZD_VPATH_HOST_OUTPUT_BYTES=23
+ZD_VPATH_HOST_INPUT_BYTES=0
+ZD_VPATH_HOST_PLAN_WARNINGS=guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 与 /proc/sys/kernel/hostname 仍为宿主视图 | guest_identity_uname=host_view: zd_sv 尚未实现 uname(2) nodename 改写 | tmp_stale_cleanup=not_implemented: 仅保证 rootfs/tmp 真实目录且 1777
+VPATH_P03_BG_CLEANUP_RESULT_END
+ZD_VPATH_P0_3_BG_PID=28767
+ZD_VPATH_P0_3_BG_STOPPED=1
+ZD_VPATH_P0_3_CLEANUP_OK
+--VPATH_P03_TIMEOUT--
+ZD_VPATH_HOST_PLAN_cmd=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_PLAN_cwd=/data/data/com.example.zdsvprobe/files/rootfs/root
+ZD_VPATH_HOST_PLAN_guest_cwd=/root
+ZD_VPATH_HOST_PLAN_guest_program=/bin/bash
+ZD_VPATH_HOST_PLAN_args_count=4
+ZD_VPATH_HOST_PLAN_env_count=18
+ZD_VPATH_HOST_PLAN_bind_count=7
+ZD_VPATH_HOST_PLAN_binds_spec_bytes=266
+ZD_VPATH_HOST_PLAN_guest_hostname=zhengdao
+ZD_VPATH_HOST_PLAN_guest_mem_budget_kb=950563
+ZD_VPATH_HOST_PLAN_arg[0]=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_PLAN_arg[1]=/bin/bash
+ZD_VPATH_HOST_PLAN_arg[2]=-c
+ZD_VPATH_HOST_PLAN_arg[3]=sleep 30
+ZD_VPATH_HOST_PLAN_bind[/dev]=/dev <- /dev (host /dev passthrough)
+ZD_VPATH_HOST_PLAN_bind[/proc]=/proc <- /proc (host /proc passthrough)
+ZD_VPATH_HOST_PLAN_bind[/sys]=/sys <- /sys (host /sys passthrough)
+ZD_VPATH_HOST_PLAN_bind[/dev/shm]=/dev/shm <- /data/data/com.example.zdsvprobe/files/rootfs/run/zd-shm (private 1777 shm backing)
+ZD_VPATH_HOST_PLAN_bind[/root]=/root <- /data/data/com.example.zdsvprobe/files/home (home)
+ZD_VPATH_HOST_PLAN_bind[/workspace]=/workspace <- /data/data/com.example.zdsvprobe/files/workspace (private workspace)
+ZD_VPATH_HOST_PLAN_bind[/opt/zhengdao]=/opt/zhengdao <- /data/data/com.example.zdsvprobe/files/store (guest store root)
+ZD_VPATH_HOST_PLAN_warning=guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 与 /proc/sys/kernel/hostname 仍为宿主视图
+ZD_VPATH_HOST_PLAN_warning=guest_identity_uname=host_view: zd_sv 尚未实现 uname(2) nodename 改写
+ZD_VPATH_HOST_PLAN_warning=tmp_stale_cleanup=not_implemented: 仅保证 rootfs/tmp 真实目录且 1777
+ZD_VPATH_HOST_READY cmd=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so cwd=/data/data/com.example.zdsvprobe/files/rootfs/root guest_cwd=/root guest_program=/bin/bash binds=7 env=18
+ZD_VPATH_HOST_SPAWNED pane_pid=28769 cols=80 rows=24
+ZD_VPATH_HOST_DONE wait_status=-9 exit_code=137 signal=9 timed_out=1 wait_failed=0 bytes=0
+VPATH_P03_TIMEOUT_HOST_EXIT=124
+VPATH_P03_TIMEOUT_RESULT_BEGIN
+ZD_VPATH_HOST_RESULT=1
+ZD_VPATH_HOST_OK=0
+ZD_VPATH_HOST_PLAN_OK=1
+ZD_VPATH_HOST_SPAWN_OK=1
+ZD_VPATH_HOST_CMD=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_CWD=/data/data/com.example.zdsvprobe/files/rootfs/root
+ZD_VPATH_HOST_GUEST_CWD=/root
+ZD_VPATH_HOST_GUEST_PROGRAM=/bin/bash
+ZD_VPATH_HOST_ARGS_COUNT=4
+ZD_VPATH_HOST_ENV_COUNT=18
+ZD_VPATH_HOST_BINDS_COUNT=7
+ZD_VPATH_HOST_BINDS_SPEC_BYTES=266
+ZD_VPATH_HOST_BINDS_SPEC=/dev=/dev,/proc=/proc,/sys=/sys,/dev/shm=/data/data/com.example.zdsvprobe/files/rootfs/run/zd-shm,/root=/data/data/com.example.zdsvprobe/files/home,/workspace=/data/data/com.example.zdsvprobe/files/workspace,/opt/zhengdao=/data/data/com.example.zdsvprobe/files/store
+ZD_VPATH_HOST_FAKE_ROOT=1
+ZD_VPATH_HOST_WS_SHARED=0
+ZD_VPATH_HOST_STORAGE_GRANTED=0
+ZD_VPATH_HOST_COLS=80
+ZD_VPATH_HOST_ROWS=24
+ZD_VPATH_HOST_CELL_W=10
+ZD_VPATH_HOST_CELL_H=20
+ZD_VPATH_HOST_MEM_LIMIT_MB=0
+ZD_VPATH_HOST_SHELL_LOGIN=0
+ZD_VPATH_HOST_PANE_PID=28769
+ZD_VPATH_HOST_WAIT_STATUS=-9
+ZD_VPATH_HOST_EXIT_CODE=137
+ZD_VPATH_HOST_SIGNAL=9
+ZD_VPATH_HOST_WAIT_FAILED=0
+ZD_VPATH_HOST_TIMED_OUT=1
+ZD_VPATH_HOST_OUTPUT_BYTES=0
+ZD_VPATH_HOST_INPUT_BYTES=0
+ZD_VPATH_HOST_PLAN_WARNINGS=guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 与 /proc/sys/kernel/hostname 仍为宿主视图 | guest_identity_uname=host_view: zd_sv 尚未实现 uname(2) nodename 改写 | tmp_stale_cleanup=not_implemented: 仅保证 rootfs/tmp 真实目录且 1777
+VPATH_P03_TIMEOUT_RESULT_END
+ZD_VPATH_P0_3_TIMEOUT_OK
+--VPATH_P03_PERSIST_WRITE--
+ZD_VPATH_HOST_PLAN_cmd=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_PLAN_cwd=/data/data/com.example.zdsvprobe/files/rootfs/root
+ZD_VPATH_HOST_PLAN_guest_cwd=/root
+ZD_VPATH_HOST_PLAN_guest_program=/bin/bash
+ZD_VPATH_HOST_PLAN_args_count=4
+ZD_VPATH_HOST_PLAN_env_count=18
+ZD_VPATH_HOST_PLAN_bind_count=7
+ZD_VPATH_HOST_PLAN_binds_spec_bytes=266
+ZD_VPATH_HOST_PLAN_guest_hostname=zhengdao
+ZD_VPATH_HOST_PLAN_guest_mem_budget_kb=950563
+ZD_VPATH_HOST_PLAN_arg[0]=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_PLAN_arg[1]=/bin/bash
+ZD_VPATH_HOST_PLAN_arg[2]=-c
+ZD_VPATH_HOST_PLAN_arg[3]=printf %s ZD_VPATH_P0_3_PERSIST_TOKEN_7f3a > /root/.zd_vpath_p03_persist
+ZD_VPATH_HOST_PLAN_bind[/dev]=/dev <- /dev (host /dev passthrough)
+ZD_VPATH_HOST_PLAN_bind[/proc]=/proc <- /proc (host /proc passthrough)
+ZD_VPATH_HOST_PLAN_bind[/sys]=/sys <- /sys (host /sys passthrough)
+ZD_VPATH_HOST_PLAN_bind[/dev/shm]=/dev/shm <- /data/data/com.example.zdsvprobe/files/rootfs/run/zd-shm (private 1777 shm backing)
+ZD_VPATH_HOST_PLAN_bind[/root]=/root <- /data/data/com.example.zdsvprobe/files/home (home)
+ZD_VPATH_HOST_PLAN_bind[/workspace]=/workspace <- /data/data/com.example.zdsvprobe/files/workspace (private workspace)
+ZD_VPATH_HOST_PLAN_bind[/opt/zhengdao]=/opt/zhengdao <- /data/data/com.example.zdsvprobe/files/store (guest store root)
+ZD_VPATH_HOST_PLAN_warning=guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 与 /proc/sys/kernel/hostname 仍为宿主视图
+ZD_VPATH_HOST_PLAN_warning=guest_identity_uname=host_view: zd_sv 尚未实现 uname(2) nodename 改写
+ZD_VPATH_HOST_PLAN_warning=tmp_stale_cleanup=not_implemented: 仅保证 rootfs/tmp 真实目录且 1777
+ZD_VPATH_HOST_READY cmd=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so cwd=/data/data/com.example.zdsvprobe/files/rootfs/root guest_cwd=/root guest_program=/bin/bash binds=7 env=18
+ZD_VPATH_HOST_SPAWNED pane_pid=28777 cols=80 rows=24
+ZD_VPATH_HOST_DONE wait_status=0 exit_code=0 signal=0 timed_out=0 wait_failed=0 bytes=0
+VPATH_P03_PERSIST_WRITE_HOST_EXIT=0
+VPATH_P03_PERSIST_WRITE_RESULT_BEGIN
+ZD_VPATH_HOST_RESULT=1
+ZD_VPATH_HOST_OK=1
+ZD_VPATH_HOST_PLAN_OK=1
+ZD_VPATH_HOST_SPAWN_OK=1
+ZD_VPATH_HOST_CMD=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_CWD=/data/data/com.example.zdsvprobe/files/rootfs/root
+ZD_VPATH_HOST_GUEST_CWD=/root
+ZD_VPATH_HOST_GUEST_PROGRAM=/bin/bash
+ZD_VPATH_HOST_ARGS_COUNT=4
+ZD_VPATH_HOST_ENV_COUNT=18
+ZD_VPATH_HOST_BINDS_COUNT=7
+ZD_VPATH_HOST_BINDS_SPEC_BYTES=266
+ZD_VPATH_HOST_BINDS_SPEC=/dev=/dev,/proc=/proc,/sys=/sys,/dev/shm=/data/data/com.example.zdsvprobe/files/rootfs/run/zd-shm,/root=/data/data/com.example.zdsvprobe/files/home,/workspace=/data/data/com.example.zdsvprobe/files/workspace,/opt/zhengdao=/data/data/com.example.zdsvprobe/files/store
+ZD_VPATH_HOST_FAKE_ROOT=1
+ZD_VPATH_HOST_WS_SHARED=0
+ZD_VPATH_HOST_STORAGE_GRANTED=0
+ZD_VPATH_HOST_COLS=80
+ZD_VPATH_HOST_ROWS=24
+ZD_VPATH_HOST_CELL_W=10
+ZD_VPATH_HOST_CELL_H=20
+ZD_VPATH_HOST_MEM_LIMIT_MB=0
+ZD_VPATH_HOST_SHELL_LOGIN=0
+ZD_VPATH_HOST_PANE_PID=28777
+ZD_VPATH_HOST_WAIT_STATUS=0
+ZD_VPATH_HOST_EXIT_CODE=0
+ZD_VPATH_HOST_SIGNAL=0
+ZD_VPATH_HOST_WAIT_FAILED=0
+ZD_VPATH_HOST_TIMED_OUT=0
+ZD_VPATH_HOST_OUTPUT_BYTES=0
+ZD_VPATH_HOST_INPUT_BYTES=0
+ZD_VPATH_HOST_PLAN_WARNINGS=guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 与 /proc/sys/kernel/hostname 仍为宿主视图 | guest_identity_uname=host_view: zd_sv 尚未实现 uname(2) nodename 改写 | tmp_stale_cleanup=not_implemented: 仅保证 rootfs/tmp 真实目录且 1777
+VPATH_P03_PERSIST_WRITE_RESULT_END
+--VPATH_P03_PERSIST_READ--
+ZD_VPATH_HOST_PLAN_cmd=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_PLAN_cwd=/data/data/com.example.zdsvprobe/files/rootfs/root
+ZD_VPATH_HOST_PLAN_guest_cwd=/root
+ZD_VPATH_HOST_PLAN_guest_program=/bin/bash
+ZD_VPATH_HOST_PLAN_args_count=4
+ZD_VPATH_HOST_PLAN_env_count=18
+ZD_VPATH_HOST_PLAN_bind_count=7
+ZD_VPATH_HOST_PLAN_binds_spec_bytes=266
+ZD_VPATH_HOST_PLAN_guest_hostname=zhengdao
+ZD_VPATH_HOST_PLAN_guest_mem_budget_kb=950563
+ZD_VPATH_HOST_PLAN_arg[0]=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_PLAN_arg[1]=/bin/bash
+ZD_VPATH_HOST_PLAN_arg[2]=-c
+ZD_VPATH_HOST_PLAN_arg[3]=cat /root/.zd_vpath_p03_persist; rm -f /root/.zd_vpath_p03_persist
+ZD_VPATH_HOST_PLAN_bind[/dev]=/dev <- /dev (host /dev passthrough)
+ZD_VPATH_HOST_PLAN_bind[/proc]=/proc <- /proc (host /proc passthrough)
+ZD_VPATH_HOST_PLAN_bind[/sys]=/sys <- /sys (host /sys passthrough)
+ZD_VPATH_HOST_PLAN_bind[/dev/shm]=/dev/shm <- /data/data/com.example.zdsvprobe/files/rootfs/run/zd-shm (private 1777 shm backing)
+ZD_VPATH_HOST_PLAN_bind[/root]=/root <- /data/data/com.example.zdsvprobe/files/home (home)
+ZD_VPATH_HOST_PLAN_bind[/workspace]=/workspace <- /data/data/com.example.zdsvprobe/files/workspace (private workspace)
+ZD_VPATH_HOST_PLAN_bind[/opt/zhengdao]=/opt/zhengdao <- /data/data/com.example.zdsvprobe/files/store (guest store root)
+ZD_VPATH_HOST_PLAN_warning=guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 与 /proc/sys/kernel/hostname 仍为宿主视图
+ZD_VPATH_HOST_PLAN_warning=guest_identity_uname=host_view: zd_sv 尚未实现 uname(2) nodename 改写
+ZD_VPATH_HOST_PLAN_warning=tmp_stale_cleanup=not_implemented: 仅保证 rootfs/tmp 真实目录且 1777
+ZD_VPATH_HOST_READY cmd=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so cwd=/data/data/com.example.zdsvprobe/files/rootfs/root guest_cwd=/root guest_program=/bin/bash binds=7 env=18
+ZD_VPATH_HOST_SPAWNED pane_pid=28781 cols=80 rows=24
+ZD_VPATH_P0_3_PERSIST_TOKEN_7f3aZD_VPATH_HOST_DONE wait_status=0 exit_code=0 signal=0 timed_out=0 wait_failed=0 bytes=32
+VPATH_P03_PERSIST_READ_HOST_EXIT=0
+VPATH_P03_PERSIST_READ_RESULT_BEGIN
+ZD_VPATH_HOST_RESULT=1
+ZD_VPATH_HOST_OK=1
+ZD_VPATH_HOST_PLAN_OK=1
+ZD_VPATH_HOST_SPAWN_OK=1
+ZD_VPATH_HOST_CMD=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_CWD=/data/data/com.example.zdsvprobe/files/rootfs/root
+ZD_VPATH_HOST_GUEST_CWD=/root
+ZD_VPATH_HOST_GUEST_PROGRAM=/bin/bash
+ZD_VPATH_HOST_ARGS_COUNT=4
+ZD_VPATH_HOST_ENV_COUNT=18
+ZD_VPATH_HOST_BINDS_COUNT=7
+ZD_VPATH_HOST_BINDS_SPEC_BYTES=266
+ZD_VPATH_HOST_BINDS_SPEC=/dev=/dev,/proc=/proc,/sys=/sys,/dev/shm=/data/data/com.example.zdsvprobe/files/rootfs/run/zd-shm,/root=/data/data/com.example.zdsvprobe/files/home,/workspace=/data/data/com.example.zdsvprobe/files/workspace,/opt/zhengdao=/data/data/com.example.zdsvprobe/files/store
+ZD_VPATH_HOST_FAKE_ROOT=1
+ZD_VPATH_HOST_WS_SHARED=0
+ZD_VPATH_HOST_STORAGE_GRANTED=0
+ZD_VPATH_HOST_COLS=80
+ZD_VPATH_HOST_ROWS=24
+ZD_VPATH_HOST_CELL_W=10
+ZD_VPATH_HOST_CELL_H=20
+ZD_VPATH_HOST_MEM_LIMIT_MB=0
+ZD_VPATH_HOST_SHELL_LOGIN=0
+ZD_VPATH_HOST_PANE_PID=28781
+ZD_VPATH_HOST_WAIT_STATUS=0
+ZD_VPATH_HOST_EXIT_CODE=0
+ZD_VPATH_HOST_SIGNAL=0
+ZD_VPATH_HOST_WAIT_FAILED=0
+ZD_VPATH_HOST_TIMED_OUT=0
+ZD_VPATH_HOST_OUTPUT_BYTES=32
+ZD_VPATH_HOST_INPUT_BYTES=0
+ZD_VPATH_HOST_PLAN_WARNINGS=guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 与 /proc/sys/kernel/hostname 仍为宿主视图 | guest_identity_uname=host_view: zd_sv 尚未实现 uname(2) nodename 改写 | tmp_stale_cleanup=not_implemented: 仅保证 rootfs/tmp 真实目录且 1777
+VPATH_P03_PERSIST_READ_RESULT_END
+ZD_VPATH_P0_3_PERSIST_OK
+--VPATH_P03_LOGIN_SHELL--
+ZD_VPATH_HOST_PLAN_cmd=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_PLAN_cwd=/data/data/com.example.zdsvprobe/files/rootfs/root
+ZD_VPATH_HOST_PLAN_guest_cwd=/root
+ZD_VPATH_HOST_PLAN_guest_program=/bin/bash
+ZD_VPATH_HOST_PLAN_args_count=4
+ZD_VPATH_HOST_PLAN_env_count=18
+ZD_VPATH_HOST_PLAN_bind_count=7
+ZD_VPATH_HOST_PLAN_binds_spec_bytes=266
+ZD_VPATH_HOST_PLAN_guest_hostname=zhengdao
+ZD_VPATH_HOST_PLAN_guest_mem_budget_kb=950563
+ZD_VPATH_HOST_PLAN_arg[0]=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_PLAN_arg[1]=/bin/bash
+ZD_VPATH_HOST_PLAN_arg[2]=-lc
+ZD_VPATH_HOST_PLAN_arg[3]=exec /bin/bash -l
+ZD_VPATH_HOST_PLAN_bind[/dev]=/dev <- /dev (host /dev passthrough)
+ZD_VPATH_HOST_PLAN_bind[/proc]=/proc <- /proc (host /proc passthrough)
+ZD_VPATH_HOST_PLAN_bind[/sys]=/sys <- /sys (host /sys passthrough)
+ZD_VPATH_HOST_PLAN_bind[/dev/shm]=/dev/shm <- /data/data/com.example.zdsvprobe/files/rootfs/run/zd-shm (private 1777 shm backing)
+ZD_VPATH_HOST_PLAN_bind[/root]=/root <- /data/data/com.example.zdsvprobe/files/home (home)
+ZD_VPATH_HOST_PLAN_bind[/workspace]=/workspace <- /data/data/com.example.zdsvprobe/files/workspace (private workspace)
+ZD_VPATH_HOST_PLAN_bind[/opt/zhengdao]=/opt/zhengdao <- /data/data/com.example.zdsvprobe/files/store (guest store root)
+ZD_VPATH_HOST_PLAN_warning=guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 与 /proc/sys/kernel/hostname 仍为宿主视图
+ZD_VPATH_HOST_PLAN_warning=guest_identity_uname=host_view: zd_sv 尚未实现 uname(2) nodename 改写
+ZD_VPATH_HOST_PLAN_warning=tmp_stale_cleanup=not_implemented: 仅保证 rootfs/tmp 真实目录且 1777
+ZD_VPATH_HOST_READY cmd=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so cwd=/data/data/com.example.zdsvprobe/files/rootfs/root guest_cwd=/root guest_program=/bin/bash binds=7 env=18
+ZD_VPATH_HOST_SPAWNED pane_pid=28786 cols=80 rows=24
+pwd
+stty size
+echo ZD_VPATH_P0_3_LOGIN_OK
+exit
+[?2004hroot@localhost:~# pwd
+[?2004l
+/root
+[?2004hroot@localhost:~# stty size
+[?2004l
+24 80
+[?2004hroot@localhost:~# echo ZD_VPATH_P0_3_LOGIN_OK
+[?2004l
+ZD_VPATH_P0_3_LOGIN_OK
+[?2004hroot@localhost:~# exit
+[?2004l
+logout
+ZD_VPATH_HOST_DONE wait_status=0 exit_code=0 signal=0 timed_out=0 wait_failed=0 bytes=288
+VPATH_P03_LOGIN_SHELL_HOST_EXIT=0
+VPATH_P03_LOGIN_SHELL_RESULT_BEGIN
+ZD_VPATH_HOST_RESULT=1
+ZD_VPATH_HOST_OK=1
+ZD_VPATH_HOST_PLAN_OK=1
+ZD_VPATH_HOST_SPAWN_OK=1
+ZD_VPATH_HOST_CMD=/data/app/~~PyTAL52yRt2CAuJ7HkuSkw==/com.example.zdsvprobe-c0doshbiz1nMwzrKOHadQA==/lib/arm64/libzd_sv_launch.so
+ZD_VPATH_HOST_CWD=/data/data/com.example.zdsvprobe/files/rootfs/root
+ZD_VPATH_HOST_GUEST_CWD=/root
+ZD_VPATH_HOST_GUEST_PROGRAM=/bin/bash
+ZD_VPATH_HOST_ARGS_COUNT=4
+ZD_VPATH_HOST_ENV_COUNT=18
+ZD_VPATH_HOST_BINDS_COUNT=7
+ZD_VPATH_HOST_BINDS_SPEC_BYTES=266
+ZD_VPATH_HOST_BINDS_SPEC=/dev=/dev,/proc=/proc,/sys=/sys,/dev/shm=/data/data/com.example.zdsvprobe/files/rootfs/run/zd-shm,/root=/data/data/com.example.zdsvprobe/files/home,/workspace=/data/data/com.example.zdsvprobe/files/workspace,/opt/zhengdao=/data/data/com.example.zdsvprobe/files/store
+ZD_VPATH_HOST_FAKE_ROOT=1
+ZD_VPATH_HOST_WS_SHARED=0
+ZD_VPATH_HOST_STORAGE_GRANTED=0
+ZD_VPATH_HOST_COLS=80
+ZD_VPATH_HOST_ROWS=24
+ZD_VPATH_HOST_CELL_W=10
+ZD_VPATH_HOST_CELL_H=20
+ZD_VPATH_HOST_MEM_LIMIT_MB=0
+ZD_VPATH_HOST_SHELL_LOGIN=1
+ZD_VPATH_HOST_PANE_PID=28786
+ZD_VPATH_HOST_WAIT_STATUS=0
+ZD_VPATH_HOST_EXIT_CODE=0
+ZD_VPATH_HOST_SIGNAL=0
+ZD_VPATH_HOST_WAIT_FAILED=0
+ZD_VPATH_HOST_TIMED_OUT=0
+ZD_VPATH_HOST_OUTPUT_BYTES=288
+ZD_VPATH_HOST_INPUT_BYTES=47
+ZD_VPATH_HOST_PLAN_WARNINGS=guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 与 /proc/sys/kernel/hostname 仍为宿主视图 | guest_identity_uname=host_view: zd_sv 尚未实现 uname(2) nodename 改写 | tmp_stale_cleanup=not_implemented: 仅保证 rootfs/tmp 真实目录且 1777
+VPATH_P03_LOGIN_SHELL_RESULT_END
+ZD_VPATH_P0_3_LOGIN_SHELL_OK
+ZD_VPATH_P0_3_HARD_GATE_FAIL=1
+--APT--
+apt 3.0.4 (arm64)
+Supported modules:
+*Ver: Standard .deb
+*Pkg:  Debian dpkg interface (Priority 30)
+ Pkg:  Debian APT solver interface (Priority -1000)
+ Pkg:  Debian APT planner interface (Priority -1000)
+ S.L: 'deb' Debian binary tree
+ S.L: 'deb-src' Debian source tree
+ Idx: Debian Source Index
+ Idx: Debian Package Index
+ Idx: Debian Translation Index
+ Idx: Debian dpkg status file
+ Idx: Debian deb file
+ Idx: Debian dsc file
+ Idx: Debian control file
+ Idx: EDSP scenario file
+ Idx: EIPP scenario file
+APT_EXIT=0
+--DPKG--
+bash	5.2.37-2+b10
+DPKG_EXIT=0
+--PYTHON--
+PY_OK 3.13.5 True PY_IO_OK
+PYTHON_EXIT=0
+--PY_MP--
+/usr/lib/python3.13/signal.py:71: RuntimeWarning: invalid signal number 32, please use valid_signals()
+  sigs_set = _signal.pthread_sigmask(how, mask)
+PY_MP_OK
+PY_MP_EXIT=0
+--NODE--
+NODE_OK v26.15.1 true
+NODE_EXIT=0
+--NPM--
+11.21.3
+NPM_EXIT=0
+--PY_SCRIPT--
+PY_DIRECT_OK
+PY_SCRIPT_EXIT=0
+--UV--
+uv 0.14.0 (aarch64-unknown-linux-gnu)
+UV_EXIT=0
+ALL_EXIT_OK=0
+PROBE_DONE=1
