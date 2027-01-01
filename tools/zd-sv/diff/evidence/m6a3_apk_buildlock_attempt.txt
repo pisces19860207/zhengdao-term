@@ -1,0 +1,25 @@
+== QA candidate APK build attempt (B item): build-lock queue/acquire with -Heavy ==
+command: pwsh -NoProfile -File _zd-toolroom\02-build\build-lock.ps1 -Repo C:\Users\guoli\AndroidStudioProjects\wt-zd-vseat-rustify-phase6 -Slots 2 -TimeoutMin 3 -Acquire -Heavy -RunTag ':app:assembleVseatqaRel' -LeaseMin 60
+windowUtc: 2027-01-01T10:06:38Z .. 2027-01-01T10:09:41Z (local 18:06:38 .. 18:09:41 +08:00), elapsedSec=183
+exit=2 (build-lock: 等到超时 —— 资源闸未满足，槽未获取、Gradle 未启动)
+note: 交付单示例为 `build-lock.ps1 -Heavy -Run ':app:assembleVseatqaRel'`；读 v13 源码（第 1333 行）确认 -Run 分支递归调用 -Acquire 时未转发 -Heavy/-MinFreeMb，-Heavy 在 -Run 模式下不生效（会绕过 heavy 互斥与内存闸）。故本单改用等价的 `-Acquire -Heavy` 真实排队，未绕过、未杀他人构建。
+note: 内存闸要求 max(3GB, 25% x total) = 3.8GB（15.4GB 主机）；三次回声期间空闲内存 0.9/1.0/1.1/1.2/1.3GB，最终 1.4GB，均 < 3.8GB。
+note: slot 1 由 pid 23740（host=小信多多 run=1487-local-review, lease 至 2027-01-01T19:25:42Z）持有且 heartbeat alive（39-119s）；heavy 锁由同一 pid 持有。
+note: 排队票据已在超时退出时清除（finally Remove-QueueTicket）；未获取槽、未改锁文件、未触碰 heavy 锁。
+---
+| repo: C:\Users\guoli\AndroidStudioProjects\wt-zd-vseat-rustify-phase6
+| ps: 7.7.0 (PSEdition=Core)
+| boot: 2026-12-31T10:05:50Z (UTC), cross-boot cutoff 2026-12-31T10:03:50Z (lock older than this = leftover from a previous boot)
+| 2027-01-01T18:06:38+08:00 waiting: slot 1: pid=23740 host=小信多多 run=1487-local-review owner=小信多多/23740 age=40.9min heartbeat=55s ago (alive)
+| 2027-01-01T18:06:38+08:00 mem: waiting — free RAM 0.9GB < required 3.8GB for -Heavy (drain other builds/daemons first)
+| 2027-01-01T18:07:10+08:00 waiting: slot 1: pid=23740 host=小信多多 run=1487-local-review owner=小信多多/23740 age=41.5min heartbeat=87s ago (alive)
+| 2027-01-01T18:07:10+08:00 mem: waiting — free RAM 1.0GB < required 3.8GB for -Heavy (drain other builds/daemons first)
+| 2027-01-01T18:07:42+08:00 waiting: slot 1: pid=23740 host=小信多多 run=1487-local-review owner=小信多多/23740 age=42.0min heartbeat=119s ago (alive)
+| 2027-01-01T18:07:42+08:00 mem: waiting — free RAM 1.1GB < required 3.8GB for -Heavy (drain other builds/daemons first)
+| 2027-01-01T18:08:14+08:00 waiting: slot 1: pid=23740 host=小信多多 run=1487-local-review owner=小信多多/23740 age=42.5min heartbeat=31s ago (alive)
+| 2027-01-01T18:08:14+08:00 mem: waiting — free RAM 1.1GB < required 3.8GB for -Heavy (drain other builds/daemons first)
+| 2027-01-01T18:08:46+08:00 waiting: slot 1: pid=23740 host=小信多多 run=1487-local-review owner=小信多多/23740 age=43.1min heartbeat=62s ago (alive)
+| 2027-01-01T18:08:46+08:00 mem: waiting — free RAM 1.2GB < required 3.8GB for -Heavy (drain other builds/daemons first)
+| 2027-01-01T18:09:18+08:00 waiting: slot 1: pid=23740 host=小信多多 run=1487-local-review owner=小信多多/23740 age=43.6min heartbeat=94s ago (alive)
+| 2027-01-01T18:09:18+08:00 mem: waiting — free RAM 1.3GB < required 3.8GB for -Heavy (drain other builds/daemons first)
+| timeout: not enough free RAM (1.4GB < 3.8GB) for -Heavy

@@ -1,0 +1,35 @@
+== m6a3_apk_source_precheck: SOURCE-SIDE preconditions only (NOT APK content; APK NOT BUILT) ==
+capturedUtc=2027-01-01T10:11:05Z
+head=523c566b29c3315af1a803b43572c18a3f4a1c5e branch=feat/zd-vseat-rustify-phase6-20270101
+--- QA candidate jniLibs (inputs to :app:assembleVseatqaRel) ---
+53681f137edf3d25c7ede413472e781f1687e9f8f4d0ad3b8510f12ccd3c9313  943392 bytes  terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv.so
+d8193372e9ca73c7ec37544a2b5a3e5277fbe402186734de50f62fba3db10d0f  196648 bytes  terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv_launch.so
+6864a8f958d63eec264980c522e8d059cb6a7cea4b764376d7b7dfd044eb4edc  14062776 bytes  native-core/src/vseatqa/jniLibs/arm64-v8a/libzd_jni.so
+5d03c795723627940ba69dda7eae4cfe55d3960a55f2a6ef0c8a26bbf06a84da  14225448 bytes  native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so
+c65711968e70a0076d84392e1b3d333d36e8dfb3057f474c3ce862f68fcda6a4  785960 bytes  terminal-core/src/main/jniLibs/arm64-v8a/libzd_proot.so
+--- candidate launcher static inspection (llvm-readelf/llvm-nm on source artifact, not APK) ---
+bytes_count[ZD_ENGINE_IMPL=rust-m5]=1
+bytes_count[ZD_ENGINE_IMPL=]=1
+bytes_count[_oracle_c]=0
+bytes_count[libzd_sv.so]=0
+bytes_count[LD_PRELOAD]=0
+file_bytes=196648
+LOAD headers:
+  Type           Offset   VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align
+  LOAD           0x000000 0x0000000000000000 0x0000000000000000 0x006760 0x006760 R   0x4000
+  LOAD           0x006760 0x000000000000a760 0x000000000000a760 0x027440 0x027440 R E 0x4000
+  LOAD           0x02dbc0 0x0000000000035bc0 0x0000000000035bc0 0x001348 0x002440 RW  0x4000
+  LOAD           0x02ef08 0x000000000003af08 0x000000000003af08 0x000860 0x2885e8 RW  0x4000
+NEEDED:
+  0x0000000000000001 (NEEDED)       Shared library: [libc.so]
+dynsym _oracle_c count=0
+--- app/build.gradle.kts packaging (unchanged) ---
+app/build.gradle.kts:95: // vseatqa jniLibs 目录里保留的 M5 纯 Rust libzd_sv.so 仅作测试夹具/档案（不删文件），
+app/build.gradle.kts:97: excludes += "**/libzd_sv.so"
+--- ENGINE default (unchanged) ---
+rust/zdjni/src/vseat_backend.rs:14: pub const ENGINE_LEGACY: u8 = 0;
+rust/zdjni/src/vseat_backend.rs:45: const DEFAULT_ENGINE_MODE: u8 = ENGINE_LEGACY;
+terminal-core/src/main/kotlin/com/example/zhengdao/zd/terminal/SessionHostNative.kt:16: const val ENGINE_LEGACY = 0
+--- APK content / signature / device smoke checks ---
+NOT_RUN: :app:assembleVseatqaRel not executed (heavy lock held + free RAM below 3.8GB gate; see m6a3_apk_buildlock_attempt.txt / m6a3_apk_buildlock_status.txt); no APK produced => in-APK lib list, libzd_sv.so==0, apksigner/aapt2, install smoke all NOT_RUN
+app/build/outputs/apk exists=False

@@ -91,12 +91,13 @@
     </properties>
     <testcase name="missing_set_equals_m45_baseline_28" classname="markers" status="run"/>
   </testsuite>
-  <testsuite name="apk_build_candidate" hostname="windows-x86_64" tests="1" failures="0" errors="0" skipped="1" time="0">
+  <testsuite name="apk_build_candidate" hostname="windows-x86_64" tests="1" failures="0" errors="0" skipped="1" time="183">
     <properties>
-      <property name="cmd" value="build-lock.ps1 -Heavy -Run ':app:assembleVseatqaRel'（QA 候选 APK）"/>
-      <property name="result" value="NOT_RUN：heavy 槽被 pid 23740（run=1487-local-review，lease 至 2027-01-01T19:25:42Z，heartbeat alive）持有且主机空闲内存 0.9–2.0GB &lt; 3.85GB；不抢跑不杀他人构建"/>
-      <property name="next" value="heavy 释放且空闲内存 ≥3.85GB 后执行；候选源件已就绪（QA libzd_sv_launch.so 196,648 B d8193372…0d0f、libzd_sv.so 保持 M5 53681f13…9313，PROVENANCE §4 已同步，app packaging 排除 libzd_sv.so）"/>
-      <property name="evidence" value="tools/zd-sv/diff/evidence/m6a2_buildlock_status.txt"/>
+      <property name="cmd" value="build-lock.ps1 -Repo &lt;wt&gt; -Slots 2 -TimeoutMin 3 -Acquire -Heavy -RunTag ':app:assembleVseatqaRel' -LeaseMin 60（v13 的 -Run 分支不转发 -Heavy，故用等价 -Acquire -Heavy；未绕过、未杀对端构建）"/>
+      <property name="result" value="NOT_RUN：2027-01-01T10:06:38Z..10:09:41Z 实测排队 183s 超时 exit=2（timeout: not enough free RAM (1.4GB &lt; 3.8GB) for -Heavy）；heavy 锁仍由 pid 23740（run=1487-local-review，startedAt 2027-01-01T09:25:42Z，lease 至 2027-01-01T19:25:42Z，heartbeat alive）持有；内存闸期间 free RAM 0.9–1.4GB &lt; 3.84GB；未取槽、未启动 Gradle、无 APK 产物；包内 lib 清单/libzd_sv.so==0/启动器 SHA/apksigner/aapt2/安装冒烟全部 NOT_RUN"/>
+      <property name="notes" value="10:10:41Z 快照：slot1 alive（hb 59s）/ slot2 free / mem free 1.3GB / heavy HELD pid=23740 / queue empty；对端 GradleDaemon pid 18004（-Xmx4g，WS 4.5GB）在跑 :app:testDebugUnitTest :app:detekt* :app:lintDebug :app:compileReleaseKotlin（D:\zd-build\logs\1487-review.log mtime 2027-01-01T18:00:13 本地，停在 lintAnalyzeDebug）；app/build/outputs/apk 不存在；候选源件预检：vseatqa libzd_sv_launch.so 196648 B / d8193372…0d0f、libzd_sv.so 943392 B / 53681f13…9313（packaging 排除）、QA/生产 libzd_jni.so 6864a8f9…4edc / 5d03c795…84da、ENGINE_LEGACY=0 默认未改——仅源侧前置条件，不是 APK 证据"/>
+      <property name="next" value="heavy 释放且 free RAM ≥ 3.84GB 后：-Acquire -Heavy -RunTag ':app:assembleVseatqaRel' -LeaseMin 90 持槽 → gradlew.bat :app:assembleVseatqaRel --console=plain → -Release -Slot k（或修工具 -Run 转发 -Heavy）；随后补包内容/签名/冒烟读数，B 才可判过"/>
+      <property name="evidence" value="tools/zd-sv/diff/evidence/m6a3_apk_buildlock_attempt.txt; m6a3_apk_buildlock_status.txt; m6a3_apk_source_precheck.txt; m6a3_gates.txt"/>
     </properties>
     <testcase name="assembleVseatqaRel" classname="apk" status="skipped"/>
   </testsuite>

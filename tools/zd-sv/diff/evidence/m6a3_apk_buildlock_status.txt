@@ -1,0 +1,24 @@
+== build-lock snapshot (B item APK build) ==
+capturedUtc=2027-01-01T10:10:41Z
+--- build-lock.ps1 -Status ---
+repo: C:\Users\guoli\AndroidStudioProjects\wt-zd-vseat-rustify-phase6
+ps: 7.7.0 (PSEdition=Core)
+boot: 2026-12-31T10:05:50Z (UTC), cross-boot cutoff 2026-12-31T10:03:50Z (lock older than this = leftover from a previous boot)
+slot 1: pid=23740 host=小信多多 run=1487-local-review startedAt=2027-01-01T09:25:42.498Z heartbeat=59s ago (alive)
+        lock-age=45.0min hb-age=59s hb-period=120s pid-start=2027-01-01T09:25:41.159Z fmt=v2 tree=D:\zd-build\wt-1487-tree lease=600min (ends 2027-01-01T19:25:42Z, 555min left)
+        verdict: alive — owner process alive: owner pid 23740 alive and start time matches; heartbeat 59s ago (< 3x120s=360s)
+slot 2: free
+slot 3: unmanaged (beyond -Slots 2): new
+mem: free 1.3GB / total 15.4GB (heavy needs >= max(3GB, 25% total) unless -MinFreeMb)
+heavy: HELD pid=23740 | host=小信多多 pid=23740 at=2027-01-01T09:25:42.584Z
+queue: empty
+--- .build-heavy raw ---
+host=小信多多 pid=23740 at=2027-01-01T09:25:42.584Z
+--- heavy owner / gradle peer processes ---
+pid=23740 ppid=23584 name=pwsh.exe wsMB=7 origin=D:\tools\PowerShell-7.7.0-win-x64\pwsh.exe -NoLogo -NoProfile -NonInteractive -Command "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new($false); & 'C
+pid=25664 ppid=10840 name=java.exe wsMB=1 origin="D:\Program Files\Android\Android Studio1\jbr/bin/java.exe"  "-Xmx64m" "-Xms64m"  -Dorg.gradle.daemon.registry.base=C:/tmp/wt1487-daemons -Dorg.gradle.jvmargs=-Xmx4g "-Dorg.gradle.appname=gradlew" -classpath "" -jar "D:\
+pid=18004 ppid=25664 name=java.exe wsMB=4526 origin="D:\Program Files\Android\Android Studio1\jbr\bin\java.exe" --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.lang.invoke=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.pref
+--- peer log ---
+log=D:\zd-build\logs\1487-review.log bytes=459536 mtime=2027-01-01T18:00:13 local
+--- APK outputs present? ---
+app\build\outputs\apk exists=False
