@@ -39,7 +39,9 @@ if [[ "$CLANG_HOST" != *.exe && -f "$CLANG_HOST.exe" ]]; then CLANG_HOST="$CLANG
 echo "== build zd_sv pure Rust cdylib (ffi,pure, arm64)"
 (
   cd "$HERE/../../rust/zd_sv"
-  RUSTFLAGS="-C linker=$CLANG_HOST -C link-arg=--target=$TARGET -C link-arg=-Wl,-z,max-page-size=16384" \
+  # 显式 DT_NEEDED libc.so：否则 bionic 加载 LD_PRELOAD cdylib 时 .init_array
+  # 早于 libc environ 初始化，zdsv_init 内 getenv("ZD_SV_ROOT") 恒为 NULL。
+  RUSTFLAGS="-C linker=$CLANG_HOST -C link-arg=--target=$TARGET -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--no-as-needed -C link-arg=-lc -C link-arg=-Wl,--as-needed" \
   cargo build --lib --no-default-features --features ffi,pure --release --offline --locked \
     --target aarch64-linux-android -j 2
 )

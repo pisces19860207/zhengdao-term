@@ -71,3 +71,19 @@ M4.5/M5a（虚席 guest 桥 zd_sv::vseat）证据（2027-01-01，真机 AD3J0238
 - 开发期缺陷（已修复并记入报告）：首版 handle_ppoll_syscall 回写 guest pollfd 数组时误写整个
   mmap 页（4096 B）而非 nfds*8 字节，导致 guest 栈越界 EFAULT、ppoll 全部 -1 并连带 epoll/tui_watch
   失败；改为写 `&map.as_slice()[..bytes]` 后真机直跑 51/51 PASS、两臂 run-probe 同读数。
+
+M5（2027-01-01，真机 AD3J023824001723，rootfs debian-13.8-base-arm64，HEAD bae3497）：
+- m5_pure_app_result.txt / m5_oracle_app_result.txt  两臂全量 run-probe app_result：
+  pure 臂 `ZD_ENGINE_IMPL=pure`（纯 Rust cdylib 943,392 B / `53681f137edf…9313`，标识
+  `ZD_ENGINE_IMPL=rust-m5`，`_oracle_c` 0，QA `libzd_sv.so` 逐字节同 SHA）；oracle 臂
+  `ZD_ENGINE_IMPL=oracle`（133,720 B / `53987072644c…765f`，三处 `oracle-c`）。
+  两臂均 51/51 PASS、7/7 T35A HARD_GATE_OK、4 类 FAILS=0、PATH_OK 114 /
+  PATHFUZZ 950(503,142,211) / POLICY 98 / EXEC_OK 44(malformed 19)、PROBE_DONE=1。
+- m5_pure_run_probe.txt / m5_oracle_run_probe.txt / m5_build_pure.txt / m5_build_oracle.txt
+  两臂完整 run-probe 日志与构建日志（141 项固定硬门标记、缺失集合均 28 项 M4.5 已知环境项、
+  0 新增）。
+- m5_compare.txt      `m45-compare-readings.py <oracle> <pure>` 输出 `M45_COMPARE_RESULT=OK`、
+  规范化 vseat 359 行 only_c=0 only_r=0，附缺失集合汇总。
+- m5_library_evidence.txt   两枚库字节数/SHA/标识/符号/ELF 对齐、设备/rootfs/HEAD/时刻。
+- 复现对照：ZD_ENGINE_IMPL=pure|oracle bash tools/zd-sv/probe/run-probe.sh <out-dir>；
+  python3 tools/zd-sv/diff/m45-compare-readings.py <oracle_app_result> <pure_app_result>。

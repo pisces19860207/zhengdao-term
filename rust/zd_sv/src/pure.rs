@@ -202,7 +202,13 @@ pub extern "C" fn zd_c_is_internal_fd(fd: i32) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn zd_c_zfd_alive(fd: i32) -> i32 {
-    crate::sys::zfd_alive(fd) as i32
+    // 不能直接调 crate::sys::zfd_alive（它会回调本 glue 造成无限递归）；
+    // 与 C zfd_alive（zd_sv.c:1024）一致，经 gate6(fcntl F_GETFD) 探测。
+    if fd < 0 {
+        return 0;
+    }
+    let r = tramp::gate6(m::NR_FCNTL, fd as i64, m::F_GETFD, 0, 0, 0, 0);
+    (r >= 0) as i32
 }
 
 #[no_mangle]
@@ -459,13 +465,13 @@ pub extern "C" fn zd_c_guest_exe_mut_ptr() -> *mut u8 {
 
 #[no_mangle]
 pub extern "C" fn zd_c_addr_gate_start() -> u64 {
-    // SAFETY: 取引擎 gate 汇编符号地址。
-    unsafe { &tramp::zdsv_gate_start as *const _ as u64 }
+    // 函数项直接转裸指针取代码地址（不能用 `&fn_item`：那是 ZST 函数项地址，不是符号地址）。
+    tramp::zdsv_gate_start as *const () as u64
 }
 #[no_mangle]
 pub extern "C" fn zd_c_addr_gate_end() -> u64 {
-    // SAFETY: 取 gate 尾符号地址（同 4GB 段内由 install_filter 校验）。
-    unsafe { &tramp::zdsv_gate_end_sym as *const _ as u64 }
+    // SAFETY: addr_of! 取 extern 静态符号地址而不解引用（同 4GB 段内由 install_filter 校验）。
+    unsafe { core::ptr::addr_of!(tramp::zdsv_gate_end_sym) as u64 }
 }
 #[no_mangle]
 pub extern "C" fn zd_c_addr_sigsys_handler() -> u64 {
@@ -473,8 +479,7 @@ pub extern "C" fn zd_c_addr_sigsys_handler() -> u64 {
 }
 #[no_mangle]
 pub extern "C" fn zd_c_addr_exec_trampoline() -> u64 {
-    // SAFETY: 取 exec trampoline 汇编符号地址。
-    unsafe { &tramp::zdsv_exec_trampoline as *const _ as u64 }
+    tramp::zdsv_exec_trampoline as *const () as u64
 }
 
 #[no_mangle]

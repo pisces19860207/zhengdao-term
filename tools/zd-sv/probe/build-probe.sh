@@ -195,7 +195,8 @@ if [ "$ZD_ENGINE_IMPL" = "pure" ]; then
     cd "$REPO_ROOT/rust/zd_sv"
     TMP="$(host_path "$OUT/.rust-tmp")" TEMP="$(host_path "$OUT/.rust-tmp")" \
     TMPDIR="$(host_path "$OUT/.rust-tmp")" \
-    RUSTFLAGS="-C linker=$CLANG -C link-arg=--target=aarch64-linux-android35 -C link-arg=-Wl,-z,max-page-size=16384" \
+    # 显式 DT_NEEDED libc.so：保证 LD_PRELOAD .init_array 执行时 bionic environ 已就绪。
+    RUSTFLAGS="-C linker=$CLANG -C link-arg=--target=aarch64-linux-android35 -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--no-as-needed -C link-arg=-lc -C link-arg=-Wl,--as-needed" \
     cargo build --lib --no-default-features --features ffi,pure --release --offline --locked \
       --target aarch64-linux-android -j 2
   )

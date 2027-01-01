@@ -1,0 +1,234 @@
+== build probe from HEAD source
+ZD_SV_DECLARATIONS_OK files=46
+== build native libs + launcher
+== impl selectors: ZD_ENGINE_IMPL=oracle ZD_RESOLVE_IMPL=c ZD_EXEC_IMPL=c ZD_VSEAT_IMPL=c (arm64)
+== link arm64 libzd_sv.so: C oracle (no ZD_RESOLVE_RUST/ZD_EXEC_RUST/ZD_VSEAT_RUST)
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:29:9: warning: 'TCGETS' macro redefined [-Wmacro-redefined]
+   29 | #define TCGETS 0x5401UL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:10:9: note: previous definition is here
+   10 | #define TCGETS 0x5401
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:30:9: warning: 'TCSETS' macro redefined [-Wmacro-redefined]
+   30 | #define TCSETS 0x5402UL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:11:9: note: previous definition is here
+   11 | #define TCSETS 0x5402
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:31:9: warning: 'TCSETSW' macro redefined [-Wmacro-redefined]
+   31 | #define TCSETSW 0x5403UL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:12:9: note: previous definition is here
+   12 | #define TCSETSW 0x5403
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:32:9: warning: 'TCSETSF' macro redefined [-Wmacro-redefined]
+   32 | #define TCSETSF 0x5404UL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:13:9: note: previous definition is here
+   13 | #define TCSETSF 0x5404
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:33:9: warning: 'TIOCGWINSZ' macro redefined [-Wmacro-redefined]
+   33 | #define TIOCGWINSZ 0x5413UL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:28:9: note: previous definition is here
+   28 | #define TIOCGWINSZ 0x5413
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:34:9: warning: 'TIOCSWINSZ' macro redefined [-Wmacro-redefined]
+   34 | #define TIOCSWINSZ 0x5414UL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:29:9: note: previous definition is here
+   29 | #define TIOCSWINSZ 0x5414
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:35:9: warning: 'TIOCGPGRP' macro redefined [-Wmacro-redefined]
+   35 | #define TIOCGPGRP 0x540FUL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:24:9: note: previous definition is here
+   24 | #define TIOCGPGRP 0x540F
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:36:9: warning: 'TIOCSPGRP' macro redefined [-Wmacro-redefined]
+   36 | #define TIOCSPGRP 0x5410UL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:25:9: note: previous definition is here
+   25 | #define TIOCSPGRP 0x5410
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:37:9: warning: 'TIOCSCTTY' macro redefined [-Wmacro-redefined]
+   37 | #define TIOCSCTTY 0x540EUL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:23:9: note: previous definition is here
+   23 | #define TIOCSCTTY 0x540E
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:38:9: warning: 'TIOCGSID' macro redefined [-Wmacro-redefined]
+   38 | #define TIOCGSID 0x5429UL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:50:9: note: previous definition is here
+   50 | #define TIOCGSID 0x5429
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:39:9: warning: 'TIOCGPTN' macro redefined [-Wmacro-redefined]
+   39 | #define TIOCGPTN 0x80045430UL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:59:9: note: previous definition is here
+   59 | #define TIOCGPTN _IOR('T', 0x30, unsigned int)
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:40:9: warning: 'TIOCSPTLCK' macro redefined [-Wmacro-redefined]
+   40 | #define TIOCSPTLCK 0x40045431UL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:60:9: note: previous definition is here
+   60 | #define TIOCSPTLCK _IOW('T', 0x31, int)
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:41:9: warning: 'FIONBIO' macro redefined [-Wmacro-redefined]
+   41 | #define FIONBIO 0x5421UL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:43:9: note: previous definition is here
+   43 | #define FIONBIO 0x5421
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:42:9: warning: 'FIONREAD' macro redefined [-Wmacro-redefined]
+   42 | #define FIONREAD 0x541BUL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:36:9: note: previous definition is here
+   36 | #define FIONREAD 0x541B
+      |         ^
+14 warnings generated.
+== link x86_64 libzd_sv.so: C oracle (no ZD_RESOLVE_RUST/ZD_EXEC_RUST/ZD_VSEAT_RUST)
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:29:9: warning: 'TCGETS' macro redefined [-Wmacro-redefined]
+   29 | #define TCGETS 0x5401UL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:10:9: note: previous definition is here
+   10 | #define TCGETS 0x5401
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:30:9: warning: 'TCSETS' macro redefined [-Wmacro-redefined]
+   30 | #define TCSETS 0x5402UL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:11:9: note: previous definition is here
+   11 | #define TCSETS 0x5402
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:31:9: warning: 'TCSETSW' macro redefined [-Wmacro-redefined]
+   31 | #define TCSETSW 0x5403UL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:12:9: note: previous definition is here
+   12 | #define TCSETSW 0x5403
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:32:9: warning: 'TCSETSF' macro redefined [-Wmacro-redefined]
+   32 | #define TCSETSF 0x5404UL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:13:9: note: previous definition is here
+   13 | #define TCSETSF 0x5404
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:33:9: warning: 'TIOCGWINSZ' macro redefined [-Wmacro-redefined]
+   33 | #define TIOCGWINSZ 0x5413UL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:28:9: note: previous definition is here
+   28 | #define TIOCGWINSZ 0x5413
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:34:9: warning: 'TIOCSWINSZ' macro redefined [-Wmacro-redefined]
+   34 | #define TIOCSWINSZ 0x5414UL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:29:9: note: previous definition is here
+   29 | #define TIOCSWINSZ 0x5414
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:35:9: warning: 'TIOCGPGRP' macro redefined [-Wmacro-redefined]
+   35 | #define TIOCGPGRP 0x540FUL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:24:9: note: previous definition is here
+   24 | #define TIOCGPGRP 0x540F
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:36:9: warning: 'TIOCSPGRP' macro redefined [-Wmacro-redefined]
+   36 | #define TIOCSPGRP 0x5410UL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:25:9: note: previous definition is here
+   25 | #define TIOCSPGRP 0x5410
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:37:9: warning: 'TIOCSCTTY' macro redefined [-Wmacro-redefined]
+   37 | #define TIOCSCTTY 0x540EUL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:23:9: note: previous definition is here
+   23 | #define TIOCSCTTY 0x540E
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:38:9: warning: 'TIOCGSID' macro redefined [-Wmacro-redefined]
+   38 | #define TIOCGSID 0x5429UL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:50:9: note: previous definition is here
+   50 | #define TIOCGSID 0x5429
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:39:9: warning: 'TIOCGPTN' macro redefined [-Wmacro-redefined]
+   39 | #define TIOCGPTN 0x80045430UL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:59:9: note: previous definition is here
+   59 | #define TIOCGPTN _IOR('T', 0x30, unsigned int)
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:40:9: warning: 'TIOCSPTLCK' macro redefined [-Wmacro-redefined]
+   40 | #define TIOCSPTLCK 0x40045431UL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:60:9: note: previous definition is here
+   60 | #define TIOCSPTLCK _IOW('T', 0x31, int)
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:41:9: warning: 'FIONBIO' macro redefined [-Wmacro-redefined]
+   41 | #define FIONBIO 0x5421UL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:43:9: note: previous definition is here
+   43 | #define FIONBIO 0x5421
+      |         ^
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/tools/zd-sv/smoke-vseat.c:42:9: warning: 'FIONREAD' macro redefined [-Wmacro-redefined]
+   42 | #define FIONREAD 0x541BUL
+      |         ^
+C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/../sysroot/usr/include/asm-generic/ioctls.h:36:9: note: previous definition is here
+   36 | #define FIONREAD 0x541B
+      |         ^
+14 warnings generated.
+== build zd_vseat Rust host (first-party, zero third-party crates, arm64)
+== vseat host linker: C:/Users/guoli/AppData/Local/Android/Sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android35-clang.cmd
+    Finished `release` profile [optimized] target(s) in 0.07s
+== build zd_vpath Rust host (first-party, P0-3 prod-launch candidate, arm64)
+    Finished `release` profile [optimized] target(s) in 0.11s
+== build probe dex
+== package and sign APK
+WARNING: A restricted method in java.lang.System has been called
+WARNING: java.lang.System::loadLibrary has been called by org.conscrypt.NativeLibraryUtil in an unnamed module (file:/C:/Users/guoli/AppData/Local/Android/Sdk/build-tools/36.0.0/lib/apksigner.jar)
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+
+== resolve/exec/vseat build identification (arm64/libzd_sv.so)
+ZD_RESOLVE_IMPL_SELECTOR=c
+ZD_EXEC_IMPL_SELECTOR=c
+ZD_VSEAT_IMPL_SELECTOR=c
+ZD_RESOLVE_IMPL=oracle-c
+ZD_EXEC_IMPL=oracle-c
+ZD_VSEAT_IMPL=oracle-c
+ZD_RS_EXPORTED_SYMBOLS=0
+ZD_ORACLE_C_SYMBOLS=0
+== done
+-rw-r--r-- 1 guoli 197609 432776 Jan  1 11:51 /c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/arm64/libzd_bench.so
+-rw-r--r-- 1 guoli 197609 133720 Jan  1 11:51 /c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/arm64/libzd_sv.so
+-rw-r--r-- 1 guoli 197609   6496 Jan  1 11:51 /c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/arm64/libzd_sv_launch.so
+-rw-r--r-- 1 guoli 197609 440232 Jan  1 11:51 /c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/arm64/zd_sv_argv_test
+-rw-r--r-- 1 guoli 197609 440456 Jan  1 11:51 /c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/arm64/zd_sv_hotpath_test
+-rw-r--r-- 1 guoli 197609 439048 Jan  1 11:51 /c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/arm64/zd_sv_identity_test
+-rw-r--r-- 1 guoli 197609 440264 Jan  1 11:51 /c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/arm64/zd_sv_proc_test
+-rw-r--r-- 1 guoli 197609 426056 Jan  1 11:51 /c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/arm64/zd_sv_sigtest
+-rw-r--r-- 1 guoli 197609 488520 Jan  1 11:51 /c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/arm64/zd_sv_vseat_test
+-rw-r--r-- 1 guoli 197609 454800 Jan  1 11:51 /c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/arm64/zd_vpath_host
+-rw-r--r-- 1 guoli 197609 664368 Jan  1 11:51 /c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/arm64/zd_vseat_host
+-rw-r--r-- 1 guoli 197609 433680 Jan  1 11:51 /c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/x86_64/libzd_bench.so
+-rw-r--r-- 1 guoli 197609   6200 Jan  1 11:51 /c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/x86_64/libzd_sv.so
+-rw-r--r-- 1 guoli 197609   5888 Jan  1 11:51 /c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/x86_64/libzd_sv_launch.so
+-rw-r--r-- 1 guoli 197609 441296 Jan  1 11:51 /c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/x86_64/zd_sv_argv_test
+-rw-r--r-- 1 guoli 197609 440816 Jan  1 11:51 /c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/x86_64/zd_sv_hotpath_test
+-rw-r--r-- 1 guoli 197609 439504 Jan  1 11:51 /c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/x86_64/zd_sv_identity_test
+-rw-r--r-- 1 guoli 197609 439792 Jan  1 11:51 /c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/x86_64/zd_sv_proc_test
+-rw-r--r-- 1 guoli 197609 426928 Jan  1 11:51 /c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/x86_64/zd_sv_sigtest
+-rw-r--r-- 1 guoli 197609 979807 Jan  1 11:51 /c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/zdsv-probe.apk
+53987072644c5309026a6a8875707fa1d628ac5023c432c2c0f5dbc7c368765f */c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/arm64/libzd_sv.so
+9c0d615fc697cd637e8d892f658ab031b0bbfca66ee7e6e63d42f8cd0ccd8ea4 */c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/x86_64/libzd_sv.so
+a9254a2db82ca1e2ed628f3333dc9b9caac6794ce35c4e7ff352e17d0bb47b50 */c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/arm64/zd_vseat_host
+ca7b9528489bede8c5cb2e743f4d3d5dd45ecf42e9feb6ebe0c0ac8a2b3b8961 */c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/arm64/zd_vpath_host
+53b71d0a68e5b627f4da064cdc3dcef5242058a0a0a6e6ad5aa070a03eea6419 */c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/arm64/zd_sv_vseat_test
+8fb472860d5d903b04824b193ec2d5433d64137b1d001b15f3e1e637a6ffb213 */c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/arm64/libzd_bench.so
+f6d8078ec104ca31594f4424574dca2abfa15d697761f1cfa1287df42b8b4926 */c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/x86_64/libzd_bench.so
+270404bf4f8f034b7d1fab5006caebdbf49c8a5909adc5fdf39753a81c81e18f */c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/arm64/zd_sv_hotpath_test
+5ff0e2ab3c171c6d2adf6ca4efdd12f62aa2da1542f81907997f46e83f839a9d */c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/x86_64/zd_sv_hotpath_test
+db61fe376c60f326d255122e619e0af5b52f7eb54632cefb0f6f35c28e9c6f07 */c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/arm64/zd_sv_identity_test
+829161c1bde9d8da9bdd791c58263493a7daac3e398e9bfbac8fe69352d2900a */c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/x86_64/zd_sv_identity_test
+dfa0b680b225ad7f8cf141af9e48909da30d6220fd000032877b2f526ae1cb10 */c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/arm64/zd_sv_proc_test
+2fcc34687727310bb30948110eca52bf0e83d8473366e63c0483ccfa75d27851 */c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/x86_64/zd_sv_proc_test
+4fb3689bc23121ad1d3ef4ce6230e21423a66054f0729a09c7dec726b1f6da5c */c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/arm64/zd_sv_argv_test
+276e6a2783459384813de623b7c61d9b22514962cfd750c5f90f5395b153cbae */c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/x86_64/zd_sv_argv_test
+d15de54025f78f821007903465b0cb477f8b3adc379d22513449a38b0ac90939 */c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase5/.tmp-build/probe-run-oracle-final2/zdsv-probe.apk

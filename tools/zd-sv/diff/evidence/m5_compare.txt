@@ -1,0 +1,33 @@
+== readings (C oracle | Rust) ==
+path_ok: c=114 rust=114
+pathfuzz: c=950 rust=950
+cov_cells: c=503 rust=503
+escape: c=211 rust=211
+policy: c=98 rust=98
+exec_ok: c=44 rust=44
+exec_malformed: c=19 rust=19
+vseat_cases: c=51 rust=51
+vseat_pass: c=51 rust=51
+vseat_fail: c=0 rust=0
+vseat_fails_zero: c=4 rust=4
+vseat_assert_fail: c=0 rust=0
+vseat_fail_lines: c=0 rust=0
+hard_gate_ok: c=7 rust=7
+probe_done: c=True rust=True
+== canonical vseat lines: c=359 rust=359 only_c=0 only_r=0
+M45_COMPARE_RESULT=OK
+FIXED_HARD_GATE_MARKERS=141
+M45_BASELINE_MISSING=28
+pure_missing_count=28
+pure_new_missing=0
+pure_common_markers_vs_m45=267
+oracle_missing_count=28
+oracle_new_missing=0
+oracle_common_markers_vs_m45=267
+pure_vs_oracle_only_pure=37
+pure_vs_oracle_only_oracle=37
+m45_rust_vs_c_oracle_marker_sets_equal=False
+M5 fixed hard gate markers=141; M4.5 known baseline missing=28
+pure_missing_count=28 new_missing=0
+oracle_missing_count=28 new_missing=0
+pure_vs_oracle_marker_sets_equal=False

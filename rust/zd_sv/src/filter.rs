@@ -102,27 +102,29 @@ pub fn install_filter() -> i32 {
     let mut ntrap = 0usize;
     let mut trap_jeq = [0usize; 192];
 
+    // 跳转回填索引必须指向 JEQ/JGE 指令本身（与 C install_filter 的 n++ 口径一致），
+    // normal_ld_nr 指向 ld_abs(nr) 而非其前的 ret(ALLOW)。
     filter[n] = ld_abs(m::OFF_SECCOMP_DATA_ARCH as u32);
-    let arch_jeq = n;
     n += 1;
+    let arch_jeq = n;
     filter[n] = jeq(m::AUDIT_ARCH_AARCH64 as u32);
     n += 1;
     filter[n] = ld_abs((m::OFF_SECCOMP_DATA_IP + 4) as u32);
-    let gate_hi_jeq = n;
     n += 1;
+    let gate_hi_jeq = n;
     filter[n] = jeq(gate_hi);
     n += 1;
     filter[n] = ld_abs(m::OFF_SECCOMP_DATA_IP as u32);
-    let gate_lo_jge = n;
     n += 1;
+    let gate_lo_jge = n;
     filter[n] = jge(0, gate_lo);
     n += 1;
     filter[n] = jge(1, gate_end_lo);
     n += 1;
     let _gate_allow = n;
     filter[n] = ret(m::SECCOMP_RET_ALLOW as u32);
-    let normal_ld_nr = n;
     n += 1;
+    let normal_ld_nr = n;
     filter[n] = ld_abs(m::OFF_SECCOMP_DATA_NR as u32);
     n += 1;
     for t in TRAPPED.iter() {

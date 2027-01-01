@@ -197,13 +197,12 @@ pub fn translate_unix_sockaddr(
         {
             return -(abi::ENAMETOOLONG as i32);
         }
-        let s = util::content(&spath);
-        let hl = s.len();
+        let hl = util::zslen_slice(&spath).len();
         if hl + 1 > out.path.len() {
             return -(abi::ENAMETOOLONG as i32);
         }
         *out = SockaddrUn { family: m::AF_UNIX as u16, path: [0; 108] };
-        out.path[..hl + 1].copy_from_slice(&s[..hl + 1]);
+        out.path[..hl + 1].copy_from_slice(&spath[..hl + 1]);
         *outlen = (off + hl + 1) as u32;
         return 0;
     }
@@ -250,14 +249,13 @@ pub fn translate_unix_sockaddr(
             let _ = sys::gate6(m::NR_CLOSE, pfd as i64, 0, 0, 0, 0, 0);
             return pn;
         }
-        let s = util::content(&spath);
-        let hl = s.len();
+        let hl = util::zslen_slice(&spath).len();
         if hl + 1 > out.path.len() {
             let _ = sys::gate6(m::NR_CLOSE, pfd as i64, 0, 0, 0, 0, 0);
             return -(abi::ENAMETOOLONG as i32);
         }
         *out = SockaddrUn { family: m::AF_UNIX as u16, path: [0; 108] };
-        out.path[..hl + 1].copy_from_slice(&s[..hl + 1]);
+        out.path[..hl + 1].copy_from_slice(&spath[..hl + 1]);
         *outlen = (off + hl + 1) as u32;
         match out_pin_fd {
             Some(o) => *o = pfd,
@@ -326,13 +324,12 @@ pub fn rewrite_local(rawp: &[u8], rawlen: u32, out: &mut SockaddrUn, outlen: &mu
     if rr != 0 {
         return rr;
     }
-    let g = util::content(&guest);
-    let gl = g.len();
+    let gl = util::zslen_slice(&guest).len();
     if gl + 1 > out.path.len() {
         return -(abi::ENAMETOOLONG as i32);
     }
     *out = SockaddrUn { family: m::AF_UNIX as u16, path: [0; 108] };
-    out.path[..gl + 1].copy_from_slice(&g[..gl + 1]);
+    out.path[..gl + 1].copy_from_slice(&guest[..gl + 1]);
     *outlen = (off + gl + 1) as u32;
     let _ = rl;
     0

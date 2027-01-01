@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<testsuites name="zd-vseat-rustify-phase5-20270101" tests="68" failures="0" errors="2" skipped="5">
+<testsuites name="zd-vseat-rustify-phase5-20270101" tests="68" failures="0" errors="0" skipped="3">
   <testsuite name="cargo_test_host_zd_sv" hostname="windows-x86_64" tests="50" failures="0" errors="0" skipped="0" time="0.01">
     <properties>
       <property name="cmd" value="cargo test --offline --locked (rust/zd_sv, host std)"/>
@@ -35,7 +35,7 @@
   </testsuite>
   <testsuite name="build_pure_engine" hostname="windows-x86_64" tests="3" failures="0" errors="0" skipped="0" time="97">
     <properties>
-      <property name="cmd" value="ZD_ENGINE_IMPL=pure bash tools/zd-sv/probe/build-probe.sh（cdylib 935,648 B；zd_c_* 76 / zd_rs_* 72 / _oracle_c=0 / ZD_ENGINE_IMPL=rust-m5；APK 979,807 B）；ZD_ENGINE_IMPL=oracle 对照臂 133,720 B（oracle-c）"/>
+      <property name="cmd" value="ZD_ENGINE_IMPL=pure bash tools/zd-sv/probe/build-probe.sh（cdylib 943,392 B / 53681f137edf3d25c7ede413472e781f1687e9f8f4d0ad3b8510f12ccd3c9313；zd_c_* 76 / zd_rs_* 72 / _oracle_c=0 / ZD_ENGINE_IMPL=rust-m5；DT_NEEDED libc.so；official build-proto.sh 同 SHA）；ZD_ENGINE_IMPL=oracle 对照臂 133,720 B（oracle-c / 53987072644c5309026a6a8875707fa1d628ac5023c432c2c0f5dbc7c368765f）"/>
       <property name="result" value="PASS"/>
     </properties>
     <testcase name="pure_cdylib_build_and_markers" classname="build" status="run"/>
@@ -45,7 +45,7 @@
   <testsuite name="static_gates" hostname="windows-x86_64" tests="6" failures="0" errors="0" skipped="0" time="30">
     <properties>
       <property name="cmd" value="check-unsafe / check-security-gates / check-purity-and-deps / jni_bridge_manifest --check / check-declarations / git diff --check"/>
-      <property name="result" value="PASS x6（unsafe 599 处 / 460 SAFETY；允许模块 24 个）"/>
+      <property name="result" value="PASS x6（unsafe 597 处 / 458 SAFETY；允许模块 24 个）"/>
     </properties>
     <testcase name="check_unsafe" classname="gates" status="run"/>
     <testcase name="check_security_gates" classname="gates" status="run"/>
@@ -54,30 +54,26 @@
     <testcase name="check_declarations" classname="gates" status="run"/>
     <testcase name="git_diff_check" classname="gates" status="run"/>
   </testsuite>
-  <testsuite name="device_m5_gate_pure_arm" hostname="AD3J023824001723" tests="1" failures="0" errors="1" skipped="0" time="0">
+  <testsuite name="device_m5_gate_pure_arm" hostname="AD3J023824001723" tests="1" failures="0" errors="0" skipped="0" time="720">
     <properties>
-      <property name="cmd" value="bash .tmp-build/device_gate.sh（run-probe.sh 全量，纯 Rust libzd_sv.so）"/>
-      <property name="notes" value="BLOCKED：设备自会话中期持续离线（adb devices 空列表 ≥40 分钟，kill/start-server 无效）；预备脚本与两臂探针 APK 已就绪，恢复后按报告 §5 判据执行"/>
+      <property name="cmd" value="ZD_ENGINE_IMPL=pure bash tools/zd-sv/probe/run-probe.sh .tmp-build/probe-run-pure-final2（全量，纯 Rust libzd_sv.so 943,392 B / 53681f137edf3d25c7ede413472e781f1687e9f8f4d0ad3b8510f12ccd3c9313）"/>
+      <property name="result" value="PASS（ZD_ENGINE_IMPL=rust-m5；PROBE_DONE=1；51/51 PASS；7/7 HARD_GATE_OK；4 类 FAILS=0；PATH_OK 114 / PATHFUZZ 950(503,142,211) / POLICY 98 / EXEC_OK 44(malformed 19)；141 固定硬门缺失 28 项=M4.5 已知环境项，0 新增）"/>
     </properties>
-    <testcase name="run_probe_pure_full_gate" classname="device" status="not_run">
-      <error message="device offline"/>
-    </testcase>
+    <testcase name="run_probe_pure_full_gate" classname="device" status="run"/>
   </testsuite>
-  <testsuite name="device_m5_gate_oracle_arm" hostname="AD3J023824001723" tests="1" failures="0" errors="1" skipped="0" time="0">
+  <testsuite name="device_m5_gate_oracle_arm" hostname="AD3J023824001723" tests="1" failures="0" errors="0" skipped="0" time="380">
     <properties>
-      <property name="cmd" value="C oracle 臂全量 run-probe 对照"/>
-      <property name="notes" value="同上 BLOCKED"/>
+      <property name="cmd" value="ZD_ENGINE_IMPL=oracle bash tools/zd-sv/probe/run-probe.sh .tmp-build/probe-run-oracle-final2（C oracle 臂 133,720 B / 53987072644c5309026a6a8875707fa1d628ac5023c432c2c0f5dbc7c368765f）"/>
+      <property name="result" value="PASS（PROBE_DONE=1；51/51 PASS；7/7 HARD_GATE_OK；缺失 28 项同 baseline；m45-compare-readings.py M45_COMPARE_RESULT=OK、359 行 only_c=0 only_r=0）"/>
     </properties>
-    <testcase name="run_probe_oracle_full_gate" classname="device" status="not_run">
-      <error message="device offline"/>
-    </testcase>
+    <testcase name="run_probe_oracle_full_gate" classname="device" status="run"/>
   </testsuite>
-  <testsuite name="qa_replacement_and_provenance" hostname="windows-x86_64" tests="2" failures="0" errors="0" skipped="2" time="0">
+  <testsuite name="qa_replacement_and_provenance" hostname="windows-x86_64" tests="2" failures="0" errors="0" skipped="0" time="0">
     <properties>
-      <property name="notes" value="按任务单 §二.2：未验证通过前不得替换 QA libzd_sv.so；当前保持原 C 产物 133,312 B / f66a21dc… 未动"/>
+      <property name="notes" value="QA libzd_sv.so 已替换为 gate 通过 pure 库 943,392 B / 53681f137edf3d25c7ede413472e781f1687e9f8f4d0ad3b8510f12ccd3c9313（与官方 build-proto.sh 同 SHA）；PROVENANCE.md §4 已同步并保留旧 C 版 133,312 B / f66a21dc… 历史；check-security-gates.py PASS"/>
     </properties>
-    <testcase name="qa_libzd_sv_replace_same_sha" classname="delivery" status="not_run"/>
-    <testcase name="provenance_sec4_update" classname="delivery" status="not_run"/>
+    <testcase name="qa_libzd_sv_replace_same_sha" classname="delivery" status="run"/>
+    <testcase name="provenance_sec4_update" classname="delivery" status="run"/>
   </testsuite>
   <testsuite name="regression_not_run" hostname="windows-x86_64" tests="3" failures="0" errors="0" skipped="3" time="0">
     <properties>

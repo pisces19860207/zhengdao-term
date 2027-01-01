@@ -2639,7 +2639,11 @@ fn at_meta_dispatch(r: usize, nr: i64, ret: &mut i64) {
             return;
         }
     }
-    let follow = if nr == m::NR_FCHMODAT2 {
+    let follow = if nr == m::NR_FCHMODAT {
+        // C at_meta 默认 follow=1；fchmodat 无 AT_SYMLINK_NOFOLLOW 语义，
+        // 必须跟随 /proc/self/fd/<n> magic link（glibc fchmodat2 ENOSYS 回退路径）。
+        true
+    } else if nr == m::NR_FCHMODAT2 {
         (sys::regs_get(r, 3) & m::AT_SYMLINK_NOFOLLOW as u64) == 0
     } else if nr == m::NR_FCHOWNAT {
         (sys::regs_get(r, 4) & m::AT_SYMLINK_NOFOLLOW as u64) == 0

@@ -85,7 +85,7 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 | 变体路径 | 模块/来源 | 构建 | 字节 | SHA-256 |
 |---|---|---|---|---|
 | `native-core/src/vseatqa/jniLibs/arm64-v8a/libzd_jni.so` | `rust/zdjni`（`vseat-qa`，无 `zd_pty`/`zd_session`/`zd_proot`；含 `rust/zd_vseat`） | NDK r27.2.12479018，16KB 页对齐 | 14062912 | `862848aea0f823269b43143dcf6757c8d02eba86e6e054a2d42f0003efb0c796` |
-| `terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv.so` | `tools/zd-sv/zd_sv.c`（虚径 LD_PRELOAD） | NDK r27.2.12479018 clang，16KB 页对齐 | 133312 | `f66a21dcd70ded9189de47a4d71c4897b7846f60967bd338f96603bcd59e8f9c` |
+| `terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv.so` | `rust/zd_sv` 纯 Rust cdylib（`--features ffi,pure`，不编译 `zd_sv.c`；标识 `ZD_ENGINE_IMPL=rust-m5`、`_oracle_c` 符号 0；**中间候选，E4 不继承**；旧 C 版 133,312 B / `f66a21dcd70ded9189de47a4d71c4897b7846f60967bd338f96603bcd59e8f9c` 记录保留于此作 oracle 对照；M5 真机两臂 gate 通过，与 `tools/zd-sv/diff/evidence/m5_pure_app_result.txt` 验证库逐字节同 SHA） | NDK r27.2.12479018 + cargo `--release --locked --offline`，16KB 页对齐（4 LOAD `p_align=0x4000`，ET_DYN） | 943392 | `53681f137edf3d25c7ede413472e781f1687e9f8f4d0ad3b8510f12ccd3c9313` |
 | `terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv_launch.so` | `rust/zd_sv_launch`（Rust 等价启动器，bin `zd_sv_launch`；**中间候选，E4 不继承**；旧 C 版 6,496 B / `3cfd74ade24d24f674eafe8980ead8c494251726526c61f547f812622e4edf4a` 记录保留于此作 oracle 对照；差分 `tools/zd-sv/diff/run-launch-diff.sh` 真机 5 用例通过） | NDK r27.2.12479018 + cargo `--release --locked`，16KB 页对齐（4 LOAD `p_align=0x4000`，ET_DYN） | 272208 | `caeb44bb518a9c0c38fb9d90e27b72d0c362dfe291d946c8f41408b38f310e8e` |
 
 > **P3/P4（2026-12-17）**：原 Termux proot 四件套（GPL-2.0/LGPL-3.0/BSD-3）与 `libzstd-jni` 已整体删除。

@@ -1,0 +1,34 @@
+M5 真机 gate 库与产物证明（2027-01-01）
+独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
+
+设备：AD3J023824001723（PGT-AN10，arm64-v8a，page_size=4096）
+rootfs：/sdcard/Download/证道/rootfs/debian-13.8-base-arm64.tar.zst
+  201,999,860 B / SHA-256 da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db
+HEAD：bae34970a6cce724260b7a68b3ea07dba499ba55（分支 feat/zd-vseat-rustify-phase5-20270101）
+gate 时间：2027-01-01 11:44–11:56 +0800（两臂全量 run-probe.sh，轮询上限 1800s）
+
+pure 臂（ZD_ENGINE_IMPL=pure，官方纯 Rust cdylib 入口）：
+  build selector: ZD_ENGINE_IMPL=pure ZD_RESOLVE_IMPL=rust ZD_EXEC_IMPL=rust ZD_VSEAT_IMPL=rust
+  库标识串: ZD_ENGINE_IMPL=rust-m5（另含 rust-resolve-m3 / rust-exec-m4 / rust-vseat-m45）
+  字节数: 943392
+  SHA-256: 53681f137edf3d25c7ede413472e781f1687e9f8f4d0ad3b8510f12ccd3c9313
+  ELF: ET_DYN，4 LOAD 均 p_align=0x4000；DT_NEEDED libc.so
+  符号: zd_c_* 76 / zd_rs_* 72 / _oracle_c 0 / zd_rs_engine_selfcheck 1
+  run-probe rc=1（仅缺 ALL_EXIT_OK=1；缺失集合 28 项与 M4.5 已知环境项完全一致，0 新增）
+  QA 入库: terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv.so 与本库逐字节同 SHA
+
+oracle 臂（ZD_ENGINE_IMPL=oracle，C 只读对照）：
+  build selector: ZD_ENGINE_IMPL=oracle ZD_RESOLVE_IMPL=c ZD_EXEC_IMPL=c ZD_VSEAT_IMPL=c
+  库标识串: ZD_RESOLVE_IMPL=oracle-c / ZD_EXEC_IMPL=oracle-c / ZD_VSEAT_IMPL=oracle-c
+  字节数: 133720
+  SHA-256: 53987072644c5309026a6a8875707fa1d628ac5023c432c2c0f5dbc7c368765f
+  ELF: ET_DYN，4 LOAD 均 p_align=0x4000；ZD_RS_EXPORTED_SYMBOLS=0
+  run-probe rc=1（仅缺 ALL_EXIT_OK=1；缺失集合 28 项与 M4.5 已知环境项完全一致，0 新增）
+
+对照读数（m45-compare-readings.py，oracle vs pure）：
+  PATH_OK 114 / PATHFUZZ 950(503,142,211) / POLICY 98 / EXEC_OK 44(malformed 19)
+  ZD_VSEAT_CASE 51/51 PASS；7/7 T35A *_HARD_GATE_OK；4 类 ZD_VSEAT_*_FAILS=0
+  ZD_VSEAT_ASSERT_FAIL=0 / ZD_VSEAT_FAIL:=0 / ZD_VSEAT_HOST_EXIT=0 / PROBE_DONE=1
+  规范化 vseat 读数 359 行: only_c=0 only_r=0；M45_COMPARE_RESULT=OK
+  141 项固定硬门标记：pure/oracle 缺失集合均为 28 项 M4.5 已知环境项，0 新增
+  两臂原始标记集合差异仅 PID/PGID/SID/耗时数值噪声（并含 2 个裸行转录数字）

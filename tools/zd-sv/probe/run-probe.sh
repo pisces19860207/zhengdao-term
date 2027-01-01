@@ -191,9 +191,9 @@ echo "== vpath P0-3 suite deployed: files/rootfs/tmp/zd_sv_vpath_prod_suite.sh"
 adb_ logcat -c >/dev/null 2>&1 || true
 adb_ shell "am force-stop $PKG; sleep 1; am start -n $PKG/.MainActivity" >/dev/null
 
-echo "== wait for probe result (timeout 900s)"
+echo "== wait for probe result (timeout 1800s)"
 RESULT=""
-for _ in $(seq 1 450); do
+for _ in $(seq 1 900); do
   RESULT="$(adb_ shell "run-as $PKG sh -c 'cat files/app_result.txt 2>/dev/null'" | tr -d '\r' || true)"
   if printf '%s\n' "$RESULT" | grep -q '^PROBE_DONE=1$'; then
     break

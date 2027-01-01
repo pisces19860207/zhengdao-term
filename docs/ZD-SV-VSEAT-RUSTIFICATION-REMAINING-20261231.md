@@ -14,7 +14,7 @@
 | M3 | **PARTIAL** | 环境已解阻；C 基线实测 `PATH_OK 114`、`PATHFUZZ 950`、`POLICY 98`；**`zd_sv::resolve` 尚未迁移**，Rust 路径门禁 NOT_RUN |
 | M4 | 未开始 | exec/ELF（原设计）+ 设计表未列出的依赖模块（见 §3） |
 | 虚席 guest 桥 | **未开始、原设计 M 表未单列** | 仍是 `zd_sv.c:2713-4309` C；M1 只收编了 host 侧 `zd_vseat` |
-| M5 | 未开始 | 分发表/信号/filter/init + 未列出的收尾模块；Rust `libzd_sv.so` 替换 QA |
+| M5 | 完成（2027-01-01，仅 QA 候选；见 `docs/ZD-VSEAT-RUSTIFY-PHASE5-20270101.md`） | 分发表/信号/filter/init + 未列出的收尾模块全量 Rust 迁移；纯 Rust `libzd_sv.so`（943,392 B / `53681f13…9313`）真机两臂 gate 通过并替换 QA；§3 gate 口径未改 |
 | M6 | 未开始 | C 从 APK 构建移除、生产注入链（优先 SECCOMP_RET_USER_NOTIF 监督进程，备选 Rust 静态引擎）、新候选重建/真机/重新预注册/重跑 E4/用户验收 |
 
 M3 gate（已批口径）：`smoke-pathfuzz.sh` 950 + `PATH_OK` **114**（C 实测基线；设计旧载 113，按实测锁 114）+ `smoke-policy.sh` 98（含 M2b 43 GLUE）在 **Rust 路径全量行为同读数**。
