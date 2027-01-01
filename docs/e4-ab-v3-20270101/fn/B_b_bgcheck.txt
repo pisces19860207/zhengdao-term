@@ -1,0 +1,5 @@
+old_pid=11282
+old_proc_alive=no
+== ps_sleep ==
+Error, do this: mount -t proc proc /proc
+grep_rc=1

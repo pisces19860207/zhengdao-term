@@ -1,0 +1,182 @@
+{
+ "R1_A": {
+  "video": "R1_A.mp4",
+  "size": [
+   1312,
+   2848
+  ],
+  "frames": 457,
+  "fps": 30.0,
+  "app_ready_frame": 70,
+  "app_ready_t": 2.3333,
+  "terminal_first_frame": 100,
+  "terminal_first_t": 3.3333,
+  "prompt_first_frame": 114,
+  "prompt_first_t": 3.8,
+  "E2E_s": 1.4667,
+  "T_nav_s": 0.4667,
+  "tag": "R1_A"
+ },
+ "R1_B": {
+  "video": "R1_B.mp4",
+  "size": [
+   1312,
+   2848
+  ],
+  "frames": 457,
+  "fps": 30.0,
+  "app_ready_frame": 69,
+  "app_ready_t": 2.3,
+  "terminal_first_frame": 98,
+  "terminal_first_t": 3.2667,
+  "prompt_first_frame": 106,
+  "prompt_first_t": 3.5333,
+  "E2E_s": 1.2333,
+  "T_nav_s": 0.2667,
+  "tag": "R1_B"
+ },
+ "R2_A": {
+  "video": "R2_A.mp4",
+  "size": [
+   1312,
+   2848
+  ],
+  "frames": 458,
+  "fps": 30.0,
+  "app_ready_frame": 70,
+  "app_ready_t": 2.3333,
+  "terminal_first_frame": 99,
+  "terminal_first_t": 3.3,
+  "prompt_first_frame": 106,
+  "prompt_first_t": 3.5333,
+  "E2E_s": 1.2,
+  "T_nav_s": 0.2333,
+  "tag": "R2_A"
+ },
+ "R2_B": {
+  "video": "R2_B.mp4",
+  "size": [
+   1312,
+   2848
+  ],
+  "frames": 461,
+  "fps": 30.0,
+  "app_ready_frame": 71,
+  "app_ready_t": 2.3667,
+  "terminal_first_frame": 100,
+  "terminal_first_t": 3.3333,
+  "prompt_first_frame": 108,
+  "prompt_first_t": 3.6,
+  "E2E_s": 1.2333,
+  "T_nav_s": 0.2667,
+  "tag": "R2_B"
+ },
+ "R3_A": {
+  "video": "R3_A.mp4",
+  "size": [
+   1312,
+   2848
+  ],
+  "frames": 459,
+  "fps": 30.0,
+  "app_ready_frame": 72,
+  "app_ready_t": 2.4,
+  "terminal_first_frame": 100,
+  "terminal_first_t": 3.3333,
+  "prompt_first_frame": 109,
+  "prompt_first_t": 3.6333,
+  "E2E_s": 1.2333,
+  "T_nav_s": 0.3,
+  "tag": "R3_A"
+ },
+ "R3_B": {
+  "video": "R3_B.mp4",
+  "size": [
+   1312,
+   2848
+  ],
+  "frames": 456,
+  "fps": 30.0,
+  "app_ready_frame": 72,
+  "app_ready_t": 2.4,
+  "terminal_first_frame": 101,
+  "terminal_first_t": 3.3667,
+  "prompt_first_frame": 109,
+  "prompt_first_t": 3.6333,
+  "E2E_s": 1.2333,
+  "T_nav_s": 0.2667,
+  "tag": "R3_B"
+ },
+ "R4_A": {
+  "video": "R4_A.mp4",
+  "size": [
+   1312,
+   2848
+  ],
+  "frames": 456,
+  "fps": 30.0,
+  "app_ready_frame": 72,
+  "app_ready_t": 2.4,
+  "terminal_first_frame": 102,
+  "terminal_first_t": 3.4,
+  "prompt_first_frame": 109,
+  "prompt_first_t": 3.6333,
+  "E2E_s": 1.2333,
+  "T_nav_s": 0.2333,
+  "tag": "R4_A"
+ },
+ "R4_B": {
+  "video": "R4_B.mp4",
+  "size": [
+   1312,
+   2848
+  ],
+  "frames": 460,
+  "fps": 30.0,
+  "app_ready_frame": 75,
+  "app_ready_t": 2.5,
+  "terminal_first_frame": 104,
+  "terminal_first_t": 3.4667,
+  "prompt_first_frame": 112,
+  "prompt_first_t": 3.7333,
+  "E2E_s": 1.2333,
+  "T_nav_s": 0.2667,
+  "tag": "R4_B"
+ },
+ "R5_A": {
+  "video": "R5_A.mp4",
+  "size": [
+   1312,
+   2848
+  ],
+  "frames": 460,
+  "fps": 30.0,
+  "app_ready_frame": 72,
+  "app_ready_t": 2.4,
+  "terminal_first_frame": 101,
+  "terminal_first_t": 3.3667,
+  "prompt_first_frame": 109,
+  "prompt_first_t": 3.6333,
+  "E2E_s": 1.2333,
+  "T_nav_s": 0.2667,
+  "tag": "R5_A"
+ },
+ "R5_B": {
+  "video": "R5_B.mp4",
+  "size": [
+   1312,
+   2848
+  ],
+  "frames": 461,
+  "fps": 30.0,
+  "app_ready_frame": 73,
+  "app_ready_t": 2.4333,
+  "terminal_first_frame": 101,
+  "terminal_first_t": 3.3667,
+  "prompt_first_frame": 110,
+  "prompt_first_t": 3.6667,
+  "E2E_s": 1.2333,
+  "T_nav_s": 0.3,
+  "tag": "R5_B"
+ }
+}

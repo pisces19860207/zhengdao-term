@@ -1,0 +1,1 @@
+winsize rows=32 cols=48 xpixel=1200 ypixel=2048

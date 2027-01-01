@@ -1,0 +1,35 @@
+# E4 v3 设备清理回执 2027-01-01 19:52:14+0800
+== uninstall B ==
+Success
+== uninstall A ==
+Success
+== pm list zhengdao ==
+package:com.example.zhengdao.test
+package:com.example.zhengdao
+Error: java.lang.SecurityException: Shell does not have permission to access user 100
+ com.android.server.am.ActivityManagerService.handleIncomingUser:16160 android.app.ActivityManager.handleIncomingUser:5623 com.android.server.pm.PackageManagerShellCommand.translateUserId:4319 
+== pm path B ==
+== rm test dirs ==
+== ls 证道 ==
+total 119
+-rw-rw---- 1 u0_a158 media_rw    39 2026-12-08 22:14 .ignore
+drwxrws--- 2 u0_a158 media_rw  3452 2026-12-10 22:50 .zd-evo
+drwxrws--- 3 u0_a158 media_rw  3452 2026-12-16 12:05 agents
+drwxrws--- 2 u0_a158 media_rw  3452 2026-12-22 19:48 cache
+drwxrws--- 3 u0_a158 media_rw  3452 2026-12-21 17:38 docs
+drwxrws--- 2 u0_a158 media_rw  3452 2026-12-08 21:24 logs
+-rw-rw---- 1 u0_a158 media_rw 22610 2026-12-22 16:05 proot环境实测与问题清单_2026-12-22.txt
+drwxrws--- 2 u0_a158 media_rw  3452 2026-12-22 02:35 rootfs
+drwxrws--- 2 u0_a158 media_rw  3452 2026-12-26 23:21 产物
+drwxrws--- 2 u0_a158 media_rw  3452 2026-12-11 18:39 判决经验
+drwxrws--- 2 u0_a158 media_rw  3452 2026-12-08 21:24 截屏
+drwxrws--- 2 u0_a158 media_rw  3452 2026-12-10 21:22 技能
+drwxrws--- 4 u0_a158 media_rw  3452 2026-12-26 22:46 抱朴记忆
+drwxrws--- 5 u0_a158 media_rw  3452 2026-12-08 21:24 知识库
+drwxrws--- 3 u0_a158 media_rw  3452 2026-12-26 23:20 记忆
+== rootfs intact ==
+total 197464
+-rw-rw---- 1 u0_a158 media_rw 201999860 2026-12-22 02:14 debian-13.8-base-arm64.tar.zst
+da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db  /sdcard/Download/证道/rootfs/debian-13.8-base-arm64.tar.zst
+== ps residue ==
+== overlay frame ==

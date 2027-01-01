@@ -1,0 +1,170 @@
+# B preflight runtime evidence 2027-01-01 19:19:05+0800
+== ps -A (filtered) ==
+u0_a323      30712  1790   17781980 235168 0                   0 S com.example.zhengdao.term.vseatqa
+u0_a323      31685 30712   12356572   8732 0                   0 S libzd_sv_launch.so
+== ps -A -o PID,PPID,NAME ==
+    4     2 [slub_flushwq]
+   96     2 [kshrink]
+  105     2 [snapshotd]
+  168     2 [irq/29-dcvsh-irq-0]
+  170     2 [irq/30-dcvsh-irq-3]
+  171     2 [irq/31-dcvsh-irq-7]
+  259     2 [f2fs_flush-8:14]
+  268     2 [kdmflush]
+  274     2 [kdmflush]
+  283     2 [kdmflush]
+  289     2 [kdmflush]
+  297     2 [kdmflush]
+  305     2 [kdmflush]
+  314     2 [kdmflush]
+  320     2 [kdmflush]
+  328     2 [kdmflush]
+  336     2 [kdmflush]
+  344     2 [kdmflush]
+  350     2 [kdmflush]
+  351     2 [kdmflush]
+  352     2 [kdmflush]
+  354     2 [kdmflush]
+  359     2 [kdmflush]
+  361     2 [kdmflush]
+  363     2 [kdmflush]
+  365     2 [kdmflush]
+  367     2 [kdmflush]
+  369     2 [kdmflush]
+  371     2 [kdmflush]
+  373     2 [kdmflush]
+  375     2 [kdmflush]
+  378     2 [kdmflush]
+  380     2 [kdmflush]
+  382     2 [kdmflush]
+  384     2 [kdmflush]
+  682     2 [kshrink_slabd]
+ 1047     2 [smcinvoke_shmbridge_postprocess]
+ 1189     2 [irq/258-flash_all_ramp_up]
+ 1190     2 [irq/257-flash_all_ramp_down]
+ 1191     2 [irq/256-flash_fault]
+ 1263     2 [kdmflush]
+ 1552     2 [f2fs_flush-253:61]
+ 1920     1 qccsyshal@1.2-service
+ 2627     1 shsusrd
+ 6131  1790 com.hihonor.android.pushagent.HiPushService
+11384  1790 com.hihonor.android.pushagent.PushService
+11631  1790 com.huawei.android.pushagent
+13528  1790 com.hihonor.android.pushagent
+13594  1790 com.hihonor.android.pushagent
+17021  1790 com.tencent.mm:push
+17105  1790 com.tencent.mm:push
+22908     2 [kworker/3:1-kdmflush]
+29076     2 [kworker/5:0-kdmflush]
+30712  1790 com.example.zhengdao.term.vseatqa
+31685 30712 libzd_sv_launch.so
+31997  7335 sh
+== app pid ==
+PID=30712
+== /proc/PID/maps (zd libs) ==
+cat: /proc/30712/maps: Permission denied
+== /proc/PID/environ (LD_PRELOAD/ENGINE) ==
+/system/bin/sh: can't open /proc/30712/environ: Permission denied
+== child processes of app uid ==
+  349  1790 u0_a71       com.hihonor.numberidentity
+  489  1790 u0_a276      com.hihonor.visionengine
+  519  1790 u0_a26       com.hihonor.email
+ 2824  7335 shell        abb
+ 4297  1790 u0_a114      com.hihonor.parentcontrol
+ 4338  1790 u0_a232      com.honor.browser
+ 4594  1790 u0_a81       com.android.systemui
+ 4821  1790 u0_a168      com.hihonor.livewallpaper.paradise
+ 4940  1790 u0_a140      .qtidataservices
+ 4946  1790 u0_a148      com.qti.phone
+ 5087  1790 u0_a162      android.ext.services
+ 5534  1790 u0_a294      com.hihonor.nearby
+ 5678  1790 u0_a149      com.qti.qcc
+ 5760  1790 u0_a147      com.qualcomm.location
+ 6069  1790 u0_a32       com.huawei.hwid.core
+ 6623  1790 u0_a59       com.huawei.android.hsf
+ 6657  1790 u0_a32       com.huawei.hwid.persistent
+ 6711  1790 u0_a199      com.google.android.gms.persistent
+ 6816  1790 u0_a12       android.process.acore
+ 7105  1790 u0_a153      com.android.permissioncontroller
+ 7117  1790 u0_a100      com.hihonor.deviceauth
+ 7193  1790 u0_a200      com.hihonor.gameassistant
+ 7335     1 shell        adbd
+ 7533  1790 u0_a118      com.hihonor.securitypluginbase:service
+ 7764  1790 u0_a132      com.hihonor.id:p1
+ 8120  1790 u0_a66       com.hihonor.magicvoice:interactor
+ 8161  1790 u0_a99       com.hihonor.awareness
+ 8168  1790 u0_a158      com.android.providers.media.module
+ 8366  1790 u0_a98       com.hihonor.coauthservice
+ 8853  1790 u0_a293      com.hihonor.dms
+10111  1790 u0_a34       com.hihonor.hiboard
+10334  1790 u0_a255      com.taobao.taobao:channel
+10590  1790 u0_a500      com.example.zhengdao
+10956     1 shell        logcat
+11387  1790 u0_a63       com.huawei.android.thememanager
+11631  1790 u0_a60       com.huawei.android.pushagent
+11817  1790 u0_a89       com.baidu.input_hihonor
+12988  1790 u0_a254      com.tencent.mm
+13224  1790 u0_a136      com.hihonor.quickengine
+13434  1790 u0_a18       com.android.documentsui
+13528  1790 u0_a33       com.hihonor.android.pushagent
+13742  1790 u0_a81       com.hihonor.magazine
+13964  1790 u0_a132      com.hihonor.id:p0
+15117  1790 u0_a32       com.huawei.hwid.container1
+15257  1790 u0_a42       com.hihonor.contacts
+15518  1790 u0_a221      com.hihonor.cipservice
+15694  1790 u0_a61       com.hihonor.phoneservice
+16235  1790 u0_a20       android.process.media
+16612  1790 u0_a32       com.huawei.hwid.container3
+17105  1790 u0_a254      com.tencent.mm:push
+17635  1790 u0_a32       com.huawei.hwid.container2
+17636  1790 u0_a277      com.hihonor.voiceengine:nluservice
+18911  1790 u0_a198      com.hihonor.appmarket
+19077  1790 u0_a260      com.android.vending
+20854  1790 u0_a199      com.google.android.gms
+20925  1790 u0_a99       com.hihonor.awareness:dp.ofdb
+21142  1790 u0_a132      com.hihonor.id:core
+21143  1790 u0_a132      com.hihonor.id:persistent
+21827  1790 u0_a105      com.hihonor.keychain
+21996  1790 u0_a277      com.hihonor.voiceengine:tts
+22055  1790 u0_a277      com.hihonor.voiceengine
+22263  1790 u0_a272      com.android.chrome
+24145  1790 u0_a199      com.google.android.gms.unstable
+24581  1790 u0_a227      com.phoenix.read:minigame0
+24914  1790 u0_a227      com.phoenix.read:downloader
+25581  1790 u0_a72       com.android.packageinstaller
+25746  1790 u0_a110      com.hihonor.android.launcher
+25804  1790 u0_a52       com.hihonor.android.totemweather
+26632  1790 u0_a97       com.hihonor.brain
+27170  1790 u0_a287      com.twitter.android
+28252  1790 u0_a150      com.android.adservices.api
+29902  1790 u0_a227      com.phoenix.read
+30152  1790 u0_a94       com.hihonor.assetsync
+30712  1790 u0_a323      com.example.zhengdao.term.vseatqa
+30814  1790 u0_a260      com.android.vending:background
+30908  1790 u0_a260      com.android.vending:quick_launch
+31132  1790 u0_a266      com.android.cellbroadcastreceiver.module
+31370  1790 u0_a73       com.hihonor.mms
+31685 30712 u0_a323      libzd_sv_launch.so
+31690  1790 u0_a109      com.hihonor.assistant:service
+31734  1790 u0_a109      com.hihonor.assistant:cardmgr
+31762  1790 u0_a109      com.hihonor.assistant
+32012  7335 shell        sh
+32014 32012 shell        ps
+32015 32012 shell        grep
+32143  1790 u0_a179      com.hihonor.camera
+== logcat engine markers ==
+01-01 19:18:55.570  2140  2140 I VariableRefreshRateHandler: setCurrentSignals: layerName VRI-com.example.zhengdao.term.vseatqa/com.example.zhengdao.ComposeTerminalActivity#22602, type Min, desiredRefreshRate 0.00
+01-01 19:18:56.029  2140  2224 I SurfaceFlinger: generateClientCompositionRequests, skip LUT assignment for HDR/SDR+ layer[VRI-com.example.zhengdao.term.vseatqa/com.example.zhengdao.ComposeTerminalActivity#22602] with flag[0] dataspace[142671872]
+01-01 19:18:56.030  2140  2235 D SurfaceFlinger: [VRI-com.example.zhengdao.term.vseatqa/com.example.zhengdao.ComposeTerminalActivity#22602] set isRequiresLinearEffect false when dimming ratio equals 1.
+01-01 19:18:56.527  2140  2140 I VariableRefreshRateHandler: setCurrentSignals: layerName VRI-com.example.zhengdao.term.vseatqa/com.example.zhengdao.ComposeTerminalActivity#22602, type Min, desiredRefreshRate 0.00
+01-01 19:18:56.661  2140  2140 I VariableRefreshRateHandler: setCurrentSignals: layerName VRI-com.example.zhengdao.term.vseatqa/com.example.zhengdao.ComposeTerminalActivity#22602, type Min, desiredRefreshRate 0.00
+01-01 19:18:57.827  3118  3927 I ClipboardService: getPrimaryClipDescription callingPackage:com.example.zhengdao.term.vseatqa
+01-01 19:18:57.828  3118  3927 I ClipboardService: callingPackage:com.example.zhengdao.term.vseatqa, uid =10323, isDefaultDeviceFocusedWindow =true, isVirtualDeviceFocusedWindow =false
+01-01 19:19:00.199  3118  4401 I WifiNetworkStatsMonitor: wifi netstats: total/2203/1934,com.phoenix.read/1536/892,com.example.zhengdao.term.vseatqa/667/302,com.android.vending/0/480,unknown:0/0/200,com.tencent.mm/0/60
+01-01 19:19:02.620  4819  5140 D UserSceneNetworkSpeedStats: createNetworkSpeedStatsBean, type: 1, statsPkgName: com.example.zhengdao.term.vseatqa, statsActivityName: com.example.zhengdao.term.MainActivity, waitRecord: SimulateWaitRecord{coverTotalTime=60, maxWaitTime=0, waitTotalTime=0, waitTimes=0}
+01-01 19:19:02.621  4819  5140 D UserSceneNetworkSpeedStats: createNetworkSpeedStatsBean, type: 1, statsPkgName: com.example.zhengdao.term.vseatqa, statsActivityName: com.example.zhengdao.term.MainActivity, waitRecord: SimulateWaitRecord{coverTotalTime=60, maxWaitTime=0, waitTotalTime=0, waitTimes=0}
+01-01 19:19:06.066  7335  7335 I adbd    : adbd service requested 'shell,v2,TERM=dumb,raw:ps -A | grep -E 'vseatqa|proot|zd_sv|/system/bin/sh''
+01-01 19:19:06.289  7335  7335 I adbd    : adbd service requested 'shell,v2,TERM=dumb,raw:ps -A -o PID,PPID,NAME | grep -E 'vseatqa|proot|zd_sv|sh''
+01-01 19:19:06.523  7335  7335 I adbd    : adbd service requested 'shell,v2,TERM=dumb,raw:pidof com.example.zhengdao.term.vseatqa'
+01-01 19:19:06.855  7335  7335 I adbd    : adbd service requested 'shell,v2,TERM=dumb,raw:tr '\0' '\n' < /proc/30712/environ | grep -E 'LD_PRELOAD|ZD_ENGINE|VSEAT|ENGINE''
+01-01 19:19:07.197  7335  7335 I adbd    : adbd service requested 'shell,v2,TERM=dumb,raw:logcat -d -t 3000 | grep -iE 'ZD_ENGINE|libzd_sv_launch|vseat|ENGINE_VSEAT|setEngine|fail.closed' | tail -60'

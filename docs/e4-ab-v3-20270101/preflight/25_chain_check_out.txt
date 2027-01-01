@@ -1,0 +1,11 @@
+/workspace/e4abv3/scripts/24_chain_check.sh: 2: cannot open /proc/self/cmdline: No such file
+CHK_CMDLINE=
+CHK_MAPS_LIBZDSV=4
+647aa20000-647aa27000 r--p 00000000 fd:3d 3602420                        /data/app/~~UTUH6Gh_N5WV4kfLka0EGA==/com.example.zhengdao.term.vseatqa-eHyfVoMEw7JRR7ObW-lNng==/lib/arm64/libzd_sv_launch.so
+647aa2a000-647aa52000 r-xp 00006000 fd:3d 3602420                        /data/app/~~UTUH6Gh_N5WV4kfLka0EGA==/com.example.zhengdao.term.vseatqa-eHyfVoMEw7JRR7ObW-lNng==/lib/arm64/libzd_sv_launch.so
+647aa55000-647aa57000 r--p 0002d000 fd:3d 3602420                        /data/app/~~UTUH6Gh_N5WV4kfLka0EGA==/com.example.zhengdao.term.vseatqa-eHyfVoMEw7JRR7ObW-lNng==/lib/arm64/libzd_sv_launch.so
+647aa5a000-647aa5c000 rw-p 0002e000 fd:3d 3602420                        /data/app/~~UTUH6Gh_N5WV4kfLka0EGA==/com.example.zhengdao.term.vseatqa-eHyfVoMEw7JRR7ObW-lNng==/lib/arm64/libzd_sv_launch.so
+/workspace/e4abv3/scripts/24_chain_check.sh: 5: cannot open /proc/self/environ: No such file
+CHK_LD_PRELOAD=
+CHK_DEBIAN=13.8
+CHK_DONE=1

@@ -1,0 +1,239 @@
+[2027-01-01 19:23:49.669] A shell "pm list packages | grep zhengdao; echo ---A---; dumpsys package com.example.zhengdao.term | grep -E 'versionCode=|versionName=' | head -2; echo ---B---; dumpsys package com.example.zhengdao.term.vseatqa | grep -E 'versionCode=|versionName=' | head -2; echo ---paths---; pm path com.example.zhengdao.term; pm path com.example.zhengdao.term.vseatqa" rc=0
+[2027-01-01 19:23:54.696] A shot f_start -> A_f_start.png (863376 bytes)
+[2027-01-01 19:23:55.969] A typef 'cat%s/etc/debian_version'
+[2027-01-01 19:23:58.707] A shot f2_debian -> A_f2_debian.png (1194419 bytes)
+[2027-01-01 19:23:59.260] A shell "dumpsys input_method | grep -E 'mInputShown' | head -1" rc=0
+[2027-01-01 19:24:00.450] A typef 'sh%s/workspace/e4abv2/scripts/t3_tty.sh'
+[2027-01-01 19:24:04.044] A pullguest out/tty.txt -> A_a_tty.txt (0 bytes)
+[2027-01-01 19:24:05.299] A typef 'sh%s/workspace/e4abv2/scripts/t3b_tt12.sh'
+[2027-01-01 19:24:08.028] A shot f3_tt12 -> A_f3_tt12.png (1130959 bytes)
+[2027-01-01 19:24:29.238] A shot f2_debian2 -> A_f2_debian2.png (1106846 bytes)
+[2027-01-01 19:24:30.508] A typef 'cat%s/etc/debian_version'
+[2027-01-01 19:24:33.206] A shot f2_debian -> A_f2_debian.png (766770 bytes)
+[2027-01-01 19:24:33.816] A shell "dumpsys input_method | grep -E 'mInputShown' | head -1" rc=0
+[2027-01-01 19:24:35.090] A typef 'sh%s/workspace/e4abv2/scripts/t3_tty.sh'
+[2027-01-01 19:24:38.703] A pullguest out/tty.txt -> A_a_tty.txt (0 bytes)
+[2027-01-01 19:24:39.975] A typef 'sh%s/workspace/e4abv2/scripts/t3b_tt12.sh'
+[2027-01-01 19:24:42.827] A shot f3_tt12 -> A_f3_tt12.png (940652 bytes)
+[2027-01-01 19:25:22.372] A shot f_terminal_enter -> A_f_terminal_enter.png (1052815 bytes)
+[2027-01-01 19:25:32.528] A typef 'cat%s/etc/debian_version'
+[2027-01-01 19:25:35.439] A shot f2_debian -> A_f2_debian.png (1321567 bytes)
+[2027-01-01 19:25:36.683] A typef 'sh%s/workspace/e4abv2/scripts/t3_tty.sh'
+[2027-01-01 19:25:40.317] A pullguest out/tty.txt -> A_a_tty.txt (340 bytes)
+[2027-01-01 19:25:52.979] A typef 'sh%s/workspace/e4abv2/scripts/t3b_tt12.sh'
+[2027-01-01 19:25:55.639] A shot f3_tt12 -> A_f3_tt12.png (735022 bytes)
+[2027-01-01 19:25:56.998] A typef 'sh%s/workspace/e4abv2/scripts/t5_probe.sh'
+[2027-01-01 19:25:59.657] A pullguest out/winsize_probe.txt -> A_a_ws_base.txt (48 bytes)
+[2027-01-01 19:26:00.878] A typef 'stty%s size'
+[2027-01-01 19:26:03.085] A shot f5_base -> A_f5_base.png (1024934 bytes)
+[2027-01-01 19:26:03.809] A tap 307 249
+[2027-01-01 19:26:07.520] A shot f4_split -> A_f4_split.png (948394 bytes)
+[2027-01-01 19:26:08.872] A typef 'sh%s/workspace/e4abv2/scripts/t5_probe.sh'
+[2027-01-01 19:26:11.853] A pullguest out/winsize_probe.txt -> A_a_ws_split.txt (48 bytes)
+[2027-01-01 19:26:13.057] A typef 'echo%sPANE2_OK'
+[2027-01-01 19:26:15.286] A shot f4_split2 -> A_f4_split2.png (1036477 bytes)
+[2027-01-01 19:26:15.853] A tap 198 249
+[2027-01-01 19:26:19.091] A shot f4_collapsed -> A_f4_collapsed.png (979709 bytes)
+[2027-01-01 19:26:20.333] A typef 'sh%s/workspace/e4abv2/scripts/t5_probe.sh'
+[2027-01-01 19:26:22.876] A pullguest out/winsize_probe.txt -> A_a_ws_restored.txt (48 bytes)
+[2027-01-01 19:26:24.141] A typef 'sh%s/workspace/e4abv2/scripts/t6_cwd.sh'
+[2027-01-01 19:26:26.744] A pullguest out/cwd.txt -> A_a_cwd.txt (97 bytes)
+[2027-01-01 19:26:28.783] A type 'id'
+[2027-01-01 19:26:32.023] A shot f7_ime -> A_f7_ime.png (874755 bytes)
+[2027-01-01 19:26:32.621] A shell "dumpsys input_method | grep -E 'mInputShown' | head -1" rc=0
+[2027-01-01 19:26:33.208] A key 4
+[2027-01-01 19:26:40.495] A shot f8_a_pre -> A_f8_a_pre.png (948292 bytes)
+[2027-01-01 19:26:41.882] A typef 'echo%sCLIP_F8_CHECK'
+[2027-01-01 19:26:44.783] A shot f8_a_s1 -> A_f8_a_s1.png (1322904 bytes)
+[2027-01-01 19:27:06.684] A longpress 250 1405 900ms
+[2027-01-01 19:27:08.790] A shot f8_a_s2 -> A_f8_a_s2.png (946311 bytes)
+[2027-01-01 19:27:09.436] A tap 477 464
+[2027-01-01 19:27:11.616] A shot f8_a_copy_toast -> A_f8_a_copy_toast.png (877237 bytes)
+[2027-01-01 19:27:12.890] A text 'echo%s'
+[2027-01-01 19:27:14.880] A longpress 250 1280 900ms
+[2027-01-01 19:27:16.924] A shot f8_a_s3 -> A_f8_a_s3.png (909547 bytes)
+[2027-01-01 19:27:17.514] A tap 656 464
+[2027-01-01 19:27:19.844] A shot f8_a_paste_toast -> A_f8_a_paste_toast.png (1144250 bytes)
+[2027-01-01 19:27:20.389] A key 66
+[2027-01-01 19:27:23.039] A shot f8_a_result -> A_f8_a_result.png (983939 bytes)
+[2027-01-01 19:27:24.136] A tap 1176 207
+[2027-01-01 19:27:26.381] A shot f8_a_p2_copy -> A_f8_a_p2_copy.png (940741 bytes)
+[2027-01-01 19:27:28.024] A longpress 250 1405 900ms
+[2027-01-01 19:27:30.143] A shot f8_a_p2_sel -> A_f8_a_p2_sel.png (1140472 bytes)
+[2027-01-01 19:27:30.732] A tap 656 464
+[2027-01-01 19:27:33.063] A shot f8_a_p2_paste -> A_f8_a_p2_paste.png (1109226 bytes)
+[2027-01-01 19:27:33.599] A key 66
+[2027-01-01 19:27:36.740] A shot f8_a_p2_result -> A_f8_a_p2_result.png (1020226 bytes)
+[2027-01-01 19:28:10.977] A longpress 250 1542 900ms
+[2027-01-01 19:28:13.125] A shot f8_a_s2 -> A_f8_a_s2.png (1051908 bytes)
+[2027-01-01 19:28:13.723] A tap 477 464
+[2027-01-01 19:28:16.131] A shot f8_a_copy_toast -> A_f8_a_copy_toast.png (1087690 bytes)
+[2027-01-01 19:28:16.747] A text 'echo%s'
+[2027-01-01 19:28:18.827] A longpress 250 1542 900ms
+[2027-01-01 19:28:20.547] A tap 656 464
+[2027-01-01 19:28:22.938] A shot f8_a_paste_toast -> A_f8_a_paste_toast.png (1107241 bytes)
+[2027-01-01 19:28:23.554] A key 66
+[2027-01-01 19:28:26.337] A shot f8_a_result -> A_f8_a_result.png (1051107 bytes)
+[2027-01-01 19:28:53.591] A shot f8_a_clean0 -> A_f8_a_clean0.png (162677 bytes)
+[2027-01-01 19:28:55.060] A typef 'echo%sCLIP_F8_CHECK'
+[2027-01-01 19:28:57.738] A shot f8_a_clean1 -> A_f8_a_clean1.png (181368 bytes)
+[2027-01-01 19:29:16.693] A longpress 250 710 900ms
+[2027-01-01 19:29:18.680] A shot f8_a_s2 -> A_f8_a_s2.png (187456 bytes)
+[2027-01-01 19:29:19.258] A tap 477 464
+[2027-01-01 19:29:21.418] A shot f8_a_copy_toast -> A_f8_a_copy_toast.png (192203 bytes)
+[2027-01-01 19:29:22.031] A text 'echo%s'
+[2027-01-01 19:29:24.183] A longpress 250 710 900ms
+[2027-01-01 19:29:26.178] A shot f8_a_s3 -> A_f8_a_s3.png (190280 bytes)
+[2027-01-01 19:29:26.810] A tap 656 464
+[2027-01-01 19:29:29.028] A shot f8_a_paste_toast -> A_f8_a_paste_toast.png (198382 bytes)
+[2027-01-01 19:29:29.620] A key 66
+[2027-01-01 19:29:32.148] A shot f8_a_result -> A_f8_a_result.png (196804 bytes)
+[2027-01-01 19:29:48.124] A key 66
+[2027-01-01 19:29:50.717] A shot f8_a_result -> A_f8_a_result.png (197939 bytes)
+[2027-01-01 19:30:04.375] A tap 1176 207
+[2027-01-01 19:30:06.523] A shot f8_a_p2_copy -> A_f8_a_p2_copy.png (216463 bytes)
+[2027-01-01 19:30:08.042] A longpress 250 710 900ms
+[2027-01-01 19:30:09.985] A shot f8_a_p2_sel -> A_f8_a_p2_sel.png (206818 bytes)
+[2027-01-01 19:30:10.586] A tap 656 464
+[2027-01-01 19:30:13.032] A shot f8_a_p2_paste -> A_f8_a_p2_paste.png (421539 bytes)
+[2027-01-01 19:30:13.597] A key 66
+[2027-01-01 19:30:16.655] A shot f8_a_p2_result -> A_f8_a_p2_result.png (408767 bytes)
+[2027-01-01 19:30:51.665] A typef 'cat%s/etc/debian_version'
+[2027-01-01 19:30:54.213] A shot f2_debian -> A_f2_debian.png (181241 bytes)
+[2027-01-01 19:30:54.820] A key 3
+[2027-01-01 19:30:57.647] A shot f9_home -> A_f9_home.png (1605843 bytes)
+[2027-01-01 19:31:00.847] A shot f9_reopen -> A_f9_reopen.png (181038 bytes)
+[2027-01-01 19:31:02.021] A typef 'exit'
+[2027-01-01 19:31:04.980] A shot f10_exit -> A_f10_exit.png (228491 bytes)
+[2027-01-01 19:31:12.308] A shot f10_newsession -> A_f10_newsession.png (161943 bytes)
+[2027-01-01 19:31:13.674] A typef 'sh%s/workspace/e4abv2/scripts/t11a_bg.sh'
+[2027-01-01 19:31:16.250] A pullguest out/bg_pid.txt -> A_a_bg_pid.txt (5 bytes)
+[2027-01-01 19:31:24.022] A typef 'sh%s/workspace/e4abv2/scripts/t11b_check.sh'
+[2027-01-01 19:31:26.732] A pullguest out/bgcheck.txt -> A_a_bgcheck.txt (91 bytes)
+[2027-01-01 19:31:28.038] A typef 'sh%s/workspace/e4abv2/scripts/t12_codes.sh'
+[2027-01-01 19:31:31.645] A pullguest out/codes.txt -> A_a_codes.txt (77 bytes)
+[2027-01-01 19:31:32.783] A typef 'sleep%s60'
+[2027-01-01 19:31:34.344] A comb CTRL_LEFT C
+[2027-01-01 19:31:36.228] A shot f12_sigint -> A_f12_sigint.png (232094 bytes)
+[2027-01-01 19:31:37.339] A typef 'cat%s>/dev/null'
+[2027-01-01 19:31:38.695] A comb CTRL_LEFT D
+[2027-01-01 19:31:40.949] A typef 'echo%sAFTER_EOF'
+[2027-01-01 19:31:43.380] A shot f12_after_eof -> A_f12_after_eof.png (257846 bytes)
+[2027-01-01 19:31:44.573] A typef 'less%s/etc/os-release'
+[2027-01-01 19:31:47.603] A shot f13_less -> A_f13_less.png (196920 bytes)
+[2027-01-01 19:31:48.165] A text 'q'
+[2027-01-01 19:31:50.723] A shot f13_less_quit -> A_f13_less_quit.png (269972 bytes)
+[2027-01-01 19:31:52.061] A typef 'sh%s/workspace/e4abv2/scripts/t13_curses.sh'
+[2027-01-01 19:31:55.199] A shot f13_curses -> A_f13_curses.png (106090 bytes)
+[2027-01-01 19:31:55.853] A key 113
+[2027-01-01 19:31:58.091] A pullguest out/curses_rc.txt -> A_a_curses_rc.txt (0 bytes)
+[2027-01-01 19:31:59.468] A typef 'sh%s/workspace/e4abv2/scripts/t14_bigout.sh'
+[2027-01-01 19:32:12.084] A pullguest out/big_tee.txt -> A_a_bigout.txt (0 bytes)
+[2027-01-01 19:32:13.309] A typef 'echo%sAFTER_BIG'
+[2027-01-01 19:32:15.839] A shot f14_responsive -> A_f14_responsive.png (352933 bytes)
+[2027-01-01 19:32:16.427] A shell "ps -A | grep -E 'zhengdao|proot|libzd_sv|/system/bin/sh'" rc=0
+[2027-01-01 19:32:49.023] A typef 'sh%s/workspace/e4abv2/scripts/t13_curses.sh'
+[2027-01-01 19:32:52.081] A shot f13_curses -> A_f13_curses.png (106518 bytes)
+[2027-01-01 19:32:52.793] A key 66
+[2027-01-01 19:32:54.907] A pullguest out/curses_rc.txt -> A_a_curses_rc.txt (12 bytes)
+[2027-01-01 19:32:55.854] A shot f13_curses_done -> A_f13_curses_done.png (386774 bytes)
+[2027-01-01 19:32:57.170] A typef 'sh%s/workspace/e4abv2/scripts/t14_bigout.sh'
+[2027-01-01 19:33:17.773] A pullguest out/big_tee.txt -> A_a_bigout.txt (588895 bytes)
+[2027-01-01 19:33:19.038] A typef 'echo%sAFTER_BIG'
+[2027-01-01 19:33:21.519] A shot f14_responsive -> A_f14_responsive.png (223778 bytes)
+[2027-01-01 19:33:49.101] B shell "pm list packages | grep zhengdao; echo ---A---; dumpsys package com.example.zhengdao.term | grep -E 'versionCode=|versionName=' | head -2; echo ---B---; dumpsys package com.example.zhengdao.term.vseatqa | grep -E 'versionCode=|versionName=' | head -2; echo ---paths---; pm path com.example.zhengdao.term; pm path com.example.zhengdao.term.vseatqa" rc=0
+[2027-01-01 19:33:56.460] B shot f_start -> B_f_start.png (100065 bytes)
+[2027-01-01 19:33:57.761] B typef 'cat%s/etc/debian_version'
+[2027-01-01 19:34:00.228] B shot f2_debian -> B_f2_debian.png (114878 bytes)
+[2027-01-01 19:34:01.578] B typef 'sh%s/workspace/e4abv2/scripts/t3_tty.sh'
+[2027-01-01 19:34:05.199] B pullguest out/tty.txt -> B_b_tty.txt (334 bytes)
+[2027-01-01 19:34:06.566] B typef 'sh%s/workspace/e4abv2/scripts/t3b_tt12.sh'
+[2027-01-01 19:34:09.081] B shot f3_tt12 -> B_f3_tt12.png (163417 bytes)
+[2027-01-01 19:34:10.443] B typef 'sh%s/workspace/e4abv2/scripts/t5_probe.sh'
+[2027-01-01 19:34:13.136] B pullguest out/winsize_probe.txt -> B_b_ws_base.txt (48 bytes)
+[2027-01-01 19:34:14.390] B typef 'stty%s size'
+[2027-01-01 19:34:16.460] B shot f5_base -> B_f5_base.png (209820 bytes)
+[2027-01-01 19:34:17.099] B tap 307 249
+[2027-01-01 19:34:20.620] B shot f4_split -> B_f4_split.png (202759 bytes)
+[2027-01-01 19:34:21.956] B typef 'sh%s/workspace/e4abv2/scripts/t5_probe.sh'
+[2027-01-01 19:34:24.541] B pullguest out/winsize_probe.txt -> B_b_ws_split.txt (48 bytes)
+[2027-01-01 19:34:25.764] B typef 'echo%sPANE2_OK'
+[2027-01-01 19:34:27.745] B shot f4_split2 -> B_f4_split2.png (241442 bytes)
+[2027-01-01 19:34:28.398] B tap 198 249
+[2027-01-01 19:34:31.388] B shot f4_collapsed -> B_f4_collapsed.png (195707 bytes)
+[2027-01-01 19:34:32.731] B typef 'sh%s/workspace/e4abv2/scripts/t5_probe.sh'
+[2027-01-01 19:34:35.318] B pullguest out/winsize_probe.txt -> B_b_ws_restored.txt (48 bytes)
+[2027-01-01 19:34:36.640] B typef 'sh%s/workspace/e4abv2/scripts/t6_cwd.sh'
+[2027-01-01 19:34:39.267] B pullguest out/cwd.txt -> B_b_cwd.txt (97 bytes)
+[2027-01-01 19:34:41.304] B type 'id'
+[2027-01-01 19:34:44.276] B shot f7_ime -> B_f7_ime.png (317123 bytes)
+[2027-01-01 19:34:44.799] B shell "dumpsys input_method | grep -E 'mInputShown' | head -1" rc=0
+[2027-01-01 19:34:45.336] B key 4
+[2027-01-01 19:35:00.956] B typef 'echo%sCLIP_F8_CHECK'
+[2027-01-01 19:35:03.348] B shot f8_b_s1 -> B_f8_b_s1.png (117129 bytes)
+[2027-01-01 19:35:25.697] B longpress 250 516 900ms
+[2027-01-01 19:35:27.655] B shot f8_b_s2 -> B_f8_b_s2.png (126908 bytes)
+[2027-01-01 19:35:28.239] B tap 476 467
+[2027-01-01 19:35:30.346] B shot f8_b_copy_toast -> B_f8_b_copy_toast.png (129005 bytes)
+[2027-01-01 19:35:30.936] B text 'echo%s'
+[2027-01-01 19:35:33.037] B longpress 250 516 900ms
+[2027-01-01 19:35:34.641] B tap 656 467
+[2027-01-01 19:35:36.825] B shot f8_b_paste_toast -> B_f8_b_paste_toast.png (129808 bytes)
+[2027-01-01 19:35:37.363] B key 66
+[2027-01-01 19:35:39.911] B shot f8_b_result -> B_f8_b_result.png (129071 bytes)
+[2027-01-01 19:36:04.952] B typef 'echo%sCLIP_F8_CHECK'
+[2027-01-01 19:36:07.739] B shot f8_b_s1 -> B_f8_b_s1.png (117486 bytes)
+[2027-01-01 19:36:09.427] B longpress 250 454 900ms
+[2027-01-01 19:36:11.666] B shot f8_b_s2 -> B_f8_b_s2.png (127073 bytes)
+[2027-01-01 19:36:12.718] B tap 476 467
+[2027-01-01 19:36:15.055] B shot f8_b_copy_toast -> B_f8_b_copy_toast.png (129325 bytes)
+[2027-01-01 19:36:15.757] B text 'echo%s'
+[2027-01-01 19:36:17.950] B longpress 250 454 900ms
+[2027-01-01 19:36:19.623] B tap 656 467
+[2027-01-01 19:36:21.786] B shot f8_b_paste_toast -> B_f8_b_paste_toast.png (132747 bytes)
+[2027-01-01 19:36:22.349] B key 66
+[2027-01-01 19:36:24.845] B shot f8_b_result -> B_f8_b_result.png (133305 bytes)
+[2027-01-01 19:36:41.750] B key 66
+[2027-01-01 19:36:44.208] B shot f8_b_result -> B_f8_b_result.png (132901 bytes)
+[2027-01-01 19:36:45.098] B tap 1176 207
+[2027-01-01 19:36:47.253] B shot f8_b_p2_copy -> B_f8_b_p2_copy.png (148546 bytes)
+[2027-01-01 19:36:48.700] B longpress 250 454 900ms
+[2027-01-01 19:36:50.572] B shot f8_b_p2_sel -> B_f8_b_p2_sel.png (141436 bytes)
+[2027-01-01 19:36:51.167] B tap 656 467
+[2027-01-01 19:36:53.600] B shot f8_b_p2_paste -> B_f8_b_p2_paste.png (231699 bytes)
+[2027-01-01 19:36:54.182] B key 66
+[2027-01-01 19:36:57.184] B shot f8_b_p2_result -> B_f8_b_p2_result.png (219710 bytes)
+[2027-01-01 19:37:39.552] B typef 'cat%s/etc/debian_version'
+[2027-01-01 19:37:41.981] B shot f2_debian -> B_f2_debian.png (114851 bytes)
+[2027-01-01 19:37:42.587] B key 3
+[2027-01-01 19:37:45.287] B shot f9_home -> B_f9_home.png (1604648 bytes)
+[2027-01-01 19:37:48.438] B shot f9_reopen -> B_f9_reopen.png (115559 bytes)
+[2027-01-01 19:37:49.627] B typef 'exit'
+[2027-01-01 19:37:52.624] B shot f10_exit -> B_f10_exit.png (162472 bytes)
+[2027-01-01 19:37:59.941] B shot f10_newsession -> B_f10_newsession.png (101346 bytes)
+[2027-01-01 19:38:01.315] B typef 'sh%s/workspace/e4abv2/scripts/t11a_bg.sh'
+[2027-01-01 19:38:03.889] B pullguest out/bg_pid.txt -> B_b_bg_pid.txt (6 bytes)
+[2027-01-01 19:38:11.540] B typef 'sh%s/workspace/e4abv2/scripts/t11b_check.sh'
+[2027-01-01 19:38:14.094] B pullguest out/bgcheck.txt -> B_b_bgcheck.txt (98 bytes)
+[2027-01-01 19:38:15.373] B typef 'sh%s/workspace/e4abv2/scripts/t12_codes.sh'
+[2027-01-01 19:38:18.956] B pullguest out/codes.txt -> B_b_codes.txt (78 bytes)
+[2027-01-01 19:38:20.163] B typef 'sleep%s60'
+[2027-01-01 19:38:21.809] B comb CTRL_LEFT C
+[2027-01-01 19:38:23.807] B shot f12_sigint -> B_f12_sigint.png (159212 bytes)
+[2027-01-01 19:38:24.919] B typef 'cat%s>/dev/null'
+[2027-01-01 19:38:26.349] B comb CTRL_LEFT D
+[2027-01-01 19:38:28.711] B typef 'echo%sAFTER_EOF'
+[2027-01-01 19:38:31.280] B shot f12_after_eof -> B_f12_after_eof.png (179619 bytes)
+[2027-01-01 19:38:32.525] B typef 'less%s/etc/os-release'
+[2027-01-01 19:38:35.518] B shot f13_less -> B_f13_less.png (198324 bytes)
+[2027-01-01 19:38:36.118] B text 'q'
+[2027-01-01 19:38:38.611] B shot f13_less_quit -> B_f13_less_quit.png (189521 bytes)
+[2027-01-01 19:38:39.901] B typef 'sh%s/workspace/e4abv2/scripts/t13_curses.sh'
+[2027-01-01 19:38:42.969] B shot f13_curses -> B_f13_curses.png (107311 bytes)
+[2027-01-01 19:38:43.505] B key 66
+[2027-01-01 19:38:45.627] B pullguest out/curses_rc.txt -> B_b_curses_rc.txt (12 bytes)
+[2027-01-01 19:38:46.591] B shot f13_curses_done -> B_f13_curses_done.png (218619 bytes)
+[2027-01-01 19:38:47.996] B typef 'sh%s/workspace/e4abv2/scripts/t14_bigout.sh'
+[2027-01-01 19:39:09.472] B typef 'echo%sAFTER_BIG'
+[2027-01-01 19:39:11.947] B shot f14_responsive -> B_f14_responsive.png (221144 bytes)
+[2027-01-01 19:39:12.539] B shell "ps -A | grep -E 'zhengdao|proot|libzd_sv|/system/bin/sh'" rc=0

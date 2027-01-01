@@ -1,0 +1,17 @@
+{
+ "video": "pilotB.mp4",
+ "size": [
+  1312,
+  2848
+ ],
+ "frames": 451,
+ "fps": 30.0,
+ "app_ready_frame": 71,
+ "app_ready_t": 2.3667,
+ "terminal_first_frame": 100,
+ "terminal_first_t": 3.3333,
+ "prompt_first_frame": 108,
+ "prompt_first_t": 3.6,
+ "E2E_s": 1.2333,
+ "T_nav_s": 0.2667
+}

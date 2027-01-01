@@ -1,0 +1,22 @@
+# E4 v3 preflight install 2027-01-01 19:16:41+0800
+## APK
+9555be729f0902477fbc60649f10b8c9a0f003d71d12ec3151eca7ee754e1de3 *C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase6/app/build/outputs/apk/vseatqaRel/app-vseatqaRel.apk
+11626465
+## install
+Performing Streamed Install
+Success
+## pm list
+package:com.example.zhengdao.term.vseatqa
+package:com.example.zhengdao.test
+package:com.example.zhengdao
+package:com.example.zhengdao.term
+Error: java.lang.SecurityException: Shell does not have permission to access user 100
+ com.android.server.am.ActivityManagerService.handleIncomingUser:16160 android.app.ActivityManager.handleIncomingUser:5623 com.android.server.pm.PackageManagerShellCommand.translateUserId:4319 
+## pm path B
+package:/data/app/~~UTUH6Gh_N5WV4kfLka0EGA==/com.example.zhengdao.term.vseatqa-eHyfVoMEw7JRR7ObW-lNng==/base.apk
+## dumpsys B
+    primaryCpuAbi=arm64-v8a
+    versionCode=28 minSdk=36 targetSdk=36
+    versionName=0.2.7-qa
+## device lib
+ls: /data/app/*/com.example.zhengdao.term.vseatqa*/lib/arm64/: No such file or directory

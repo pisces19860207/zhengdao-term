@@ -1,0 +1,4 @@
+# host=2027-01-01 19:26:32.619 cmd=dumpsys input_method | grep -E 'mInputShown' | head -1 rc=0
+      mInputShown=true
+
+

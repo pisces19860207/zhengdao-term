@@ -1,0 +1,34 @@
+  Window #0 Window{8b288b8 u0 ScreenDecorOverlay}:
+  Window #1 Window{2887606 u0 ScreenDecorDotViewOverlay}:
+  Window #2 Window{72e7718 u0 GestureNavAnim}:
+  Window #3 Window{777c5fd u0 NavigationBar0}:
+  Window #4 Window{bee8404 u0 AssistPreviewPanel}:
+  Window #5 Window{5ff13ec u0 HeadsupCardListWindow}:
+  Window #6 Window{a411ae0 u0 NotificationShade}:
+  Window #7 Window{3fc2ad1 u0 StatusBar}:
+  Window #8 Window{cd3b4bd u0 com.phoenix.read}:
+    mOwnerUid=10227 showForAllUsers=false package=com.phoenix.read appop=SYSTEM_ALERT_WINDOW
+    mInputWindowHandle=cd3b4bd com.phoenix.read, frame=[Rect(0, 0 - 0, 0)], touchableRegion=SkRegion((0,0,1243,699)), scaleFactor=1.0, transform=null, windowToken=android.os.BinderProxy@f93ce67, displayId=0, isClone=false, contentSize=0x0, alpha=0.0, canOccludePresentation=false, changed=false
+  Window #9 Window{e70bd94 u0 ShellDropTarget}:
+  Window #10 Window{52a7ca4 u0 InputMethod}:
+  Window #11 Window{d1fab49 u0 com.example.zhengdao.term.vseatqa/com.example.zhengdao.term.MainActivity}:
+  Window #12 Window{5234a5a u0 com.hihonor.hiboard.Workspace}:
+  Window #13 Window{1901708 u0 com.hihonor.android.launcher/com.hihonor.android.launcher.unihome.UniHomeLauncher}:
+  Window #14 Window{a233d82 u0 com.tencent.mm/com.tencent.mm.ui.LauncherUI}:
+  Window #15 Window{17fb0dd u0 com.phoenix.read/com.dragon.read.component.shortvideo.impl.ShortSeriesActivity}:
+    mOwnerUid=10227 showForAllUsers=false package=com.phoenix.read appop=NONE
+    mBaseLayer=21000 mSubLayer=0    mToken=ActivityRecord{175526799 u0 com.phoenix.read/com.dragon.read.component.shortvideo.impl.ShortSeriesActivity t5359}
+    mActivityRecord=ActivityRecord{175526799 u0 com.phoenix.read/com.dragon.read.component.shortvideo.impl.ShortSeriesActivity t5359}
+    WindowStateAnimator{9b3150 com.phoenix.read/com.dragon.read.component.shortvideo.impl.ShortSeriesActivity}:
+    mInputWindowHandle=17fb0dd com.phoenix.read/com.dragon.read.component.shortvideo.impl.ShortSeriesActivity, frame=[Rect(0, 0 - 0, 0)], touchableRegion=SkRegion(), scaleFactor=1.0, transform=null, windowToken=android.os.BinderProxy@e84cb4, displayId=0, isClone=false, contentSize=0x0, alpha=0.0, canOccludePresentation=false, changed=false
+  Window #16 Window{7543c55 u0 com.phoenix.read/com.dragon.read.pages.splash.SplashActivity}:
+    mOwnerUid=10227 showForAllUsers=false package=com.phoenix.read appop=NONE
+    mBaseLayer=21000 mSubLayer=0    mToken=ActivityRecord{247372658 u0 com.phoenix.read/com.dragon.read.pages.splash.SplashActivity t5359}
+    mActivityRecord=ActivityRecord{247372658 u0 com.phoenix.read/com.dragon.read.pages.splash.SplashActivity t5359}
+    WindowStateAnimator{3274004 com.phoenix.read/com.dragon.read.pages.splash.SplashActivity}:
+    mInputWindowHandle=7543c55 com.phoenix.read/com.dragon.read.pages.splash.SplashActivity, frame=[Rect(0, 0 - 0, 0)], touchableRegion=SkRegion(), scaleFactor=1.0, transform=null, windowToken=android.os.BinderProxy@3827b0c, displayId=0, isClone=false, contentSize=0x0, alpha=0.0, canOccludePresentation=false, changed=false
+  Window #17 Window{e432a01 u0 com.hihonor.wallpaper.follow.FollowWallpaperService}:
+     topApp=ActivityRecord{175526799 u0 com.phoenix.read/com.dragon.read.component.shortvideo.impl.ShortSeriesActivity t5359}
+     snapshot=TaskSnapshot{ mId=1798799023744 mCaptureTime=166225259689613 mTopActivityComponent=com.phoenix.read/com.dragon.read.component.shortvideo.impl.ShortSeriesActivity mSnapshot=android.hardware.HardwareBuffer@d1747e5 (1312x2848) mColorSpace=Display P3 (id=7, model=RGB) mOrientation=1 mRotation=0 mTaskSize=Point(1312, 2848) mContentInsets=[0,141][0,0] mLetterboxInsets=[0,0][0,0] mIsLowResolution=false mIsRealSnapshot=true mWindowingMode=1 mAppearance=0 mIsTranslucent=true mHasImeSurface=false mIsForceRotate=false mInternalReferences=2 mWriteToParcelCount=0 mUiMode=11 mDensityDpi=560
+    3 visible windows: [3fc2ad1 StatusBar, frame=[Rect(0, 0 - 1312, 141)], touchableRegion=SkRegion((0,0,1312,141)), scaleFactor=1.0, transform=Matrix{[1.0, 0.0, -0.0][0.0, 1.0, -0.0][0.0, 0.0, 1.0]}, windowToken=android.os.BinderProxy@e09895b, displayId=0, isClone=false, contentSize=141x1312, alpha=1.0, canOccludePresentation=false, cd3b4bd com.phoenix.read, frame=[Rect(35, 1236 - 1278, 1935)], touchableRegion=SkRegion((35,1236,1278,1935)), scaleFactor=1.0, transform=Matrix{[1.0, 0.0, -35.0][0.0, 1.0, -1236.0][0.0, 0.0, 1.0]}, windowToken=android.os.BinderProxy@f93ce67, displayId=0, isClone=false, contentSize=699x1243, alpha=1.0, canOccludePresentation=true, d1fab49 com.example.zhengdao.term.vseatqa/com.example.zhengdao.term.MainActivity, frame=[Rect(0, 0 - 1312, 2848)], touchableRegion=SkRegion((0,0,1312,2848)), scaleFactor=1.0, transform=Matrix{[1.0, 0.0, -0.0][0.0, 1.0, -0.0][0.0, 0.0, 1.0]}, windowToken=android.os.BinderProxy@1f33d50, displayId=0, isClone=false, contentSize=2848x1312, alpha=1.0, canOccludePresentation=true]
+  Display #0: [3fc2ad1 StatusBar, frame=[Rect(0, 0 - 1312, 141)], touchableRegion=SkRegion((0,0,1312,141)), scaleFactor=1.0, transform=Matrix{[1.0, 0.0, -0.0][0.0, 1.0, -0.0][0.0, 0.0, 1.0]}, windowToken=android.os.BinderProxy@e09895b, displayId=0, isClone=false, contentSize=141x1312, alpha=1.0, canOccludePresentation=false, cd3b4bd com.phoenix.read, frame=[Rect(35, 1236 - 1278, 1935)], touchableRegion=SkRegion((35,1236,1278,1935)), scaleFactor=1.0, transform=Matrix{[1.0, 0.0, -35.0][0.0, 1.0, -1236.0][0.0, 0.0, 1.0]}, windowToken=android.os.BinderProxy@f93ce67, displayId=0, isClone=false, contentSize=699x1243, alpha=1.0, canOccludePresentation=true, d1fab49 com.example.zhengdao.term.vseatqa/com.example.zhengdao.term.MainActivity, frame=[Rect(0, 0 - 1312, 2848)], touchableRegion=SkRegion((0,0,1312,2848)), scaleFactor=1.0, transform=Matrix{[1.0, 0.0, -0.0][0.0, 1.0, -0.0][0.0, 0.0, 1.0]}, windowToken=android.os.BinderProxy@1f33d50, displayId=0, isClone=false, contentSize=2848x1312, alpha=1.0, canOccludePresentation=true]
