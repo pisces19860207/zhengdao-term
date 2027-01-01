@@ -1,0 +1,190 @@
+{
+ "verified_at": "2027-01-01 23:21:02.182",
+ "prereg_order": {
+  "1": "AB",
+  "2": "BA",
+  "3": "AB",
+  "4": "BA",
+  "5": "AB"
+ },
+ "rounds": [
+  {
+   "round": 1,
+   "actual_order": "AB",
+   "prereg_order": "AB",
+   "order_match": true,
+   "first_arm_is": "A",
+   "second_arm_is": "B",
+   "first_install_before_second_install": true,
+   "first_t_home_before_second_t_home": true,
+   "first_t_rec_done_before_second_switch": true,
+   "all_device_sha_match": true,
+   "first_install_time": {
+    "A": "2027-01-01 23:04:38",
+    "B": "2027-01-01 23:04:38"
+   },
+   "all_first_install_same": true,
+   "all_am_status_ok": true,
+   "all_am_cold": true,
+   "install_modes": {
+    "A": "verify-only",
+    "B": "install"
+   },
+   "switch_start": {
+    "A": "2027-01-01 23:11:08.826",
+    "B": "2027-01-01 23:11:52.969"
+   },
+   "t_home": {
+    "A": "2027-01-01 23:11:17.849",
+    "B": "2027-01-01 23:12:04.783"
+   },
+   "t_rec_done": {
+    "A": "2027-01-01 23:11:37.639",
+    "B": "2027-01-01 23:12:24.509"
+   }
+  },
+  {
+   "round": 2,
+   "actual_order": "BA",
+   "prereg_order": "BA",
+   "order_match": true,
+   "first_arm_is": "B",
+   "second_arm_is": "A",
+   "first_install_before_second_install": true,
+   "first_t_home_before_second_t_home": true,
+   "first_t_rec_done_before_second_switch": true,
+   "all_device_sha_match": true,
+   "first_install_time": {
+    "A": "2027-01-01 23:04:38",
+    "B": "2027-01-01 23:04:38"
+   },
+   "all_first_install_same": true,
+   "all_am_status_ok": true,
+   "all_am_cold": true,
+   "install_modes": {
+    "A": "install",
+    "B": "verify-only"
+   },
+   "switch_start": {
+    "A": "2027-01-01 23:13:53.886",
+    "B": "2027-01-01 23:13:09.882"
+   },
+   "t_home": {
+    "A": "2027-01-01 23:14:05.514",
+    "B": "2027-01-01 23:13:18.808"
+   },
+   "t_rec_done": {
+    "A": "2027-01-01 23:14:25.218",
+    "B": "2027-01-01 23:13:38.517"
+   }
+  },
+  {
+   "round": 3,
+   "actual_order": "AB",
+   "prereg_order": "AB",
+   "order_match": true,
+   "first_arm_is": "A",
+   "second_arm_is": "B",
+   "first_install_before_second_install": true,
+   "first_t_home_before_second_t_home": true,
+   "first_t_rec_done_before_second_switch": true,
+   "all_device_sha_match": true,
+   "first_install_time": {
+    "A": "2027-01-01 23:04:38",
+    "B": "2027-01-01 23:04:38"
+   },
+   "all_first_install_same": true,
+   "all_am_status_ok": true,
+   "all_am_cold": true,
+   "install_modes": {
+    "A": "verify-only",
+    "B": "install"
+   },
+   "switch_start": {
+    "A": "2027-01-01 23:15:10.632",
+    "B": "2027-01-01 23:15:54.826"
+   },
+   "t_home": {
+    "A": "2027-01-01 23:15:19.728",
+    "B": "2027-01-01 23:16:06.437"
+   },
+   "t_rec_done": {
+    "A": "2027-01-01 23:15:39.440",
+    "B": "2027-01-01 23:16:26.138"
+   }
+  },
+  {
+   "round": 4,
+   "actual_order": "BA",
+   "prereg_order": "BA",
+   "order_match": true,
+   "first_arm_is": "B",
+   "second_arm_is": "A",
+   "first_install_before_second_install": true,
+   "first_t_home_before_second_t_home": true,
+   "first_t_rec_done_before_second_switch": true,
+   "all_device_sha_match": true,
+   "first_install_time": {
+    "A": "2027-01-01 23:04:38",
+    "B": "2027-01-01 23:04:38"
+   },
+   "all_first_install_same": true,
+   "all_am_status_ok": true,
+   "all_am_cold": true,
+   "install_modes": {
+    "A": "install",
+    "B": "verify-only"
+   },
+   "switch_start": {
+    "A": "2027-01-01 23:17:55.450",
+    "B": "2027-01-01 23:17:11.496"
+   },
+   "t_home": {
+    "A": "2027-01-01 23:18:06.989",
+    "B": "2027-01-01 23:17:20.388"
+   },
+   "t_rec_done": {
+    "A": "2027-01-01 23:18:26.642",
+    "B": "2027-01-01 23:17:40.069"
+   }
+  },
+  {
+   "round": 5,
+   "actual_order": "AB",
+   "prereg_order": "AB",
+   "order_match": true,
+   "first_arm_is": "A",
+   "second_arm_is": "B",
+   "first_install_before_second_install": true,
+   "first_t_home_before_second_t_home": true,
+   "first_t_rec_done_before_second_switch": true,
+   "all_device_sha_match": true,
+   "first_install_time": {
+    "A": "2027-01-01 23:04:38",
+    "B": "2027-01-01 23:04:38"
+   },
+   "all_first_install_same": true,
+   "all_am_status_ok": true,
+   "all_am_cold": true,
+   "install_modes": {
+    "A": "verify-only",
+    "B": "install"
+   },
+   "switch_start": {
+    "A": "2027-01-01 23:19:12.009",
+    "B": "2027-01-01 23:19:56.106"
+   },
+   "t_home": {
+    "A": "2027-01-01 23:19:20.970",
+    "B": "2027-01-01 23:20:07.479"
+   },
+   "t_rec_done": {
+    "A": "2027-01-01 23:19:40.722",
+    "B": "2027-01-01 23:20:27.234"
+   }
+  }
+ ],
+ "errors": [],
+ "result": "PASS",
+ "note": "independent recomputation from raw install/sample/amstart files; frozen script tail-check bug (int('R1')) noted separately"
+}

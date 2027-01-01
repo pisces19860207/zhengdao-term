@@ -1,0 +1,17 @@
+# E4 v5 preflight install A 2027-01-01 23:04:36.900
+41b5ceb8b8aaf8222291c032b19cc870a725611e6ba6fe0e42622e5d043a37d8 *C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-e4-ab-v4-armA/app/build/outputs/apk/release/app-release.apk
+11802181
+-- adb install -r
+Performing Streamed Install
+Success
+-- pm path
+package:/data/app/~~zt1W3LUxQSUhkGy5-kz55w==/com.example.zhengdao.term-iAV0MNCKWcYQ1kRqzbvI8w==/base.apk
+-- device sha
+41b5ceb8b8aaf8222291c032b19cc870a725611e6ba6fe0e42622e5d043a37d8  /data/app/~~zt1W3LUxQSUhkGy5-kz55w==/com.example.zhengdao.term-iAV0MNCKWcYQ1kRqzbvI8w==/base.apk
+-- dumpsys
+    versionCode=28 minSdk=36 targetSdk=36
+    versionName=0.2.7
+    lastUpdateTime=2027-01-01 23:04:38
+      firstInstallTime=2027-01-01 23:04:38
+      firstInstallTime=2027-01-01 23:04:38
+      firstInstallTime=2027-01-01 23:04:38

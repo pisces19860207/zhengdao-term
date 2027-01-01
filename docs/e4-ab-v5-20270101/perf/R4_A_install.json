@@ -1,0 +1,41 @@
+{
+ "tag": "R4_A",
+ "round": 4,
+ "position": 2,
+ "prereg_order": "BA",
+ "arm": "A",
+ "switch_start": "2027-01-01 23:17:55.450",
+ "host_apk": "C:\\Users\\guoli\\AndroidStudioProjects\\wt-zd-vseat-e4-ab-v4-armA\\app\\build\\outputs\\apk\\release\\app-release.apk",
+ "host_sha256": "41b5ceb8b8aaf8222291c032b19cc870a725611e6ba6fe0e42622e5d043a37d8",
+ "host_bytes": 11802181,
+ "device_before": {
+  "pm_path": "/data/app/~~s7m8jBIRW3i69TV9y9n70g==/com.example.zhengdao.term-iyEr52uLhZ7PaMyl9tgRMA==/base.apk",
+  "device_sha256": "25ed7c09cd09fe76c500ece57cd6dd3954c45b72d2729910aba9d94d658ef8fe",
+  "sha_raw": "25ed7c09cd09fe76c500ece57cd6dd3954c45b72d2729910aba9d94d658ef8fe  /data/app/~~s7m8jBIRW3i69TV9y9n70g==/com.example.zhengdao.term-iyEr52uLhZ7PaMyl9tgRMA==/base.apk",
+  "versionCode": "28",
+  "versionName": "0.2.7",
+  "firstInstallTime": "2027-01-01 23:04:38",
+  "lastUpdateTime": "2027-01-01 23:15:57",
+  "pm_path_rc": 0
+ },
+ "mode": "install",
+ "install_rc": 0,
+ "install_out": "Performing Streamed Install\nSuccess",
+ "install_err": "",
+ "device_after": {
+  "pm_path": "/data/app/~~jpLDBCJINBgxG5eCFUFFQg==/com.example.zhengdao.term-taiTHcIE8-9HlNdjZwopvg==/base.apk",
+  "device_sha256": "41b5ceb8b8aaf8222291c032b19cc870a725611e6ba6fe0e42622e5d043a37d8",
+  "sha_raw": "41b5ceb8b8aaf8222291c032b19cc870a725611e6ba6fe0e42622e5d043a37d8  /data/app/~~jpLDBCJINBgxG5eCFUFFQg==/com.example.zhengdao.term-taiTHcIE8-9HlNdjZwopvg==/base.apk",
+  "versionCode": "28",
+  "versionName": "0.2.7",
+  "firstInstallTime": "2027-01-01 23:04:38",
+  "lastUpdateTime": "2027-01-01 23:17:57",
+  "pm_path_rc": 0
+ },
+ "switch_end": "2027-01-01 23:17:58.433",
+ "marker_probe": {
+  "rc": 1,
+  "out": "",
+  "err": "ls: /data/data/com.example.zhengdao.term/files/rootfs/.zhengdao-rootfs-ok: Permission denied"
+ }
+}

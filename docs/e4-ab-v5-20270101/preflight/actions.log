@@ -1,0 +1,15 @@
+[2027-01-01 23:06:42.188] push persist_write.sh rc=0
+[2027-01-01 23:06:42.299] push persist_check.sh rc=0
+[2027-01-01 23:06:45.263] typef 'sh%s/workspace/e4abv5/scripts/persist_write.sh'
+[2027-01-01 23:06:48.400] shot 09_A_write -> 09_A_write.png (741525 bytes)
+[2027-01-01 23:06:50.723] typef 'sh%s/workspace/e4abv5/scripts/persist_check.sh%s/workspace/e4abv5/out/check_a1.txt'
+[2027-01-01 23:06:53.916] shot 10_A_check -> 10_A_check.png (911908 bytes)
+[2027-01-01 23:06:54.401] pullguest out/check_a1.txt -> A_check_a1 (231 bytes)
+[2027-01-01 23:06:55.684] shell "ps -A | grep -E 'zhengdao|proot|libzd_sv'" rc=0
+[2027-01-01 23:07:19.715] shot 14_B_terminal -> 14_B_terminal.png (1026178 bytes)
+[2027-01-01 23:07:21.230] typef 'sh%s/workspace/e4abv5/scripts/persist_check.sh%s/workspace/e4abv5/out/check_b1.txt'
+[2027-01-01 23:07:25.001] shot 15_B_check -> 15_B_check.png (1240877 bytes)
+[2027-01-01 23:07:43.835] shot 18_A_main -> 18_A_main.png (1075599 bytes)
+[2027-01-01 23:07:49.237] shot 19_A_terminal -> 19_A_terminal.png (944911 bytes)
+[2027-01-01 23:07:50.759] typef 'sh%s/workspace/e4abv5/scripts/persist_check.sh%s/workspace/e4abv5/out/check_a2.txt'
+[2027-01-01 23:07:54.474] shot 20_A_check -> 20_A_check.png (964114 bytes)

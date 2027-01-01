@@ -1,0 +1,72 @@
+# E4 v5 preflight identity 2027-01-01 23:04:25+0800
+== device ==
+PGT-AN10
+AD3J023824001723
+17
+37
+== pm list zhengdao ==
+Error: java.lang.SecurityException: Shell does not have permission to access user 100
+ com.android.server.am.ActivityManagerService.handleIncomingUser:16160 android.app.ActivityManager.handleIncomingUser:5623 com.android.server.pm.PackageManagerShellCommand.translateUserId:4319 
+package:com.example.zhengdao.test
+package:com.example.zhengdao
+== pm path term ==
+== residue ps ==
+== env ==
+  AC powered: true
+  level: 100
+  temperature: 280
+  Capacity level: 5
+21
+1
+== rootfs ==
+total 197464
+-rw-rw---- 1 u0_a158 media_rw 201999860 2026-12-22 02:14 debian-13.8-base-arm64.tar.zst
+da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db  /sdcard/Download/证道/rootfs/debian-13.8-base-arm64.tar.zst
+== APK A ==
+11802181
+41b5ceb8b8aaf8222291c032b19cc870a725611e6ba6fe0e42622e5d043a37d8 *C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-e4-ab-v4-armA/app/build/outputs/apk/release/app-release.apk
+== APK B ==
+12001051
+25ed7c09cd09fe76c500ece57cd6dd3954c45b72d2729910aba9d94d658ef8fe *C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-cutover/app/build/outputs/apk/release/app-release.apk
+== apksigner A ==
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Number of signers: 1
+Signer #1 certificate DN: CN=Zhengdao, O=Zhengdao, C=CN
+Signer #1 certificate SHA-256 digest: b93169f211c6b3d9fdae36b2c614c23bef28eae3582e4d8bca0657c27ac86ec2
+Signer #1 key algorithm: RSA
+Signer #1 key size (bits): 4096
+== apksigner B ==
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Number of signers: 1
+Signer #1 certificate DN: CN=Zhengdao, O=Zhengdao, C=CN
+Signer #1 certificate SHA-256 digest: b93169f211c6b3d9fdae36b2c614c23bef28eae3582e4d8bca0657c27ac86ec2
+Signer #1 key algorithm: RSA
+Signer #1 key size (bits): 4096
+== aapt2 A ==
+package: name='com.example.zhengdao.term' versionCode='28' versionName='0.2.7' platformBuildVersionName='17' platformBuildVersionCode='37' compileSdkVersion='37' compileSdkVersionCodename='17'
+application-label:'证道终端'
+launchable-activity: name='com.example.zhengdao.term.MainActivity'  label='证道终端' icon=''
+native-code: 'arm64-v8a'
+== aapt2 B ==
+package: name='com.example.zhengdao.term' versionCode='28' versionName='0.2.7' platformBuildVersionName='17' platformBuildVersionCode='37' compileSdkVersion='37' compileSdkVersionCodename='17'
+application-label:'证道终端'
+launchable-activity: name='com.example.zhengdao.term.MainActivity'  label='证道终端' icon=''
+native-code: 'arm64-v8a'
+== zipalign A ==
+Verification successful
+== zipalign B ==
+Verification successful
+== prereg ==
+5365872520c98e1e397ed87e009a0d488d34a9fe 2027-01-01T23:04:06+08:00 chore(E4 v5): remove stray __pycache__ from prereg commit (scripts/prereg unchanged)
+aba5b80411d21592acc0f8e2a61eb8f8a569d4f26fafeb0c3710b46aa62527be *C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-e4-ab-v5/docs/ZD-VSEAT-E4-AB-V5-PREREG-20270101.md
+83 C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-e4-ab-v5/docs/ZD-VSEAT-E4-AB-V5-PREREG-20270101.md

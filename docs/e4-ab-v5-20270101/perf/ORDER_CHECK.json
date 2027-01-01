@@ -1,0 +1,232 @@
+{
+ "prereg_order_table": {
+  "1": "AB",
+  "2": "BA",
+  "3": "AB",
+  "4": "BA",
+  "5": "AB"
+ },
+ "rounds": [
+  {
+   "round": "R1",
+   "prereg_order": "AB",
+   "actual_order": "AB",
+   "done": "2027-01-01 23:12:24.880",
+   "samples": [
+    {
+     "tag": "R1_A",
+     "arm": "A",
+     "position": 1,
+     "install_mode": "verify-only",
+     "switch_start": "2027-01-01 23:11:08.826",
+     "switch_end": "2027-01-01 23:11:09.226",
+     "device_sha256": "41b5ceb8b8aaf8222291c032b19cc870a725611e6ba6fe0e42622e5d043a37d8",
+     "t_home": "2027-01-01 23:11:17.849",
+     "t_rec_done": "2027-01-01 23:11:37.639",
+     "t_am_start_issue": "2027-01-01 23:11:24.162",
+     "am_status_ok": true,
+     "am_cold": true
+    },
+    {
+     "tag": "R1_B",
+     "arm": "B",
+     "position": 2,
+     "install_mode": "install",
+     "switch_start": "2027-01-01 23:11:52.969",
+     "switch_end": "2027-01-01 23:11:56.279",
+     "device_sha256": "25ed7c09cd09fe76c500ece57cd6dd3954c45b72d2729910aba9d94d658ef8fe",
+     "t_home": "2027-01-01 23:12:04.783",
+     "t_rec_done": "2027-01-01 23:12:24.509",
+     "t_am_start_issue": "2027-01-01 23:12:11.078",
+     "am_status_ok": true,
+     "am_cold": true
+    }
+   ],
+   "checks": {
+    "actual_order": "AB",
+    "prereg_order": "AB",
+    "install_first_before_second": true,
+    "first_t_home_before_second_t_home": true,
+    "first_sample_done_before_second_install": true,
+    "second_install_before_second_t_home": true
+   }
+  },
+  {
+   "round": "R2",
+   "prereg_order": "BA",
+   "actual_order": "BA",
+   "done": "2027-01-01 23:14:25.619",
+   "samples": [
+    {
+     "tag": "R2_B",
+     "arm": "B",
+     "position": 1,
+     "install_mode": "verify-only",
+     "switch_start": "2027-01-01 23:13:09.882",
+     "switch_end": "2027-01-01 23:13:10.237",
+     "device_sha256": "25ed7c09cd09fe76c500ece57cd6dd3954c45b72d2729910aba9d94d658ef8fe",
+     "t_home": "2027-01-01 23:13:18.808",
+     "t_rec_done": "2027-01-01 23:13:38.517",
+     "t_am_start_issue": "2027-01-01 23:13:25.103",
+     "am_status_ok": true,
+     "am_cold": true
+    },
+    {
+     "tag": "R2_A",
+     "arm": "A",
+     "position": 2,
+     "install_mode": "install",
+     "switch_start": "2027-01-01 23:13:53.886",
+     "switch_end": "2027-01-01 23:13:56.971",
+     "device_sha256": "41b5ceb8b8aaf8222291c032b19cc870a725611e6ba6fe0e42622e5d043a37d8",
+     "t_home": "2027-01-01 23:14:05.514",
+     "t_rec_done": "2027-01-01 23:14:25.218",
+     "t_am_start_issue": "2027-01-01 23:14:11.790",
+     "am_status_ok": true,
+     "am_cold": true
+    }
+   ],
+   "checks": {
+    "actual_order": "BA",
+    "prereg_order": "BA",
+    "install_first_before_second": true,
+    "first_t_home_before_second_t_home": true,
+    "first_sample_done_before_second_install": true,
+    "second_install_before_second_t_home": true
+   }
+  },
+  {
+   "round": "R3",
+   "prereg_order": "AB",
+   "actual_order": "AB",
+   "done": "2027-01-01 23:16:26.485",
+   "samples": [
+    {
+     "tag": "R3_A",
+     "arm": "A",
+     "position": 1,
+     "install_mode": "verify-only",
+     "switch_start": "2027-01-01 23:15:10.632",
+     "switch_end": "2027-01-01 23:15:11.128",
+     "device_sha256": "41b5ceb8b8aaf8222291c032b19cc870a725611e6ba6fe0e42622e5d043a37d8",
+     "t_home": "2027-01-01 23:15:19.728",
+     "t_rec_done": "2027-01-01 23:15:39.440",
+     "t_am_start_issue": "2027-01-01 23:15:26.027",
+     "am_status_ok": true,
+     "am_cold": true
+    },
+    {
+     "tag": "R3_B",
+     "arm": "B",
+     "position": 2,
+     "install_mode": "install",
+     "switch_start": "2027-01-01 23:15:54.826",
+     "switch_end": "2027-01-01 23:15:57.920",
+     "device_sha256": "25ed7c09cd09fe76c500ece57cd6dd3954c45b72d2729910aba9d94d658ef8fe",
+     "t_home": "2027-01-01 23:16:06.437",
+     "t_rec_done": "2027-01-01 23:16:26.138",
+     "t_am_start_issue": "2027-01-01 23:16:12.721",
+     "am_status_ok": true,
+     "am_cold": true
+    }
+   ],
+   "checks": {
+    "actual_order": "AB",
+    "prereg_order": "AB",
+    "install_first_before_second": true,
+    "first_t_home_before_second_t_home": true,
+    "first_sample_done_before_second_install": true,
+    "second_install_before_second_t_home": true
+   }
+  },
+  {
+   "round": "R4",
+   "prereg_order": "BA",
+   "actual_order": "BA",
+   "done": "2027-01-01 23:18:26.998",
+   "samples": [
+    {
+     "tag": "R4_B",
+     "arm": "B",
+     "position": 1,
+     "install_mode": "verify-only",
+     "switch_start": "2027-01-01 23:17:11.496",
+     "switch_end": "2027-01-01 23:17:11.873",
+     "device_sha256": "25ed7c09cd09fe76c500ece57cd6dd3954c45b72d2729910aba9d94d658ef8fe",
+     "t_home": "2027-01-01 23:17:20.388",
+     "t_rec_done": "2027-01-01 23:17:40.069",
+     "t_am_start_issue": "2027-01-01 23:17:26.653",
+     "am_status_ok": true,
+     "am_cold": true
+    },
+    {
+     "tag": "R4_A",
+     "arm": "A",
+     "position": 2,
+     "install_mode": "install",
+     "switch_start": "2027-01-01 23:17:55.450",
+     "switch_end": "2027-01-01 23:17:58.433",
+     "device_sha256": "41b5ceb8b8aaf8222291c032b19cc870a725611e6ba6fe0e42622e5d043a37d8",
+     "t_home": "2027-01-01 23:18:06.989",
+     "t_rec_done": "2027-01-01 23:18:26.642",
+     "t_am_start_issue": "2027-01-01 23:18:13.255",
+     "am_status_ok": true,
+     "am_cold": true
+    }
+   ],
+   "checks": {
+    "actual_order": "BA",
+    "prereg_order": "BA",
+    "install_first_before_second": true,
+    "first_t_home_before_second_t_home": true,
+    "first_sample_done_before_second_install": true,
+    "second_install_before_second_t_home": true
+   }
+  },
+  {
+   "round": "R5",
+   "prereg_order": "AB",
+   "actual_order": "AB",
+   "done": "2027-01-01 23:20:27.593",
+   "samples": [
+    {
+     "tag": "R5_A",
+     "arm": "A",
+     "position": 1,
+     "install_mode": "verify-only",
+     "switch_start": "2027-01-01 23:19:12.009",
+     "switch_end": "2027-01-01 23:19:12.428",
+     "device_sha256": "41b5ceb8b8aaf8222291c032b19cc870a725611e6ba6fe0e42622e5d043a37d8",
+     "t_home": "2027-01-01 23:19:20.970",
+     "t_rec_done": "2027-01-01 23:19:40.722",
+     "t_am_start_issue": "2027-01-01 23:19:27.249",
+     "am_status_ok": true,
+     "am_cold": true
+    },
+    {
+     "tag": "R5_B",
+     "arm": "B",
+     "position": 2,
+     "install_mode": "install",
+     "switch_start": "2027-01-01 23:19:56.106",
+     "switch_end": "2027-01-01 23:19:58.990",
+     "device_sha256": "25ed7c09cd09fe76c500ece57cd6dd3954c45b72d2729910aba9d94d658ef8fe",
+     "t_home": "2027-01-01 23:20:07.479",
+     "t_rec_done": "2027-01-01 23:20:27.234",
+     "t_am_start_issue": "2027-01-01 23:20:13.761",
+     "am_status_ok": true,
+     "am_cold": true
+    }
+   ],
+   "checks": {
+    "actual_order": "AB",
+    "prereg_order": "AB",
+    "install_first_before_second": true,
+    "first_t_home_before_second_t_home": true,
+    "first_sample_done_before_second_install": true,
+    "second_install_before_second_t_home": true
+   }
+  }
+ ],
+ "updated": "2027-01-01 23:20:27.601"
+}

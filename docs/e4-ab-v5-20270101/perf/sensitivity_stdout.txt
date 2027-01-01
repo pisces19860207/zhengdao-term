@@ -1,0 +1,6 @@
+R1 settled_prompt=108 settled_E2E=1.2 A=1.2667 d=-0.0667
+R2 settled_prompt=107 settled_E2E=1.2333 A=1.2667 d=-0.0334
+R3 settled_prompt=109 settled_E2E=1.2333 A=1.2333 d=0.0
+R4 settled_prompt=107 settled_E2E=1.2 A=1.2333 d=-0.0333
+R5 settled_prompt=108 settled_E2E=1.2 A=1.2333 d=-0.0333
+median_settled_E2E=1.2 median_d_settled=-0.0333

@@ -1,0 +1,17 @@
+{
+ "video": "P1_B.mp4",
+ "size": [
+  1312,
+  2848
+ ],
+ "frames": 450,
+ "fps": 30.0,
+ "app_ready_frame": 65,
+ "app_ready_t": 2.1667,
+ "terminal_first_frame": 94,
+ "terminal_first_t": 3.1333,
+ "prompt_first_frame": 95,
+ "prompt_first_t": 3.1667,
+ "E2E_s": 1.0,
+ "T_nav_s": 0.0333
+}

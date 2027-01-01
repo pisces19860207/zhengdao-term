@@ -1,0 +1,12 @@
+# MP4 decode/sha check time=2027-01-01 23:27:22
+R1_A bytes=3461420 sha256=6eae0e658b1a9b778c65722fea38cfa8a50df3c913bd963b9daca32078dd8485 sha_match_json=True decode_rc=0 decode_ok=True
+R1_B bytes=4436842 sha256=df87d6cfd2498df66359f877a50bf00b25d580d60a92a112cd787a4a63d2e3b8 sha_match_json=True decode_rc=0 decode_ok=True
+R2_A bytes=5017146 sha256=847219a6d117e496d47b6610afb79ff7803b56c3af8825267501d7031411b7e3 sha_match_json=True decode_rc=0 decode_ok=True
+R2_B bytes=4239303 sha256=b9e75843fa1c1c24884f9083d46e684c3ce1d3fe92e007cc9050140340117eaa sha_match_json=True decode_rc=0 decode_ok=True
+R3_A bytes=4266209 sha256=288e222f0b098860e0cb65d0d0575e442bf9169d809bf03345f3fe3547328ae1 sha_match_json=True decode_rc=0 decode_ok=True
+R3_B bytes=4392229 sha256=43e2591922f2806bb414d2bc1fefa777bf327b36bf6e99a0168548df60f5163a sha_match_json=True decode_rc=0 decode_ok=True
+R4_A bytes=4167906 sha256=520d7652e4c66c46477d1071c812fc5a139f562053636a4efba79569ef843fee sha_match_json=True decode_rc=0 decode_ok=True
+R4_B bytes=4741950 sha256=20ccdc24877df76cfe1896c24436e8bab8f75428a51e3583e7caf8a14192db4c sha_match_json=True decode_rc=0 decode_ok=True
+R5_A bytes=5175736 sha256=a9ea2e49d04f44909d75ea53e7203bf51d92018345f10c04960b7ac525c9dc2a sha_match_json=True decode_rc=0 decode_ok=True
+R5_B bytes=4420384 sha256=03595c45e8742b66a5516632ee9b2335d6b3aa922be99c1ea8b88231582d2294 sha_match_json=True decode_rc=0 decode_ok=True
+ALL_OK=True

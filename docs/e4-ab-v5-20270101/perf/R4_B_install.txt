@@ -1,0 +1,9 @@
+===== E4 v5 switch to arm B for R4_B (round=4 pos=1 prereg_order=BA) at 2027-01-01 23:17:11.496 =====
+-- expected arm base.apk sha256: 25ed7c09cd09fe76c500ece57cd6dd3954c45b72d2729910aba9d94d658ef8fe
+-- host apk sha256: 25ed7c09cd09fe76c500ece57cd6dd3954c45b72d2729910aba9d94d658ef8fe
+-- host apk bytes: 12001051
+-- device before: pm_path=/data/app/~~s7m8jBIRW3i69TV9y9n70g==/com.example.zhengdao.term-iyEr52uLhZ7PaMyl9tgRMA==/base.apk sha=25ed7c09cd09fe76c500ece57cd6dd3954c45b72d2729910aba9d94d658ef8fe versionCode=28 versionName=0.2.7 firstInstallTime=2027-01-01 23:04:38 lastUpdateTime=2027-01-01 23:15:57
+-- mode: verify-only
+-- device after: pm_path=/data/app/~~s7m8jBIRW3i69TV9y9n70g==/com.example.zhengdao.term-iyEr52uLhZ7PaMyl9tgRMA==/base.apk sha=25ed7c09cd09fe76c500ece57cd6dd3954c45b72d2729910aba9d94d658ef8fe versionCode=28 versionName=0.2.7 firstInstallTime=2027-01-01 23:04:38 lastUpdateTime=2027-01-01 23:15:57
+-- rootfs marker probe (release build may deny shell): rc=1 out= err=ls: /data/data/com.example.zhengdao.term/files/rootfs/.zhengdao-rootfs-ok: Permission denied
+-- switch_end: 2027-01-01 23:17:11.873

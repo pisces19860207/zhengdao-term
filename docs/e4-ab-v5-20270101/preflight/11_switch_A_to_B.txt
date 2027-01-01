@@ -1,0 +1,17 @@
+===== E4 v5 preflight switch A -> B at 2027-01-01 23:07:05.429 =====
+25ed7c09cd09fe76c500ece57cd6dd3954c45b72d2729910aba9d94d658ef8fe *C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-cutover/app/build/outputs/apk/release/app-release.apk
+12001051
+-- adb install -r
+Performing Streamed Install
+Success
+-- pm path
+package:/data/app/~~y6lwarA5ZvpM83R6e2ul2g==/com.example.zhengdao.term-H9DiYvCGOJlcEUMkLFww-w==/base.apk
+-- device sha
+25ed7c09cd09fe76c500ece57cd6dd3954c45b72d2729910aba9d94d658ef8fe  /data/app/~~y6lwarA5ZvpM83R6e2ul2g==/com.example.zhengdao.term-H9DiYvCGOJlcEUMkLFww-w==/base.apk
+-- dumpsys
+    versionCode=28 minSdk=36 targetSdk=36
+    versionName=0.2.7
+    lastUpdateTime=2027-01-01 23:07:07
+      firstInstallTime=2027-01-01 23:04:38
+      firstInstallTime=2027-01-01 23:04:38
+      firstInstallTime=2027-01-01 23:04:38

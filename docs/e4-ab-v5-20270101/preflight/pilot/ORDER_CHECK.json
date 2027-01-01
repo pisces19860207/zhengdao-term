@@ -1,0 +1,56 @@
+{
+ "prereg_order_table": {
+  "1": "AB",
+  "2": "BA",
+  "3": "AB",
+  "4": "BA",
+  "5": "AB"
+ },
+ "rounds": [
+  {
+   "round": "P1",
+   "prereg_order": "BA",
+   "actual_order": "BA",
+   "done": "2027-01-01 23:09:17.936",
+   "samples": [
+    {
+     "tag": "P1_B",
+     "arm": "B",
+     "position": 1,
+     "install_mode": "install",
+     "switch_start": "2027-01-01 23:07:59.597",
+     "switch_end": "2027-01-01 23:08:02.606",
+     "device_sha256": "25ed7c09cd09fe76c500ece57cd6dd3954c45b72d2729910aba9d94d658ef8fe",
+     "t_home": "2027-01-01 23:08:11.122",
+     "t_rec_done": "2027-01-01 23:08:31.014",
+     "t_am_start_issue": "2027-01-01 23:08:17.383",
+     "am_status_ok": true,
+     "am_cold": true
+    },
+    {
+     "tag": "P1_A",
+     "arm": "A",
+     "position": 2,
+     "install_mode": "install",
+     "switch_start": "2027-01-01 23:08:46.385",
+     "switch_end": "2027-01-01 23:08:49.414",
+     "device_sha256": "41b5ceb8b8aaf8222291c032b19cc870a725611e6ba6fe0e42622e5d043a37d8",
+     "t_home": "2027-01-01 23:08:57.907",
+     "t_rec_done": "2027-01-01 23:09:17.551",
+     "t_am_start_issue": "2027-01-01 23:09:04.170",
+     "am_status_ok": true,
+     "am_cold": true
+    }
+   ],
+   "checks": {
+    "actual_order": "BA",
+    "prereg_order": "BA",
+    "install_first_before_second": true,
+    "first_t_home_before_second_t_home": true,
+    "first_sample_done_before_second_install": true,
+    "second_install_before_second_t_home": true
+   }
+  }
+ ],
+ "updated": "2027-01-01 23:09:17.937"
+}

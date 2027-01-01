@@ -1,0 +1,22 @@
+{
+ "tag": "P1_B",
+ "arm": "B",
+ "pkg": "com.example.zhengdao.term",
+ "component": "com.example.zhengdao.term/com.example.zhengdao.term.MainActivity",
+ "tap": "656 1563",
+ "tap_delay_s": 1.0,
+ "rec_limit_s": 15,
+ "warmup_s": 2.0,
+ "t_home": "2027-01-01 23:08:11.122",
+ "t_force_stop": "2027-01-01 23:08:12.241",
+ "t_rec_start": "2027-01-01 23:08:15.383",
+ "t_am_start_issue": "2027-01-01 23:08:17.383",
+ "t_am_start_return": "2027-01-01 23:08:18.741",
+ "am_start_rc": 0,
+ "t_meminfo": "2027-01-01 23:08:23.483",
+ "t_rec_done": "2027-01-01 23:08:31.014",
+ "pull_rc": 0,
+ "pull_out": "/sdcard/e4v2_P1_B.mp4: 1 file pulled, 0 skipped. 33.1 MB/s (4136468 bytes in 0.119s)",
+ "mp4_bytes": 4136468,
+ "mp4_sha256": "a4a807c705c5d98297373773079c1b5f8abe47e47115843cef3989b1763ba47e"
+}

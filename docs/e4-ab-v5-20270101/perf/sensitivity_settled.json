@@ -1,0 +1,57 @@
+{
+ "note": "descriptive only; not part of primary pass/fail",
+ "rounds": [
+  {
+   "round": 1,
+   "app_ready": 72,
+   "frozen_prompt": 101,
+   "frozen_E2E": 0.9667,
+   "settled_prompt": 108,
+   "settled_E2E": 1.2,
+   "A_frozen_E2E": 1.2667,
+   "d_settled": -0.0667
+  },
+  {
+   "round": 2,
+   "app_ready": 70,
+   "frozen_prompt": 100,
+   "frozen_E2E": 1.0,
+   "settled_prompt": 107,
+   "settled_E2E": 1.2333,
+   "A_frozen_E2E": 1.2667,
+   "d_settled": -0.0334
+  },
+  {
+   "round": 3,
+   "app_ready": 72,
+   "frozen_prompt": 101,
+   "frozen_E2E": 0.9667,
+   "settled_prompt": 109,
+   "settled_E2E": 1.2333,
+   "A_frozen_E2E": 1.2333,
+   "d_settled": 0.0
+  },
+  {
+   "round": 4,
+   "app_ready": 71,
+   "frozen_prompt": 101,
+   "frozen_E2E": 1.0,
+   "settled_prompt": 107,
+   "settled_E2E": 1.2,
+   "A_frozen_E2E": 1.2333,
+   "d_settled": -0.0333
+  },
+  {
+   "round": 5,
+   "app_ready": 72,
+   "frozen_prompt": 102,
+   "frozen_E2E": 1.0,
+   "settled_prompt": 108,
+   "settled_E2E": 1.2,
+   "A_frozen_E2E": 1.2333,
+   "d_settled": -0.0333
+  }
+ ],
+ "median_settled_E2E": 1.2,
+ "median_d_settled": -0.0333
+}

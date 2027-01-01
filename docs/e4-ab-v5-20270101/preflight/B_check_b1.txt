@@ -1,0 +1,14 @@
+DEBIAN=13.8
+MARKER=PERSIST_MARKER_v5 13.8 1798816005
+MAPS_LIBZDSV=4
+MAPS_LIBZDSV_LAUNCH=4
+MAPS_LINES_BEGIN
+5b96138000-5b9613f000 r--p 00000000 fd:3d 3428958                        /data/app/~~y6lwarA5ZvpM83R6e2ul2g==/com.example.zhengdao.term-H9DiYvCGOJlcEUMkLFww-w==/lib/arm64/libzd_sv_launch.so
+5b96142000-5b9616a000 r-xp 00006000 fd:3d 3428958                        /data/app/~~y6lwarA5ZvpM83R6e2ul2g==/com.example.zhengdao.term-H9DiYvCGOJlcEUMkLFww-w==/lib/arm64/libzd_sv_launch.so
+5b9616d000-5b9616f000 r--p 0002d000 fd:3d 3428958                        /data/app/~~y6lwarA5ZvpM83R6e2ul2g==/com.example.zhengdao.term-H9DiYvCGOJlcEUMkLFww-w==/lib/arm64/libzd_sv_launch.so
+5b96172000-5b96174000 rw-p 0002e000 fd:3d 3428958                        /data/app/~~y6lwarA5ZvpM83R6e2ul2g==/com.example.zhengdao.term-H9DiYvCGOJlcEUMkLFww-w==/lib/arm64/libzd_sv_launch.so
+MAPS_LINES_END
+ROOTFS_MARKER=-rw-------. 1 root root 142 Jan  1 23:05 /.zhengdao-rootfs-ok
+/workspace/e4abv5/scripts/persist_check.sh: 13: cannot open /proc/self/environ: No such file
+LD_PRELOAD=
+PERSIST_CHECK_DONE=1
