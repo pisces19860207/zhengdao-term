@@ -1,0 +1,14 @@
+=== 2027-01-02T00:27:39+08:00 install -r new 0.2.8 (EXACT_UPGRADE) ===
+Performing Streamed Install
+Success
+rc=0
+=== package info ===
+    codePath=/data/app/~~uYRO23vgXZu_MUxy2T3IIQ==/com.example.zhengdao.term-M3zKCTqApsrSgoVPETzY0Q==
+    versionCode=29 minSdk=36 targetSdk=36
+    versionName=0.2.8
+    lastUpdateTime=2027-01-02 00:27:41
+      firstInstallTime=2027-01-02 00:24:27
+      firstInstallTime=2027-01-02 00:24:27
+      firstInstallTime=2027-01-02 00:24:27
+=== base apk sha ===
+21ece653fc6e1b9612825a28d54f750637e2537d20454610ed308a85f51672c5  /data/app/~~uYRO23vgXZu_MUxy2T3IIQ==/com.example.zhengdao.term-M3zKCTqApsrSgoVPETzY0Q==/base.apk

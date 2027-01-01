@@ -1,0 +1,2 @@
+01-02 00:33:12.580  2140  7176 I SurfaceFlinger: generateClientCompositionRequests, skip LUT assignment for HDR/SDR+ layer[VRI-com.example.zhengdao.term/com.example.zhengdao.ComposeTerminalActivity#27536] with flag[0] dataspace[142671872]
+01-02 00:33:12.580  2140  2235 D SurfaceFlinger: [VRI-com.example.zhengdao.term/com.example.zhengdao.ComposeTerminalActivity#27536] set isRequiresLinearEffect false when dimming ratio equals 1.

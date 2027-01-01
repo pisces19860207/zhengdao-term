@@ -1,0 +1,8 @@
+0.2.8 12001059 21ece653fc6e1b9612825a28d54f750637e2537d20454610ed308a85f51672c5
+E4v5B 12001051 25ed7c09cd09fe76c500ece57cd6dd3954c45b72d2729910aba9d94d658ef8fe
+only_in_028 []
+only_in_B []
+changed_entries 3
+DIFF AndroidManifest.xml 9020 2373815a47672a0e 286e6ac4f749908b
+DIFF assets/dexopt/baseline.prof 5823 06b422583a226de1 b7c4bd1eebb0d2f0
+DIFF classes.dex 2964208 163d597afad917a4 22870ea457c2d71f

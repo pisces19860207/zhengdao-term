@@ -1,0 +1,18 @@
+# 0.2.8 release-delta 真机升级验收摘要（2027-01-02，设备 AD3J023824001723）
+
+- 设备：荣耀 PGT-AN10，Android 17（API 37），SN `AD3J023824001723`；rootfs 原件 `/sdcard/Download/证道/rootfs/debian-13.8-base-arm64.tar.zst` 201,999,860 B / `da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db`（测后复核不变）。
+- 旧版（官方 v0.2.7）：release `v0.2.7` 资产 `zhengdao-term-0.2.7-arm64.apk`，本机归档 `_zd-backup/zhengdao-term-v0.2.7-20261226-2044/release/` 副本与 GitHub API 资产 digest 一致：11,806,737 B / SHA-256 `e3c3e39b682801668700ccec9bad03b5e905c04cbd6e0fa9458e078d171af5aa`；v2 签名 `CN=Zhengdao, O=Zhengdao, C=CN` / `b93169f211c6b3d9fdae36b2c614c23bef28eae3582e4d8bca0657c27ac86ec2`；`aapt2` = `com.example.zhengdao.term` 28/0.2.7；zipalign -P16 OK。
+- 新版（0.2.8）：构建产物 `app/build/outputs/apk/release/app-release.apk`，12,001,059 B / SHA-256 `21ece653fc6e1b9612825a28d54f750637e2537d20454610ed308a85f51672c5`；版本 29/0.2.8；同签名；zipalign -P16 OK。
+- 时间线（+08:00）：
+  - 00:22 开工前状态：无 `com.example.zhengdao.term` 包，rootfs 原件完整（`00_state_before.txt`）。
+  - 00:24:25 安装官方 v0.2.7：`Success`，`versionCode=28/0.2.7`，`firstInstallTime=2027-01-02 00:24:27`，设备 base.apk SHA=`e3c3e39b…`（`01_install_old_027.txt`）。
+  - 00:24–00:25 真实 UI：首启 `去授权` → 系统「所有文件访问权限」开关置为 checked（`04_perm_screen.png`/`05_perm_checked.png`）→ 返回主界面 `打开终端并安装环境` → 本地缓存归档安装完成，标题 `证道 - Debian 13.8`、提示符 `root@zhengdao:~#`（`07_install_screen.png`/`08_install_progress1.png`）。
+  - 00:27 旧版写入测试数据：guest `/root/cutover_delta_marker.txt` = `CUTOVER_DELTA_MARKER 13.8 1798820832`；`out_old.txt`：`DEBIAN=13.8`、`TTY=/dev/pts/0`、`STTY=29 48`、`MAPS_PROOT=5`、`MAPS_LIBZDSV=0`；`ps -A`：app 21810 → `libzd_proot.so` 22394 → 22402（`10_old_check_out.txt`/`10_old_ps.txt`）。
+  - 00:27:39 `adb install -r` 0.2.8：`Success`；`versionCode=29/0.2.8`；`lastUpdateTime=2027-01-02 00:27:41`，**`firstInstallTime` 保持 `2027-01-02 00:24:27`**；设备 base.apk SHA=`21ece653…72c5`（`11_upgrade_028.txt`）。
+  - 00:28 启动 0.2.8：主界面「版本 0.2.8」，步骤 2/3 已完成（rootfs 保留）；打开终端标题 `证道 - Debian 13.8`；`ps -A`：app 23064 → 子进程 23192 `libzd_sv_launch.so`，无 proot、无 `/system/bin/sh` 会话主体（`13_028_main_ui.xml`/`14_028_ps_fresh.txt`）。
+  - guest 复核（`15_028_check_out.txt`）：`DEBIAN=13.8`、`MARKER=CUTOVER_DELTA_MARKER 13.8 1798820832`（旧版写入，跨升级保留）、`TTY=/dev/pts/0`、`STTY=32 48`、`MAPS_LIBZDSV=4`、`MAPS_LIBZDSV_LAUNCH=4`、`MAPS_PROOT=0`，4 段 maps 原始路径全部指向 APK 内 `lib/arm64/libzd_sv_launch.so`，`/.zhengdao-rootfs-ok` 存在；`/proc/self/environ` 不可读（与 E4 v5 一致，LD_PRELOAD 字段为空）。
+  - F14 大输出（`16_028_f14_bigout_check.txt`）：`seq 1 100000` 经终端回显并落盘 `big_tee.txt`，100,000 行，SHA-256 `b2bc7d3f8b652d2ec96865b68ad8f80e22cca174abe1aed7889e242a747d590f`，与宿主参考及 E4 v4 记录一致。
+  - F8 路径①（选区条复制→粘贴）：长按输出行 `F8_DELTA_CHECK` → 工具条「复制」（`21_f8_longpress.png`）→ Toast「已复制 14 个字符」（`25_f8_copy2_toast.png`，logcat `HnCollectCenter` 剪贴板条目 text=`F8_DELTA_CHECK`）；输入 `echo ` → 长按 → 「粘贴」→ Toast「已粘贴 14 个字符」（`27_f8_paste_toast.png`）→ 回车后再次输出 `F8_DELTA_CHECK`（`28b_f8_result.png`）。
+  - 环境处理：截屏取证期间第三方浮窗 `com.phoenix.read` 遮挡终端，测试期间执行 `am force-stop com.phoenix.read` 临时关闭浮窗（未改任何系统设置/未清其数据）；之后恢复终端操作（`19_stop_float.txt` 为空即无输出）。
+  - 清理（00:34，`29_guest_cleanup.png`/`30_final_state.txt`）：guest `rm -f /root/cutover_delta_marker.txt` 与临时输出；设备侧 `/sdcard/Download/证道/cutover`、`/sdcard/Download/证道/e4abv2`、`/sdcard/cutover_ui.xml`、`/data/local/tmp/cutover_stage` 已删；rootfs 原件完整；生产 0.2.8 保留在设备（当前无 proot 残留进程）；device-lock 已释放（`FREE`）。
+- 已知偏差（用户确认保留到下一版本修）：vseat 路径未虚拟化 guest hostname，提示符为 `root@localhost`（0.2.7 proot 为 `root@zhengdao`）；E4 v5 报告 AMENDMENT-2 已登记 B 提示符为 `root@localhost`。

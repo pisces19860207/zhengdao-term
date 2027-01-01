@@ -1,0 +1,10 @@
+path=app/build/outputs/apk/release/app-release.apk
+bytes=12001059
+sha256=21ece653fc6e1b9612825a28d54f750637e2537d20454610ed308a85f51672c5
+entries=83
+has_libzd_sv_so=False
+has_oracle=False
+lib lib/arm64-v8a/libandroidx.graphics.path.so 10096 41e9a793c43a0f4fddb19e33f346bace464f30f888ba7b9eaf96294ea115bfb6
+lib lib/arm64-v8a/libzd_jni.so 14225448 5d03c795723627940ba69dda7eae4cfe55d3960a55f2a6ef0c8a26bbf06a84da
+lib lib/arm64-v8a/libzd_proot.so 785960 c65711968e70a0076d84392e1b3d333d36e8dfb3057f474c3ce862f68fcda6a4
+lib lib/arm64-v8a/libzd_sv_launch.so 196648 d8193372e9ca73c7ec37544a2b5a3e5277fbe402186734de50f62fba3db10d0f

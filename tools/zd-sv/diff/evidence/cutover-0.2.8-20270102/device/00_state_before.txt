@@ -1,0 +1,24 @@
+=== date ===
+2027-01-02T00:22:56+08:00
+=== adb devices ===
+List of devices attached
+AD3J023824001723       device product:PGT-AN10 model:PGT_AN10 device:HNPGT transport_id:1
+
+=== props ===
+PGT-AN10
+17
+37
+AD3J023824001723
+=== pm path term ===
+=== pm list packages ===
+package:com.example.zhengdao.test
+package:com.example.zhengdao
+=== rootfs original ===
+total 197464
+-rw-rw---- 1 u0_a158 media_rw 201999860 2026-12-22 02:14 debian-13.8-base-arm64.tar.zst
+da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db  /sdcard/Download/证道/rootfs/debian-13.8-base-arm64.tar.zst
+=== ps ===
+=== disk ===
+df: 'D:/LenovoSoftstore/Install/WorkBuddy/versions/5.14.2/resources/vendor/PortableGit/data': No such file or directory
+df: 'D:/LenovoSoftstore/Install/WorkBuddy/versions/5.14.2/resources/vendor/PortableGit/sdcard': No such file or directory
+Filesystem      Size Used Avail Use% Mounted on

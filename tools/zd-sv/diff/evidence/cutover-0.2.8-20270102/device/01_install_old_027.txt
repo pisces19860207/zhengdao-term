@@ -1,0 +1,14 @@
+=== 2027-01-02T00:24:25+08:00 install old 0.2.7 ===
+Performing Streamed Install
+Success
+rc=0
+=== package info ===
+    codePath=/data/app/~~DM7Qk8ew3sxh_T8mXQM0mg==/com.example.zhengdao.term-PtJGPkZPyNeH0ZG7kH-fpg==
+    versionCode=28 minSdk=36 targetSdk=36
+    versionName=0.2.7
+    lastUpdateTime=2027-01-02 00:24:27
+      firstInstallTime=2027-01-02 00:24:27
+      firstInstallTime=2027-01-02 00:24:27
+      firstInstallTime=2027-01-02 00:24:27
+=== base apk sha ===
+e3c3e39b682801668700ccec9bad03b5e905c04cbd6e0fa9458e078d171af5aa  /data/app/~~DM7Qk8ew3sxh_T8mXQM0mg==/com.example.zhengdao.term-PtJGPkZPyNeH0ZG7kH-fpg==/base.apk

@@ -1,0 +1,4 @@
+  mCurrentFocus=Window{583147e u0 com.example.zhengdao.term/com.example.zhengdao.ComposeTerminalActivity}
+  mFocusedApp=ActivityRecord{111738004 u0 com.example.zhengdao.term/com.example.zhengdao.ComposeTerminalActivity t5467}
+      mInputShown=false
+  mCurrentFocus=Window{30db7c6 u0 com.example.zhengdao.term/com.example.zhengdao.term.MainActivity}

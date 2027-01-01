@@ -1,0 +1,20 @@
+WHO=new_0.2.8
+DATE=Sat Jan  2 00:28:24 CST 2027
+DEBIAN=13.8
+MARKER=CUTOVER_DELTA_MARKER 13.8 1798820832
+PWD=/root
+TTY=/dev/pts/0
+STTY=32 48
+MAPS_LIBZDSV=4
+MAPS_LIBZDSV_LAUNCH=4
+MAPS_PROOT=0
+MAPS_LINES_BEGIN
+5806984000-580698b000 r--p 00000000 fd:3d 3429228                        /data/app/~~uYRO23vgXZu_MUxy2T3IIQ==/com.example.zhengdao.term-M3zKCTqApsrSgoVPETzY0Q==/lib/arm64/libzd_sv_launch.so
+580698e000-58069b6000 r-xp 00006000 fd:3d 3429228                        /data/app/~~uYRO23vgXZu_MUxy2T3IIQ==/com.example.zhengdao.term-M3zKCTqApsrSgoVPETzY0Q==/lib/arm64/libzd_sv_launch.so
+58069b9000-58069bb000 r--p 0002d000 fd:3d 3429228                        /data/app/~~uYRO23vgXZu_MUxy2T3IIQ==/com.example.zhengdao.term-M3zKCTqApsrSgoVPETzY0Q==/lib/arm64/libzd_sv_launch.so
+58069be000-58069c0000 rw-p 0002e000 fd:3d 3429228                        /data/app/~~uYRO23vgXZu_MUxy2T3IIQ==/com.example.zhengdao.term-M3zKCTqApsrSgoVPETzY0Q==/lib/arm64/libzd_sv_launch.so
+MAPS_LINES_END
+ROOTFS_MARKER=-rw-------. 1 root root 142 Jan  2 00:25 /.zhengdao-rootfs-ok
+/workspace/cutover/check_new.sh: 18: cannot open /proc/self/environ: No such file
+LD_PRELOAD=
+CHECK_DONE=1

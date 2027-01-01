@@ -1,0 +1,21 @@
+=== 2027-01-02T00:34:58+08:00 final state ===
+--- packages ---
+package:/data/app/~~uYRO23vgXZu_MUxy2T3IIQ==/com.example.zhengdao.term-M3zKCTqApsrSgoVPETzY0Q==/base.apk
+    versionCode=29 minSdk=36 targetSdk=36
+    versionName=0.2.8
+    lastUpdateTime=2027-01-02 00:27:41
+      firstInstallTime=2027-01-02 00:24:27
+      firstInstallTime=2027-01-02 00:24:27
+      firstInstallTime=2027-01-02 00:24:27
+--- apk shot ---
+--- rootfs original ---
+-rw-rw---- 1 u0_a158 media_rw 201999860 2026-12-22 02:14 /sdcard/Download/证道/rootfs/debian-13.8-base-arm64.tar.zst
+da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db  /sdcard/Download/证道/rootfs/debian-13.8-base-arm64.tar.zst
+--- leftover temp dirs (expect absent) ---
+ls: /sdcard/Download/证道/cutover: No such file or directory
+ls: /sdcard/Download/证道/e4abv2: No such file or directory
+ls: /sdcard/cutover_ui.xml: No such file or directory
+ls: /data/local/tmp/cutover_stage: No such file or directory
+--- ps ---
+u0_a328      23064  1790   17733736 243448 0                   0 S com.example.zhengdao.term
+u0_a328      23192 23064   12379104   9032 0                   0 S libzd_sv_launch.so
