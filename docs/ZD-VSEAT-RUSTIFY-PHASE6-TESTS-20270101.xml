@@ -58,7 +58,7 @@
       <skipped message="需要 :native-core:compileDebugKotlin 产物；本机 Gradle 构建锁被其他会话占用，NOT_RUN，CI 会执行"/>
     </testcase>
     <testcase name="gradle_qa_apk_build" classname="gates" status="skipped">
-      <skipped message="build-lock heavy 槽被其他会话占用（pid 9808，lease 至 17:32Z）且空闲内存 1.0GB&lt;3GB；NOT_RUN"/>
+      <skipped message="build-lock heavy 槽被其他会话占用（pid 9808，lease 至 17:32Z）且空闲内存 2.0GB&lt;3GB；收口复检仍 NOT_RUN，锁证据留存报告"/>
     </testcase>
   </testsuite>
   <testsuite name="device_probe_static" hostname="AD3J023824001723" tests="51" failures="2" errors="0" skipped="0" time="380">
@@ -72,7 +72,7 @@
     <testcase name="crash_reap" classname="vseat" status="run"/>
     <testcase name="exec_seat" classname="vseat" status="run"/>
     <testcase name="seat_lost" classname="vseat" status="run">
-      <failure message="guest 零转录、SIGSYS(31)；vseat 配置+损坏 seat 页时 launcher std init 期被 KILL；phase5 LD_PRELOAD 链同场景同败，非静态链回归；详见 m6a_seat_lost_investigation.md" type="investigation-ongoing"/>
+      <failure message="guest 零转录、SIGSYS(31)=外层 seccomp KILL raw syscall 240（arm64 未分配号，op=0x24c0）；构造器/filter 完整、死亡在 std init；发出者未定案；详见 m6a_seat_lost_investigation.md v2" type="investigation-ongoing"/>
     </testcase>
     <testcase name="b4_seat_lost_rw" classname="vseat" status="run">
       <failure message="同 seat_lost" type="investigation-ongoing"/>
