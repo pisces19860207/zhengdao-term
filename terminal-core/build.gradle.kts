@@ -69,7 +69,9 @@ android {
 
     sourceSets {
         // 生产 libzd_proot.so 留在 src/main/jniLibs 供 debug/release 使用；QA 仅用
-        // src/vseatqa/jniLibs（libzd_sv.so + libzd_sv_launch.so），不含 libzd_proot.so。
+        // src/vseatqa/jniLibs（libzd_sv_launch.so = M6a 静态内嵌引擎启动器；
+        // libzd_sv.so 为 M5 纯 Rust 档案/测试夹具，已由 app packaging 从 APK 排除），
+        // 不含 libzd_proot.so。
         getByName("main").jniLibs.setSrcDirs(emptyList<String>())
         getByName("debug").jniLibs.setSrcDirs(listOf("src/main/jniLibs"))
         getByName("release").jniLibs.setSrcDirs(listOf("src/main/jniLibs"))

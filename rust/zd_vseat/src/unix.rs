@@ -979,7 +979,10 @@ impl Session {
         cmd.env("LC_ALL", "C.UTF-8");
         cmd.env("ZD_SV_ROOT", &cfg.root);
         cmd.env("ZD_SV_BINDS", &cfg.binds);
-        cmd.env("LD_PRELOAD", &cfg.preload);
+        // M6a 静态内嵌引擎链：preload 为空 ⇒ 不设置 LD_PRELOAD（引擎在启动器内）。
+        if !cfg.preload.is_empty() {
+            cmd.env("LD_PRELOAD", &cfg.preload);
+        }
         if mode != SpawnMode::NoVseat {
             cmd.env(FD_ENV, BOOTSTRAP_FD.to_string());
         }

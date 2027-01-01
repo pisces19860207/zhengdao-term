@@ -134,18 +134,19 @@ echo "== build native libs + launcher"
 # M3/M4/M4.5 实现选择：默认 rust（arm64 = C+Rust 混合构建，被测）；ZD_RESOLVE_IMPL /
 # ZD_EXEC_IMPL / ZD_VSEAT_IMPL 可分别置 c 构建纯 C oracle（对照/基线复现）。
 # x86_64 始终构建 C oracle（设备为 arm64）。
-# M5 引擎构建选择：hybrid（默认，C 引擎 + Rust resolve/exec/vseat 桥，M3-M4.5 口径）/
-# pure（纯 Rust cdylib libzd_sv.so，无 C 对象，M5 官方候选）/ oracle（纯 C 对照）。
-# hybrid/oracle 由 ZD_RESOLVE_IMPL/ZD_EXEC_IMPL/ZD_VSEAT_IMPL 分别控制；pure 忽略三者。
-ZD_ENGINE_IMPL="${ZD_ENGINE_IMPL:-hybrid}"
+# M5 引擎构建选择：hybrid / pure / oracle 为历史测试夹具口径（可复现 M3-M5 读数，
+# 仅测试夹具，不进入 QA/生产 jniLibs）；M6a 起默认 static：
+# static = 仅构建 arm64 静态内嵌 M5 纯 Rust 引擎的启动器 libzd_sv_launch.so
+#          （无 libzd_sv.so、无 LD_PRELOAD、不编译任何 C zd_sv/zd_sv_launch 对象）。
+ZD_ENGINE_IMPL="${ZD_ENGINE_IMPL:-static}"
 ZD_RESOLVE_IMPL="${ZD_RESOLVE_IMPL:-rust}"
 ZD_EXEC_IMPL="${ZD_EXEC_IMPL:-rust}"
 ZD_VSEAT_IMPL="${ZD_VSEAT_IMPL:-rust}"
 case "$ZD_ENGINE_IMPL" in
-  hybrid|pure|oracle) ;;
-  *) echo "ZD_ENGINE_IMPL 只支持 hybrid|pure|oracle（当前 $ZD_ENGINE_IMPL）" >&2; exit 2 ;;
+  static|hybrid|pure|oracle) ;;
+  *) echo "ZD_ENGINE_IMPL 只支持 static|hybrid|pure|oracle（当前 $ZD_ENGINE_IMPL）" >&2; exit 2 ;;
 esac
-if [ "$ZD_ENGINE_IMPL" = "pure" ]; then
+if [ "$ZD_ENGINE_IMPL" = "static" ] || [ "$ZD_ENGINE_IMPL" = "pure" ]; then
   ZD_RESOLVE_IMPL=rust; ZD_EXEC_IMPL=rust; ZD_VSEAT_IMPL=rust
 fi
 if [ "$ZD_ENGINE_IMPL" = "oracle" ]; then
@@ -166,7 +167,16 @@ esac
 echo "== impl selectors: ZD_ENGINE_IMPL=$ZD_ENGINE_IMPL ZD_RESOLVE_IMPL=$ZD_RESOLVE_IMPL ZD_EXEC_IMPL=$ZD_EXEC_IMPL ZD_VSEAT_IMPL=$ZD_VSEAT_IMPL (arm64)"
 RUST_ZDSV_A="$REPO_ROOT/rust/zd_sv/target/aarch64-linux-android/release/libzd_sv.a"
 RUST_NEEDED=0
-if [ "$ZD_RESOLVE_IMPL" = "rust" ] || [ "$ZD_EXEC_IMPL" = "rust" ] || [ "$ZD_VSEAT_IMPL" = "rust" ]; then
+if [ "$ZD_ENGINE_IMPL" = "static" ]; then
+  # M6a 生产注入/启动链：静态内嵌 M5 纯 Rust zd_sv 引擎的启动器（arm64）。
+  # 不构建 libzd_sv.so、不编译 C zd_sv.c / zd_sv_launch.c。
+  echo "== build embedded-engine launcher (static, arm64; no C, no LD_PRELOAD)"
+  ANDROID_NDK_HOME="$NDK" bash "$ZDSV_DIR/build-embedded-launcher.sh" "$OUT/embed" libzd_sv_launch.so
+  cp "$OUT/embed/libzd_sv_launch.so" "$OUT/arm64/libzd_sv_launch.so"
+  rm -rf "$OUT/embed"
+  ZD_RESOLVE_IMPL=rust; ZD_EXEC_IMPL=rust; ZD_VSEAT_IMPL=rust
+  RUST_NEEDED=0
+elif [ "$ZD_RESOLVE_IMPL" = "rust" ] || [ "$ZD_EXEC_IMPL" = "rust" ] || [ "$ZD_VSEAT_IMPL" = "rust" ]; then
   RUST_NEEDED=1
   if ! command -v cargo >/dev/null 2>&1; then
     echo "找不到 cargo（resolve/exec/vseat impl=rust 需要 Rust 工具链）" >&2
@@ -212,7 +222,14 @@ for abi_target in \
   "x86_64:x86_64-linux-android35"; do
   abi="${abi_target%%:*}"
   target="${abi_target#*:}"
-  if [ "$abi" = "arm64" ] && [ "$ZD_ENGINE_IMPL" = "pure" ]; then
+  if [ "$ZD_ENGINE_IMPL" = "static" ] && [ "$abi" = "x86_64" ]; then
+    # static 模式只构建真机 arm64（M6a 设备为 arm64）；x86_64 无内嵌引擎产物。
+    continue
+  fi
+  if [ "$ZD_ENGINE_IMPL" = "static" ] && [ "$abi" = "arm64" ]; then
+    # libzd_sv.so 与 libzd_sv_launch.so 已在上面由内嵌引擎启动器构建；仅补测试夹具。
+    :
+  elif [ "$abi" = "arm64" ] && [ "$ZD_ENGINE_IMPL" = "pure" ]; then
     echo "== install arm64 libzd_sv.so: pure Rust cdylib (ZD_ENGINE_IMPL=pure)"
     cp "$RUST_ZDSV_SO" "$OUT/$abi/libzd_sv.so"
   elif [ "$abi" = "arm64" ] && [ "$RUST_NEEDED" = "1" ]; then
@@ -230,9 +247,12 @@ for abi_target in \
       -Wl,-z,max-page-size=16384 -shared -fPIC \
       -o "$OUT/$abi/libzd_sv.so" "$ZDSV_DIR/zd_sv.c"
   fi
-  "$CLANG" "--target=$target" -O2 -fno-stack-protector -fno-builtin \
-    -Wl,-z,max-page-size=16384 \
-    -o "$OUT/$abi/libzd_sv_launch.so" "$ZDSV_DIR/zd_sv_launch.c"
+  if [ "$ZD_ENGINE_IMPL" != "static" ]; then
+    # 仅历史测试夹具模式（hybrid/pure/oracle）才编译 C 启动器；M6a static 模式不触碰 C。
+    "$CLANG" "--target=$target" -O2 -fno-stack-protector -fno-builtin \
+      -Wl,-z,max-page-size=16384 \
+      -o "$OUT/$abi/libzd_sv_launch.so" "$ZDSV_DIR/zd_sv_launch.c"
+  fi
   # 第 1 方静态基准夹具（复用 proot 夹具源码，仅测试包使用，不入 jniLibs）
   "$CLANG" "--target=$target" -O2 -static -pthread -s \
     -Wl,-z,max-page-size=16384 \
@@ -321,9 +341,11 @@ cp "$VPATH_HOST_CRATE/target/aarch64-linux-android/release/zd_vpath_host" "$OUT/
 cp "$OUT/arm64/zd_vpath_host" "$OUT/build/apkroot/lib/arm64-v8a/libzd_vpath_host.so"
 
 cp "$OUT/arm64/libzd_sv_launch.so" "$OUT/build/apkroot/lib/arm64-v8a/libzd_sv_launch.so"
-cp "$OUT/x86_64/libzd_sv_launch.so" "$OUT/build/apkroot/lib/x86_64/libzd_sv_launch.so"
 cp "$OUT/arm64/libzd_bench.so" "$OUT/build/apkroot/lib/arm64-v8a/libzd_bench.so"
-cp "$OUT/x86_64/libzd_bench.so" "$OUT/build/apkroot/lib/x86_64/libzd_bench.so"
+if [ "$ZD_ENGINE_IMPL" != "static" ]; then
+  cp "$OUT/x86_64/libzd_sv_launch.so" "$OUT/build/apkroot/lib/x86_64/libzd_sv_launch.so"
+  cp "$OUT/x86_64/libzd_bench.so" "$OUT/build/apkroot/lib/x86_64/libzd_bench.so"
+fi
 
 echo "== build probe dex"
 "$JAVAC" -encoding UTF-8 --release 11 -classpath "$(host_path "$ANDROID_JAR")" \
@@ -346,10 +368,9 @@ cp "$OUT/build/dex/classes.dex" "$OUT/build/apkroot/classes.dex"
 if command -v zip >/dev/null 2>&1; then
   (cd "$OUT/build/apkroot" && zip -qr "$(host_path "$OUT/build/unsigned.apk")" .)
 else
-  (cd "$OUT/build/apkroot" && "$JAR" uf "$(host_path "$OUT/build/unsigned.apk")" \
-    classes.dex lib/arm64-v8a/libzd_sv_launch.so lib/arm64-v8a/libzd_bench.so \
-    lib/arm64-v8a/libzd_vseat_host.so lib/arm64-v8a/libzd_vpath_host.so \
-    lib/x86_64/libzd_sv_launch.so lib/x86_64/libzd_bench.so)
+  # jar uf 需要显式列出实际存在的 apkroot 文件（static 模式无 x86_64 库）。
+  (cd "$OUT/build/apkroot" && JAR_FILES="$(find . -type f | sed 's|^\./||' | tr '\n' ' ')" && \
+    "$JAR" uf "$(host_path "$OUT/build/unsigned.apk")" $JAR_FILES)
 fi
 "$ZIPALIGN" -f 4 "$(host_path "$OUT/build/unsigned.apk")" "$(host_path "$OUT/build/aligned.apk")"
 "$APKSIGNER" sign --ks "$(host_path "$KEYSTORE")" \
@@ -358,19 +379,31 @@ fi
   --out "$(host_path "$OUT/zdsv-probe.apk")" \
   "$(host_path "$OUT/build/aligned.apk")"
 
-echo "== resolve/exec/vseat build identification (arm64/libzd_sv.so)"
+echo "== resolve/exec/vseat build identification"
 echo "ZD_RESOLVE_IMPL_SELECTOR=$ZD_RESOLVE_IMPL"
 echo "ZD_EXEC_IMPL_SELECTOR=$ZD_EXEC_IMPL"
 echo "ZD_VSEAT_IMPL_SELECTOR=$ZD_VSEAT_IMPL"
-grep -ao 'ZD_RESOLVE_IMPL=[a-z0-9-]*' "$OUT/arm64/libzd_sv.so" | sort -u || true
-grep -ao 'ZD_EXEC_IMPL=[a-z0-9-]*' "$OUT/arm64/libzd_sv.so" | sort -u || true
-grep -ao 'ZD_VSEAT_IMPL=[a-z0-9-]*' "$OUT/arm64/libzd_sv.so" | sort -u || true
+if [ "$ZD_ENGINE_IMPL" = "static" ]; then
+  echo "ZD_ENGINE_IMPL_SELECTOR=static"
+  echo "ZD_ENGINE_IMPL_MARKER=$(grep -ao 'ZD_ENGINE_IMPL=[a-z0-9-]*' "$OUT/arm64/libzd_sv_launch.so" | sort -u | tr '\n' ' ')"
+  echo "ZD_STATIC_LAUNCHER_BYTES=$(wc -c < "$OUT/arm64/libzd_sv_launch.so")"
+  if grep -aq '_oracle_c' "$OUT/arm64/libzd_sv_launch.so"; then
+    echo "ZD_ORACLE_C_SYMBOLS=PRESENT_BAD"
+  else
+    echo "ZD_ORACLE_C_SYMBOLS=0"
+  fi
+  echo "ZD_LIBZD_SV_SO_PRESENT=$([ -f "$OUT/arm64/libzd_sv.so" ] && echo 1 || echo 0)"
+else
+  grep -ao 'ZD_RESOLVE_IMPL=[a-z0-9-]*' "$OUT/arm64/libzd_sv.so" | sort -u || true
+  grep -ao 'ZD_EXEC_IMPL=[a-z0-9-]*' "$OUT/arm64/libzd_sv.so" | sort -u || true
+  grep -ao 'ZD_VSEAT_IMPL=[a-z0-9-]*' "$OUT/arm64/libzd_sv.so" | sort -u || true
+fi
 # 符号证据：Rust 导出 zd_rs_* 与 C oracle 保留函数 _oracle_c 是否在位。
 CLANG_BIN_DIR_NM="$(dirname "$CLANG")"
 if [ -f "$CLANG_BIN_DIR_NM/llvm-nm.exe" ]; then NM_BIN="$CLANG_BIN_DIR_NM/llvm-nm.exe";
 elif [ -f "$CLANG_BIN_DIR_NM/llvm-nm" ]; then NM_BIN="$CLANG_BIN_DIR_NM/llvm-nm";
 else NM_BIN=""; fi
-if [ -n "$NM_BIN" ]; then
+if [ -n "$NM_BIN" ] && [ "$ZD_ENGINE_IMPL" != "static" ]; then
   ZD_RS_SYMS="$("$NM_BIN" --defined-only "$OUT/arm64/libzd_sv.so" 2>/dev/null | grep -c ' zd_rs_' || true)"
   ZD_ORACLE_SYMS="$("$NM_BIN" --defined-only "$OUT/arm64/libzd_sv.so" 2>/dev/null | grep -c '_oracle_c$' || true)"
   echo "ZD_RS_EXPORTED_SYMBOLS=$ZD_RS_SYMS"
@@ -385,6 +418,21 @@ if [ -n "$NM_BIN" ]; then
 fi
 
 echo "== done"
+if [ "$ZD_ENGINE_IMPL" = "static" ]; then
+  ls -l "$OUT/zdsv-probe.apk" "$OUT/arm64/libzd_sv_launch.so" "$OUT/arm64/libzd_bench.so" \
+        "$OUT/arm64/zd_vseat_host" "$OUT/arm64/zd_vpath_host" "$OUT/arm64/zd_sv_vseat_test" \
+        "$OUT/arm64/zd_sv_sigtest" "$OUT/arm64/zd_sv_hotpath_test" \
+        "$OUT/arm64/zd_sv_identity_test" "$OUT/arm64/zd_sv_proc_test" "$OUT/arm64/zd_sv_argv_test"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$OUT/arm64/libzd_sv_launch.so" \
+              "$OUT/arm64/zd_vseat_host" "$OUT/arm64/zd_vpath_host" "$OUT/arm64/zd_sv_vseat_test" \
+              "$OUT/arm64/libzd_bench.so" \
+              "$OUT/arm64/zd_sv_hotpath_test" \
+              "$OUT/arm64/zd_sv_identity_test" "$OUT/arm64/zd_sv_proc_test" \
+              "$OUT/arm64/zd_sv_argv_test" "$OUT/zdsv-probe.apk"
+  fi
+  exit 0
+fi
 ls -l "$OUT/zdsv-probe.apk" \
       "$OUT/arm64/libzd_sv.so" "$OUT/arm64/libzd_sv_launch.so" "$OUT/arm64/libzd_bench.so" \
       "$OUT/arm64/zd_vseat_host" "$OUT/arm64/zd_vpath_host" "$OUT/arm64/zd_sv_vseat_test" \

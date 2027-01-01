@@ -452,6 +452,15 @@ fn resolve_seed_exe(hx: &[u8], gx: &mut [u8; 2048]) -> bool {
     }
 }
 
+/// 静态内嵌启动器锚点（M6a）：`rust/zd_sv_launch` 静态链接 `libzd_sv.a` 时引用该符号，
+/// 把含 `zdsv_init` 与 `.init_array` 条目的目标文件从归档拉入启动器（构造器在 `main`
+/// 之前由动态链接器运行）。返回构造器地址（不调用）。
+#[cfg(feature = "embed")]
+#[no_mangle]
+pub extern "C" fn zd_rs_embed_init_anchor() -> usize {
+    zdsv_init as *const () as usize
+}
+
 /// 纯 Rust 构建的 .init_array 构造器登记（与 C `__attribute__((constructor))` 等价）。
 #[cfg(feature = "pure")]
 #[used]

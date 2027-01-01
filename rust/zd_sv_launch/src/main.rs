@@ -1,14 +1,16 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝，也未链接 PRoot 或其衍生组件。
 // 许可见仓库根 LICENSE（第一方保留所有权利）。
-//! 证道终端第一方 · zd_sv_launch 启动器（C oracle：tools/zd-sv/zd_sv_launch.c）
+//! 证道终端第一方 · zd_sv_launch 启动器（M6a：静态内嵌 M5 纯 Rust 引擎）
 //!
-//! 用途（沿用 C 版头两行声明）：先以 Android bionic 进程启动并预加载
-//! `libzd_sv.so`（经 `LD_PRELOAD` 由探针/宿主注入），让其 `execve` 被 SIGSYS
-//! 拦截，再由进程内 ELF loader 装载 Debian/guest 的 ELF。
+//! 用途：先以 Android bionic 进程启动并初始化静态内嵌的 `zd_sv` 引擎
+//! （`libzd_sv.a`，feature `ffi,pure,embed`）：引擎 `.init_array` 构造器 `zdsv_init`
+//! 在 `main` 之前安装 seccomp filter（进程内 `SECCOMP_RET_TRAP + SIGSYS`，
+//! 无 `LD_PRELOAD`、无独立 `libzd_sv.so`），随后令 `execve` 被 SIGSYS 拦截，
+//! 由进程内 ELF loader 装载 Debian/guest 的 ELF。
 //!
-//! 迁移口径（按"替换"写定，见 docs/ZD-SV-VSEAT-RUSTIFICATION-20261231.md）：
-//! LD_PRELOAD 注入不是必然生产形态，仅是 C 原型通道；本启动器在迁移期作为
-//! C 启动器的等价候选参与差分，最终随虚径生产链切换一起替换/淘汰 C 版。
+//! 迁移口径（按"替换"写定，见 docs/ZD-SV-VSEAT-RUSTIFICATION-20261231.md §7）：
+//! 迁移期 C 启动器（`tools/zd-sv/zd_sv_launch.c`）仅保留为 oracle/档案，不再被
+//! 生产/QA 构建编译；本二进制是 M6a 生产候选的正式启动器。
 //!
 //! 冻结契约（与 C 版逐条对应，oracle 见 `docs/ZD-SV-CONTRACT.md` §2.1）：
 //! 1. `argc < 2`：向 stderr 打印 `usage: <argv0> <guest-path> [args...]` 并返回 `2`；
@@ -90,7 +92,30 @@ mod imp {
     }
 }
 
+#[cfg(target_os = "android")]
+extern "C" {
+    /// M5 纯 Rust zd_sv 引擎静态内嵌锚点（`rust/zd_sv/src/init.rs`，与 `.init_array`
+    /// 构造器条目同目标文件）。引用它把引擎目标文件从 `libzd_sv.a` 拉入启动器；构造器
+    /// 在 `main` 之前由动态链接器运行并安装 seccomp filter（fail-closed）。
+    fn zd_rs_embed_init_anchor() -> usize;
+    /// 引擎标识串地址锚点（`ZD_ENGINE_IMPL=rust-m5`），阻止链接器 GC 丢弃标识。
+    fn zd_rs_embed_impl_id() -> *const u8;
+}
+
+#[cfg(target_os = "android")]
+fn force_embed_engine_link() {
+    // 只取锚点函数地址（不调用）：强制链接器把含 `.init_array` 条目的引擎目标文件
+    // 从静态归档拉入本二进制。
+    let p = core::hint::black_box(zd_rs_embed_init_anchor as *const () as usize);
+    core::hint::black_box(p);
+    // SAFETY: 仅取引擎标识静态串地址（进程生命周期有效），不解引用。
+    let idp = unsafe { zd_rs_embed_impl_id() };
+    core::hint::black_box(idp);
+}
+
 fn main() {
+    #[cfg(target_os = "android")]
+    force_embed_engine_link();
     let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
     std::process::exit(imp::run(argv));
 }

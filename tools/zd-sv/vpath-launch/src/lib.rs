@@ -59,7 +59,9 @@ pub struct LaunchConfig {
     pub guest_store_root: String,
     /// `libzd_sv_launch.so` 的宿主可执行文件路径。
     pub launcher: PathBuf,
-    /// `libzd_sv.so` 的宿主路径（写入 `LD_PRELOAD`）。
+    /// M6a 之前：`libzd_sv.so` 的宿主路径（写入 `LD_PRELOAD`）。
+    /// M6a 静态内嵌引擎链：为空 PathBuf ⇒ 不校验、不写入 `LD_PRELOAD`（引擎已静态
+    /// 编入启动器，构造器自装 filter；见 docs/ZD-VSEAT-RUSTIFY-PHASE6-20270101.md）。
     pub preload: PathBuf,
     /// 工作区是否在共享存储（生产 `ws_shared`）。
     pub ws_shared: bool,
@@ -632,13 +634,18 @@ pub fn plan_launch(
 
     let launcher = fs::canonicalize(&cfg.launcher)
         .map_err(|e| LaunchError(format!("规范化 launcher {} 失败: {e}", cfg.launcher.display())))?;
-    let preload = fs::canonicalize(&cfg.preload)
-        .map_err(|e| LaunchError(format!("规范化 preload {} 失败: {e}", cfg.preload.display())))?;
     validate_executable_host(&launcher, &path_string(&launcher, "launcher")?, "launcher")?;
-    let preload_s = path_string(&preload, "preload")?;
-    if !fs::metadata(&preload).map(|m| m.is_file()).unwrap_or(false) {
-        return err(format!("preload 不是普通文件: {}", preload.display()));
-    }
+    // M6a 生产链：preload 为空 ⇒ 启动器静态内嵌 Rust 引擎，无 LD_PRELOAD 注入通道。
+    let preload_s = if cfg.preload.as_os_str().is_empty() {
+        String::new()
+    } else {
+        let preload = fs::canonicalize(&cfg.preload)
+            .map_err(|e| LaunchError(format!("规范化 preload {} 失败: {e}", cfg.preload.display())))?;
+        if !fs::metadata(&preload).map(|m| m.is_file()).unwrap_or(false) {
+            return err(format!("preload 不是普通文件: {}", preload.display()));
+        }
+        path_string(&preload, "preload")?
+    };
     let launcher_s = path_string(&launcher, "launcher")?;
 
     let home = canonical_real_dir(&cfg.home, true, "home")?;
@@ -855,7 +862,10 @@ pub fn plan_launch(
     let tz = tz_name_for(rootfs.join("usr/share/zoneinfo/Asia/Shanghai").is_file());
     let mut env = base_env(tz);
     apply_env_overrides(&mut env, &req.env_overrides)?;
-    env.push(format!("LD_PRELOAD={preload_s}"));
+    if !preload_s.is_empty() {
+        // 仅测试夹具的 LD_PRELOAD 模式（选项 A）才会走到这里；M6a 生产链恒不注入。
+        env.push(format!("LD_PRELOAD={preload_s}"));
+    }
     env.push(format!("ZD_SV_ROOT={rootfs_s}"));
     env.push(format!("ZD_SV_BINDS={binds_spec}"));
     if cfg.fake_root {
@@ -1011,6 +1021,19 @@ mod tests {
                 let _ = fs::remove_dir_all(&self.base);
             }
         }
+    }
+
+    #[test]
+    fn embedded_launcher_plan_omits_ld_preload() {
+        // M6a 生产链：preload 为空 ⇒ 启动器静态内嵌引擎，不产生 LD_PRELOAD 注入。
+        let mut t = TempTree::new("embed");
+        t.cfg.preload = PathBuf::new();
+        let plan = plan_launch(&t.cfg, &t.req).unwrap();
+        assert_eq!(plan.env_value("LD_PRELOAD"), None);
+        assert_eq!(plan.env_value("ZD_SV_ROOT"), Some(plan.rootfs.as_str()));
+        assert_eq!(plan.env_value("ZD_SV_BINDS"), Some(plan.binds_spec.as_str()));
+        // 14 条生产 env + 3 条虚径控制 env（无 LD_PRELOAD）。
+        assert_eq!(plan.env.len(), 17);
     }
 
     #[test]

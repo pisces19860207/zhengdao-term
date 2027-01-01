@@ -1,0 +1,10 @@
+== impl selectors: ZD_ENGINE_IMPL=static ZD_RESOLVE_IMPL=rust ZD_EXEC_IMPL=rust ZD_VSEAT_IMPL=rust (arm64)
+== embedded engine identification
+ZD_ENGINE_IMPL=rust-m5
+EMBEDDED_ENGINE_ID_COUNT=1
+OUT=/c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase6/.tmp-build/probe-run-static2/embed/libzd_sv_launch.so bytes=462640
+ZD_ENGINE_IMPL_SELECTOR=static
+ZD_ENGINE_IMPL_MARKER=ZD_ENGINE_IMPL=rust-m5 
+ZD_STATIC_LAUNCHER_BYTES=462640
+ZD_ORACLE_C_SYMBOLS=0
+ZD_LIBZD_SV_SO_PRESENT=0

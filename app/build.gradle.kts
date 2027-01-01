@@ -91,6 +91,10 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            // M6a：QA 候选走"静态内嵌引擎启动器"单链（libzd_sv_launch.so，无 LD_PRELOAD）。
+            // vseatqa jniLibs 目录里保留的 M5 纯 Rust libzd_sv.so 仅作测试夹具/档案（不删文件），
+            // 不进入任何 APK（生产/QA 均无）；见 docs/ZD-VSEAT-RUSTIFY-PHASE6-20270101.md。
+            excludes += "**/libzd_sv.so"
         }
     }
 

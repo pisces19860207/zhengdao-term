@@ -37,11 +37,16 @@ public class MainActivity extends Activity {
     private FileOutputStream resultOut;
     private String launcher;
     private Map<String, String> guestEnv;
+    // M6a：true = 静态内嵌引擎启动器（libzd_sv_launch.so 内含 M5 纯 Rust zd_sv，
+    // 构造器自装 filter，进程内 SIGSYS；无 LD_PRELOAD、无 files/libzd_sv.so）。
+    // false = 历史测试夹具 LD_PRELOAD 通道（仅 oracle/hybrid/pure 夹具模式使用）。
+    private boolean staticEngine;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         final String mode = getIntent() != null ? getIntent().getStringExtra("zd_mode") : null;
+        staticEngine = getIntent() != null && getIntent().getBooleanExtra("zd_static", false);
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -84,7 +89,9 @@ public class MainActivity extends Activity {
             throw new IOException("bench guest bind init failed (refusing to "
                     + "silently drop /dev/shm 01777 bind): " + t, t);
         }
-        env.put("LD_PRELOAD", new File(filesDir, "libzd_sv.so").getAbsolutePath());
+        if (!staticEngine) {
+            env.put("LD_PRELOAD", new File(filesDir, "libzd_sv.so").getAbsolutePath());
+        }
         return env;
     }
 
@@ -239,6 +246,7 @@ public class MainActivity extends Activity {
             write("APP_UID=" + android.os.Process.myUid() + "\n");
             write("APP_DOMAIN=" + readTrim("/proc/self/attr/current") + "\n");
             write("APP_SECCOMP=" + readSeccompSummary() + "\n");
+            write("APP_ENGINE_MODE=" + (staticEngine ? "embedded-static" : "ld-preload-fixture") + "\n");
 
             fails += runHost("DIAG", "/system/bin/sh", "-c",
                     "id; cat /proc/self/attr/current; "
@@ -252,7 +260,9 @@ public class MainActivity extends Activity {
             guestEnv.put("HOME", "/root");
             guestEnv.put("ZD_SV_ROOT", rootfs.getAbsolutePath());
             guestEnv.put("ZD_SV_BINDS", guestBindsWithShm());
-            guestEnv.put("LD_PRELOAD", new File(filesDir, "libzd_sv.so").getAbsolutePath());
+            if (!staticEngine) {
+                guestEnv.put("LD_PRELOAD", new File(filesDir, "libzd_sv.so").getAbsolutePath());
+            }
             guestEnv.put("ZD_SV_HOST_ROOT", rootfs.getCanonicalPath());
 
             // P2-E startup rejection of ambiguous bind configs: duplicate
@@ -567,15 +577,27 @@ public class MainActivity extends Activity {
             }
         } catch (Throwable ignored) {
         }
-        String[] cmd = new String[] {
-                hostBin, "--suite",
-                "--launcher", launcher,
-                "--preload", new File(filesDir, "libzd_sv.so").getAbsolutePath(),
-                "--root", rootfs.getAbsolutePath(),
-                "--binds", guestEnv.get("ZD_SV_BINDS"),
-                "--host-root", guestEnv.get("ZD_SV_HOST_ROOT"),
-                "--seat-file", seatFile.getAbsolutePath()
-        };
+        String[] cmd;
+        if (staticEngine) {
+            cmd = new String[] {
+                    hostBin, "--suite",
+                    "--launcher", launcher,
+                    "--root", rootfs.getAbsolutePath(),
+                    "--binds", guestEnv.get("ZD_SV_BINDS"),
+                    "--host-root", guestEnv.get("ZD_SV_HOST_ROOT"),
+                    "--seat-file", seatFile.getAbsolutePath()
+            };
+        } else {
+            cmd = new String[] {
+                    hostBin, "--suite",
+                    "--launcher", launcher,
+                    "--preload", new File(filesDir, "libzd_sv.so").getAbsolutePath(),
+                    "--root", rootfs.getAbsolutePath(),
+                    "--binds", guestEnv.get("ZD_SV_BINDS"),
+                    "--host-root", guestEnv.get("ZD_SV_HOST_ROOT"),
+                    "--seat-file", seatFile.getAbsolutePath()
+            };
+        }
         ProcessBuilder pb = new ProcessBuilder(cmd);
         pb.redirectErrorStream(true);
         pb.environment().clear();
@@ -792,8 +814,10 @@ public class MainActivity extends Activity {
         cmd.add(new File(filesDir, "store").getAbsolutePath());
         cmd.add("--launcher");
         cmd.add(launcher);
-        cmd.add("--preload");
-        cmd.add(new File(filesDir, "libzd_sv.so").getAbsolutePath());
+        if (!staticEngine) {
+            cmd.add("--preload");
+            cmd.add(new File(filesDir, "libzd_sv.so").getAbsolutePath());
+        }
         cmd.add("--cols");
         cmd.add("80");
         cmd.add("--rows");
@@ -921,7 +945,7 @@ public class MainActivity extends Activity {
         boolean suiteOk = vpathHostNormal(suiteRun, 0)
                 && "/root".equals(suiteRun.get("ZD_VPATH_HOST_GUEST_CWD"))
                 && "/bin/bash".equals(suiteRun.get("ZD_VPATH_HOST_GUEST_PROGRAM"))
-                && "18".equals(suiteRun.get("ZD_VPATH_HOST_ENV_COUNT"))
+                && (staticEngine ? "17" : "18").equals(suiteRun.get("ZD_VPATH_HOST_ENV_COUNT"))
                 && "7".equals(suiteRun.get("ZD_VPATH_HOST_BINDS_COUNT"))
                 && "1".equals(suiteRun.get("ZD_VPATH_HOST_FAKE_ROOT"))
                 && "0".equals(suiteRun.get("ZD_VPATH_HOST_SHELL_LOGIN"));

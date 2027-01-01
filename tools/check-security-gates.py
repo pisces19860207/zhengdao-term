@@ -306,6 +306,14 @@ if qa_jni_path in qa_jni:
     ):
         if qa_sv not in qa_jni:
             err("QA 虚径组件缺失", qa_sv)
+    # M6a：QA 候选启动器必须是静态内嵌 M5 纯 Rust 引擎的版本（无 LD_PRELOAD、无 C oracle）。
+    qa_launch_rel = "terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv_launch.so"
+    if qa_launch_rel in qa_jni:
+        qa_launch = qa_jni[qa_launch_rel].read_bytes()
+        if b"ZD_ENGINE_IMPL=rust-m5" not in qa_launch:
+            err("QA 启动器未内嵌 Rust 引擎标识", "libzd_sv_launch.so 必须含 ZD_ENGINE_IMPL=rust-m5")
+        if b"_oracle_c" in qa_launch:
+            err("QA 启动器含 C oracle 符号", "libzd_sv_launch.so 不得含 _oracle_c")
 
 if actual_so and provenance_rows:
     ok("原生产物：jniLibs 仅两个第一方 aarch64 .so，PROVENANCE/PINNED/JNI 源码指纹一致")
@@ -386,6 +394,10 @@ for p in ROOT.rglob("*"):
 gradle_path = ROOT / "app/build.gradle.kts"
 if gradle_path.is_file():
     gradle_code = strip_kotlin_comments(gradle_path.read_text(encoding="utf-8"))
+    # M6a：QA 候选只走静态内嵌引擎启动器，独立的 libzd_sv.so（LD_PRELOAD 注入通道）
+    # 必须从 APK 打包排除（测试夹具/档案文件可留在 vseatqa jniLibs 目录）。
+    if "**/libzd_sv.so" not in gradle_code:
+        err("QA 打包未排除 libzd_sv.so", "app/build.gradle.kts packaging.jniLibs.excludes 必须含 **/libzd_sv.so")
     for key in ("storePassword", "keyPassword"):
         if re.search(rf"\b{key}\s*=\s*\"[^\"]+\"", gradle_code):
             err("签名密码硬编码", f"app/build.gradle.kts 的 {key} 不得写字符串字面量，必须从环境变量读取")

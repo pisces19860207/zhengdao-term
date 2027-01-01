@@ -37,6 +37,9 @@ pub extern "C" fn zd_c_abort() {
 
 /// Rust no_std 静态库的 .eh_frame 引用该符号（panic=abort，从不展开）；空桩满足
 /// BIND_NOW 加载期解析，与 C glue 的同名桩一致（zd_sv.c:10341）。
+/// `embed`（M6a 静态内嵌启动器）：启动器 std 二进制自带 `rust_eh_personality`，
+/// 本桩不再导出，避免静态库目标文件与 std 同名符号重复。
+#[cfg(not(feature = "embed"))]
 #[no_mangle]
 pub extern "C" fn rust_eh_personality() {}
 
@@ -597,6 +600,15 @@ pub extern "C" fn zd_c_uc_sigmask_get(ucp: *const u8) -> u64 {
 /// 纯 Rust 引擎标识（run-probe / nm -ao 可见）。
 #[no_mangle]
 pub static zd_rs_engine_impl_id: [u8; 23] = *b"ZD_ENGINE_IMPL=rust-m5\0";
+
+/// 静态内嵌启动器锚点（M6a，仅 `embed` 静态库）：返回引擎标识串地址，让启动器持有
+/// 引用以阻止链接器 `--gc-sections` 丢弃 `ZD_ENGINE_IMPL=rust-m5` 标识（二进制取证用）。
+/// 纯 `pure` cdylib（`ffi,pure`）不编译本函数，导出面与 M5 逐字节口径不变。
+#[cfg(feature = "embed")]
+#[no_mangle]
+pub extern "C" fn zd_rs_embed_impl_id() -> *const u8 {
+    zd_rs_engine_impl_id.as_ptr()
+}
 
 /// 纯 Rust 引擎自检入口（探针/验证脚本读取；非零=异常）。
 #[no_mangle]

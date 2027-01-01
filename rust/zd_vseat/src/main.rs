@@ -80,7 +80,8 @@ fn main() -> ExitCode {
             _ => usage(),
         }
     }
-    if launcher.is_empty() || preload.is_empty() || root.is_empty() || binds.is_empty() {
+    // M6a：preload 可省略（静态内嵌引擎启动器，无 LD_PRELOAD）。
+    if launcher.is_empty() || root.is_empty() || binds.is_empty() {
         usage();
     }
     if suite_mode {

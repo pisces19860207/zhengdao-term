@@ -298,11 +298,10 @@ pub fn session_config_from_plan(
     {
         return Err("launch plan args contains NUL".to_string());
     }
-    let preload = plan
-        .env_value("LD_PRELOAD")
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "launch plan missing LD_PRELOAD".to_string())?
-        .to_string();
+    // M6a 生产链：启动器静态内嵌 Rust 引擎，launch plan 不含 LD_PRELOAD；
+    // preload 为空字符串 ⇒ SessionConfig 不设置 LD_PRELOAD（无注入通道）。
+    // preload 非空只可能来自测试夹具的旧 LD_PRELOAD 计划，原样传递（不得进入生产默认）。
+    let preload = plan.env_value("LD_PRELOAD").unwrap_or("").to_string();
     let root = plan
         .env_value("ZD_SV_ROOT")
         .filter(|s| !s.is_empty())

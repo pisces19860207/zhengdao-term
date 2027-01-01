@@ -24,6 +24,9 @@ ffi = []
 # 含 dispatch/signal/filter/init/identity/unixsock/fastpath/stats/state/tramp 与
 # pure.rs 的 zd_c_* glue、.init_array 构造器）。仅 Android aarch64 目标。
 pure = []
+# embed：M6a 静态内嵌启动器（rust/zd_sv_launch）专用：静态库不含 rust_eh_personality
+# 空桩（由启动器 std 二进制提供），避免链接期同名符号重复；其余与 pure 完全相同。
+embed = []
 
 # 真机差分驱动：与 tools/zd-sv/diff/ 生成的 C 驱动同 stdin 语料逐行对比。
 [[bin]]

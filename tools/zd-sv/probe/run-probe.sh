@@ -2,7 +2,7 @@
 # 证道终端第一方原型 · zd_sv App 域真机/模拟器一键复验脚本
 # 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 # 用法：ANDROID_SERIAL=<serial> bash tools/zd-sv/probe/run-probe.sh [out-dir]
-# 流程：构建探针 APK 与当前 HEAD 的 libzd_sv.so -> 安装探针 -> 部署库与 smoke 脚本 ->
+# 流程：构建探针 APK（M6a 默认 ZD_ENGINE_IMPL=static：引擎静态内嵌启动器，无 LD_PRELOAD）-> 安装探针 -> 部署 smoke 脚本 ->
 #       在 App 进程域触发 MainActivity -> 轮询 files/app_result.txt -> 校验标记并取回本地。
 # 前置：设备已安装过 com.example.zdsvprobe（或允许 adb install 更新），
 #       app files/rootfs 已存在（arm64 完整 Debian rootfs 或 x86_64 16KB 最小 rootfs）。
@@ -54,7 +54,12 @@ adb_() {
 }
 
 echo "== build probe from HEAD source"
+ZD_ENGINE_IMPL="${ZD_ENGINE_IMPL:-static}"
+export ZD_ENGINE_IMPL
 bash "$HERE/build-probe.sh" "$OUT"
+# M6a 静态内嵌引擎通道：无 LD_PRELOAD、无 files/libzd_sv.so；探针以 zd_static=true 运行。
+STATIC_MODE=0
+if [ "$ZD_ENGINE_IMPL" = "static" ]; then STATIC_MODE=1; fi
 
 if [ -z "$SERIAL" ]; then
   mapfile -t DEVICES < <(adb_ devices | awk 'NR>1 && $2=="device" {print $1}')
@@ -83,7 +88,9 @@ adb_ install -r "$(host_path "$OUT/zdsv-probe.apk")" >/dev/null
 
 STAGE="/data/local/tmp/zdsv-probe-stage"
 adb_ shell "rm -rf $STAGE && mkdir -p $STAGE"
-adb_ push "$(host_path "$OUT/$ABI/libzd_sv.so")" "$STAGE/libzd_sv.so" >/dev/null
+if [ "$STATIC_MODE" = "0" ]; then
+  adb_ push "$(host_path "$OUT/$ABI/libzd_sv.so")" "$STAGE/libzd_sv.so" >/dev/null
+fi
 adb_ push "$(host_path "$OUT/$ABI/zd_sv_sigtest")" "$STAGE/zd_sv_sigtest" >/dev/null
 adb_ push "$(host_path "$OUT/$ABI/zd_sv_userptr_test")" "$STAGE/zd_sv_userptr_test" >/dev/null
 adb_ push "$(host_path "$OUT/$ABI/zd_sv_review4_test")" "$STAGE/zd_sv_review4_test" >/dev/null
@@ -108,6 +115,47 @@ adb_ push "$(host_path "$ZDSV_DIR/smoke-vpath-prod-launch.sh")" "$STAGE/smoke-vp
 adb_ shell "chmod 644 $STAGE/*"
 
 echo "== deploy lib + smoke scripts into app files"
+# M6a：static 模式不部署 libzd_sv.so（引擎静态内嵌在探针 APK 的启动器中），
+# 并先清理历史残留，随后断言 files/libzd_sv.so 不存在；非 static 为原 LD_PRELOAD 夹具通道。
+if [ "$STATIC_MODE" = "1" ]; then
+  adb_ shell "run-as $PKG sh -c 'rm -f files/libzd_sv.so && \
+  mkdir -p files/rootfs/tmp && \
+  cat $STAGE/zd_sv_sigtest > files/rootfs/tmp/zd_sv_sigtest && \
+  chmod 755 files/rootfs/tmp/zd_sv_sigtest && \
+  cat $STAGE/zd_sv_userptr_test > files/rootfs/tmp/zd_sv_userptr_test && \
+  chmod 755 files/rootfs/tmp/zd_sv_userptr_test && \
+  cat $STAGE/zd_sv_review4_test > files/rootfs/tmp/zd_sv_review4_test && \
+  chmod 755 files/rootfs/tmp/zd_sv_review4_test && \
+  cat $STAGE/zd_sv_review5_test > files/rootfs/tmp/zd_sv_review5_test && \
+  chmod 755 files/rootfs/tmp/zd_sv_review5_test && \
+  cat $STAGE/zd_sv_review6_test > files/rootfs/tmp/zd_sv_review6_test && \
+  chmod 755 files/rootfs/tmp/zd_sv_review6_test && \
+  cat $STAGE/zd_sv_hotpath_test > files/rootfs/tmp/zd_sv_hotpath_test && \
+  chmod 755 files/rootfs/tmp/zd_sv_hotpath_test && \
+  cat $STAGE/zd_sv_cloexec_raw > files/rootfs/tmp/zd_sv_cloexec_raw && \
+  chmod 755 files/rootfs/tmp/zd_sv_cloexec_raw && \
+  cat $STAGE/zd_sv_vseat_test > files/rootfs/tmp/zd_sv_vseat_test && \
+  chmod 755 files/rootfs/tmp/zd_sv_vseat_test && \
+  cat $STAGE/zd_sv_identity_test > files/rootfs/tmp/zd_sv_identity_test && \
+  chmod 755 files/rootfs/tmp/zd_sv_identity_test && \
+  cat $STAGE/zd_sv_proc_test > files/rootfs/tmp/zd_sv_proc_test && \
+  chmod 755 files/rootfs/tmp/zd_sv_proc_test && \
+  cat $STAGE/zd_sv_argv_test > files/rootfs/tmp/zd_sv_argv_test && \
+  chmod 755 files/rootfs/tmp/zd_sv_argv_test && \
+  cat $STAGE/smoke-debian.sh > files/rootfs/tmp/zd_sv_smoke.sh && \
+  cat $STAGE/smoke-full.sh > files/rootfs/tmp/zd_sv_smoke_full.sh && \
+  cat $STAGE/smoke-mt.sh > files/rootfs/tmp/zd_sv_smoke_mt.sh && \
+  cat $STAGE/smoke-exec.sh > files/rootfs/tmp/zd_sv_smoke_exec.sh && \
+  cat $STAGE/smoke-gaps.sh > files/rootfs/tmp/zd_sv_smoke_gaps.sh && \
+  cat $STAGE/smoke-install.sh > files/rootfs/tmp/zd_sv_smoke_install.sh && \
+  cat $STAGE/smoke-paths.sh > files/rootfs/tmp/zd_sv_smoke_paths.sh && \
+  cat $STAGE/smoke-pathfuzz.sh > files/rootfs/tmp/zd_sv_smoke_pathfuzz.sh && \
+  cat $STAGE/smoke-policy.sh > files/rootfs/tmp/zd_sv_smoke_policy.sh && \
+  cat $STAGE/smoke-vpath-prod-launch.sh > files/rootfs/tmp/zd_sv_vpath_prod_suite.sh && \
+  chmod 755 files/rootfs/tmp/zd_sv_vpath_prod_suite.sh && \
+  rm -f files/app_result.txt files/zd_vseat_seat.bin'"
+  adb_ shell "run-as $PKG sh -c 'test ! -e files/libzd_sv.so && echo STATIC_NO_PRELOAD_SO_OK'" | tr -d '\r'
+else
 adb_ shell "run-as $PKG sh -c 'cat $STAGE/libzd_sv.so > files/libzd_sv.so && \
   mkdir -p files/rootfs/tmp && \
   cat $STAGE/zd_sv_sigtest > files/rootfs/tmp/zd_sv_sigtest && \
@@ -145,6 +193,7 @@ adb_ shell "run-as $PKG sh -c 'cat $STAGE/libzd_sv.so > files/libzd_sv.so && \
   chmod 755 files/rootfs/tmp/zd_sv_vpath_prod_suite.sh && \
   rm -f files/app_result.txt files/zd_vseat_seat.bin'"
 adb_ shell "run-as $PKG sha256sum files/libzd_sv.so" | tr -d '\r'
+fi
 HOTPATH_DEPLOY_CHECK="$(adb_ shell "run-as $PKG sh -c 'test -x files/rootfs/tmp/zd_sv_hotpath_test && echo HOTPATH_TEST_DEPLOY_OK'" | tr -d '\r')"
 if [ "$HOTPATH_DEPLOY_CHECK" != "HOTPATH_TEST_DEPLOY_OK" ]; then
   echo "hotpath 测试二进制未部署到位" >&2
@@ -189,7 +238,11 @@ fi
 echo "== vpath P0-3 suite deployed: files/rootfs/tmp/zd_sv_vpath_prod_suite.sh"
 
 adb_ logcat -c >/dev/null 2>&1 || true
-adb_ shell "am force-stop $PKG; sleep 1; am start -n $PKG/.MainActivity" >/dev/null
+if [ "$STATIC_MODE" = "1" ]; then
+  adb_ shell "am force-stop $PKG; sleep 1; am start -n $PKG/.MainActivity --ez zd_static true" >/dev/null
+else
+  adb_ shell "am force-stop $PKG; sleep 1; am start -n $PKG/.MainActivity" >/dev/null
+fi
 
 echo "== wait for probe result (timeout 1800s)"
 RESULT=""
@@ -258,7 +311,10 @@ if [ "$ABI" = "arm64" ]; then
     echo "缺少或版本不符: ^NODE26_VERSION=v26\." >&2
     exit 1
   fi
-  for marker in 'ZD_VPATH_P0_3_PLAN_ENV_COUNT=18' 'ZD_VPATH_P0_3_PLAN_BINDS_COUNT=7' 'ZD_VPATH_P0_3_PLAN_MEM_LIMIT_MB=' 'ZD_VPATH_P0_3_GAPS_RECORDED=1'; do
+  # M6a：static 内嵌链不写 LD_PRELOAD，plan env 由 18 降为 17（其余字段不变）。
+  EXPECT_PLAN_ENV_COUNT=18
+  if [ "$STATIC_MODE" = "1" ]; then EXPECT_PLAN_ENV_COUNT=17; fi
+  for marker in "ZD_VPATH_P0_3_PLAN_ENV_COUNT=$EXPECT_PLAN_ENV_COUNT" 'ZD_VPATH_P0_3_PLAN_BINDS_COUNT=7' 'ZD_VPATH_P0_3_PLAN_MEM_LIMIT_MB=' 'ZD_VPATH_P0_3_GAPS_RECORDED=1'; do
     if ! grep -qF -- "$marker" "$OUT/app_result.txt"; then
       echo "缺少标记: $marker" >&2
       exit 1

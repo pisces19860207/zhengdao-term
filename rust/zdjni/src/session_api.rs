@@ -223,7 +223,9 @@ fn build_plan_config(
     std::fs::create_dir_all(seat_dir).map_err(|e| format!("创建 seatDir 失败: {e}"))?;
     let native = Path::new(native_dir);
     let launcher = native.join("libzd_sv_launch.so");
-    let preload = native.join("libzd_sv.so");
+    // M6a 生产链：启动器静态内嵌 M5 纯 Rust zd_sv 引擎，无 libzd_sv.so / LD_PRELOAD；
+    // preload 传空即不产生 LD_PRELOAD 环境项（见 zd_vpath_launch::plan_launch）。
+    let preload = "";
     let mut cfg = zd_vpath_launch::LaunchConfig::new(
         rootfs,
         home,

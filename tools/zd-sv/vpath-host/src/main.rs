@@ -173,7 +173,8 @@ fn parse_args(args: &[String]) -> Result<RunArgs, String> {
         store_root: store_root.ok_or("缺少 --store-root")?,
         guest_store_root,
         launcher: launcher.ok_or("缺少 --launcher")?,
-        preload: preload.ok_or("缺少 --preload")?,
+        // M6a 生产链：省略 --preload（或传空）⇒ 启动器静态内嵌 Rust 引擎，不注入 LD_PRELOAD。
+        preload: preload.unwrap_or_default(),
         ws_shared,
         storage_granted,
         fake_root,
