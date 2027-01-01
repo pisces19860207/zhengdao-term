@@ -1,0 +1,272 @@
+== build zd_sv pure Rust staticlib (ffi,pure, arm64)
+warning: unnecessary parentheses around assigned value
+   --> src\init.rs:169:22
+    |
+169 |             let rh = (*state::G_ROOT_HOST.get());
+    |                      ^                         ^
+    |
+    = note: `#[warn(unused_parens)]` (part of `#[warn(unused)]`) on by default
+help: remove these parentheses
+    |
+169 -             let rh = (*state::G_ROOT_HOST.get());
+169 +             let rh = *state::G_ROOT_HOST.get();
+    |
+
+warning: unnecessary parentheses around assigned value
+   --> src\init.rs:204:27
+    |
+204 |                 let rhb = (*state::G_ROOT_HOST.get());
+    |                           ^                         ^
+    |
+help: remove these parentheses
+    |
+204 -                 let rhb = (*state::G_ROOT_HOST.get());
+204 +                 let rhb = *state::G_ROOT_HOST.get();
+    |
+
+warning: unnecessary parentheses around assigned value
+   --> src\init.rs:394:19
+    |
+394 |         let rhb = (*state::G_ROOT_HOST.get());
+    |                   ^                         ^
+    |
+help: remove these parentheses
+    |
+394 -         let rhb = (*state::G_ROOT_HOST.get());
+394 +         let rhb = *state::G_ROOT_HOST.get();
+    |
+
+warning: unused doc comment
+  --> src\tramp.rs:28:1
+   |
+28 | /// 纯 Rust 构建：门/跳板汇编（与 zd_sv.c aarch64 __asm__ 块逐指令一致）。
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ rustdoc does not generate documentation for macro invocations
+   |
+   = help: to document an item produced by a macro, the macro must produce the documentation as part of its expansion
+   = note: `#[warn(unused_doc_comments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused doc comment
+   --> src\tramp.rs:138:1
+    |
+138 |   /// 纯 Rust 构建导出的门尾符号（与 C 版 nm -D 输出一致：T zdsv_gate_end_sym）。
+    |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+139 |   #[cfg(all(feature = "pure", target_arch = "aarch64"))]
+140 | / extern "C" {
+141 | |     pub static zdsv_gate_end_sym: u8;
+142 | | }
+    | |_- rustdoc does not generate documentation for extern blocks
+    |
+    = help: use `//` for a plain comment
+
+warning: value assigned to `ifd` is never read
+    --> src\exec.rs:2237:9
+     |
+2237 |         ifd = -1;
+     |         ^^^^^^^^
+     |
+     = help: maybe it is overwritten before being read?
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> src\unixsock.rs:304:9
+    |
+304 |     let mut rl = (rawlen as usize).min(m::SIZEOF_SOCKADDR_UN as usize);
+    |         ----^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> src\unixsock.rs:430:9
+    |
+430 |     let mut buf = [0u8; 8192];
+    |         ----^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: value assigned to `done` is never read
+    --> src\dispatch.rs:1780:25
+     |
+1780 |                         done = true;
+     |                         ^^^^^^^^^^^
+     |
+     = help: maybe it is overwritten before being read?
+
+warning: value assigned to `nm` is never read
+    --> src\dispatch.rs:2147:18
+     |
+2147 |     let mut nm = cur;
+     |                  ^^^ this value is reassigned later and never used
+...
+2153 |         nm = setv;
+     |         --------- `nm` is overwritten here before the previous value is read
+
+warning: value assigned to `er` is never read
+    --> src\dispatch.rs:2191:5
+     |
+2191 |     er = -(abi::EINVAL as i32);
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+2368 |                     er = open_fd;
+     |                     ------------ `er` is overwritten here before the previous value is read
+
+warning: value assigned to `held_exec_lock` is never read
+    --> src\dispatch.rs:2439:9
+     |
+2439 |         held_exec_lock = false;
+     |         ^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: maybe it is overwritten before being read?
+
+warning: value assigned to `follow` is never read
+    --> src\dispatch.rs:2198:22
+     |
+2198 |     let mut follow = true;
+     |                      ^^^^ this value is reassigned later and never used
+...
+2343 |                 follow = (flags & m::AT_SYMLINK_NOFOLLOW as i32) == 0;
+     |                 ----------------------------------------------------- `follow` is overwritten here before the previous value is read
+
+warning: value assigned to `ro1` is never read
+    --> src\dispatch.rs:2850:19
+     |
+2850 |     let mut ro1 = 0i32;
+     |                   ^^^^ this value is reassigned later and never used
+...
+2862 |         ro1 = 0;
+     |         ------- `ro1` is overwritten here before the previous value is read
+
+warning: unnecessary `unsafe` block
+   --> src\pure.rs:477:5
+    |
+477 |     unsafe { core::ptr::addr_of!(tramp::zdsv_gate_end_sym) as u64 }
+    |     ^^^^^^ unnecessary `unsafe` block
+    |
+    = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: type `ElfPlan` is more private than the item `parse_elf_fd`
+   --> src\exec.rs:275:1
+    |
+275 | pub fn parse_elf_fd(fd: i32, pl: &mut ElfPlan) -> i32 {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ function `parse_elf_fd` is reachable at visibility `pub`
+    |
+note: but type `ElfPlan` is only usable at visibility `pub(self)`
+   --> src\exec.rs:214:1
+    |
+214 | struct ElfPlan {
+    | ^^^^^^^^^^^^^^
+    = note: `#[warn(private_interfaces)]` on by default
+
+warning: type `ElfPlan` is more private than the item `map_parsed_elf`
+   --> src\exec.rs:486:1
+    |
+486 | / pub fn map_parsed_elf(
+487 | |     fd: i32,
+488 | |     pl: &ElfPlan,
+489 | |     out: &mut MappedObj,
+490 | |     reg: &mut abi::ExecRegion,
+491 | | ) -> i32 {
+    | |________^ function `map_parsed_elf` is reachable at visibility `pub`
+    |
+note: but type `ElfPlan` is only usable at visibility `pub(self)`
+   --> src\exec.rs:214:1
+    |
+214 | struct ElfPlan {
+    | ^^^^^^^^^^^^^^
+
+warning: type `MappedObj` is more private than the item `map_parsed_elf`
+   --> src\exec.rs:486:1
+    |
+486 | / pub fn map_parsed_elf(
+487 | |     fd: i32,
+488 | |     pl: &ElfPlan,
+489 | |     out: &mut MappedObj,
+490 | |     reg: &mut abi::ExecRegion,
+491 | | ) -> i32 {
+    | |________^ function `map_parsed_elf` is reachable at visibility `pub`
+    |
+note: but type `MappedObj` is only usable at visibility `pub(self)`
+   --> src\exec.rs:253:1
+    |
+253 | struct MappedObj {
+    | ^^^^^^^^^^^^^^^^
+
+warning: constant `EFAULT` is never used
+  --> src\exec.rs:26:7
+   |
+26 | const EFAULT: i32 = e::EFAULT as i32;
+   |       ^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `EINVAL` is never used
+  --> src\exec.rs:29:7
+   |
+29 | const EINVAL: i32 = e::EINVAL as i32;
+   |       ^^^^^^
+
+warning: constant `ENAMETOOLONG` is never used
+  --> src\exec.rs:31:7
+   |
+31 | const ENAMETOOLONG: i32 = abi::ENAMETOOLONG;
+   |       ^^^^^^^^^^^^
+
+warning: constant `EPERM` is never used
+  --> src\exec.rs:34:7
+   |
+34 | const EPERM: i32 = e::EPERM as i32;
+   |       ^^^^^
+
+warning: constant `EBADF` is never used
+  --> src\exec.rs:35:7
+   |
+35 | const EBADF: i32 = e::EBADF as i32;
+   |       ^^^^^
+
+warning: constant `ZD_MAX_PATH` is never used
+  --> src\exec.rs:42:7
+   |
+42 | const ZD_MAX_PATH: usize = abi::ZD_MAX_PATH;
+   |       ^^^^^^^^^^^
+
+warning: constant `ZD_MAX_PHDR` is never used
+  --> src\exec.rs:43:7
+   |
+43 | const ZD_MAX_PHDR: usize = 32;
+   |       ^^^^^^^^^^^
+
+warning: constant `ZD_MAX_EXEC_VEC` is never used
+  --> src\exec.rs:44:7
+   |
+44 | const ZD_MAX_EXEC_VEC: usize = e::ZD_MAX_EXEC_VEC as usize;
+   |       ^^^^^^^^^^^^^^^
+
+warning: function `content` is never used
+  --> src\exec.rs:79:4
+   |
+79 | fn content(s: &[u8]) -> &[u8] {
+   |    ^^^^^^^
+
+warning: field `p_paddr` is never read
+   --> src\exec.rs:207:5
+    |
+202 | struct Elf64Phdr {
+    |        --------- field in this struct
+...
+207 |     p_paddr: u64,
+    |     ^^^^^^^
+    |
+    = note: `Elf64Phdr` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: `zd_sv` (lib) generated 28 warnings (run `cargo fix --lib -p zd_sv` to apply 5 suggestions)
+    Finished `release` profile [optimized] target(s) in 0.06s
+== zd_sv staticlib: 9258784 bytes
+== build zd_sv_launch (embedded engine, arm64)
+    Finished `release` profile [optimized] target(s) in 0.06s
+== embedded engine identification
+ZD_ENGINE_IMPL=rust-m5
+EMBEDDED_ENGINE_ID_COUNT=1
+OUT=/d/zd-wt/hostname-build/out2/libzd_sv_launch.so bytes=197360
+e8d6d77b6eca21b8cc524bc478f1fcdf285684388eba6f2afe611dc799d21393 */d/zd-wt/hostname-build/out2/libzd_sv_launch.so
+exit=0

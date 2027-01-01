@@ -8,8 +8,10 @@
 //! 边界：
 //! - 只做“启动前准备 + 值进值出”的规划；不调用 `zd_sv`、不启动进程、不改虚席/App/生产默认路径。
 //! - `zd_sv` 构造函数只接受目录 bind；生产 `guest_identity` 的 `/proc/meminfo`、
-//!   `/proc/sys/kernel/hostname` 单文件 bind 与 `uname(2)` hostname 改写无法等价，规划器
-//!   仍物化 `run/zd-proc/*` 与 `/etc/hostname` 并在 `warnings` 中明确登记缺口。
+//!   `/proc/sys/kernel/hostname` 单文件 bind 无法等价，规划器物化 `run/zd-proc/*` 与
+//!   `/etc/hostname` 并设 `ZD_GUEST_HOSTNAME=zhengdao`。guest hostname 由 zd_sv 引擎在
+//!   fake-root 下 trap `uname(2)` 改写 nodename（与 proot 路径一致）；`/proc` 单文件
+//!   缺口仍在 `warnings` 中登记。
 //! - `/tmp` 只做真实目录 + 精准 1777（拒绝软链），不执行生产 `tmpmanager` 的陈旧清理。
 //! - 共享缓存 bind 列表当前生产为空（`SHARED_CACHE_BINDINGS = []`），不额外生成。
 
@@ -702,8 +704,7 @@ pub fn plan_launch(
     let identity = prepare_identity(&rootfs)?;
 
     #[allow(unused_mut)] let mut warnings: Vec<String> = vec![
-        "guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 与 /proc/sys/kernel/hostname 仍为宿主视图".to_string(),
-        "guest_identity_uname=host_view: zd_sv 尚未实现 uname(2) nodename 改写".to_string(),
+        "guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 仍为宿主视图，/proc/sys/kernel/hostname 保持隐藏（未做单文件 bind）".to_string(),
         "tmp_stale_cleanup=not_implemented: 仅保证 rootfs/tmp 真实目录且 1777".to_string(),
     ];
 
@@ -1070,6 +1071,7 @@ mod tests {
         );
         assert_eq!(plan.identity.hostname, "zhengdao");
         assert!(plan.warnings.iter().any(|w| w.contains("guest_identity_proc_binds=unavailable")));
+        assert!(!plan.warnings.iter().any(|w| w.contains("guest_identity_uname=host_view")));
         assert!(plan.warnings.iter().any(|w| w.contains("tmp_stale_cleanup=not_implemented")));
         let hostname = fs::read_to_string(plan.identity.hostname_file).unwrap();
         assert_eq!(hostname, "zhengdao\n");

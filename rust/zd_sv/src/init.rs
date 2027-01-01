@@ -10,6 +10,7 @@ use crate::abi;
 use crate::exec;
 use crate::exec_abi as e;
 use crate::filter;
+use crate::identity;
 use crate::m5abi as m;
 use crate::state;
 use crate::sys;
@@ -107,6 +108,13 @@ pub unsafe extern "C" fn zdsv_init() {
             if env_is_one(fr) {
                 state::FAKE_ROOT.store(1, Ordering::Relaxed);
             }
+        }
+        {
+            // Guest UTS nodename：与 proot 路径同一份规范化口径；缺失/非法时回落
+            // "zhengdao"（生产 launch plan 恒设 ZD_GUEST_HOSTNAME=zhengdao）。
+            let raw = env_z_ptr(b"ZD_GUEST_HOSTNAME\0").map(|p| sys::cstr_bytes_static(p));
+            let host = identity::normalize_guest_hostname(raw);
+            state::set_guest_hostname(&host);
         }
 
         {

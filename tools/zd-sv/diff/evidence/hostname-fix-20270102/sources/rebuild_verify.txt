@@ -1,0 +1,10 @@
+libzd_sv_launch.so: 197360 B sha256=e8d6d77b6eca21b8cc524bc478f1fcdf285684388eba6f2afe611dc799d21393 loads=4 align=['0x4000', '0x4000', '0x4000', '0x4000']
+  marker ZD_ENGINE_IMPL=rust-m5 present; _oracle_c present: False
+libzd_jni_prod.so: 14225224 B sha256=069bbd5b1f2bdcf3becbc4418c6e19f4a0c125e73a8d90947b3d0671ea658f4d loads=4 align=['0x4000', '0x4000', '0x4000', '0x4000']
+  JNI exports=88 missing=[] extra=[] bad=[]
+libzd_jni_qa.so: 14062584 B sha256=868b6d2341718fdd1a9da7ddd703c2f9f40464f9b9c1f55d9d3b908e48954af4 loads=4 align=['0x4000', '0x4000', '0x4000', '0x4000']
+  JNI exports=80 missing=['close', 'createSubprocess', 'prootExecCancel', 'prootExecRelease', 'prootExecStart', 'setPtyUTF8Mode', 'setPtyWindowSize', 'waitFor'] extra=[] bad=[]
+computed zd-jni-source digest: 25c1377dd33064c8385994917388649da28963c44209ea47817d383b1579df16
+  libzd_jni_prod.so ['zd-jni-source:25c1377dd33064c8385994917388649da28963c44209ea47817d383b1579df16']
+  libzd_jni_qa.so ['zd-jni-source:25c1377dd33064c8385994917388649da28963c44209ea47817d383b1579df16']
+VERIFY_OK

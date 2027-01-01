@@ -1,0 +1,2 @@
+[通过] 语言纯度（4 个 Android 生产源集 + Rust 源码）、9 个 Cargo 直接依赖登记、11 个 Gradle 运行时依赖登记、去 tmux/termux 扫描均通过
+exit=0

@@ -76,13 +76,15 @@ const TRAPPED: [i64; 85] = [
     ];
 
 // identity syscall 表（仅 ZD_SV_FAKE_ROOT=1 时挂入 filter）。
-const TRAPPED_IDENTITY: [i64; 19] = [
+// NR_UNAME：fake-root 下把 uname(2) 的 nodename 改写为 guest hostname（zhengdao）。
+const TRAPPED_IDENTITY: [i64; 20] = [
             m::NR_GETUID, m::NR_GETEUID, m::NR_GETGID, m::NR_GETEGID,
             m::NR_GETRESUID, m::NR_GETRESGID,
             m::NR_SETUID, m::NR_SETGID, m::NR_SETREUID, m::NR_SETREGID,
             m::NR_SETRESUID, m::NR_SETRESGID, m::NR_SETGROUPS, m::NR_CAPSET,
             m::NR_FSTAT, m::NR_GETSOCKOPT,
             m::NR_CHROOT, m::NR_SETHOSTNAME, m::NR_SETDOMAINNAME,
+            m::NR_UNAME,
         ];
 
 /// C `install_filter`（zd_sv.c:9982）。
@@ -209,6 +211,8 @@ mod tests {
         assert_eq!(core::mem::size_of::<SockFprog>(), 16);
         // trapped 表：C 79 项（aarch64：含 io_pgetevents、setsid；无 vfork/dup2）。
         assert_eq!(TRAPPED.len(), 85);
-        assert_eq!(TRAPPED_IDENTITY.len(), 19);
+        // identity 表：C 19 项 + 本仓新增 NR_UNAME（fake-root uname nodename 改写）。
+        assert_eq!(TRAPPED_IDENTITY.len(), 20);
+        assert!(TRAPPED_IDENTITY.contains(&m::NR_UNAME));
     }
 }

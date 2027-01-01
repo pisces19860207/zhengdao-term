@@ -1,0 +1,6 @@
+native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so 14225224 069bbd5b1f2bdcf3becbc4418c6e19f4a0c125e73a8d90947b3d0671ea658f4d
+native-core/src/vseatqa/jniLibs/arm64-v8a/libzd_jni.so 14062584 868b6d2341718fdd1a9da7ddd703c2f9f40464f9b9c1f55d9d3b908e48954af4
+terminal-core/src/main/jniLibs/arm64-v8a/libzd_sv_launch.so 197360 e8d6d77b6eca21b8cc524bc478f1fcdf285684388eba6f2afe611dc799d21393
+terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv_launch.so 197360 e8d6d77b6eca21b8cc524bc478f1fcdf285684388eba6f2afe611dc799d21393
+terminal-core/src/main/jniLibs/arm64-v8a/libzd_proot.so 785960 c65711968e70a0076d84392e1b3d333d36e8dfb3057f474c3ce862f68fcda6a4
+terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv.so 943392 53681f137edf3d25c7ede413472e781f1687e9f8f4d0ad3b8510f12ccd3c9313

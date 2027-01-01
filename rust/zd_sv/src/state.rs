@@ -136,6 +136,24 @@ pub static G_GID: Raw<u64> = Raw::new(0);
 pub static G_EGID: Raw<u64> = Raw::new(0);
 pub static G_RANDOM: Raw<[u8; 16]> = Raw::new([0; 16]);
 
+/// guest UTS nodename（fake-root 下 `uname(2)` 改写用，65 字节 NUL 填充）。
+/// 由 `zdsv_init` 从 `ZD_GUEST_HOSTNAME` 规范化写入；初始化后只读。
+pub static G_GUEST_HOSTNAME: Raw<[u8; 65]> = Raw::new([0; 65]);
+
+/// 写入 guest hostname（仅 `zdsv_init` 装载期单线程调用）。
+pub fn set_guest_hostname(v: &[u8; 65]) {
+    // SAFETY: 仅初始化期单线程写入（filter 安装前），之后该静态只读。
+    unsafe {
+        *G_GUEST_HOSTNAME.get() = *v;
+    }
+}
+
+/// 读取 guest hostname 副本（65 字节 NUL 填充；不暴露内部裸指针）。
+pub fn guest_hostname() -> [u8; 65] {
+    // SAFETY: 初始化后只读；按值复制，调用期间无并发写。
+    unsafe { *G_GUEST_HOSTNAME.get() }
+}
+
 // ---------------------------------------------------------------------------
 // timers / guest sigactions / vseat
 // ---------------------------------------------------------------------------

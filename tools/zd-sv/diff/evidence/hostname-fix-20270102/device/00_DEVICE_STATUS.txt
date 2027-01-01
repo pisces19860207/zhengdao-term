@@ -1,0 +1,10 @@
+0.2.8 hostname 修复 · 真机验证状态（2027-01-02，设备 AD3J023824001723）
+
+- 01:28（开工前现场检查）：`adb devices` 列出 `AD3J023824001723  device`（PGT-AN10 / Android 17 / API 37），设备在线。
+- 01:47:46：`device-lock.ps1 -Acquire -Serial AD3J023824001723 -Package com.example.zhengdao.term` 成功（holder 小信多多/9088）。
+- 01:47:57 起：`adb shell ...` 报 `adb.exe: no devices/emulators found`；`adb devices -l` 为空。
+- 01:48 左右：`adb kill-server; adb start-server` 重启 adb 后 `adb devices -l` 仍为空。
+- 01:48：Windows `Get-PnpDevice -PresentOnly` 的 USB 设备列表无手机（仅 VID_A8A4 复合/HID 设备、Realtek Bluetooth 适配器、USB 3.0 根集线器），无 VID_12D1/Huawei/PGT 设备节点；判定为物理断开/设备未接入，非 adb 软件侧问题。
+- 01:48:18 – 02:03:38：每 10s 轮询一次 `adb devices`，共 90+ 次全部为空（15+ 分钟持续离线）。
+- 结论：**真机验证 NOT_RUN**（设备物理离线）。代码、重建产物、host 单测、静态门禁、release APK 构建均已完成于本机；未取得真机提示符 `root@zhengdao` 证据前不宣称真机已验。
+- 02:04:30：`device-lock.ps1 -Release` 释放设备锁（未对设备做任何安装/改动；释放后状态 `FREE`）。

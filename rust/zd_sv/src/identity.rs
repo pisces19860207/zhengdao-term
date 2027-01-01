@@ -126,6 +126,53 @@ pub fn fd_is_unix(fd: i32) -> bool {
         && (fam as i64) == m::AF_UNIX
 }
 
+// ---------------------------------------------------------------------------
+// guest UTS nodename（fake-root 下 uname(2) 改写；对齐 proot 路径的 guest hostname）
+// ---------------------------------------------------------------------------
+
+/// `struct new_utsname.nodename` 在 `struct utsname` 内的偏移与字段长度（aarch64 Linux）。
+pub const UTS_NODENAME_OFFSET: usize = 65;
+pub const UTS_NODENAME_LEN: usize = 65;
+/// `ZD_GUEST_HOSTNAME` 缺失/非法时的兜底（与生产 `guest_identity::GUEST_HOSTNAME` 一致）。
+pub const GUEST_HOSTNAME_FALLBACK: &[u8] = b"zhengdao";
+
+/// 规范化 guest hostname：非空、长度 < 65、仅 ASCII 字母数字与 `-_.`，否则回落
+/// `zhengdao`；输出 65 字节 NUL 填充。口径与 `rust/proot/src/tracer.rs::guest_hostname_bytes`
+/// 一致。
+pub fn normalize_guest_hostname(raw: Option<&[u8]>) -> [u8; UTS_NODENAME_LEN] {
+    let mut out = [0u8; UTS_NODENAME_LEN];
+    let candidate = match raw {
+        Some(b)
+            if !b.is_empty()
+                && b.len() < UTS_NODENAME_LEN
+                && b.iter()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.')) =>
+        {
+            b
+        }
+        _ => GUEST_HOSTNAME_FALLBACK,
+    };
+    out[..candidate.len()].copy_from_slice(candidate);
+    out
+}
+
+/// fake-root `uname(2)`：先按真实 uname 填充 guest 缓冲，再把 `nodename` 改写为
+/// `ZD_GUEST_HOSTNAME` 规范化值（与 proot 路径的 guest 视图一致；失败返回负 errno）。
+pub fn uname_guest(buf: u64) -> i64 {
+    let ret = sys::gate6(m::NR_UNAME, buf as i64, 0, 0, 0, 0, 0);
+    if ret != 0 {
+        return ret;
+    }
+    let Some(off) = (buf as usize).checked_add(UTS_NODENAME_OFFSET) else {
+        return -(abi::EFAULT as i64);
+    };
+    let host = state::guest_hostname();
+    if userptr::user_write(off, &host) != 0 {
+        return -(abi::EFAULT as i64);
+    }
+    0
+}
+
 /// C `identity_getsockopt`（zd_sv.c:5012）：SO_PEERCRED 的 uid/gid 清零。
 pub fn getsockopt(r: &[u64; 7]) -> i64 {
     let level = r[1] as i32;
@@ -243,5 +290,32 @@ mod tests {
     #[test]
     fn validate_capset_null_noop() {
         assert_eq!(validate_capset(0, 0), 0);
+    }
+
+    fn host_str(h: &[u8; UTS_NODENAME_LEN]) -> &[u8] {
+        let n = h.iter().position(|&b| b == 0).unwrap_or(h.len());
+        &h[..n]
+    }
+
+    #[test]
+    fn guest_hostname_normalizes_like_proot() {
+        assert_eq!(UTS_NODENAME_OFFSET, 65);
+        assert_eq!(UTS_NODENAME_LEN, 65);
+        assert_eq!(host_str(&normalize_guest_hostname(Some(b"zhengdao"))), b"zhengdao");
+        // 缺失/空/过长/含非法字符/含 NUL → 回落 zhengdao（与 proot guest_hostname_bytes 一致）
+        assert_eq!(host_str(&normalize_guest_hostname(None)), b"zhengdao");
+        assert_eq!(host_str(&normalize_guest_hostname(Some(b""))), b"zhengdao");
+        assert_eq!(host_str(&normalize_guest_hostname(Some(&[b'a'; 65]))), b"zhengdao");
+        assert_eq!(host_str(&normalize_guest_hostname(Some(b"bad host"))), b"zhengdao");
+        assert_eq!(host_str(&normalize_guest_hostname(Some(b"bad\nhost"))), b"zhengdao");
+        assert_eq!(host_str(&normalize_guest_hostname(Some(b"host\0"))), b"zhengdao");
+        // 允许的字符集与 64 字节边界
+        let allowed = b"Host-1_2.3";
+        assert_eq!(host_str(&normalize_guest_hostname(Some(allowed))), allowed);
+        let max = [b'x'; 64];
+        assert_eq!(host_str(&normalize_guest_hostname(Some(&max))), &max[..]);
+        // 输出始终 NUL 填充到 65 字节
+        let h = normalize_guest_hostname(Some(b"zhengdao"));
+        assert!(h[8..].iter().all(|&b| b == 0));
     }
 }

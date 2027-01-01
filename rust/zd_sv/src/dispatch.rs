@@ -253,6 +253,11 @@ pub fn handle_syscall(uc: usize, r: usize, nr: i64, jumped: &mut i32) {
             sys::regs_set(r, 0, 0);
             return;
         }
+        if nr == m::NR_UNAME {
+            let v = identity::uname_guest(sys::regs_get(r, 0));
+            sys::regs_set(r, 0, v as u64);
+            return;
+        }
         if nr == m::NR_FSTAT {
             let v = identity::fstat_guest(sys::regs_get(r, 0) as i32, sys::regs_get(r, 1));
             sys::regs_set(r, 0, v as u64);

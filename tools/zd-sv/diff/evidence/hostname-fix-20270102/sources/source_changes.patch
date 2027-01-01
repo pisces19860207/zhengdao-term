@@ -1,0 +1,262 @@
+diff --git a/rust/zd_sv/src/dispatch.rs b/rust/zd_sv/src/dispatch.rs
+index da635a0..258ce03 100644
+--- a/rust/zd_sv/src/dispatch.rs
++++ b/rust/zd_sv/src/dispatch.rs
+@@ -253,6 +253,11 @@ pub fn handle_syscall(uc: usize, r: usize, nr: i64, jumped: &mut i32) {
+             sys::regs_set(r, 0, 0);
+             return;
+         }
++        if nr == m::NR_UNAME {
++            let v = identity::uname_guest(sys::regs_get(r, 0));
++            sys::regs_set(r, 0, v as u64);
++            return;
++        }
+         if nr == m::NR_FSTAT {
+             let v = identity::fstat_guest(sys::regs_get(r, 0) as i32, sys::regs_get(r, 1));
+             sys::regs_set(r, 0, v as u64);
+diff --git a/rust/zd_sv/src/filter.rs b/rust/zd_sv/src/filter.rs
+index b297705..8451e81 100644
+--- a/rust/zd_sv/src/filter.rs
++++ b/rust/zd_sv/src/filter.rs
+@@ -76,13 +76,15 @@ const TRAPPED: [i64; 85] = [
+     ];
+ 
+ // identity syscall 表（仅 ZD_SV_FAKE_ROOT=1 时挂入 filter）。
+-const TRAPPED_IDENTITY: [i64; 19] = [
++// NR_UNAME：fake-root 下把 uname(2) 的 nodename 改写为 guest hostname（zhengdao）。
++const TRAPPED_IDENTITY: [i64; 20] = [
+             m::NR_GETUID, m::NR_GETEUID, m::NR_GETGID, m::NR_GETEGID,
+             m::NR_GETRESUID, m::NR_GETRESGID,
+             m::NR_SETUID, m::NR_SETGID, m::NR_SETREUID, m::NR_SETREGID,
+             m::NR_SETRESUID, m::NR_SETRESGID, m::NR_SETGROUPS, m::NR_CAPSET,
+             m::NR_FSTAT, m::NR_GETSOCKOPT,
+             m::NR_CHROOT, m::NR_SETHOSTNAME, m::NR_SETDOMAINNAME,
++            m::NR_UNAME,
+         ];
+ 
+ /// C `install_filter`（zd_sv.c:9982）。
+@@ -209,6 +211,8 @@ mod tests {
+         assert_eq!(core::mem::size_of::<SockFprog>(), 16);
+         // trapped 表：C 79 项（aarch64：含 io_pgetevents、setsid；无 vfork/dup2）。
+         assert_eq!(TRAPPED.len(), 85);
+-        assert_eq!(TRAPPED_IDENTITY.len(), 19);
++        // identity 表：C 19 项 + 本仓新增 NR_UNAME（fake-root uname nodename 改写）。
++        assert_eq!(TRAPPED_IDENTITY.len(), 20);
++        assert!(TRAPPED_IDENTITY.contains(&m::NR_UNAME));
+     }
+ }
+diff --git a/rust/zd_sv/src/identity.rs b/rust/zd_sv/src/identity.rs
+index f6a31b8..a210064 100644
+--- a/rust/zd_sv/src/identity.rs
++++ b/rust/zd_sv/src/identity.rs
+@@ -126,6 +126,53 @@ pub fn fd_is_unix(fd: i32) -> bool {
+         && (fam as i64) == m::AF_UNIX
+ }
+ 
++// ---------------------------------------------------------------------------
++// guest UTS nodename（fake-root 下 uname(2) 改写；对齐 proot 路径的 guest hostname）
++// ---------------------------------------------------------------------------
++
++/// `struct new_utsname.nodename` 在 `struct utsname` 内的偏移与字段长度（aarch64 Linux）。
++pub const UTS_NODENAME_OFFSET: usize = 65;
++pub const UTS_NODENAME_LEN: usize = 65;
++/// `ZD_GUEST_HOSTNAME` 缺失/非法时的兜底（与生产 `guest_identity::GUEST_HOSTNAME` 一致）。
++pub const GUEST_HOSTNAME_FALLBACK: &[u8] = b"zhengdao";
++
++/// 规范化 guest hostname：非空、长度 < 65、仅 ASCII 字母数字与 `-_.`，否则回落
++/// `zhengdao`；输出 65 字节 NUL 填充。口径与 `rust/proot/src/tracer.rs::guest_hostname_bytes`
++/// 一致。
++pub fn normalize_guest_hostname(raw: Option<&[u8]>) -> [u8; UTS_NODENAME_LEN] {
++    let mut out = [0u8; UTS_NODENAME_LEN];
++    let candidate = match raw {
++        Some(b)
++            if !b.is_empty()
++                && b.len() < UTS_NODENAME_LEN
++                && b.iter()
++                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.')) =>
++        {
++            b
++        }
++        _ => GUEST_HOSTNAME_FALLBACK,
++    };
++    out[..candidate.len()].copy_from_slice(candidate);
++    out
++}
++
++/// fake-root `uname(2)`：先按真实 uname 填充 guest 缓冲，再把 `nodename` 改写为
++/// `ZD_GUEST_HOSTNAME` 规范化值（与 proot 路径的 guest 视图一致；失败返回负 errno）。
++pub fn uname_guest(buf: u64) -> i64 {
++    let ret = sys::gate6(m::NR_UNAME, buf as i64, 0, 0, 0, 0, 0);
++    if ret != 0 {
++        return ret;
++    }
++    let Some(off) = (buf as usize).checked_add(UTS_NODENAME_OFFSET) else {
++        return -(abi::EFAULT as i64);
++    };
++    let host = state::guest_hostname();
++    if userptr::user_write(off, &host) != 0 {
++        return -(abi::EFAULT as i64);
++    }
++    0
++}
++
+ /// C `identity_getsockopt`（zd_sv.c:5012）：SO_PEERCRED 的 uid/gid 清零。
+ pub fn getsockopt(r: &[u64; 7]) -> i64 {
+     let level = r[1] as i32;
+@@ -244,4 +291,31 @@ mod tests {
+     fn validate_capset_null_noop() {
+         assert_eq!(validate_capset(0, 0), 0);
+     }
++
++    fn host_str(h: &[u8; UTS_NODENAME_LEN]) -> &[u8] {
++        let n = h.iter().position(|&b| b == 0).unwrap_or(h.len());
++        &h[..n]
++    }
++
++    #[test]
++    fn guest_hostname_normalizes_like_proot() {
++        assert_eq!(UTS_NODENAME_OFFSET, 65);
++        assert_eq!(UTS_NODENAME_LEN, 65);
++        assert_eq!(host_str(&normalize_guest_hostname(Some(b"zhengdao"))), b"zhengdao");
++        // 缺失/空/过长/含非法字符/含 NUL → 回落 zhengdao（与 proot guest_hostname_bytes 一致）
++        assert_eq!(host_str(&normalize_guest_hostname(None)), b"zhengdao");
++        assert_eq!(host_str(&normalize_guest_hostname(Some(b""))), b"zhengdao");
++        assert_eq!(host_str(&normalize_guest_hostname(Some(&[b'a'; 65]))), b"zhengdao");
++        assert_eq!(host_str(&normalize_guest_hostname(Some(b"bad host"))), b"zhengdao");
++        assert_eq!(host_str(&normalize_guest_hostname(Some(b"bad\nhost"))), b"zhengdao");
++        assert_eq!(host_str(&normalize_guest_hostname(Some(b"host\0"))), b"zhengdao");
++        // 允许的字符集与 64 字节边界
++        let allowed = b"Host-1_2.3";
++        assert_eq!(host_str(&normalize_guest_hostname(Some(allowed))), allowed);
++        let max = [b'x'; 64];
++        assert_eq!(host_str(&normalize_guest_hostname(Some(&max))), &max[..]);
++        // 输出始终 NUL 填充到 65 字节
++        let h = normalize_guest_hostname(Some(b"zhengdao"));
++        assert!(h[8..].iter().all(|&b| b == 0));
++    }
+ }
+diff --git a/rust/zd_sv/src/init.rs b/rust/zd_sv/src/init.rs
+index 8a80397..f450302 100644
+--- a/rust/zd_sv/src/init.rs
++++ b/rust/zd_sv/src/init.rs
+@@ -10,6 +10,7 @@ use crate::abi;
+ use crate::exec;
+ use crate::exec_abi as e;
+ use crate::filter;
++use crate::identity;
+ use crate::m5abi as m;
+ use crate::state;
+ use crate::sys;
+@@ -108,6 +109,13 @@ pub unsafe extern "C" fn zdsv_init() {
+                 state::FAKE_ROOT.store(1, Ordering::Relaxed);
+             }
+         }
++        {
++            // Guest UTS nodename：与 proot 路径同一份规范化口径；缺失/非法时回落
++            // "zhengdao"（生产 launch plan 恒设 ZD_GUEST_HOSTNAME=zhengdao）。
++            let raw = env_z_ptr(b"ZD_GUEST_HOSTNAME\0").map(|p| sys::cstr_bytes_static(p));
++            let host = identity::normalize_guest_hostname(raw);
++            state::set_guest_hostname(&host);
++        }
+ 
+         {
+             let g = state::G_PAGESZ.get();
+diff --git a/rust/zd_sv/src/m5abi.rs b/rust/zd_sv/src/m5abi.rs
+index c770105..b50bb58 100644
+--- a/rust/zd_sv/src/m5abi.rs
++++ b/rust/zd_sv/src/m5abi.rs
+@@ -152,6 +152,7 @@ pub const NR_TGKILL: i64 = 131;
+ pub const NR_TIMER_CREATE: i64 = 107;
+ pub const NR_TIMER_DELETE: i64 = 111;
+ pub const NR_TRUNCATE: i64 = 45;
++pub const NR_UNAME: i64 = 160;
+ pub const NR_UNLINKAT: i64 = 35;
+ pub const NR_UTIMENSAT: i64 = 88;
+ pub const NR_VFORK_DEFINED: i64 = -1;
+diff --git a/rust/zd_sv/src/state.rs b/rust/zd_sv/src/state.rs
+index 06a88f0..2caa57c 100644
+--- a/rust/zd_sv/src/state.rs
++++ b/rust/zd_sv/src/state.rs
+@@ -136,6 +136,24 @@ pub static G_GID: Raw<u64> = Raw::new(0);
+ pub static G_EGID: Raw<u64> = Raw::new(0);
+ pub static G_RANDOM: Raw<[u8; 16]> = Raw::new([0; 16]);
+ 
++/// guest UTS nodename（fake-root 下 `uname(2)` 改写用，65 字节 NUL 填充）。
++/// 由 `zdsv_init` 从 `ZD_GUEST_HOSTNAME` 规范化写入；初始化后只读。
++pub static G_GUEST_HOSTNAME: Raw<[u8; 65]> = Raw::new([0; 65]);
++
++/// 写入 guest hostname（仅 `zdsv_init` 装载期单线程调用）。
++pub fn set_guest_hostname(v: &[u8; 65]) {
++    // SAFETY: 仅初始化期单线程写入（filter 安装前），之后该静态只读。
++    unsafe {
++        *G_GUEST_HOSTNAME.get() = *v;
++    }
++}
++
++/// 读取 guest hostname 副本（65 字节 NUL 填充；不暴露内部裸指针）。
++pub fn guest_hostname() -> [u8; 65] {
++    // SAFETY: 初始化后只读；按值复制，调用期间无并发写。
++    unsafe { *G_GUEST_HOSTNAME.get() }
++}
++
+ // ---------------------------------------------------------------------------
+ // timers / guest sigactions / vseat
+ // ---------------------------------------------------------------------------
+diff --git a/tools/zd-sv/check-declarations.sh b/tools/zd-sv/check-declarations.sh
+index 5b08d74..378df07 100755
+--- a/tools/zd-sv/check-declarations.sh
++++ b/tools/zd-sv/check-declarations.sh
+@@ -2,6 +2,7 @@
+ # 证道终端第一方原型 · zd_sv 第一方声明头检查门禁
+ # 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
+ # 用途：构建前检查 tools/zd-sv 下受版本控制及未忽略的新增源文件是否带统一声明头；缺任一即非 0。
++# 证据快照目录 tools/zd-sv/diff/evidence/ 非源码，不计入。
+ set -euo pipefail
+ 
+ HERE="$(cd "$(dirname "$0")" && pwd)"
+@@ -11,6 +12,10 @@ cd "$REPO_ROOT"
+ total=0
+ bad=0
+ while IFS= read -r -d '' f; do
++  # 证据快照目录（设备采集 XML/日志/脚本样本/APK 对比脚本）不是第一方源码，免声明头。
++  case "$f" in
++    tools/zd-sv/diff/evidence/*) continue ;;
++  esac
+   case "$f" in
+     *.c|*.h|*.sh|*.py|*.java|*.kt|*.kts|*.rs|*.xml) ;;
+     *) continue ;;
+diff --git a/tools/zd-sv/vpath-launch/src/lib.rs b/tools/zd-sv/vpath-launch/src/lib.rs
+index a4b31ad..68b9a36 100644
+--- a/tools/zd-sv/vpath-launch/src/lib.rs
++++ b/tools/zd-sv/vpath-launch/src/lib.rs
+@@ -8,8 +8,10 @@
+ //! 边界：
+ //! - 只做“启动前准备 + 值进值出”的规划；不调用 `zd_sv`、不启动进程、不改虚席/App/生产默认路径。
+ //! - `zd_sv` 构造函数只接受目录 bind；生产 `guest_identity` 的 `/proc/meminfo`、
+-//!   `/proc/sys/kernel/hostname` 单文件 bind 与 `uname(2)` hostname 改写无法等价，规划器
+-//!   仍物化 `run/zd-proc/*` 与 `/etc/hostname` 并在 `warnings` 中明确登记缺口。
++//!   `/proc/sys/kernel/hostname` 单文件 bind 无法等价，规划器物化 `run/zd-proc/*` 与
++//!   `/etc/hostname` 并设 `ZD_GUEST_HOSTNAME=zhengdao`。guest hostname 由 zd_sv 引擎在
++//!   fake-root 下 trap `uname(2)` 改写 nodename（与 proot 路径一致）；`/proc` 单文件
++//!   缺口仍在 `warnings` 中登记。
+ //! - `/tmp` 只做真实目录 + 精准 1777（拒绝软链），不执行生产 `tmpmanager` 的陈旧清理。
+ //! - 共享缓存 bind 列表当前生产为空（`SHARED_CACHE_BINDINGS = []`），不额外生成。
+ 
+@@ -702,8 +704,7 @@ pub fn plan_launch(
+     let identity = prepare_identity(&rootfs)?;
+ 
+     #[allow(unused_mut)] let mut warnings: Vec<String> = vec![
+-        "guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 与 /proc/sys/kernel/hostname 仍为宿主视图".to_string(),
+-        "guest_identity_uname=host_view: zd_sv 尚未实现 uname(2) nodename 改写".to_string(),
++        "guest_identity_proc_binds=unavailable: zd_sv 只接受目录 bind，/proc/meminfo 仍为宿主视图，/proc/sys/kernel/hostname 保持隐藏（未做单文件 bind）".to_string(),
+         "tmp_stale_cleanup=not_implemented: 仅保证 rootfs/tmp 真实目录且 1777".to_string(),
+     ];
+ 
+@@ -1070,6 +1071,7 @@ mod tests {
+         );
+         assert_eq!(plan.identity.hostname, "zhengdao");
+         assert!(plan.warnings.iter().any(|w| w.contains("guest_identity_proc_binds=unavailable")));
++        assert!(!plan.warnings.iter().any(|w| w.contains("guest_identity_uname=host_view")));
+         assert!(plan.warnings.iter().any(|w| w.contains("tmp_stale_cleanup=not_implemented")));
+         let hostname = fs::read_to_string(plan.identity.hostname_file).unwrap();
+         assert_eq!(hostname, "zhengdao\n");

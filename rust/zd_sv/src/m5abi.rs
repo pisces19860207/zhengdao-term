@@ -152,6 +152,7 @@ pub const NR_TGKILL: i64 = 131;
 pub const NR_TIMER_CREATE: i64 = 107;
 pub const NR_TIMER_DELETE: i64 = 111;
 pub const NR_TRUNCATE: i64 = 45;
+pub const NR_UNAME: i64 = 160;
 pub const NR_UNLINKAT: i64 = 35;
 pub const NR_UTIMENSAT: i64 = 88;
 pub const NR_VFORK_DEFINED: i64 = -1;

@@ -1,0 +1,2 @@
+app files 24 tests 167 failures 0 errors 0 skipped 1
+terminal-core files 57 tests 438 failures 0 errors 0 skipped 94

@@ -1,0 +1,2 @@
+[通过] JNI 桥清单：88 项 Kotlin ↔ Rust 描述符/生成物一致
+exit=0
