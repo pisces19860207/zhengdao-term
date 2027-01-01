@@ -1,0 +1,3 @@
+u0_a326      18017  1790   17643316 197976 0                   0 S com.example.zhengdao.term
+u0_a326      18104 18017   12428424   4172 0                   0 S libzd_proot.so
+u0_a326      18112 18104   12409952  10384 0                   0 S libzd_proot.so

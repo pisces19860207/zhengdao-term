@@ -1,0 +1,3 @@
+== ps -A (B arm expected libzd_sv_launch) ==
+u0_a326      17345  1790   17727120 195964 0                   0 S com.example.zhengdao.term
+u0_a326      17441 17345   12358624   8628 0                   0 S libzd_sv_launch.so

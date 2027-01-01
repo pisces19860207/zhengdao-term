@@ -1,0 +1,22 @@
+{
+ "tag": "R5_B",
+ "arm": "B",
+ "pkg": "com.example.zhengdao.term",
+ "component": "com.example.zhengdao.term/com.example.zhengdao.term.MainActivity",
+ "tap": "656 1563",
+ "tap_delay_s": 1.0,
+ "rec_limit_s": 15,
+ "warmup_s": 2.0,
+ "t_home": "2027-01-01 21:57:34.860",
+ "t_force_stop": "2027-01-01 21:57:35.990",
+ "t_rec_start": "2027-01-01 21:57:39.133",
+ "t_am_start_issue": "2027-01-01 21:57:41.134",
+ "t_am_start_return": "2027-01-01 21:57:42.503",
+ "am_start_rc": 0,
+ "t_meminfo": "2027-01-01 21:57:47.226",
+ "t_rec_done": "2027-01-01 21:57:54.526",
+ "pull_rc": 0,
+ "pull_out": "/sdcard/e4v2_R5_B.mp4: 1 file pulled, 0 skipped. 32.7 MB/s (4371448 bytes in 0.127s)",
+ "mp4_bytes": 4371448,
+ "mp4_sha256": "cc5363eb57ff27cb6ed63bea557cf2eedf0e555263bf1441d8787dc3014cd64e"
+}

@@ -1,0 +1,18 @@
+===== switch to arm B at 2027-01-01 21:55:18.234 =====
+-- host apk: C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-cutover/app/build/outputs/apk/release/app-release.apk
+25ed7c09cd09fe76c500ece57cd6dd3954c45b72d2729910aba9d94d658ef8fe *C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-cutover/app/build/outputs/apk/release/app-release.apk
+12001051
+-- adb install -r
+Performing Streamed Install
+Success
+-- pm path
+package:/data/app/~~vzlxmtLbTkBD4hSpG66XPg==/com.example.zhengdao.term-zVmLv8yiRILlDx1t_7dk8Q==/base.apk
+-- device base.apk sha256
+25ed7c09cd09fe76c500ece57cd6dd3954c45b72d2729910aba9d94d658ef8fe  /data/app/~~vzlxmtLbTkBD4hSpG66XPg==/com.example.zhengdao.term-zVmLv8yiRILlDx1t_7dk8Q==/base.apk
+-- dumpsys version/time
+    versionCode=28 minSdk=36 targetSdk=36
+    versionName=0.2.7
+    lastUpdateTime=2027-01-01 21:55:20
+      firstInstallTime=2027-01-01 21:24:17
+      firstInstallTime=2027-01-01 21:24:17
+      firstInstallTime=2027-01-01 21:24:17

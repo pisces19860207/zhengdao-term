@@ -1,0 +1,6 @@
+== ps -A (A arm expected proot) ==
+u0_a326      16071  1790   17785112 218916 0                   0 S com.example.zhengdao.term
+u0_a326      16599 16071   12428424   3920 0                   0 S libzd_proot.so
+u0_a326      16606 16599   12444768  11004 0                   0 S libzd_proot.so
+== logcat A ==
+01-01 21:25:05.809  7335  7335 I adbd    : adbd service requested 'shell,v2,TERM=dumb,raw:logcat -d -t 2000 | grep -iE 'libzd_proot|libzd_sv_launch|SessionManager|会话启动' | tail -20'

@@ -1,0 +1,5 @@
+# host=2027-01-01 21:47:54.591 cmd=ps -A | grep -E 'zhengdao|proot|libzd_sv|/system/bin/sh' rc=0
+u0_a326      27876  1790   17732888 213000 0                   0 S com.example.zhengdao.term
+u0_a326      27955 27876   12391392   9160 0                   0 S libzd_sv_launch.so
+
+

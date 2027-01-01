@@ -1,0 +1,4 @@
+01-01 21:45:28.999  3118  4870 D HnClipboardService: setPrimaryClip callingPackage=com.example.zhengdao.term, taskId=5432,activityName=com.example.zhengdao.ComposeTerminalActivity
+01-01 21:45:29.000  3118  4870 I ClipboardService: setPrimaryClip callingPackage=com.example.zhengdao.term, intendingUid=10326, intendingUserId=0, isUserAction=false
+01-01 21:45:35.322  3118  5107 I ClipboardService: getPrimaryClip pkg=com.example.zhengdao.term, intendingUid=10326, isAccessAlowed=true, isUserAction=false
+01-01 21:45:41.742  7335  7335 I adbd    : adbd service requested 'shell,v2,TERM=dumb,raw:logcat -d | grep -E 'setPrimaryClip|getPrimaryClip' | grep 'com.example.zhengdao.term' | head -20'

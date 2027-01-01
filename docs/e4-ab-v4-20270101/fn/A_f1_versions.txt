@@ -1,0 +1,19 @@
+# host=2027-01-01 21:36:14.734 cmd=pm list packages | grep zhengdao; echo ---version---; dumpsys package com.example.zhengdao.term | grep -E 'versionCode=|versionName=|firstInstallTime=|lastUpdateTime='; echo ---path---; pm path com.example.zhengdao.term; echo ---base_sha---; sha256sum $(pm path com.example.zhengdao.term | sed 's/^package://') rc=0
+package:com.example.zhengdao.test
+package:com.example.zhengdao
+package:com.example.zhengdao.term
+---version---
+    versionCode=28 minSdk=36 targetSdk=36
+    versionName=0.2.7
+    lastUpdateTime=2027-01-01 21:36:11
+      firstInstallTime=2027-01-01 21:24:17
+      firstInstallTime=2027-01-01 21:24:17
+      firstInstallTime=2027-01-01 21:24:17
+---path---
+package:/data/app/~~Qn5EsgjJMNPfzhC6pp8ouA==/com.example.zhengdao.term-HZa0porrlGFypE-3fBxkMg==/base.apk
+---base_sha---
+41b5ceb8b8aaf8222291c032b19cc870a725611e6ba6fe0e42622e5d043a37d8  /data/app/~~Qn5EsgjJMNPfzhC6pp8ouA==/com.example.zhengdao.term-HZa0porrlGFypE-3fBxkMg==/base.apk
+
+Error: java.lang.SecurityException: Shell does not have permission to access user 100
+ com.android.server.am.ActivityManagerService.handleIncomingUser:16160 android.app.ActivityManager.handleIncomingUser:5623 com.android.server.pm.PackageManagerShellCommand.translateUserId:4319 
+

@@ -1,0 +1,20 @@
+# E4 v2 环境记录 tag=R4_B time=2027-01-01 21:55:42.376
+== battery ==
+  AC powered: true
+  status: 2
+  level: 100
+  temperature: 290
+  Capacity level: 5
+== thermalservice ==
+	Temperature{mValue=31.0, mType=2, mName=battery, mStatus=0}
+	Temperature{mValue=57.8, mType=0, mName=CPU0, mStatus=0}
+	Temperature{mValue=56.3, mType=0, mName=CPU1, mStatus=0}
+	Temperature{mValue=57.0, mType=0, mName=CPU2, mStatus=0}
+== brightness ==
+21
+== brightness_mode ==
+1
+== focus ==
+mCurrentFocus=Window{66a7fba u0 com.example.zhengdao.term/com.example.zhengdao.ComposeTerminalActivity}
+== wifi ==
+Wi-Fi is enabled
