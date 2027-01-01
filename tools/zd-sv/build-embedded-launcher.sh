@@ -38,6 +38,14 @@ host_path() {
   fi
 }
 
+# 产物去个人/构建机路径（与 rust/build-android.sh 同一口径）：$HOME、rustup/cargo 家目录、仓库根
+# 依次映射为中性前缀；多条同时命中时 rustc 以靠后的为准（已实测 1.101），所以宽前缀在前、具体在后。
+CARGO_HOME_P="$(host_path "${CARGO_HOME:-$HOME/.cargo}")"
+RUSTUP_HOME_P="$(host_path "${RUSTUP_HOME:-$HOME/.rustup}")"
+HOME_P="$(host_path "$HOME")"
+REPO_ROOT_P="$(host_path "$REPO_ROOT")"
+REMAP_FLAGS="--remap-path-prefix=$HOME_P=/build --remap-path-prefix=$RUSTUP_HOME_P=/rustup --remap-path-prefix=$CARGO_HOME_P=/cargo --remap-path-prefix=$REPO_ROOT_P=/src"
+
 CLANG="$NDK/toolchains/llvm/prebuilt/$HOST/bin/clang"
 if [[ ! -x "$CLANG" && ! -f "$CLANG" ]]; then
   echo "找不到 clang: $CLANG" >&2
@@ -68,7 +76,7 @@ if [[ "${ZD_SV_EMBED_SKIP_ENGINE_LIB:-0}" != "1" ]]; then
   (
     cd "$REPO_ROOT/rust/zd_sv"
     TMP="$TMP_HOST" TEMP="$TMP_HOST" TMPDIR="$TMP_HOST" \
-    RUSTFLAGS="-C linker=$CLANG_TARGET_HOST -C link-arg=--target=$TARGET -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--no-as-needed -C link-arg=-lc -C link-arg=-Wl,--as-needed" \
+    RUSTFLAGS="-C linker=$CLANG_TARGET_HOST -C link-arg=--target=$TARGET -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--no-as-needed -C link-arg=-lc -C link-arg=-Wl,--as-needed $REMAP_FLAGS" \
     cargo build --lib --no-default-features --features ffi,pure,embed --release --offline --locked \
       --target aarch64-linux-android -j 2
   )
@@ -85,7 +93,7 @@ echo "== build zd_sv_launch (embedded engine, arm64)"
   TMP="$TMP_HOST" TEMP="$TMP_HOST" TMPDIR="$TMP_HOST" \
   CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CLANG_TARGET_HOST" \
   ZD_SV_EMBED_STATICLIB="$(host_path "$ENGINE_STATIC")" \
-  RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384 -C link-arg=-Wl,--no-as-needed -C link-arg=-lc -C link-arg=-Wl,--as-needed" \
+  RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384 -C link-arg=-Wl,--no-as-needed -C link-arg=-lc -C link-arg=-Wl,--as-needed $REMAP_FLAGS" \
   cargo build --bin zd_sv_launch --release --offline --locked \
     --target aarch64-linux-android -j 2
 )

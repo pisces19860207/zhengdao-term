@@ -299,7 +299,7 @@ for abi_target in \
     -o "$OUT/$abi/zd_sv_argv_test" "$ZDSV_DIR/smoke-argv-layout.c"
 done
 
-echo "== build zd_vseat Rust host (first-party, zero third-party crates, arm64)"
+echo "== build zd_vseat Rust host (first-party, zero third-party crates, arm64; 探针套件 feature=suite)"
 HOST_CRATE="$REPO_ROOT/rust/zd_vseat"
 if ! command -v cargo >/dev/null 2>&1; then
   echo "找不到 cargo（T35 A vseat host 需要 Rust 工具链）" >&2
@@ -320,7 +320,7 @@ echo "== vseat host linker: $HOST_LINKER"
   cd "$HOST_CRATE"
   CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$HOST_LINKER" \
   RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384" \
-  cargo build --locked --release --offline --target aarch64-linux-android
+  cargo build --locked --release --offline --target aarch64-linux-android --features suite
 )
 cp "$HOST_CRATE/target/aarch64-linux-android/release/zd_vseat_host" "$OUT/arm64/zd_vseat_host"
 cp "$OUT/arm64/zd_vseat_host" "$OUT/build/apkroot/lib/arm64-v8a/libzd_vseat_host.so"

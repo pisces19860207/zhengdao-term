@@ -43,5 +43,7 @@ required-features = ["std"]
 codegen-units = 1
 lto = true
 panic = "abort"
+# 溢出检查：release 也保留，溢出即 abort。
+overflow-checks = true
 # 保留符号表：C 桥按 zd_rs_* 名称链接 staticlib，且探针证据用 nm 核验导出面。
 strip = false

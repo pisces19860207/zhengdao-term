@@ -33,3 +33,9 @@ zd_vpath_launch = { path = "../../tools/zd-sv/vpath-launch" }
 # （rustls-platform-verifier 的 Android 平台证书库初始化经 `zhengdao_core::android_jni`
 #  桥接，zdjni 也不直接依赖 rustls-platform-verifier；jni 0.21 仅作为 core 的
 #  Android 目标依赖保留。）
+
+# 根包 profile 对全部静态编入的依赖（core/vt/pty/probe/scene3d/session/zd_vseat）生效：
+# 溢出检查进生产库；strip 去掉 .symtab（JNI 导出在 .dynsym，不受影响）。
+[profile.release]
+overflow-checks = true
+strip = "symbols"

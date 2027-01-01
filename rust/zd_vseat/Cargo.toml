@@ -6,9 +6,16 @@ publish = false
 description = "First-party vseat host for zd_sv (ldisc/seat/output/panes/session/suite, no third-party crates)"
 license = "LicenseRef-Zhengdao-Proprietary"
 
+[features]
+# suite：真机探针套件（src/suite.rs，约 5000 行）与探针 bin `zd_vseat_host`。
+# 默认关闭：生产 libzd_jni.so 只依赖本 crate 的 rlib（ldisc/seat/output/panes/unix），
+# 不把探针套件编进生产库；探针构建显式 `--features suite`（build-probe.sh 已带）。
+suite = []
+
 [[bin]]
 name = "zd_vseat_host"
 path = "src/main.rs"
+required-features = ["suite"]
 
 [lib]
 name = "zd_vseat"
@@ -18,4 +25,6 @@ path = "src/lib.rs"
 codegen-units = 1
 lto = true
 panic = "abort"
-strip = true
+strip = "symbols"
+# 溢出检查：release 也保留，溢出即 abort（不让回绕静默传播）。
+overflow-checks = true

@@ -1,6 +1,8 @@
 // 证道终端第一方原型 · zd_vseat host 进程入口（--suite 探针 / --host 交互）
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 // 第一方 Rust，零第三方 crate；仅用于 T35 A vseat 原型候选验证。
+// 注意：本 bin 依赖 `zd_vseat::suite`，Cargo.toml 以 `required-features = ["suite"]` 门控，
+// 构建/运行须显式 `--features suite`（默认构建不产出探针 bin，也不把套件编入生产库）。
 
 #[cfg(unix)]
 use std::io::Read;

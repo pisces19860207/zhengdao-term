@@ -14,3 +14,8 @@ path = "src/main.rs"
 
 [dependencies]
 libc = "0.2"
+
+# 溢出检查进生产库；strip 去掉 .symtab（可执行入口在 .dynsym/入口点，不受影响）。
+[profile.release]
+overflow-checks = true
+strip = "symbols"

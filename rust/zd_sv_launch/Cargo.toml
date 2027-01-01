@@ -18,5 +18,7 @@ path = "src/lib.rs"
 codegen-units = 1
 lto = true
 panic = "abort"
-strip = true
+strip = "symbols"
 opt-level = "z"
+# 溢出检查：release 也保留，溢出即 abort。
+overflow-checks = true

@@ -6,7 +6,9 @@ pub mod output;
 pub mod panes;
 pub mod seat;
 
-#[cfg(unix)]
+// 真机探针套件（约 5000 行）只服务 QA 探针 bin `zd_vseat_host`，默认不编入生产 libzd_jni.so；
+// 需要时 `--features suite`（见 Cargo.toml [features] 与 [[bin]] required-features）。
+#[cfg(all(unix, feature = "suite"))]
 pub mod suite;
 #[cfg(unix)]
 pub mod unix;

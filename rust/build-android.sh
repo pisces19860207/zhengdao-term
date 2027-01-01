@@ -16,8 +16,21 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CLANG"
 export CC_aarch64_linux_android="$CLANG"
 export AR_aarch64_linux_android="$AR"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$AR"
+
+# 产物去个人/构建机路径：把 $HOME、rustup/cargo 家目录与仓库根映射成中性前缀。
+# 多条 remap 同时命中时 rustc 以「靠后的那条」为准（已实测 1.101），所以宽前缀在前、具体前缀在后；
+# 即使换版本改成先匹配优先，所有路径也仍被第一条 $HOME 规则覆盖，不会回落出用户名。
+# Git Bash 下用 cygpath -m 转成 C:/... 形式给 rustc。
+host_path() {
+  if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi
+}
+ROOT_P="$(host_path "$ROOT")"
+CARGO_HOME_P="$(host_path "${CARGO_HOME:-$HOME/.cargo}")"
+RUSTUP_HOME_P="$(host_path "${RUSTUP_HOME:-$HOME/.rustup}")"
+HOME_P="$(host_path "$HOME")"
 # NDK r27 默认 4KB 页对齐；16KB 页设备上必须同时给 max/common-page-size=16384。
-export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
+# 符号表与调试信息由各 crate [profile.release] 的 strip = "symbols" 去掉（JNI 导出在 .dynsym 保留）。
+export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384 --remap-path-prefix=$HOME_P=/build --remap-path-prefix=$RUSTUP_HOME_P=/rustup --remap-path-prefix=$CARGO_HOME_P=/cargo --remap-path-prefix=$ROOT_P=/src"
 
 cd "$ROOT"
 for crate in zdjni proot; do
