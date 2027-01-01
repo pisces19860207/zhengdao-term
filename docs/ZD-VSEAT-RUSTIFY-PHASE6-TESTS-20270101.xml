@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<testsuites name="zd-vseat-rustify-phase6-20270101" tests="75" failures="2" errors="0" skipped="8">
+<testsuites name="zd-vseat-rustify-phase6-20270101-closeout" tests="308" failures="1" errors="0" skipped="2">
   <testsuite name="cargo_test_host_zd_sv" hostname="windows-x86_64" tests="50" failures="0" errors="0" skipped="0" time="0.01">
     <properties>
       <property name="cmd" value="cargo test --offline --locked (rust/zd_sv, host std)"/>
       <property name="result" value="50 passed; 0 failed"/>
-      <property name="notes" value="M6a 未改引擎行为：仅新增 embed feature（cfg 出 rust_eh_personality 桩）与两个 inert 锚点导出（zd_rs_embed_init_anchor / zd_rs_embed_impl_id）；用例集与 M5 一致"/>
+      <property name="notes" value="引擎 Rust 源码本次收口未改（仅启动器 zd_sv_launch 改为 no_std）；用例集与 M5/M6a 初版一致"/>
     </properties>
     <testcase name="filter::bpf_layout_and_trapped_count" classname="zd_sv.filter" status="run"/>
     <testcase name="signal::siginfo_offsets_are_kernel_layout" classname="zd_sv.signal" status="run"/>
@@ -17,7 +17,7 @@
     <properties>
       <property name="cmd" value="cargo test --offline --locked (rust/zd_sv_launch, host std)"/>
       <property name="result" value="4 passed; 0 failed"/>
-      <property name="notes" value="冻结契约 plan/usage 用例；M6a main.rs 增加静态内嵌锚点引用（force_embed_engine_link），host 构建不受影响"/>
+      <property name="notes" value="收口修改 main.rs：Android 目标 #![no_std]+#![no_main] 直接导出 bionic main（消除 Rust std 启动期 sanitize_standard_fds poll→abort 链）；宿主保留兼容入口；lib.rs plan 4 例全过，bin 0 test 可编译"/>
     </properties>
     <testcase name="plan_usage_and_exec_paths" classname="zd_sv_launch" status="run"/>
     <testcase name="（其余 3 例同 M1 报告口径，全部 PASS）" classname="zd_sv_launch" status="run"/>
@@ -26,7 +26,7 @@
     <properties>
       <property name="cmd" value="cargo test --offline --locked (rust/zd_vseat, host std)"/>
       <property name="result" value="46 passed; 0 failed"/>
-      <property name="notes" value="M6a 改动：unix.rs 仅在 preload 非空时设 LD_PRELOAD；main.rs 用法校验允许省略 --preload；与 phase5 基线 46/46 一致"/>
+      <property name="notes" value="zd_vseat 未改；与 phase5 基线 46/46 一致"/>
     </properties>
     <testcase name="unix::session_preload_empty_omits_ld_preload" classname="zd_vseat.unix" status="run"/>
     <testcase name="（其余 45 例同 phase5 基线，全部 PASS）" classname="zd_vseat" status="run"/>
@@ -35,7 +35,7 @@
     <properties>
       <property name="cmd" value="cargo test --offline --locked (tools/zd-sv/vpath-launch, host std)"/>
       <property name="result" value="7 passed; 1 failed"/>
-      <property name="notes" value="shared_storage_symlink_and_paths_follow_production_formula 在 Windows 宿主失败（symlink 特权）；phase5 基线（703266f）同环境同败（lib.rs:1165），非 M6a 引入；M6a 新增用例 embedded_launcher_plan_omits_ld_preload PASS"/>
+      <property name="notes" value="shared_storage_symlink_and_paths_follow_production_formula 在 Windows 宿主失败（symlink 特权）；phase5 基线（703266f）同环境同败（lib.rs:1165/1188），非本次引入；embedded_launcher_plan_omits_ld_preload PASS"/>
     </properties>
     <testcase name="embedded_launcher_plan_omits_ld_preload" classname="vpath_launch.tests" status="run"/>
     <testcase name="shared_storage_symlink_and_paths_follow_production_formula" classname="vpath_launch.tests" status="run">
@@ -43,10 +43,11 @@
     </testcase>
     <testcase name="（其余 6 例全部 PASS）" classname="vpath_launch.tests" status="run"/>
   </testsuite>
-  <testsuite name="static_gates" hostname="windows-x86_64" tests="8" failures="0" errors="0" skipped="2" time="12">
+  <testsuite name="static_gates" hostname="windows-x86_64" tests="7" failures="0" errors="0" skipped="1" time="12">
     <properties>
       <property name="cmd" value="check-security-gates / check-unsafe / check-purity-and-deps / check-declarations / jni_bridge_manifest --check / check_jni_signatures / git diff --check"/>
-      <property name="result" value="6 PASS / 2 NOT_RUN"/>
+      <property name="result" value="6 PASS / 1 NOT_RUN"/>
+      <property name="notes" value="check-security-gates 含 QA libzd_sv_launch.so 内嵌标识 rust-m5 / 无 _oracle_c 校验；check-declarations files=47；check-unsafe 601 处（462 带 SAFETY/显式说明）；jni_bridge 88 项一致；git diff --check 干净"/>
     </properties>
     <testcase name="check_security_gates" classname="gates" status="run"/>
     <testcase name="check_unsafe" classname="gates" status="run"/>
@@ -55,45 +56,47 @@
     <testcase name="jni_bridge_manifest" classname="gates" status="run"/>
     <testcase name="git_diff_check" classname="gates" status="run"/>
     <testcase name="check_jni_signatures" classname="gates" status="skipped">
-      <skipped message="需要 :native-core:compileDebugKotlin 产物；本机 Gradle 构建锁被其他会话占用，NOT_RUN，CI 会执行"/>
-    </testcase>
-    <testcase name="gradle_qa_apk_build" classname="gates" status="skipped">
-      <skipped message="build-lock heavy 槽被其他会话占用（pid 9808，lease 至 17:32Z）且空闲内存 2.0GB&lt;3GB；收口复检仍 NOT_RUN，锁证据留存报告"/>
+      <skipped message="需要 Gradle 编译产物 ZdJni.class（native-core/build）；本次 Gradle heavy 构建锁被占（pid 23740 run=1487-local-review）未产出，NOT_RUN，CI 会执行"/>
     </testcase>
   </testsuite>
-  <testsuite name="device_probe_static" hostname="AD3J023824001723" tests="51" failures="2" errors="0" skipped="0" time="380">
+  <testsuite name="device_probe_static" hostname="AD3J023824001723" tests="51" failures="0" errors="0" skipped="0" time="380">
     <properties>
-      <property name="cmd" value="ZD_ENGINE_IMPL=static bash tools/zd-sv/probe/run-probe.sh .tmp-build/probe-run-static2（全量重建+真机）"/>
-      <property name="result" value="49 PASS / 2 FAIL / PROBE_DONE=1 / APP_ENGINE_MODE=embedded-static"/>
+      <property name="cmd" value="ANDROID_SERIAL=AD3J023824001723 ZD_ENGINE_IMPL=static bash tools/zd-sv/probe/run-probe.sh .tmp-build/probe-run-static3（全量重建+真机 app 上下文）"/>
+      <property name="result" value="51 PASS / 0 FAIL / PROBE_DONE=1 / APP_ENGINE_MODE=embedded-static；run-probe 退出码 1 仅因基线缺失标记 ALL_EXIT_OK=1（M4.5 已知 28 项环境缺失之一）"/>
       <property name="rootfs" value="debian-13.8-base-arm64.tar.zst 201,999,860 B sha256 da37be1d…41db（原件复用）"/>
-      <property name="evidence" value="tools/zd-sv/diff/evidence/m6a_static_app_result.txt / m6a_static_run_probe.txt / m6a_seat_lost_investigation.md"/>
+      <property name="evidence" value="tools/zd-sv/diff/evidence/m6a2_static_app_result.txt / m6a2_static_run_probe.txt / m6a2_build_identification.txt / m6a2_rootcause_evidence.md / m6a_seat_lost_investigation.md"/>
+      <property name="ident" value="ZD_ENGINE_IMPL=rust-m5 / EMBEDDED_ENGINE_ID_COUNT=1 / ZD_LIBZD_SV_SO_PRESENT=0 / ZD_ORACLE_C_SYMBOLS=0 / STATIC_NO_PRELOAD_SO_OK / host_filters=1 guest_filters=2 / launcher=196,648 B d8193372…0d0f"/>
     </properties>
     <testcase name="static_raw_basic" classname="vseat" status="run"/>
     <testcase name="crash_reap" classname="vseat" status="run"/>
     <testcase name="exec_seat" classname="vseat" status="run"/>
     <testcase name="seat_lost" classname="vseat" status="run">
-      <failure message="guest 零转录、SIGSYS(31)=外层 seccomp KILL raw syscall 240（arm64 未分配号，op=0x24c0）；构造器/filter 完整、死亡在 std init；发出者未定案；详见 m6a_seat_lost_investigation.md v2" type="investigation-ongoing"/>
+      <notes>根因已定案并修复：M6a Rust std 启动器 main 前 sanitize_standard_fds poll(0,1,2)→坏 seat 页 vseat ppoll -EIO→std libc::abort()→bionic rt_tgsigqueueinfo(240,tid,SIGABRT)→linker debuggerd_signal_handler(屏蔽SIGSYS) 的 rt_sigaction(134) 被引擎 filter trap→内核 force_sig_info(SIGSYS) 重置 SIGSYS 处置为 SIG_DFL→SIGSYS(31) 默认动作致死；修复=启动器改 #![no_std] 直出 bionic main（无启动期 poll/abort 链），不改 filter/vseat 语义/测试。240=__NR_rt_tgsigqueueinfo（非未分配号/合成号/futex，v2 结论已更正）。</notes>
     </testcase>
     <testcase name="b4_seat_lost_rw" classname="vseat" status="run">
-      <failure message="同 seat_lost" type="investigation-ongoing"/>
+      <notes>同 seat_lost，已 PASS</notes>
     </testcase>
     <testcase name="winch / winch_ioctl / bash_interactive / dash_interactive / intr / jobs / read_line / termios_set / close_range_exec / py_subprocess（其余 44 例）" classname="vseat" status="run"/>
     <testcase name="vpath_p0_3_suite（PLAN_ENV_COUNT=17=static 适配值，node24 缺失为 M4.5 已知环境项）" classname="vpath" status="run"/>
     <testcase name="smoke_sigtest / identity / proc / argv / hotpath / userptr / cloexec / review4-6 / escape_guard" classname="smoke" status="run"/>
+    <testcase name="regression_readings" classname="smoke" status="run">
+      <notes>PATH_OK 114 / PATHFUZZ 950(503,142,211) / POLICY 98 / EXEC_OK 44(malformed 19) 与 M5/M6a 初版基线一致；7/7 ZD_VSEAT_T35A_*_HARD_GATE_OK；ZD_VSEAT_HOST_EXIT=0；ZD_VSEAT_BASIC/SEAT_LOST/CLOSE_RANGE/SEAT_FD_HIDDEN _FAILS=0；无 ASSERT_FAIL/FAIL</notes>
+    </testcase>
   </testsuite>
-  <testsuite name="fixed_hard_gate_markers" hostname="AD3J023824001723" tests="141" failures="16" errors="0" skipped="0" time="0">
+  <testsuite name="fixed_hard_gate_markers" hostname="AD3J023824001723" tests="141" failures="0" errors="0" skipped="0" time="0">
     <properties>
-      <property name="cmd" value="run-probe.sh 固定 141 硬门标记集合 vs static2 app_result"/>
-      <property name="result" value="缺失 44 = 基线既有 28 + 新增 16；新增 16 项全部为 seat_lost/b4_seat_lost_rw 的批次聚合标记（*_OK / *_HARD_GATE_OK），无其他新增缺失；M45 基线 28 项环境缺失不新增"/>
-      <property name="common" value="与 m45_rust_path 基线共同命中 265 标记"/>
+      <property name="cmd" value="run-probe.sh 固定 141 硬门标记集合 vs static3 app_result 与 m45_rust_path 基线"/>
+      <property name="result" value="缺失 28 = M4.5 已知基线 28 项（ALL_EXIT_OK=1 + node24/node26/VPATH）；新增缺失 0；修复差异 0（缺失集合与基线完全一致）"/>
+      <property name="common" value="与 m45_rust_path 基线缺失集合逐项比对一致"/>
     </properties>
-    <testcase name="new_missing_all_cascade_from_seat_lost_pair" classname="markers" status="run"/>
+    <testcase name="missing_set_equals_m45_baseline_28" classname="markers" status="run"/>
   </testsuite>
   <testsuite name="apk_build_candidate" hostname="windows-x86_64" tests="1" failures="0" errors="0" skipped="1" time="0">
     <properties>
       <property name="cmd" value="build-lock.ps1 -Heavy -Run ':app:assembleVseatqaRel'（QA 候选 APK）"/>
-      <property name="result" value="NOT_RUN：heavy 槽被其他会话占用（含内存 1.0GB&lt;3GB 硬条件）"/>
-      <property name="next" value="锁释放后执行；候选源件已就绪（QA jniLibs 已更新并登记 PROVENANCE §4）"/>
+      <property name="result" value="NOT_RUN：heavy 槽被 pid 23740（run=1487-local-review，lease 至 2027-01-01T19:25:42Z，heartbeat alive）持有且主机空闲内存 0.9–2.0GB &lt; 3.85GB；不抢跑不杀他人构建"/>
+      <property name="next" value="heavy 释放且空闲内存 ≥3.85GB 后执行；候选源件已就绪（QA libzd_sv_launch.so 196,648 B d8193372…0d0f、libzd_sv.so 保持 M5 53681f13…9313，PROVENANCE §4 已同步，app packaging 排除 libzd_sv.so）"/>
+      <property name="evidence" value="tools/zd-sv/diff/evidence/m6a2_buildlock_status.txt"/>
     </properties>
     <testcase name="assembleVseatqaRel" classname="apk" status="skipped"/>
   </testsuite>

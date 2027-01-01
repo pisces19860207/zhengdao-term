@@ -1,0 +1,6 @@
+d2266b2d4d1d9ea7e548633037c984d0840bb838400ded24636658b34cf3e751 *tools/zd-sv/diff/evidence/m6a2_static_app_result.txt
+c9c34e002d866e69eb15d40aef9e03c88c41df3aeb19feaee2591d0748678d31 *tools/zd-sv/diff/evidence/m6a2_static_run_probe.txt
+0a2d49b1890f03a0cae323473e6ceb0dcd8a1a8c3361c0e256b1bf2a14abd64d *.tmp-build/probe-run-static3/zdsv-probe.apk
+53681f137edf3d25c7ede413472e781f1687e9f8f4d0ad3b8510f12ccd3c9313 *terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv.so
+d8193372e9ca73c7ec37544a2b5a3e5277fbe402186734de50f62fba3db10d0f *terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv_launch.so
+6864a8f958d63eec264980c522e8d059cb6a7cea4b764376d7b7dfd044eb4edc *native-core/src/vseatqa/jniLibs/arm64-v8a/libzd_jni.so

@@ -1,0 +1,34 @@
+== build probe from HEAD source
+ZD_SV_DECLARATIONS_OK files=47
+== build native libs + launcher
+== impl selectors: ZD_ENGINE_IMPL=static ZD_RESOLVE_IMPL=rust ZD_EXEC_IMPL=rust ZD_VSEAT_IMPL=rust (arm64)
+== build embedded-engine launcher (static, arm64; no C, no LD_PRELOAD)
+== build zd_sv pure Rust staticlib (ffi,pure, arm64)
+warning: unnecessary parentheses around assigned value
+   --> src\init.rs:161:22
+    |
+161 |             let rh = (*state::G_ROOT_HOST.get());
+== build zd_sv_launch (embedded engine, arm64)
+    Finished `release` profile [optimized] target(s) in 0.13s
+== embedded engine identification
+ZD_ENGINE_IMPL=rust-m5
+EMBEDDED_ENGINE_ID_COUNT=1
+OUT=/c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase6/.tmp-build/probe-run-static3/embed/libzd_sv_launch.so bytes=196648
+d8193372e9ca73c7ec37544a2b5a3e5277fbe402186734de50f62fba3db10d0f */c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase6/.tmp-build/probe-run-static3/embed/libzd_sv_launch.so
+
+== resolve/exec/vseat build identification
+ZD_RESOLVE_IMPL_SELECTOR=rust
+ZD_EXEC_IMPL_SELECTOR=rust
+ZD_VSEAT_IMPL_SELECTOR=rust
+ZD_ENGINE_IMPL_SELECTOR=static
+ZD_ENGINE_IMPL_MARKER=ZD_ENGINE_IMPL=rust-m5 
+ZD_STATIC_LAUNCHER_BYTES=196648
+ZD_ORACLE_C_SYMBOLS=0
+ZD_LIBZD_SV_SO_PRESENT=0
+== done
+-rw-r--r-- 1 guoli 197609 432776 Jan  1 17:29 /c/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase6/.tmp-build/probe-run-static3/arm64/libzd_bench.so
+C:/Users/guoli/AndroidStudioProjects/wt-zd-vseat-rustify-phase6/tools/zd-sv/smoke-vpath-prod-launch.sh: 1 file pushed, 0 skipped. 8.0 MB/s (9759 bytes in 0.001s)
+== deploy lib + smoke scripts into app files
+STATIC_NO_PRELOAD_SO_OK
+== hotpath test deployed: files/rootfs/tmp/zd_sv_hotpath_test
+== cloexec raw helper deployed: files/rootfs/tmp/zd_sv_cloexec_raw
