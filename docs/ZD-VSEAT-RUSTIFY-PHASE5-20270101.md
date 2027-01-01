@@ -84,6 +84,9 @@ DONE
 
 ## 7. 清理与未做
 
-- 设备侧清理（**BLOCKED，如实记录**）：两臂 gate 于 11:56:59 完成后，设备随即在 12:00 左右再次离线；`adb devices -l` 输出空列表（`List of devices attached` 后无设备行），`adb kill-server`/`adb start-server` 后仍空；`adb uninstall com.example.zdsvprobe` 返回 `adb.exe: device 'AD3J023824001723' not found`。因此**探针 `com.example.zdsvprobe` 与 `/data/local/tmp` 作者临时文件（rootfs.tar、zd_*_probe.so、zd_dbg_*.sh、zdsv-probe-stage）尚未卸载/删除**；`/sdcard/Download/证道/rootfs/debian-13.8-base-arm64.tar.zst` 原件未删。设备恢复后执行：`adb -s AD3J023824001723 uninstall com.example.zdsvprobe` 及 `adb -s AD3J023824001723 shell 'rm -f /data/local/tmp/rootfs.tar /data/local/tmp/zd_oracle_probe.so /data/local/tmp/zd_pure_probe.so /data/local/tmp/zd_pure_dbg.so /data/local/tmp/zd_dbg_unix.sh /data/local/tmp/zd_dbg_chmod.sh /data/local/tmp/zd_dbg_fchmod.sh /data/local/tmp/zd_dbg_procfd.sh; rm -rf /data/local/tmp/zdsv-probe-stage'`。
+- 设备侧清理（**已完成，2027-01-01 12:37 +0800**）：两臂 gate 完成后设备曾短暂离线（`adb devices -l` 空列表），于 12:37 恢复在线（`AD3J023824001723 device product:PGT-AN10 model:PGT_AN10 device:HNPGT transport_id:1`）。已执行并复核：
+  - `adb -s AD3J023824001723 uninstall com.example.zdsvprobe` → `Success`（rc=0）；`pm path com.example.zdsvprobe` 无输出、`cmd package list packages | grep -i zdsvprobe` 无匹配。
+  - `adb -s AD3J023824001723 shell 'rm -f /data/local/tmp/rootfs.tar /data/local/tmp/zd_oracle_probe.so /data/local/tmp/zd_pure_probe.so /data/local/tmp/zd_pure_dbg.so /data/local/tmp/zd_dbg_unix.sh /data/local/tmp/zd_dbg_chmod.sh /data/local/tmp/zd_dbg_fchmod.sh /data/local/tmp/zd_dbg_procfd.sh; rm -rf /data/local/tmp/zdsv-probe-stage'` → rc=0；复核以上路径均 `No such file or directory`，`/data/local/tmp` 仅余本单之前已存在的无关文件。
+  - `/sdcard/Download/证道/rootfs/debian-13.8-base-arm64.tar.zst` 原件保留（201,999,860 B，未删）。
 - 本机 `.tmp-build` 保留（两臂最新 gate 产物、脚本、日志，不入库/提交）。
 - 未做：M6 生产注入链定型、C 从生产 APK 构建移除、生产 `ENGINE_LEGACY` 切换、E4 重跑、契约冻结/tag/发版/用户验收（任务单边界外，冻结与发版需另行授权）；`libzd_sv_launch`（已是 Rust，本单不动）。
