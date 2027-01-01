@@ -1,0 +1,17 @@
+== build-lock snapshot #2 (after attempt #2 timeout) ==
+capturedUtc=2027-01-01T10:24:33Z
+repo: C:\Users\guoli\AndroidStudioProjects\wt-zd-vseat-rustify-phase6
+ps: 7.7.0 (PSEdition=Core)
+boot: 2026-12-31T10:05:50Z (UTC), cross-boot cutoff 2026-12-31T10:03:50Z (lock older than this = leftover from a previous boot)
+slot 1: pid=23740 host=小信多多 run=1487-local-review startedAt=2027-01-01T09:25:42.498Z heartbeat=52s ago (alive)
+        lock-age=58.9min hb-age=52s hb-period=120s pid-start=2027-01-01T09:25:41.159Z fmt=v2 tree=D:\zd-build\wt-1487-tree lease=600min (ends 2027-01-01T19:25:42Z, 541min left)
+        verdict: alive — owner process alive: owner pid 23740 alive and start time matches; heartbeat 52s ago (< 3x120s=360s)
+slot 2: free
+slot 3: unmanaged (beyond -Slots 2): new
+mem: free 1.8GB / total 15.4GB (heavy needs >= max(3GB, 25% total) unless -MinFreeMb)
+heavy: HELD pid=23740 | host=小信多多 pid=23740 at=2027-01-01T09:25:42.584Z
+queue: empty
+memNow: freeGB=1.81 totalGB=15.37
+peerLog: bytes=459615 mtime=2027-01-01T18:21:04 local
+peerJava18004: wsMB=4561 cpuSec=5914.3
+appOutputsApkExists=False

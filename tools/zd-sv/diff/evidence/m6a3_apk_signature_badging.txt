@@ -1,0 +1,72 @@
+== APK signature / badging / alignment (build-tools 36.0.0) ==
+capturedUtc=2027-01-01T10:48:39Z
+apk=C:\Users\guoli\AndroidStudioProjects\wt-zd-vseat-rustify-phase6\app\build\outputs\apk\vseatqaRel\app-vseatqaRel.apk
+--- apksigner verify --verbose --print-certs ---
+WARNING: A restricted method in java.lang.System has been called
+WARNING: java.lang.System::loadLibrary has been called by org.conscrypt.NativeLibraryUtil in an unnamed module (file:/C:/Users/guoli/AppData/Local/Android/Sdk/build-tools/36.0.0/lib/apksigner.jar)
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+Signer #1 certificate DN: C=US, O=Android, CN=Android Debug
+Signer #1 certificate SHA-256 digest: 44e2fe86b1f62a9fdb2e86805fe0a4dae7cad0c3024dbf6af84d0c45b5a3be18
+Signer #1 certificate SHA-1 digest: 4491c35c62287d9d10dcdf1edf2958b36433e8dd
+Signer #1 certificate MD5 digest: 6bf9bfef66f7ad9024c5cfad5a4f41c2
+Signer #1 key algorithm: RSA
+Signer #1 key size (bits): 2048
+Signer #1 public key SHA-256 digest: ca05e37c528a9bc61f9d81da7f96c31bde87d51ece81f1694145a5ab5ce0b11d
+Signer #1 public key SHA-1 digest: 58971ecc39909741fde01a7b57696930d6f8ac9c
+Signer #1 public key MD5 digest: f53ea52083c819111de4d115c91fde4b
+apksigner_exit=0
+--- aapt2 dump badging ---
+package: name='com.example.zhengdao.term.vseatqa' versionCode='28' versionName='0.2.7-qa' platformBuildVersionName='17' platformBuildVersionCode='37' compileSdkVersion='37' compileSdkVersionCodename='17'
+minSdkVersion:'36'
+targetSdkVersion:'36'
+uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.ACCESS_NETWORK_STATE'
+uses-permission: name='android.permission.READ_EXTERNAL_STORAGE'
+uses-permission: name='android.permission.WRITE_EXTERNAL_STORAGE'
+uses-permission: name='android.permission.MANAGE_EXTERNAL_STORAGE'
+uses-permission: name='android.permission.FOREGROUND_SERVICE'
+uses-permission: name='android.permission.FOREGROUND_SERVICE_SPECIAL_USE'
+uses-permission: name='android.permission.POST_NOTIFICATIONS'
+uses-permission: name='android.permission.WAKE_LOCK'
+uses-permission: name='android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS'
+uses-permission: name='com.example.zhengdao.term.vseatqa.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+application-label:'璇侀亾缁堢 QA'
+application-label-af:'璇侀亾缁堢 QA'
+application-label-am:'璇侀亾缁堢 QA'
+application-label-ar:'璇侀亾缁堢 QA'
+application-label-as:'璇侀亾缁堢 QA'
+application-label-az:'璇侀亾缁堢 QA'
+application-label-be:'璇侀亾缁堢 QA'
+application-label-bg:'璇侀亾缁堢 QA'
+application-label-bn:'璇侀亾缁堢 QA'
+application-label-bs:'璇侀亾缁堢 QA'
+application-label-ca:'璇侀亾缁堢 QA'
+application-label-cs:'璇侀亾缁堢 QA'
+application-label-da:'璇侀亾缁堢 QA'
+application-label-de:'璇侀亾缁堢 QA'
+application-label-el:'璇侀亾缁堢 QA'
+application-label-en:'Zhengdao Terminal'
+aapt2_exit=0
+--- aapt2 dump xmltree AndroidManifest.xml (debuggable / extractNativeLibs) ---
+    A: http://schemas.android.com/apk/res/android:versionCode(0x0101021b)=28
+    A: http://schemas.android.com/apk/res/android:versionName(0x0101021c)="0.2.7-qa" (Raw: "0.2.7-qa")
+    A: http://schemas.android.com/apk/res/android:compileSdkVersionCodename(0x01010573)="17" (Raw: "17")
+    A: package="com.example.zhengdao.term.vseatqa" (Raw: "com.example.zhengdao.term.vseatqa")
+    A: platformBuildVersionCode=37
+    A: platformBuildVersionName=17
+        A: http://schemas.android.com/apk/res/android:extractNativeLibs(0x010104ea)=true
+--- zipalign -c -P 16 -v 4 (16KB page compat check) tail ---
+11375746 res/t8.xml (OK - compressed)
+11376240 resources.arsc (OK)
+Verification successful
+zipalign_exit=0

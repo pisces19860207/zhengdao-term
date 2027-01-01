@@ -1,0 +1,45 @@
+== APK device smoke: real phone AD3J023824001723 (Honor PGT-AN10, Android 17 / API 37, arm64-v8a) ==
+capturedUtc=2027-01-01T10:49:40Z..2027-01-01T10:52:40Z (local 18:49..18:52 +08:00)
+apk=app/build/outputs/apk/vseatqaRel/app-vseatqaRel.apk (11,626,465 B / sha256 9555be729f0902477fbc60649f10b8c9a0f003d71d12ec3151eca7ee754e1de3)
+deviceLease: device-lock.ps1 -Acquire -Serial AD3J023824001723 (held by xiaoxin-duoduo/21404 at 18:49:40+08:00), released at end (status FREE)
+rootfs: /sdcard/Download/证道/rootfs/debian-13.8-base-arm64.tar.zst left untouched (201,999,860 B)
+
+--- install ---
+adb -s AD3J023824001723 install -r app-vseatqaRel.apk  =>  Performing Streamed Install / Success (exit 0)
+pm path com.example.zhengdao.term.vseatqa => package:/data/app/~~NGOgJvJQ714IL8PYZOdj9w==/com.example.zhengdao.term.vseatqa-aqX40a6kjAjj9Zhc6nMrLw==/base.apk
+dumpsys package: codePath=/data/app/.../com.example.zhengdao.term.vseatqa-... ; primaryCpuAbi=arm64-v8a ; versionCode=28 minSdk=36 targetSdk=36 ; versionName=0.2.7-qa
+
+--- on-device extracted nativeLibraryDir (extractNativeLibs=true) ---
+/data/app/.../com.example.zhengdao.term.vseatqa-.../lib/arm64:
+  libandroidx.graphics.path.so  10096
+  libzd_jni.so                  14062776
+  libzd_sv_launch.so            196648
+  (no libzd_sv.so; no libzd_proot.so)
+
+--- launch (minimal start smoke) ---
+cmd package resolve-activity --brief -c android.intent.category.LAUNCHER com.example.zhengdao.term.vseatqa
+  => com.example.zhengdao.term.vseatqa/com.example.zhengdao.term.MainActivity
+am start -W -n com.example.zhengdao.term.vseatqa/com.example.zhengdao.term.MainActivity
+  => Status: ok ; LaunchState: COLD ; Activity: com.example.zhengdao.term.vseatqa/com.example.zhengdao.term.MainActivity ; TotalTime: 257 ; WaitTime: 259 ; Complete
+ps -A => u0_a322 26143 ... S com.example.zhengdao.term.vseatqa
+dumpsys window => mCurrentFocus=Window{9a4c10d u0 com.example.zhengdao.term.vseatqa/com.example.zhengdao.term.MainActivity} ; mFocusedApp=ActivityRecord{180574367 u0 ... t5392}
+dumpsys activity => topResumedActivity=ActivityRecord{180574367 u0 com.example.zhengdao.term.vseatqa/com.example.zhengdao.term.MainActivity t5392}
+logcat nativeloader: Load /data/app/.../lib/arm64/libzd_jni.so using class loader ns clns-9 ...: ok
+logcat crash scan (FATAL EXCEPTION | AndroidRuntime | SIGSEGV | SIGABRT | libzd): no app crash; only the nativeloader "ok" line
+screenshot (temp only, not committed): C:\Users\guoli\WorkBuddy\tmp\m6a3_smoke_qa.png
+  observed: QA first-run setup page rendered ("证道终端 QA"): step list 1 授予「所有文件访问」/ 2 安装 Debian 环境 / 3 打开终端 (all 待完成), buttons 去授权 / 工作台, footer 说明; no crash dialog, no black screen
+
+--- exit (minimal exit smoke) ---
+adb shell am force-stop com.example.zhengdao.term.vseatqa
+ps -A | grep -i vseatqa => (empty; ps_after_stop_exit=1)
+logcat scan for vseatqa FATAL/SIGSEGV/SIGABRT after stop => no match (clean exit)
+
+--- new-chain runtime in this APK smoke: NOT_RUN ---
+No terminal session was started in this smoke: fresh install has no Debian rootfs under app filesDir (QA build is fail-closed and refuses to fall back to system shell/PTY), so the embedded launcher libzd_sv_launch.so / M5 pure-Rust engine (ZD_ENGINE_IMPL=rust-m5) was NOT executed on device in this round.
+This is reported as NOT_RUN; the M6a2 static probe 51/51 device results are NOT claimed as APK runtime results.
+QA build switch: BuildConfig.VSEAT_QA=true selects the explicit test path (SessionManager.start -> startQaVseat -> setEngine(ENGINE_VSEAT)); production default ENGINE_LEGACY=0 unchanged (source-verified, see m6a3_apk_source_precheck.txt).
+
+--- cleanup ---
+adb uninstall com.example.zhengdao.term.vseatqa => Success (exit 0)
+pm path com.example.zhengdao.term.vseatqa => (empty); pm list packages | grep zhengdao => com.example.zhengdao.test, com.example.zhengdao, com.example.zhengdao.term (QA package gone)
+device-lock.ps1 -Release -Package com.example.zhengdao.term.vseatqa => lease removed; status FREE

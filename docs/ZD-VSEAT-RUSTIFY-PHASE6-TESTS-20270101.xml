@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<testsuites name="zd-vseat-rustify-phase6-20270101-closeout" tests="308" failures="1" errors="0" skipped="2">
+<testsuites name="zd-vseat-rustify-phase6-20270101-closeout" tests="308" failures="1" errors="0" skipped="0">
   <testsuite name="cargo_test_host_zd_sv" hostname="windows-x86_64" tests="50" failures="0" errors="0" skipped="0" time="0.01">
     <properties>
       <property name="cmd" value="cargo test --offline --locked (rust/zd_sv, host std)"/>
@@ -43,10 +43,10 @@
     </testcase>
     <testcase name="（其余 6 例全部 PASS）" classname="vpath_launch.tests" status="run"/>
   </testsuite>
-  <testsuite name="static_gates" hostname="windows-x86_64" tests="7" failures="0" errors="0" skipped="1" time="12">
+  <testsuite name="static_gates" hostname="windows-x86_64" tests="7" failures="0" errors="0" skipped="0" time="14">
     <properties>
       <property name="cmd" value="check-security-gates / check-unsafe / check-purity-and-deps / check-declarations / jni_bridge_manifest --check / check_jni_signatures / git diff --check"/>
-      <property name="result" value="6 PASS / 1 NOT_RUN"/>
+      <property name="result" value="7 PASS / 0 NOT_RUN（check_jni_signatures 在 :app:assembleVseatqaRel 产出 ZdJni.class 后复跑通过：88 项一致）"/>
       <property name="notes" value="check-security-gates 含 QA libzd_sv_launch.so 内嵌标识 rust-m5 / 无 _oracle_c 校验；check-declarations files=47；check-unsafe 601 处（462 带 SAFETY/显式说明）；jni_bridge 88 项一致；git diff --check 干净"/>
     </properties>
     <testcase name="check_security_gates" classname="gates" status="run"/>
@@ -55,8 +55,8 @@
     <testcase name="check_declarations" classname="gates" status="run"/>
     <testcase name="jni_bridge_manifest" classname="gates" status="run"/>
     <testcase name="git_diff_check" classname="gates" status="run"/>
-    <testcase name="check_jni_signatures" classname="gates" status="skipped">
-      <skipped message="需要 Gradle 编译产物 ZdJni.class（native-core/build）；本次 Gradle heavy 构建锁被占（pid 23740 run=1487-local-review）未产出，NOT_RUN，CI 会执行"/>
+    <testcase name="check_jni_signatures" classname="gates" status="run">
+      <notes>构建产出 ZdJni.class 后复跑：[通过] 88 个 JNI 方法名与完整描述符均一致（exit 0；见 m6a3_gates.txt）</notes>
     </testcase>
   </testsuite>
   <testsuite name="device_probe_static" hostname="AD3J023824001723" tests="51" failures="0" errors="0" skipped="0" time="380">
@@ -91,14 +91,19 @@
     </properties>
     <testcase name="missing_set_equals_m45_baseline_28" classname="markers" status="run"/>
   </testsuite>
-  <testsuite name="apk_build_candidate" hostname="windows-x86_64" tests="1" failures="0" errors="0" skipped="1" time="183">
+  <testsuite name="apk_build_candidate" hostname="windows-x86_64" tests="1" failures="0" errors="0" skipped="0" time="299">
     <properties>
-      <property name="cmd" value="build-lock.ps1 -Repo &lt;wt&gt; -Slots 2 -TimeoutMin 3 -Acquire -Heavy -RunTag ':app:assembleVseatqaRel' -LeaseMin 60（v13 的 -Run 分支不转发 -Heavy，故用等价 -Acquire -Heavy；未绕过、未杀对端构建）"/>
-      <property name="result" value="NOT_RUN：2027-01-01T10:06:38Z..10:09:41Z 实测排队 183s 超时 exit=2（timeout: not enough free RAM (1.4GB &lt; 3.8GB) for -Heavy）；heavy 锁仍由 pid 23740（run=1487-local-review，startedAt 2027-01-01T09:25:42Z，lease 至 2027-01-01T19:25:42Z，heartbeat alive）持有；内存闸期间 free RAM 0.9–1.4GB &lt; 3.84GB；未取槽、未启动 Gradle、无 APK 产物；包内 lib 清单/libzd_sv.so==0/启动器 SHA/apksigner/aapt2/安装冒烟全部 NOT_RUN"/>
-      <property name="notes" value="10:10:41Z 快照：slot1 alive（hb 59s）/ slot2 free / mem free 1.3GB / heavy HELD pid=23740 / queue empty；对端 GradleDaemon pid 18004（-Xmx4g，WS 4.5GB）在跑 :app:testDebugUnitTest :app:detekt* :app:lintDebug :app:compileReleaseKotlin（D:\zd-build\logs\1487-review.log mtime 2027-01-01T18:00:13 本地，停在 lintAnalyzeDebug）；app/build/outputs/apk 不存在；候选源件预检：vseatqa libzd_sv_launch.so 196648 B / d8193372…0d0f、libzd_sv.so 943392 B / 53681f13…9313（packaging 排除）、QA/生产 libzd_jni.so 6864a8f9…4edc / 5d03c795…84da、ENGINE_LEGACY=0 默认未改——仅源侧前置条件，不是 APK 证据"/>
-      <property name="next" value="heavy 释放且 free RAM ≥ 3.84GB 后：-Acquire -Heavy -RunTag ':app:assembleVseatqaRel' -LeaseMin 90 持槽 → gradlew.bat :app:assembleVseatqaRel --console=plain → -Release -Slot k（或修工具 -Run 转发 -Heavy）；随后补包内容/签名/冒烟读数，B 才可判过"/>
-      <property name="evidence" value="tools/zd-sv/diff/evidence/m6a3_apk_buildlock_attempt.txt; m6a3_apk_buildlock_status.txt; m6a3_apk_source_precheck.txt; m6a3_gates.txt"/>
+      <property name="cmd" value="build-lock.ps1 -Repo &lt;wt&gt; -Slots 2 -TimeoutMin 7 -Acquire -Heavy -RunTag ':app:assembleVseatqaRel' -LeaseMin 90（10:42:54Z 取得 slot 1 + heavy，guard pid 3816）→ gradlew.bat :app:assembleVseatqaRel --offline --max-workers=2 --no-build-cache --console=plain → -Release -Slot 1"/>
+      <property name="result" value="PASS：BUILD SUCCESSFUL in 4m 57s，exit 0，161/161 tasks executed（10:43:03Z–10:48:02Z，time=299s），HEAD 58cee48 未改源码/断言/默认；APK app/build/outputs/apk/vseatqaRel/app-vseatqaRel.apk 11,626,465 B / SHA-256 9555be729f0902477fbc60649f10b8c9a0f003d71d12ec3151eca7ee754e1de3"/>
+      <property name="content" value="包内 lib/arm64-v8a 仅 3 项：libandroidx.graphics.path.so 10,096 B、libzd_jni.so 14,062,776 B / 6864a8f9…4edc（=QA PROVENANCE）、libzd_sv_launch.so 196,648 B / d8193372…0d0f（=M6a no_std）；libzd_sv.so 全 ABI 0 项（含子串条目 0）；包内启动器 ZD_ENGINE_IMPL=rust-m5 计数 1 / _oracle_c 0（字节+dynsym）/ LD_PRELOAD 0 / libzd_sv.so 字节 0 / 4 LOAD p_align=0x4000 / NEEDED 仅 libc.so"/>
+      <property name="signature" value="apksigner verify: Verifies，v2 scheme true，1 signer CN=Android Debug（证书 SHA-256 44e2fe86…be18），exit 0；aapt2 badging: package com.example.zhengdao.term.vseatqa versionCode 28 versionName 0.2.7-qa minSdk/targetSdk 36 label 证道终端 QA native-code arm64-v8a，无 debuggable；extractNativeLibs=true；zipalign -c -P 16 -v 4: Verification successful"/>
+      <property name="default" value="ENGINE_LEGACY=0 默认未改（vseat_backend.rs:14/45、SessionHostNative.kt:16）；新链仅 QA 变体 BuildConfig.VSEAT_QA 显式测试路径；app/build.gradle.kts:97 excludes **/libzd_sv.so 生效（APK 内 0 项）"/>
+      <property name="device_smoke" value="AD3J023824001723（API 37，arm64-v8a）：adb install -r Success；am start QA MainActivity Status ok / COLD / TotalTime 257，pid 26143，topResumedActivity 命中，libzd_jni.so nativeloader ok，无 FATAL/SIGSEGV/SIGABRT，截图=QA 首启引导页；force-stop 后进程消失；uninstall Success，pm list 无 vseatqa；device lease 已释放；新链运行态（rootfs 安装+显式开关会话）NOT_RUN 如实记录"/>
+      <property name="queue" value="10:06:38Z–10:42:04Z 4 次 -Acquire -Heavy 排队均 exit=2（heavy 被 pid 23740 run=1487-local-review 持有 + free RAM 0.9–3.6GB &lt; 3.84GB）；第 5 次 10:42:21Z–10:42:55Z exit=0 取得 slot 1 + heavy；未绕过/未杀对端构建；构建后 release，slot1/2 free、heavy free、queue empty"/>
+      <property name="evidence" value="tools/zd-sv/diff/evidence/m6a3_apk_build.txt; m6a3_apk_buildlock_attempt.txt..attempt5.txt; m6a3_apk_buildlock_status2.txt; m6a3_apk_content_check.txt; m6a3_apk_signature_badging.txt; m6a3_apk_device_smoke.txt; m6a3_apk_source_precheck.txt; m6a3_gates.txt"/>
     </properties>
-    <testcase name="assembleVseatqaRel" classname="apk" status="skipped"/>
+    <testcase name="assembleVseatqaRel" classname="apk" status="run">
+      <notes>5 次排队后 10:42:54Z 取得 slot 1 + heavy（guard pid 3816），:app:assembleVseatqaRel 构建成功，包内容/签名/默认/最小冒烟全部实测通过；APK 内新链运行态 NOT_RUN（见 m6a3_apk_device_smoke.txt）</notes>
+    </testcase>
   </testsuite>
 </testsuites>

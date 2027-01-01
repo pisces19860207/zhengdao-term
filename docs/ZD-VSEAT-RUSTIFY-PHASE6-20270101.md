@@ -1,9 +1,9 @@
-PARTIAL（A 真机 static 51/51 已收口：240 更正为 __NR_rt_tgsigqueueinfo、根因=启动器 Rust std 启动期 poll 坏 seat 页 -EIO→abort→SIGABRT→linker debuggerd handler trapped rt_sigaction→内核重置 SIGSYS 处置→SIGSYS(31) 死亡，修复=启动器 no_std；C QA libzd_sv.so 保持 M5 gate 版；B QA 候选 APK 仍未构建 NOT_RUN —— 2027-01-01T10:06:38Z 起按 build-lock `-Acquire -Heavy` 实测排队 183s 超时 exit=2：heavy 锁仍由 pid 23740（run=1487-local-review，lease 至 19:25:42Z，heartbeat alive）持有，且内存闸期间主机空闲内存 0.9–1.4GB < 3.84GB；未取槽、未启动 Gradle、无 APK/包内容/签名/冒烟读数）
+DONE（M6a：生产注入链 C + APK 构建去 C + QA 候选 APK 实际构建并通过包内容/签名/default/最小冒烟核对；A 项 static 51/51、C 项 QA `libzd_sv.so` 保持 M5 gate 版均保持不回退。B 项实测：2027-01-01T10:43:03Z–10:48:02Z 持 build-lock heavy 槽构建 `:app:assembleVseatqaRel` 成功（`BUILD SUCCESSFUL in 4m 57s`，exit 0），APK `app/build/outputs/apk/vseatqaRel/app-vseatqaRel.apk` **11,626,465 B / SHA-256 `9555be729f0902477fbc60649f10b8c9a0f003d71d12ec3151eca7ee754e1de3`**；包内 `lib/arm64-v8a/` 仅 `libandroidx.graphics.path.so` / `libzd_jni.so`（14,062,776 B / `6864a8f9…4edc`）/ `libzd_sv_launch.so`（196,648 B / `d8193372…0d0f`），`libzd_sv.so` 计数 0；`ENGINE_LEGACY=0` 默认未改；仅代表“生产链/去 C/候选 APK”阶段完成，E4/默认切换/生产 cutover/契约冻结/tag/发版未做，生产仍 proot + 内核 PTY、NO-GO）
 
 # ZD-VSEAT-RUSTIFY-PHASE6-20270101 · M6a（生产注入链 C + APK 构建 去 C + 新生产候选）
 
 分支 `feat/zd-vseat-rustify-phase6-20270101`（工作树 `wt-zd-vseat-rustify-phase6`，基于 phase5 HEAD `703266fa03242b35b191309c8e2fe2ffdaebd48f`）。
-本报告只覆盖 M6a 及收口；E4 重跑、`ENGINE_LEGACY` 切换、契约冻结/tag/发版均 **未做**（NOT_RUN），生产仍 proot + 内核 PTY、NO-GO。
+本报告只覆盖 M6a 及收口；**B 项 QA 候选 APK 已完成（§8）**；E4 重跑、`ENGINE_LEGACY` 切换、契约冻结/tag/发版均 **未做**（NOT_RUN），生产仍 proot + 内核 PTY、NO-GO。
 
 ## 1. 生产注入链选型：C（静态内嵌启动器），证据
 
@@ -45,60 +45,78 @@ PARTIAL（A 真机 static 51/51 已收口：240 更正为 __NR_rt_tgsigqueueinfo
 
 - cargo host：`zd_sv` 50/50、`zd_sv_launch` 4/4（host bin 0 test 可编译）、`zd_vseat` 46/46；`vpath-launch` 7/8（`shared_storage_symlink…` Windows 宿主既有失败，703266f 基线同败；`embedded_launcher_plan_omits_ld_preload` PASS）。B 项收口轮未改任何 `.rs`/`Cargo.*`/Kotlin/断言，cargo 单测沿用 523c566 收口读数、未重跑。
 - aarch64 构建：`zd_sv`（ffi,pure,embed staticlib）+ `zd_sv_launch` no_std 内嵌启动器 196,648 B，`--release --locked --offline`，NDK r27.2.12479018，16KB 对齐；探针 APK 重建成功。
-- 静态门禁全绿（B 项收口轮 2027-01-01T10:11:11Z 复跑，读数见 `tools/zd-sv/diff/evidence/m6a3_gates.txt`）：`check-security-gates.py`（exit 0）/ `check-unsafe.py`（601 处，exit 0）/ `check-purity-and-deps.py`（exit 0）/ `tools/zd-sv/check-declarations.sh`（`ZD_SV_DECLARATIONS_OK files=47`，exit 0） / `jni_bridge_manifest.py --check`（88 项，exit 0） / `git diff --check`（exit 0）。本轮未改任何源码/断言/默认。
-- `check_jni_signatures.py`：NOT_RUN（需 Gradle 编译产物 `ZdJni.class`；本次无 Gradle 构建完成，CI 会执行）。
-- **QA 候选 APK 构建（B 项）**：见 §8（锁/内存阻塞实况）。
+- 静态门禁全绿（B 项收口轮 2027-01-01T10:11:11Z 复跑 + 构建后终检，读数见 `tools/zd-sv/diff/evidence/m6a3_gates.txt`）：`check-security-gates.py`（exit 0）/ `check-unsafe.py`（601 处，exit 0）/ `check-purity-and-deps.py`（exit 0）/ `tools/zd-sv/check-declarations.sh`（`ZD_SV_DECLARATIONS_OK files=47`，exit 0） / `jni_bridge_manifest.py --check`（88 项，exit 0） / `git diff --check`（exit 0）。本轮未改任何源码/断言/默认。
+- `check_jni_signatures.py`：**通过**（`:app:assembleVseatqaRel` 构建产出 `ZdJni.class` 后复跑：`[通过] 88 个 JNI 方法名与完整描述符均一致`，exit 0）。
+- **QA 候选 APK 构建（B 项）**：已完成（构建 exit 0、包内容/签名/默认/最小冒烟通过），见 §8。
 - XML：`docs/ZD-VSEAT-RUSTIFY-PHASE6-TESTS-20270101.xml`。
 
 ## 7. 体积
 
-内嵌启动器 **196,648 B**（M6a 初版 Rust std 版 462,640 B；no_std 去除 std 运行时后减半以上；M1 Rust 等价 LD_PRELOAD 版 272,208 B、旧 C 版 6,496 B 留档）；QA 纯 Rust `libzd_sv.so` 943,392 B（M5 gate 版，未动）；生产 `libzd_jni.so` 14,225,448 B（未动）。
+内嵌启动器 **196,648 B**（M6a 初版 Rust std 版 462,640 B；no_std 去除 std 运行时后减半以上；M1 Rust 等价 LD_PRELOAD 版 272,208 B、旧 C 版 6,496 B 留档）；QA 纯 Rust `libzd_sv.so` 943,392 B（M5 gate 版，未动、不入 APK）；生产 `libzd_jni.so` 14,225,448 B（未动）；QA 候选 APK `app-vseatqaRel.apk` **11,626,465 B**（E4 上一轮 81a2fa3 旧包 11,604,248 B / `c47e6d7b…f1199` 作废对照）。
 
-## 8. B 项：QA 候选 APK 构建（本轮实测仍阻塞 → NOT_RUN，B 未完成）
+## 8. B 项：QA 候选 APK 构建（已完成；B 通过）
 
-**结论：B 未完成。`':app:assembleVseatqaRel'` 未执行，无 QA 候选 APK、无 APK 路径/字节数/SHA-256，包内容/签名/安装冒烟全部 NOT_RUN。首行维持 PARTIAL。** 本轮（2027-01-01T10:06Z–10:11Z）不是只读 `-Status`，而是按 build-lock 的 FIFO/资源闸实测排队，结果仍是超时。
+**结论：B 通过。** 2027-01-01T10:43:03Z–10:48:02Z 在持有 build-lock heavy 槽期间实际构建 `:app:assembleVseatqaRel` 成功（exit 0，`BUILD SUCCESSFUL in 4m 57s`，161/161 tasks executed），产出 QA 候选 APK；包内容、启动器/`libzd_jni.so` 哈希、默认引擎、签名/对齐与真机最小启动/退出冒烟均实测通过（新链运行态见 §8.5 的 NOT_RUN 边界）。
 
-### 8.1 真实排队实测（2027-01-01T10:06:38Z–10:09:41Z，183s，exit=2）
+### 8.1 构建结果
 
-- 命令：`pwsh -NoProfile -File _zd-toolroom\02-build\build-lock.ps1 -Repo C:\Users\guoli\AndroidStudioProjects\wt-zd-vseat-rustify-phase6 -Slots 2 -TimeoutMin 3 -Acquire -Heavy -RunTag ':app:assembleVseatqaRel' -LeaseMin 60`
-- 结果：`exit=2`，`timeout: not enough free RAM (1.4GB < 3.8GB) for -Heavy`；全程未取得槽位、未启动 Gradle、未改动任何锁文件；排队票据已在 finally 中清除（`queue: empty`）。
-- 回声（每 30s）：slot 1 一直为 `pid=23740 host=小信多多 run=1487-local-review ... (alive)`（heartbeat 31–119s，age 40.9→43.6min）；内存闸要求 `max(3GB, 25% × 15.4GB) = 3.84GB`，期间 free RAM 依次 0.9 / 1.0 / 1.1 / 1.1 / 1.2 / 1.3 / 1.4GB，均远低于闸值。
-- 原始输出：`tools/zd-sv/diff/evidence/m6a3_apk_buildlock_attempt.txt`。
+- 命令（phase6 工作树，HEAD `58cee4817b19ac40f5ac10d0fbea7fff4ed071e1`，本轮未改源码/断言/默认；构建前后源码树 clean，产物在忽略目录 `app/build`）：`gradlew.bat :app:assembleVseatqaRel --offline --max-workers=2 --no-build-cache --console=plain`
+- 时间：2027-01-01T10:43:03Z（18:43:03+08:00）→ 2027-01-01T10:48:02Z（18:48:02+08:00），299s；exit 0；`BUILD SUCCESSFUL in 4m 57s`、`161 actionable tasks: 161 executed`（含 `:app:compileVseatqaRelKotlin` / `:app:minifyVseatqaRelWithR8` / `:app:lintVitalVseatqaRel` / `:app:packageVseatqaRel` / `:app:assembleVseatqaRel`）。
+- APK：`app/build/outputs/apk/vseatqaRel/app-vseatqaRel.apk` **11,626,465 B / SHA-256 `9555be729f0902477fbc60649f10b8c9a0f003d71d12ec3151eca7ee754e1de3`**；`output-metadata.json`：applicationId `com.example.zhengdao.term.vseatqa`、variant `vseatqaRel`、versionCode 28 / versionName `0.2.7-qa`。
+- 证据：`tools/zd-sv/diff/evidence/m6a3_apk_build.txt`（完整 Gradle 日志只留临时文件，不提交）。
 
-### 8.2 工具事实：`-Heavy -Run` 在 v13 不会转发 `-Heavy`（本轮改用等价 `-Acquire -Heavy`，未绕过）
+### 8.2 构建锁排队与获取（全程守规：未杀/未绕过他人构建）
 
-- 读 v13 源码 `build-lock.ps1` 第 1330–1333 行：`-Run` 分支递归调用 `-Acquire -RunTag $Run -OwnerPid $PID` 时**未转发 `-Heavy`/`-MinFreeMb`**；因此 `-Heavy -Run ':app:assembleVseatqaRel'` 实际不带内存闸与 heavy 互斥（会绕过对端 heavy 构建的独占）。
-- 本单不绕过、不抢跑、不杀 pid 23740（也未动其 `D:\zd-build\wt-1487-tree` / `D:\zd-build\logs\1487-review.log`），改用 `-Acquire -Heavy` 走完全相同的 FIFO 票据 + 内存闸 + heavy 闸；等超时后如实记 NOT_RUN。
-- 后续要么修工具让 `-Run` 转发 `-Heavy`，要么按 8.5 的 `-Acquire -Heavy` 持槽后手动跑 `gradlew.bat`。
+- 10:05Z 首次 `-Status`：heavy 被 pid 23740（`run=1487-local-review`，`lease=600min` 至 2027-01-01T19:25:42Z，heartbeat alive）持有；slot 1 同主；slot 2 free；free RAM 1.8–2.0GB < 3.84GB。
+- 工具事实（读 v13 源码第 1330–1333 行）：`-Run` 分支递归 `-Acquire` 时未转发 `-Heavy`/`-MinFreeMb`，`-Heavy -Run` 实际会绕过 heavy 互斥与内存闸；本单改用等价 `-Acquire -Heavy`（同一 FIFO 票据 + 内存闸 `max(3GB, 25%×15.4GB)=3.84GB` + heavy 闸），未改共享工具、未 kill 对端进程。
+- 排队过程（前 4 次均 exit=2，票据在 finally 清除，`queue: empty` 复核）：
+  - attempt#1 10:06:38Z–10:09:41Z（183s）：`timeout: not enough free RAM (1.4GB < 3.8GB) for -Heavy`（`m6a3_apk_buildlock_attempt.txt`）
+  - attempt#2 10:16:20Z–10:24:26Z（486s）：free RAM 0.9–1.8GB（`m6a3_apk_buildlock_attempt2.txt`；快照 `m6a3_apk_buildlock_status2.txt`）
+  - attempt#3 10:24:46Z–10:33:51Z（545s）：free RAM 1.3–2.4GB（`m6a3_apk_buildlock_attempt3.txt`；对端日志自 18:00 起停在 `lintAnalyzeDebug`，18:21 推进至 `lintAnalyzeDebugAndroidTest/UnitTest`）
+  - attempt#4 10:34:00Z–10:42:04Z（484s）：free RAM 一度 3.3–3.6GB 仍 <3.84GB；对端 GradleDaemon（pid 18004，`-Xmx4g`，WS 4.5GB）于 18:35 输出 `BUILD SUCCESSFUL in 1h 7m 14s`；`m6a3_apk_buildlock_attempt4.txt`
+  - attempt#5 10:42:21Z–10:42:55Z（34s）：**exit=0**，`queue: YOUR TURN — slot 1 granted`、`heavy: acquired heavy slot`、guard pid 3816、`acquired: slot 1 pid=24236 host=小信多多 run=:app:assembleVseatqaRel`（`m6a3_apk_buildlock_attempt5.txt`）
+- 构建完立即 `-Release -Slot 1`：`released: slot 1 (was pid=3816 ... liveness=alive)`；随后 `-Status`：`slot 1: free / slot 2: free / heavy: free / queue: empty`（过期 `.build-heavy` 由工具自动 parked，未手工删）。
 
-### 8.3 资源与对端快照（2027-01-01T10:10:41Z，`m6a3_apk_buildlock_status.txt`）
+### 8.3 APK 内容与一致性检查（实测，`m6a3_apk_content_check.txt`）
 
-- `build-lock.ps1 -Status`：`slot 1: pid=23740 ... run=1487-local-review ... (alive)`（lock-age 45.0min，hb 59s，lease 600min 至 2027-01-01T19:25:42Z）；`slot 2: free`；`mem: free 1.3GB / total 15.4GB`；`heavy: HELD pid=23740`；`queue: empty`。
-- `.build-heavy`：`host=小信多多 pid=23740 at=2027-01-01T09:25:42.584Z`。
-- 对端进程（只读查看，未干预）：pid 23740 为 `build-lock.ps1 ... -RunTag '1487-local-review' -LeaseMin 600 -Heavy -MinFreeMb 2000 -Hold`；其 GradleDaemon（pid 18004，`-Xmx4g`，工作集 4.5GB）正在跑 `:app:testDebugUnitTest :app:detektWall :app:detektReport :app:lintDebug :app:compileReleaseKotlin`；对端日志 `D:\zd-build\logs\1487-review.log` 459,536 B，mtime 2027-01-01T18:00:13 本地，停在 `lintAnalyzeDebug`。
-- `app/build/outputs/apk` 不存在（`app\build\outputs\apk exists=False`）：无任何 APK 产物可做内容/签名校验。
+- 包结构：82 entries；`lib/` 共 3 项：
+  - `lib/arm64-v8a/libandroidx.graphics.path.so` 10,096 B / `41e9a793c43a0f4fddb19e33f346bace464f30f888ba7b9eaf96294ea115bfb6`（androidx 运行时依赖）
+  - `lib/arm64-v8a/libzd_jni.so` **14,062,776 B / `6864a8f958d63eec264980c522e8d059cb6a7cea4b764376d7b7dfd044eb4edc`**（与 QA jniLibs / PROVENANCE §4 记录逐字节一致）
+  - `lib/arm64-v8a/libzd_sv_launch.so` **196,648 B / `d8193372e9ca73c7ec37544a2b5a3e5277fbe402186734de50f62fba3db10d0f`**（M6a no_std 内嵌引擎版，与 PROVENANCE §4 一致）
+- **`libzd_sv.so`：APK 内 0 项**（所有 ABI；含子串条目计数 0）——旧 C 版与 M5 纯 Rust 档案库均未打包；`libzd_proot.so` 亦不在 QA 包内（badging `native-code: 'arm64-v8a'`）。
+- 包内 `libzd_sv_launch.so` 静态读数（对从 APK 解出的文件）：`ZD_ENGINE_IMPL=rust-m5` 计数 1、`_oracle_c` 字节 0 / dynsym 0、`libzd_sv.so` 字节 0、`LD_PRELOAD` 字节 0、4×LOAD `p_align=0x4000`、DT_NEEDED 仅 `libc.so`。
+- 签名/对齐/badging（build-tools 36.0.0，`m6a3_apk_signature_badging.txt`）：
+  - `apksigner verify --verbose --print-certs`：`Verifies`；v2 scheme true（v1/v3/v4/v3.1 false）；1 signer：`C=US, O=Android, CN=Android Debug`，证书 SHA-256 `44e2fe86b1f62a9fdb2e86805fe0a4dae7cad0c3024dbf6af84d0c45b5a3be18`；exit 0。
+  - `aapt2 dump badging`：`package: name='com.example.zhengdao.term.vseatqa' versionCode='28' versionName='0.2.7-qa'`，minSdk 36 / targetSdk 36，`application-label:'证道终端 QA'`，`launchable-activity: com.example.zhengdao.term.MainActivity`，`native-code: 'arm64-v8a'`；badging 与 xmltree 均无 `debuggable` 属性。
+  - `aapt2 dump xmltree`：`extractNativeLibs=true`（useLegacyPackaging，符合设计）；`zipalign -c -P 16 -v 4`：`Verification successful`（exit 0，含 16KB 页对齐检查）。
 
-### 8.4 候选源件预检（仅源侧前置条件，**不能替代 APK 证据**，见 `m6a3_apk_source_precheck.txt`）
+### 8.4 默认引擎与打包排除核对
 
-- QA jniLibs 输入（HEAD `523c566b29c3315af1a803b43572c18a3f4a1c5e`，本轮未改）：`terminal-core/.../vseatqa/libzd_sv_launch.so` 196,648 B / `d8193372e9ca73c7ec37544a2b5a3e5277fbe402186734de50f62fba3db10d0f`；`terminal-core/.../vseatqa/libzd_sv.so` 943,392 B / `53681f137edf3d25c7ede413472e781f1687e9f8f4d0ad3b8510f12ccd3c9313`（M5 gate 版，仅档案/夹具）；`native-core/.../vseatqa/libzd_jni.so` 14,062,776 B / `6864a8f958d63eec264980c522e8d059cb6a7cea4b764376d7b7dfd044eb4edc`；`native-core/src/main/.../libzd_jni.so` 14,225,448 B / `5d03c795723627940ba69dda7eae4cfe55d3960a55f2a6ef0c8a26bbf06a84da`；`libzd_proot.so` 785,960 B / `c65711968e70a0076d84392e1b3d333d36e8dfb3057f474c3ce862f68fcda6a4`（未动，PROVENANCE/PINNED 门禁通过）。
-- 候选启动器源件静态读数（llvm-readelf/llvm-nm 对源件，不是 APK 内文件）：`ZD_ENGINE_IMPL=rust-m5` 计数 1、`_oracle_c` 0、`libzd_sv.so` / `LD_PRELOAD` 字节 0、4×LOAD `p_align=0x4000`、DT_NEEDED 仅 `libc.so`。
-- `app/build.gradle.kts` 未改：第 97 行 `excludes += "**/libzd_sv.so"` 仍在；`rust/zdjni/src/vseat_backend.rs:14/45` 与 `SessionHostNative.kt:16` 仍为 `ENGINE_LEGACY = 0` 默认。
-- 预检**不等于** APK 内容检查：包内是否 0 个 `libzd_sv.so`、启动器 SHA、`libzd_jni.so` 与 PROVENANCE 一致、apksigner/aapt2、安装冒烟仍未验证。
+- 默认未改（源码 + 构建前后 `git status` clean）：`rust/zdjni/src/vseat_backend.rs:14` `pub const ENGINE_LEGACY: u8 = 0`、`:45` `DEFAULT_ENGINE_MODE = ENGINE_LEGACY`；`SessionHostNative.kt:16` `ENGINE_LEGACY = 0`。
+- 新链仅显式测试开关：QA 变体 `BuildConfig.VSEAT_QA=true` → `SessionManager.start` 走 `startQaVseat`（`configureVseatPlan` 后 `setEngine(ENGINE_VSEAT)`，失败 fail-closed）；生产变体不走该分支。`m6a3_apk_source_precheck.txt`。
+- `app/build.gradle.kts:97` `excludes += "**/libzd_sv.so"` 未改且生效 —— 由 §8.3 APK 内 0 个 `libzd_sv.so` 实测证实。
 
-### 8.5 就绪后的执行口径（未执行，留给能拿到锁的下一轮）
+### 8.5 真机最小启动/退出冒烟（AD3J023824001723，API 37，arm64-v8a；`m6a3_apk_device_smoke.txt`）
 
-- 条件：heavy 槽释放（对端 `-Hold` 退出或 lease 到期）**且** `build-lock.ps1 -Status` 判定 free RAM ≥ 3.84GB，且槽位空闲。
-- 命令（两选一）：
-  1. `-Acquire -Heavy -RunTag ':app:assembleVseatqaRel' -TimeoutMin N -LeaseMin 90` 持槽成功 → 同进程调用 `gradlew.bat :app:assembleVseatqaRel --console=plain` → `-Release -Slot k`；或
-  2. 修好工具 `-Run` 转发 `-Heavy` 后再用 `-Heavy -Run ':app:assembleVseatqaRel'`。
-- 成功后仍需完成交付单 §三 的 1)–5)：包内 lib 清单与 `libzd_sv.so` 为 0、启动器/`libzd_jni.so` SHA 与 PROVENANCE 对账、默认 `ENGINE_LEGACY=0` 与新链显式开关核对、apksigner/aapt2、真机安装冒烟（显式测试开关）与卸载清理，并产出 `m6a3_apk_*` 实测证据后 B 才可判过。
+- 设备租约：`device-lock.ps1 -Acquire -Serial AD3J023824001723`（18:49:40+08:00）→ 完成后 `-Release`（status FREE）。`/sdcard/Download/证道/rootfs/debian-13.8-base-arm64.tar.zst` 原件未动。
+- 安装：`adb install -r app-vseatqaRel.apk` → `Success`；`pm path` = `/data/app/.../com.example.zhengdao.term.vseatqa-.../base.apk`；`dumpsys package`：versionCode 28 / versionName 0.2.7-qa / primaryCpuAbi arm64-v8a。
+- 设备解出的 `lib/arm64/`：`libandroidx.graphics.path.so` 10,096、`libzd_jni.so` 14,062,776、`libzd_sv_launch.so` 196,648 —— 无 `libzd_sv.so`、无 `libzd_proot.so`。
+- 启动：`am start -W -n com.example.zhengdao.term.vseatqa/com.example.zhengdao.term.MainActivity` → `Status: ok`、`LaunchState: COLD`、`TotalTime: 257`；pid 26143；`mCurrentFocus` / `topResumedActivity` 均为该 Activity；nativeloader `Load .../lib/arm64/libzd_jni.so ... ok`；logcat 无 FATAL/SIGSEGV/SIGABRT；截图（临时，不提交）显示 QA 首启引导页（1 授予「所有文件访问」/ 2 安装 Debian 环境 / 3 打开终端，均待完成；按钮 去授权 / 工作台）。
+- 退出：`am force-stop` 后 `ps -A | grep vseatqa` 为空、无崩溃日志。
+- 清理：`adb uninstall` → `Success`；`pm list packages | grep zhengdao` 无 `com.example.zhengdao.term.vseatqa`；设备租约已释放。
+- **新链运行态 NOT_RUN**：本次冒烟未启动终端会话（全新安装无 app filesDir 下 Debian rootfs，QA 构建按设计 fail-closed 拒绝回退），APK 内嵌启动器 `libzd_sv_launch.so` / M5 纯 Rust 引擎未在真机运行；M6a2 static 探针 51/51 读数不作为 APK 运行结果引用。
+
+### 8.6 证据与未执行范围
+
+- 证据：`m6a3_apk_build.txt`、`m6a3_apk_buildlock_attempt.txt` / `attempt2.txt` / `attempt3.txt` / `attempt4.txt` / `attempt5.txt`、`m6a3_apk_buildlock_status2.txt`、`m6a3_apk_content_check.txt`、`m6a3_apk_signature_badging.txt`、`m6a3_apk_device_smoke.txt`、`m6a3_apk_source_precheck.txt`、`m6a3_gates.txt`。
+- 未执行（NOT_RUN）：APK 内新链端到端运行（设备安装 rootfs + 显式开关启动会话 + guest 51 项）、APK 的 E4 对照/性能读数 —— 属 E4/后续阶段，不在 M6a B 项范围。
 
 ## 9. 未做 / 边界（NOT_RUN）
 
 - **E4**：未写预注册、未跑、未改 E4 v1/v2。`ENGINE_LEGACY` 默认仍 0，生产默认路径未切换（切换需用户批准）。
-- **QA/生产候选 APK（B 项）**：NOT_RUN —— §8.1 实测 `-Acquire -Heavy` 排队 183s 超时 exit=2（heavy 被 pid 23740 `1487-local-review` 持有 + free RAM 0.9–1.4GB < 3.84GB）；未取槽、未启动 Gradle、无 APK；APK 内容/签名/安装冒烟均未执行（`check_jni_signatures.py` 仍 NOT_RUN，无 Gradle 产物）。候选 jniLibs 源件与 PROVENANCE 登记见 §8.4（仅源侧预检）。
+- **QA 候选 APK（B 项）**：已完成（§8：APK 11,626,465 B / `9555be72…e1de3`，包内 `libzd_sv.so`=0，签名/对齐/默认/最小冒烟通过）。**未做**：APK 内新链端到端运行（设备 rootfs 安装 + 显式开关启动会话 + guest 51 项）= NOT_RUN；APK 的 E4 对照/性能读数 = NOT_RUN。
 - **契约冻结 / tag / 发版 / push / merge**：未做（本单边界）。`versionCode/versionName` 未动。
-- `check_jni_signatures.py`：NOT_RUN（无 Gradle 产物）。
+- `check_jni_signatures.py`：已通过（88 项一致，见 §6）。
 - 设备侧清理：探针包已 uninstall（pm path 复核无包）；`/data/local/tmp` 调试物已删除；`/sdcard` rootfs 原件未动。本机 `.tmp-build` 不入库。
 
 ## 10. 证据清单（tools/zd-sv/diff/evidence/，不覆盖旧证据）
@@ -108,3 +126,4 @@ PARTIAL（A 真机 static 51/51 已收口：240 更正为 __NR_rt_tgsigqueueinfo
 - 收口复验：`m6a2_static_app_result.txt`（static3 51/51）、`m6a2_static_run_probe.txt`、`m6a2_build_identification.txt`、`m6a2_jnilibs_sha256.txt`；
 - B 项锁证据：`m6a2_buildlock_status.txt`（09:40:20Z 旧读数）；
 - B 项本轮复验（2027-01-01T10:06Z–10:11Z）：`m6a3_apk_buildlock_attempt.txt`（`-Acquire -Heavy` 排队 183s exit=2 原始输出）、`m6a3_apk_buildlock_status.txt`（10:10:41Z 锁/对端/内存快照）、`m6a3_apk_source_precheck.txt`（源侧候选 jniLibs 哈希/启动器静态读数/包装排除/默认引擎，标注 NOT APK）、`m6a3_gates.txt`（静态门禁复跑读数）。
+- B 项完成（2027-01-01T10:43Z–10:52Z）：`m6a3_apk_build.txt`（构建命令/HEAD/exit/APK 字节与 SHA）、`m6a3_apk_buildlock_attempt2.txt`/`attempt3.txt`/`attempt4.txt`/`attempt5.txt` 与 `m6a3_apk_buildlock_status2.txt`（排队至获取/heavy 释放全过程）、`m6a3_apk_content_check.txt`（APK lib 清单/包内启动器静态读数/libzd_sv.so=0）、`m6a3_apk_signature_badging.txt`（apksigner/aapt2/zipalign）、`m6a3_apk_device_smoke.txt`（真机安装/启动/退出/卸载/清理；新链运行态 NOT_RUN）。

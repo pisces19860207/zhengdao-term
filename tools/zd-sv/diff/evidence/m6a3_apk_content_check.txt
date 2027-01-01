@@ -1,0 +1,85 @@
+== APK inspection ==
+apk=C:\Users\guoli\AndroidStudioProjects\wt-zd-vseat-rustify-phase6\app\build\outputs\apk\vseatqaRel\app-vseatqaRel.apk
+bytes=11626465
+sha256=9555be729f0902477fbc60649f10b8c9a0f003d71d12ec3151eca7ee754e1de3
+entries=82
+--- all lib/ entries (name | uncompressed size) ---
+  lib/arm64-v8a/libandroidx.graphics.path.so | 10096
+  lib/arm64-v8a/libzd_jni.so | 14062776
+  lib/arm64-v8a/libzd_sv_launch.so | 196648
+lib_entry_count=3
+libzd_sv.so_present_in_apk=NONE (0 entries)
+contains_substring_libzd_sv.so_entries=0
+--- extracted native libs (sha256 | bytes | entry) ---
+41e9a793c43a0f4fddb19e33f346bace464f30f888ba7b9eaf96294ea115bfb6 | 10096 | lib/arm64-v8a/libandroidx.graphics.path.so
+6864a8f958d63eec264980c522e8d059cb6a7cea4b764376d7b7dfd044eb4edc | 14062776 | lib/arm64-v8a/libzd_jni.so
+d8193372e9ca73c7ec37544a2b5a3e5277fbe402186734de50f62fba3db10d0f | 196648 | lib/arm64-v8a/libzd_sv_launch.so
+--- in-APK libzd_sv_launch.so static checks ---
+bytes_count[ZD_ENGINE_IMPL=rust-m5]=1
+bytes_count[ZD_ENGINE_IMPL=]=1
+bytes_count[_oracle_c]=0
+bytes_count[libzd_sv.so]=0
+bytes_count[LD_PRELOAD]=0
+  Type           Offset   VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align
+  LOAD           0x000000 0x0000000000000000 0x0000000000000000 0x006760 0x006760 R   0x4000
+  LOAD           0x006760 0x000000000000a760 0x000000000000a760 0x027440 0x027440 R E 0x4000
+  LOAD           0x02dbc0 0x0000000000035bc0 0x0000000000035bc0 0x001348 0x002440 RW  0x4000
+  LOAD           0x02ef08 0x000000000003af08 0x000000000003af08 0x000860 0x2885e8 RW  0x4000
+  0x0000000000000001 (NEEDED)       Shared library: [libc.so]
+dynsym_oracle_c_count=0
+--- other entries of interest ---
+  META-INF/com/android/build/gradle/app-metadata.properties
+  META-INF/version-control-info.textproto
+  classes.dex
+  META-INF/androidx.activity_activity-compose.version
+  META-INF/androidx.activity_activity-ktx.version
+  META-INF/androidx.activity_activity.version
+  META-INF/androidx.annotation_annotation-experimental.version
+  META-INF/androidx.arch.core_core-runtime.version
+  META-INF/androidx.autofill_autofill.version
+  META-INF/androidx.compose.animation_animation-core.version
+  META-INF/androidx.compose.animation_animation.version
+  META-INF/androidx.compose.foundation_foundation-layout.version
+  META-INF/androidx.compose.foundation_foundation.version
+  META-INF/androidx.compose.material3_material3.version
+  META-INF/androidx.compose.material_material-icons-core.version
+  META-INF/androidx.compose.material_material-ripple.version
+  META-INF/androidx.compose.runtime_runtime-saveable.version
+  META-INF/androidx.compose.runtime_runtime.version
+  META-INF/androidx.compose.ui_ui-geometry.version
+  META-INF/androidx.compose.ui_ui-graphics.version
+  META-INF/androidx.compose.ui_ui-text.version
+  META-INF/androidx.compose.ui_ui-tooling-preview.version
+  META-INF/androidx.compose.ui_ui-unit.version
+  META-INF/androidx.compose.ui_ui-util.version
+  META-INF/androidx.compose.ui_ui.version
+  META-INF/androidx.core_core-ktx.version
+  META-INF/androidx.core_core-viewtree.version
+  META-INF/androidx.core_core.version
+  META-INF/androidx.customview_customview-poolingcontainer.version
+  META-INF/androidx.emoji2_emoji2.version
+  META-INF/androidx.graphics_graphics-path.version
+  META-INF/androidx.interpolator_interpolator.version
+  META-INF/androidx.lifecycle_lifecycle-livedata-core.version
+  META-INF/androidx.lifecycle_lifecycle-process.version
+  META-INF/androidx.lifecycle_lifecycle-runtime-compose.version
+  META-INF/androidx.lifecycle_lifecycle-runtime-ktx.version
+  META-INF/androidx.lifecycle_lifecycle-runtime.version
+  META-INF/androidx.lifecycle_lifecycle-viewmodel-ktx.version
+  META-INF/androidx.lifecycle_lifecycle-viewmodel-savedstate.version
+  META-INF/androidx.lifecycle_lifecycle-viewmodel.version
+  META-INF/androidx.profileinstaller_profileinstaller.version
+  META-INF/androidx.savedstate_savedstate-ktx.version
+  META-INF/androidx.savedstate_savedstate.version
+  META-INF/androidx.startup_startup-runtime.version
+  META-INF/androidx.tracing_tracing.version
+  META-INF/androidx.versionedparcelable_versionedparcelable.version
+  META-INF/androidx/annotation/annotation/LICENSE.txt
+  META-INF/androidx/collection/collection-ktx/LICENSE.txt
+  META-INF/androidx/collection/collection/LICENSE.txt
+  META-INF/kotlinx_coroutines_android.version
+  META-INF/kotlinx_coroutines_core.version
+  META-INF/services/hs
+  META-INF/services/oa
+  AndroidManifest.xml
+--- end ---

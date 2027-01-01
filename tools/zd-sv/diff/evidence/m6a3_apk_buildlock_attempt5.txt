@@ -1,0 +1,14 @@
+== build-lock queue/acquire attempt #5 (peer gradle BUILD SUCCESSFUL 18:35 local; waiting heavy release + mem >= 3.84GB) ==
+startUtc=2027-01-01T10:42:21Z endUtc=2027-01-01T10:42:55Z elapsedSec=34
+command: build-lock.ps1 -Repo C:\Users\guoli\AndroidStudioProjects\wt-zd-vseat-rustify-phase6 -Slots 2 -TimeoutMin 7 -Acquire -Heavy -RunTag ':app:assembleVseatqaRel' -LeaseMin 90
+exit=0
+| repo: C:\Users\guoli\AndroidStudioProjects\wt-zd-vseat-rustify-phase6
+| ps: 7.7.0 (PSEdition=Core)
+| boot: 2026-12-31T10:05:50Z (UTC), cross-boot cutoff 2026-12-31T10:03:50Z (lock older than this = leftover from a previous boot)
+| 2027-01-01T18:42:22+08:00 waiting: slot 1: pid=23740 host=小信多多 run=1487-local-review owner=小信多多/23740 age=76.7min heartbeat=38s ago (alive)
+| 2027-01-01T18:42:22+08:00 mem: waiting — free RAM 3.5GB < required 3.8GB for -Heavy (drain other builds/daemons first)
+| 2027-01-01T18:42:54+08:00 queue: YOUR TURN (ticket t-1798800142423-24236-uysdr0) — slot 1 granted to :app:assembleVseatqaRel; leaving the queue (next build must take a NEW ticket, 轮过了就重新排队)
+| 2027-01-01T18:42:54+08:00 heavy: acquired heavy slot (pid=24236) — no other full-suite build may run; released on exit
+| guard: pid 3816 keeps slot 1 alive (same-life-same-death; lease 90min when no anchor)
+| release when done: -Release -Slot 1
+| acquired: slot 1 pid=24236 host=小信多多 run=:app:assembleVseatqaRel
