@@ -1,0 +1,22 @@
+# M6c 测试与门禁汇总（2027-01-01）
+
+## Rust
+- `rust/zd_vseat`：`cargo test --offline --locked --quiet` → 46 passed / 0 failed / 0 ignored；`cargo check --offline --locked --target aarch64-linux-android` → 成功（warnings only）
+- `rust/zd_sv_launch`：`cargo test --offline --locked --quiet` → 4 passed / 0 failed；`tools/zd-sv/build-embedded-launcher.sh` 复现 `libzd_sv_launch.so` 196,648 B / `d8193372e9ca73c7ec37544a2b5a3e5277fbe402186734de50f62fba3db10d0f`（与生产/QA jniLibs 逐字节一致，`ZD_ENGINE_IMPL=rust-m5` 1）
+- `rust/zdjni`：`cargo check --offline --locked --target aarch64-linux-android`（NDK r27.2.12479018 windows-x86_64，`TEMP` 指向工作区 `.tmp-build`）→ 成功（warnings only）；host `cargo test` 在本机 Windows 环境因缺少 `dlltool.exe` 无法编译 `libloading`/`windows-sys`（环境限制，与本次 Kotlin/Gradle 改动无关；未改 Rust 源码，入库 `libzd_jni.so` 源码指纹门禁通过）
+
+## Kotlin 单元与 XML
+- `:app:testDebugUnitTest :terminal-core:testDebugUnitTest`（build-lock `-Run`，BUILD SUCCESSFUL 1m6s，81 tasks）
+- XML 汇总：`:app` 24 文件 / 167 tests / 0 failures / 0 errors / 1 skipped；`:terminal-core` 57 文件 / 438 tests / 0 failures / 0 errors / 94 skipped
+- 新增 `VseatCutoverGateTest`：2 tests / 0 failures / 0 errors / 0 skipped（`timestamp=2027-01-01T12:58:21.723Z`），覆盖生产默认选择 vseat 与 rootfs 未安装 fail-closed
+- `SessionHostNativeVseatGateTest`：保留既有 JVM 无 JNI 降级断言
+- 生成 BuildConfig 核对：`terminal-core/.../buildConfig/release/.../BuildConfig.java` `VSEAT_PROD=true; VSEAT_QA=false`；debug `VSEAT_PROD=false; VSEAT_QA=false`（AGP 无 `:terminal-core:testReleaseUnitTest` 任务，生产默认由 release BuildConfig 与构建产物实测确认）
+
+## 静态门禁（m6c_static_gates.txt）
+- `check-security-gates.py`：exit 0（含新增生产 `libzd_sv_launch.so` 登记、PROVENANCE 字节/SHA、`libzd_proot.so` PINNED、双 `libzd_jni.so` `zd-jni-source` 指纹）
+- `check-unsafe.py`：601 处，exit 0
+- `check-purity-and-deps.py`：exit 0
+- `jni_bridge_manifest.py --check`：88 项，exit 0
+- `tools/zd-sv/check-declarations.sh`：`ZD_SV_DECLARATIONS_OK files=47`，exit 0
+- `check_jni_signatures.py`（构建产出 ZdJni.class 后）：`[通过] 88 个 JNI 方法名与完整描述符均一致`，exit 0
+- `git diff --check`：exit 0

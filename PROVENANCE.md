@@ -78,7 +78,8 @@ git 历史在证道主仓，本仓历史从骨架期（第二百四十七批）�
 | 文件 | 模块/来源 | 字节 | SHA256（小写） |
 |---|---|---|---|
 | `terminal-core/.../libzd_proot.so` | `rust/proot` | 785960 | `c65711968e70a0076d84392e1b3d333d36e8dfb3057f474c3ce862f68fcda6a4` |
-| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d` + `rust/session` + `rust/zd_vseat`；候选适配层只读编入第一方 `zd_vpath_launch`，运行时默认关闭；M6a 重编：`build_plan_config` 传 `libzd_sv_launch.so` + 空 preload、`session_config_from_plan` 允许无 `LD_PRELOAD`） | 14225448 | `5d03c795723627940ba69dda7eae4cfe55d3960a55f2a6ef0c8a26bbf06a84da` |
+| `native-core/.../libzd_jni.so` | `rust/zdjni`（静态编入 `rust/core` + `rust/vt` + `rust/pty` + `rust/probe` + `rust/scene3d` + `rust/session` + `rust/zd_vseat`；候选适配层只读编入第一方 `zd_vpath_launch`；M6a 重编：`build_plan_config` 传 `libzd_sv_launch.so` + 空 preload、`session_config_from_plan` 允许无 `LD_PRELOAD`；M6c 未改 Rust 源码/未重编，生产 release 由 Kotlin `VseatCutover` 显式调用 `configureVseatPlan` + `setEngine(ENGINE_VSEAT)` 进入虚席，`ENGINE_LEGACY=0` 保留为显式回退值） | 14225448 | `5d03c795723627940ba69dda7eae4cfe55d3960a55f2a6ef0c8a26bbf06a84da` |
+| `terminal-core/.../libzd_sv_launch.so` | `rust/zd_sv_launch`（M6c 生产默认链：与 QA 完全同一份 M6a no_std 静态内嵌 M5 纯 Rust `zd_sv` 引擎启动器，逐字节复制自 `terminal-core/src/vseatqa/jniLibs/arm64-v8a/`；`ZD_ENGINE_IMPL=rust-m5`、`_oracle_c` 0、无 `LD_PRELOAD`/无 `libzd_sv.so`；release/debug 共享 `src/main/jniLibs` 故均含该文件，仅 release 由 `VSEAT_PROD=true` 默认启用；QA 变体仍用 `src/vseatqa/jniLibs`） | 196648 | `d8193372e9ca73c7ec37544a2b5a3e5277fbe402186734de50f62fba3db10d0f` |
 
 **QA 候选变体产物**（仅 `vseatqa` buildType 使用，不打包进生产 0.2.7；`native-core/src/vseatqa/jniLibs` 与 `terminal-core/src/vseatqa/jniLibs`，由 `rust/zdjni --no-default-features --features vseat-qa` 与 `tools/zd-sv/build-proto.sh` 重建；QA `libzd_jni.so` 编译期移除 `zd_pty`/`zd_session`/`pty_api`/`prootexec_api`，不导出 PTY/prootExec 符号）：
 

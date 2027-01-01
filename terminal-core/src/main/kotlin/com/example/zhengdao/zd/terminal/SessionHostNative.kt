@@ -25,7 +25,8 @@ object SessionHostNative {
 
     /**
      * 配置虚席候选传输参数（仅由虚径 P0-3 启动规划库/受控候选入口调用）。
-     * 本调用不会切换默认引擎；引擎默认仍为 [ENGINE_LEGACY]。
+     * 本调用不会切换引擎；生产 release/QA 入口统一经 [VseatCutover] 决策并显式切到
+     * [ENGINE_VSEAT]，[ENGINE_LEGACY] 保留为显式回退值而非生产默认。
      */
     fun configureVseat(
         launcher: String,
@@ -71,7 +72,7 @@ object SessionHostNative {
         }.getOrDefault(false)
     }
 
-    /** 显式选择后端引擎：0=生产 SessionHost，1=虚席候选（需已配置传输参数）。 */
+    /** 显式选择后端引擎：0=legacy 显式回退（SessionHost），1=生产默认/QA 虚席（需已配置传输参数）。 */
     fun setEngine(engine: Int): Boolean {
         if (!ZdJni.available) return false
         return runCatching { ZdJni.sessionHostSetEngine(engine) == 0 }.getOrDefault(false)

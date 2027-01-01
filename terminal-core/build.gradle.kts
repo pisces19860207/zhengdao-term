@@ -47,23 +47,30 @@ android {
     }
 
     buildFeatures {
-        // QA 变体用编译期开关 BuildConfig.VSEAT_QA 强制走虚席，生产 debug/release 恒 false。
+        // 编译期开关：VSEAT_QA 仅 QA 变体为 true；VSEAT_PROD 仅生产 release 为 true。
+        // 统一由 VseatCutover.ENABLED 决定生产/QA 是否走 Rust 虚席默认，避免散落判断。
         buildConfig = true
     }
 
     buildTypes {
         getByName("debug") {
             buildConfigField("boolean", "VSEAT_QA", "false")
+            buildConfigField("boolean", "VSEAT_PROD", "false")
         }
         getByName("release") {
             buildConfigField("boolean", "VSEAT_QA", "false")
+            // M6c：生产 release 默认使用 Rust vseat（ENGINE_VSEAT），仅本分支候选；
+            // 合入 main/正式切默认仍需用户批准，ENGINE_LEGACY 保留为显式回退值。
+            buildConfigField("boolean", "VSEAT_PROD", "true")
         }
         create("vseatqa") {
             buildConfigField("boolean", "VSEAT_QA", "true")
+            buildConfigField("boolean", "VSEAT_PROD", "false")
         }
         // E4 对照用 R8 变体：与 :app 的 vseatqaRel 同名匹配，虚席强制开关同 vseatqa。
         create("vseatqaRel") {
             buildConfigField("boolean", "VSEAT_QA", "true")
+            buildConfigField("boolean", "VSEAT_PROD", "false")
         }
     }
 

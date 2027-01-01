@@ -790,8 +790,8 @@ class ComposeTerminalActivity : ComponentActivity() {
                     Toast.makeText(this, "启动失败：环境准备没完成（详情见 设置 → 运行日志）", Toast.LENGTH_LONG).show()
                     return@runOnUiThread
                 }
-                if (plan.isFallback && com.example.zhengdao.termcore.BuildConfig.VSEAT_QA) {
-                    // QA 包零 PTY/零 proot：未装 Debian 时不回退系统 shell，只拉起既有安装引导。
+                if (plan.isFallback && com.example.zhengdao.zd.terminal.VseatCutover.ENABLED) {
+                    // 生产默认/QA 虚席：未装 Debian 时不回退系统 shell/PTY，只拉起既有安装引导。
                     fallbackActive = true
                     fallback.value = true
                     promptInstallOnce()

@@ -1,0 +1,30 @@
+# M6c release preflight 2027-01-01 20:59:34+0800
+== device ==
+AD3J023824001723
+17
+== pm list zhengdao before ==
+Error: java.lang.SecurityException: Shell does not have permission to access user 100
+ com.android.server.am.ActivityManagerService.handleIncomingUser:16160 android.app.ActivityManager.handleIncomingUser:5623 com.android.server.pm.PackageManagerShellCommand.translateUserId:4319 
+package:com.example.zhengdao.test
+package:com.example.zhengdao
+== rootfs ==
+total 197464
+-rw-rw---- 1 u0_a158 media_rw 201999860 2026-12-22 02:14 debian-13.8-base-arm64.tar.zst
+da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db  /sdcard/Download/证道/rootfs/debian-13.8-base-arm64.tar.zst
+== install ==
+Performing Streamed Install
+Success
+== pm path ==
+package:/data/app/~~Fkn-0dLiyEQL0DUbRapF6Q==/com.example.zhengdao.term-0-Gwkh-Q51ymOtaM6hvpmg==/base.apk
+== dumpsys ==
+    primaryCpuAbi=arm64-v8a
+    versionCode=28 minSdk=36 targetSdk=36
+    versionName=0.2.7
+== am start ==
+Starting: Intent { cmp=com.example.zhengdao.term/.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.example.zhengdao.term/.MainActivity
+TotalTime: 306
+WaitTime: 312
+Complete

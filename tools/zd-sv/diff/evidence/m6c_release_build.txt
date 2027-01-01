@@ -1,0 +1,11 @@
+# M6c release 生产候选构建记录（2027-01-01 20:49–20:56 +0800）
+
+- 命令：`build-lock.ps1 -Repo C:\Users\guoli\AndroidStudioProjects\wt-zd-vseat-rustify-cutover -Heavy -TimeoutMin 180 -Run ":app:assembleRelease --offline --max-workers=2 --no-build-cache"`（工具房修复版 `-Run` 透传 `-Heavy`/`-MinFreeMb`/`-LeaseMin`，commit 1b6a2ca）
+- 源 HEAD：`4850981653e82019f8fa3e10a240e27f5efef0c3`（本分支未改 Rust 源码，仅 Kotlin/Gradle/PROVENANCE/门禁与新增生产启动器）
+- 排队与获取（未杀/未绕过他人构建）：
+  - 20:49:23–20:51:30 多次 waiting：slot 1 由 pid 24452（`1486-local-review`，alive）持有 heavy，free RAM 3.0–3.8GB < 3.8GB 门槛
+  - 20:52:01 `queue: YOUR TURN (ticket t-1798807763277-20168-5ayayu)`、`heavy: acquired heavy slot (pid=20168)`、`guard: pid 4580`、`acquired: slot 1 pid=20168`
+- 构建：`BUILD SUCCESSFUL in 4m 27s`、`161 actionable tasks: 161 executed`（含 `:app:minifyReleaseWithR8`、`:app:lintVitalRelease`、`:app:packageRelease`、`:app:assembleRelease`、`:app:validateSigningRelease`）；exit 0
+- 产物：`app/build/outputs/apk/release/app-release.apk` **12,001,051 B / SHA-256 `25ed7c09cd09fe76c500ece57cd6dd3954c45b72d2729910aba9d94d658ef8fe`**
+- 构建完立即 `-Release -Slot 1`：`released: slot 1 (was pid=20168 ... liveness=alive)`；未抢锁、未杀对端进程
+- 签名密钥：从既有环境变量 `ZHENGDAO_KEYSTORE_PASSWORD` / `ZHENGDAO_KEY_PASSWORD` 读取，未打印/未写入仓库；正式证书 `CN=Zhengdao, O=Zhengdao, C=CN`，SHA-256 `b93169f2…c86ec2`

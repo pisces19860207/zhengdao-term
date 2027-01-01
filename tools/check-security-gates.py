@@ -41,6 +41,8 @@ SKIP_DIRS = {
 ALLOWED_NATIVE = {
     "native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so",
     "terminal-core/src/main/jniLibs/arm64-v8a/libzd_proot.so",
+    # M6c：生产默认 Rust vseat 的 no_std 静态内嵌引擎启动器（与 QA 同指纹第一方产物）。
+    "terminal-core/src/main/jniLibs/arm64-v8a/libzd_sv_launch.so",
 }
 # QA 候选变体独立 jniLibs（仅 vseatqa buildType 使用；与生产主 jniLibs 隔离）。
 QA_ALLOWED_NATIVE = {
@@ -198,7 +200,7 @@ if not prov_path.is_file():
 else:
     for line in prov_path.read_text(encoding="utf-8").splitlines():
         m = re.match(
-            r"^\|\s*`[^`]*/(libzd_(?:jni|proot)\.so)`\s*\|\s*[^|]+\|\s*(\d+)\s*\|\s*`([0-9a-f]{64})`\s*\|\s*$",
+            r"^\|\s*`[^`]*/(libzd_(?:jni|proot|sv_launch)\.so)`\s*\|\s*[^|]+\|\s*(\d+)\s*\|\s*`([0-9a-f]{64})`\s*\|\s*$",
             line.strip(),
         )
         if not m:
@@ -316,7 +318,7 @@ if qa_jni_path in qa_jni:
             err("QA 启动器含 C oracle 符号", "libzd_sv_launch.so 不得含 _oracle_c")
 
 if actual_so and provenance_rows:
-    ok("原生产物：jniLibs 仅两个第一方 aarch64 .so，PROVENANCE/PINNED/JNI 源码指纹一致")
+    ok("原生产物：jniLibs 仅第一方 aarch64 .so（libzd_jni/libzd_proot/libzd_sv_launch），PROVENANCE/PINNED/JNI 源码指纹一致")
 if qa_jni and qa_jni_path in qa_jni:
     ok("QA 变体产物：vseatqa jniLibs 仅 libzd_jni/libzd_sv/libzd_sv_launch，无 PTY/prootExec 导出")
 

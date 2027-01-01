@@ -1,0 +1,22 @@
+== ps -A ==
+u0_a324       9105  1790   17789112 226344 0                   0 S com.example.zhengdao.term
+u0_a324      10504  9105   12379100   8512 0                   0 S libzd_sv_launch.so
+== logcat engine ==
+01-01 21:00:34.420  3118  4405 I WifiNl80211Manager: Noise: -96, Snr: 45, Chload: 84, rssi: -51, txBitrate: 864, rxBitrate: 1297, frequency: 5240, UlDelay: 1, currentTxBytes: 1044528255, currentTxPackets: 3809317, currentTxFailed: 788, currentRxBytes: -1684033571, currentRxPackets: 8724331
+01-01 21:00:37.443  3118  4405 I WifiNl80211Manager: Noise: -96, Snr: 45, Chload: 84, rssi: -51, txBitrate: 720, rxBitrate: 1297, frequency: 5240, UlDelay: 0, currentTxBytes: 1044731215, currentTxPackets: 3809503, currentTxFailed: 788, currentRxBytes: -1684026430, currentRxPackets: 8724381
+01-01 21:00:37.684  3118  4401 E WifiEnhanceUtils: Failed to get pkgName from 99100 ,pkgNames is null or empty
+01-01 21:00:37.839 10549 10549 E screencap: open libged_kpi.so failed
+01-01 21:00:37.851 10549 10549 E screencap: get xml failed. Use the default path
+01-01 21:00:37.851 10549 10549 E screencap: load xml(xmlfile= SR_control.xml ) failed
+01-01 21:00:37.851 10549 10549 E HnAVStageEnhancements: parse config.xml failed
+01-01 21:00:37.851 10549 10549 E screencap: get xml failed. Use the default path
+01-01 21:00:37.851 10549 10549 E screencap: load xml(xmlfile= AISRfilter_load_config.xml ) failed
+01-01 21:00:37.851 10549 10549 E HnAVStageEnhancements: parse AISRfilter_load_config.xml failed
+01-01 21:00:37.856 10549 10549 E screencap: get xml failed. Use the default path
+01-01 21:00:37.856 10549 10549 E screencap: load xml(xmlfile= SR_control.xml ) failed
+01-01 21:00:37.856 10549 10549 E HnAVStageEnhancements: parse config.xml failed
+01-01 21:00:37.856 10549 10549 E screencap: get xml failed. Use the default path
+01-01 21:00:37.856 10549 10549 E screencap: load xml(xmlfile= AISRfilter_load_config.xml ) failed
+01-01 21:00:37.856 10549 10549 E HnAVStageEnhancements: parse AISRfilter_load_config.xml failed
+01-01 21:00:38.714  4952  7614 E CHR_ChrCore: autoGetCommonInfo: commonParamType match fails!
+01-01 21:00:38.724  7335  7335 I adbd    : adbd service requested 'shell,v2,TERM=dumb,raw:logcat -d -t 4000 | grep -iE 'libzd_sv_launch|libzd_proot|ZD_ENGINE|VSEAT|虚席|sessionHost|fail' | tail -50'

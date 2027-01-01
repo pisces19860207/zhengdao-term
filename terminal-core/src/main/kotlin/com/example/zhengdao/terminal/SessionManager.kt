@@ -8,12 +8,12 @@ import androidx.core.content.edit
 import com.example.zhengdao.core.AppPrefs
 import com.example.zhengdao.core.RunLog
 import com.example.zhengdao.core.ZhengdaoDirs
-import com.example.zhengdao.termcore.BuildConfig
 import com.example.zhengdao.zd.terminal.SemanticCommandTracker
 import com.example.zhengdao.zd.terminal.SessionHostNative
 import com.example.zhengdao.zd.terminal.TerminalCommandTimeline
 import com.example.zhengdao.zd.terminal.TerminalSession
 import com.example.zhengdao.zd.terminal.TerminalSessionClient
+import com.example.zhengdao.zd.terminal.VseatCutover
 import java.io.File
 
 /**
@@ -189,22 +189,23 @@ object SessionManager {
      * 两者互不依赖（plan 只读文件系统状态、kill 只动进程）⇒ 交换无副作用。
      */
     fun prepareLaunchPlan(context: Context): ProotLauncher.LaunchPlan {
-        if (BuildConfig.VSEAT_QA) return buildQaLaunchPlan(context)
+        if (VseatCutover.ENABLED) return buildVseatLaunchPlan(context)
         return ProotLauncher.buildLaunchPlan(context)
     }
 
     /**
-     * QA 变体不执行 proot 的 `runtime.prepare_launch`（QA APK 不含 libzd_proot.so，
-     * 也不使用旧 PTY）。这里只检查真实 Debian rootfs 就绪标记：未就绪返回
-     * `isFallback=true` 供页面拉起既有安装流程，但 [start] 会 fail-closed 拒绝启动，
-     * 绝不回退系统 shell。
+     * 生产 release / QA 虚席路径不执行 proot 的 `runtime.prepare_launch`（生产 release
+     * 仍保留 libzd_proot.so 但不经它启动会话，也不使用旧 PTY）。这里只检查真实 Debian
+     * rootfs 就绪标记：未就绪返回 `isFallback=true` 供页面拉起既有安装流程，但 [start]
+     * 会 fail-closed 拒绝启动，绝不回退系统 shell/PTY。
      */
-    private fun buildQaLaunchPlan(context: Context): ProotLauncher.LaunchPlan {
+    private fun buildVseatLaunchPlan(context: Context): ProotLauncher.LaunchPlan {
         val ready = File(context.filesDir, "rootfs/.zhengdao-rootfs-ok").isFile
         return ProotLauncher.LaunchPlan("", emptyArray(), emptyArray(), isFallback = !ready)
     }
 
-    private fun startQaVseat(context: Context): Pair<Long, SessionHostNative.Spawned> {
+    private fun startVseat(context: Context): Pair<Long, SessionHostNative.Spawned> {
+        val label = if (VseatCutover.QA_SWITCH) "QA" else "生产"
         val files = context.filesDir
         val nativeDir = File(context.applicationInfo.nativeLibraryDir)
         var flags = 4 // fake_root：等价生产 proot -0
@@ -224,21 +225,21 @@ object SessionManager {
             seatDir = File(files, "zd-vseat").absolutePath,
         )
         if (!configured) {
-            RunLog.log("QA：sessionHostConfigureVseatPlan 失败（plan_launch/启动规划拒绝）：${SessionHostNative.lastPlanError ?: "未知错误"}")
-            throw IllegalStateException("QA 虚席启动规划失败（plan_launch 未通过）")
+            RunLog.log("$label：sessionHostConfigureVseatPlan 失败（plan_launch/启动规划拒绝）：${SessionHostNative.lastPlanError ?: "未知错误"}")
+            throw IllegalStateException("$label 虚席启动规划失败（plan_launch 未通过，无回退）")
         }
         if (!SessionHostNative.setEngine(SessionHostNative.ENGINE_VSEAT) ||
             SessionHostNative.engine() != SessionHostNative.ENGINE_VSEAT
         ) {
-            RunLog.log("QA：切换虚席引擎失败 engine=${SessionHostNative.engine()}")
-            throw IllegalStateException("QA 虚席引擎不可用")
+            RunLog.log("$label：切换虚席引擎失败 engine=${SessionHostNative.engine()}")
+            throw IllegalStateException("$label 虚席引擎不可用（无回退）")
         }
         val created = SessionHostNative.create(
             "", files.absolutePath, emptyArray(), emptyArray(),
             INITIAL_ROWS, INITIAL_COLS, INITIAL_CELL_W, INITIAL_CELL_H,
         ) ?: run {
-            RunLog.log("QA：sessionHostCreate 返回 null（虚席启动失败，无回退）")
-            throw IllegalStateException("QA 虚席会话创建失败")
+            RunLog.log("$label：sessionHostCreate 返回 null（虚席启动失败，无回退）")
+            throw IllegalStateException("$label 虚席会话创建失败")
         }
         return created
     }
@@ -256,14 +257,12 @@ object SessionManager {
         val hostCwd = context.filesDir.absolutePath
         val p: ProotLauncher.LaunchPlan
         val created: Pair<Long, SessionHostNative.Spawned>
-        if (BuildConfig.VSEAT_QA) {
-            val qaPlan = plan ?: buildQaLaunchPlan(context)
-            if (qaPlan.isFallback) {
-                RunLog.log("QA：Debian rootfs 未安装，拒绝回退系统 shell/PTY")
-                throw IllegalStateException("QA 构建需要先安装 Debian rootfs，禁止回退旧 shell")
-            }
+        if (VseatCutover.ENABLED) {
+            val label = if (VseatCutover.QA_SWITCH) "QA" else "生产"
+            val vseatPlan = plan ?: buildVseatLaunchPlan(context)
+            VseatCutover.requireRootfsReady(!vseatPlan.isFallback, label)
             p = ProotLauncher.LaunchPlan("", emptyArray(), emptyArray(), isFallback = false)
-            created = startQaVseat(context)
+            created = startVseat(context)
         } else {
             p = plan ?: ProotLauncher.buildLaunchPlan(context)
             // P0：会话由自研 Rust 宿主（zd_session）托管——主 pane 立即启动 proot→guest bash，
@@ -307,8 +306,9 @@ object SessionManager {
         // #10：日志**排在**前台服务之前——startForegroundService 抛异常时，
         // 「会话启动」这条必须已经落盘（以前它排在后面，抛了就什么都没有）。
         RunLog.log(
-            if (BuildConfig.VSEAT_QA) {
-                "会话启动（虚席 QA：zd_vpath_launch + vseat-host + zd_vt）agent=${currentAgentId ?: "-"} " +
+            if (VseatCutover.ENABLED) {
+                val mode = if (VseatCutover.QA_SWITCH) "虚席 QA" else "生产默认虚席 ENGINE_VSEAT"
+                "会话启动（$mode：zd_vpath_launch + vseat-host + zd_vt）agent=${currentAgentId ?: "-"} " +
                     "isFallback=false pane=${spawned.paneId} pid=${spawned.pid}"
             } else {
                 "会话启动（zd_session 宿主 + zd_vt + zd_pty）agent=${currentAgentId ?: "-"} " +

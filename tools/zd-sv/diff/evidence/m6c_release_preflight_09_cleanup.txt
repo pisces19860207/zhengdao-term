@@ -1,0 +1,14 @@
+# M6c release preflight cleanup 2027-01-01 21:01:16+0800
+== uninstall ==
+Success
+== pm list ==
+package:com.example.zhengdao.test
+package:com.example.zhengdao
+Error: java.lang.SecurityException: Shell does not have permission to access user 100
+ com.android.server.am.ActivityManagerService.handleIncomingUser:16160 android.app.ActivityManager.handleIncomingUser:5623 com.android.server.pm.PackageManagerShellCommand.translateUserId:4319 
+== rm temp ==
+== rootfs intact ==
+total 197464
+-rw-rw---- 1 u0_a158 media_rw 201999860 2026-12-22 02:14 debian-13.8-base-arm64.tar.zst
+da37be1dc4d1388c4ce3aae17cf98817e504712e23ba7b5415d918cbd0a341db  /sdcard/Download/证道/rootfs/debian-13.8-base-arm64.tar.zst
+== ps residue ==

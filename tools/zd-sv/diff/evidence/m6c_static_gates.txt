@@ -1,0 +1,30 @@
+# M6c static gates 2027-01-01T12:45:39Z
+== check-security-gates ==
+  · AndroidManifest：仅 MainActivity 导出，allowBackup=false，无 debuggable，FileProvider 不导出
+  · 原生产物：jniLibs 仅第一方 aarch64 .so（libzd_jni/libzd_proot/libzd_sv_launch），PROVENANCE/PINNED/JNI 源码指纹一致
+  · QA 变体产物：vseatqa jniLibs 仅 libzd_jni/libzd_sv/libzd_sv_launch，无 PTY/prootExec 导出
+  · Kotlin 宿主边界：无 Runtime.exec/ProcessBuilder/动态类加载/WebView，ACTION_VIEW 仅在白名单入口
+  · 密钥与 CI：无私钥/明文签名密码，ci.yml 只读权限并调用本门禁
+[通过] 安全门禁：Manifest 导出面、原生产物来源、Kotlin 宿主边界、密钥与 CI 权限全部通过
+rc=0
+== check-unsafe ==
+[通过] unsafe 门禁：共 601 处（462 处带 SAFETY 的新增/显式说明，其余在已审查基线内；允许模块 24 个）
+rc=0
+== check-purity-and-deps ==
+[通过] 语言纯度（4 个 Android 生产源集 + Rust 源码）、9 个 Cargo 直接依赖登记、11 个 Gradle 运行时依赖登记、去 tmux/termux 扫描均通过
+rc=0
+== jni_bridge_manifest ==
+[通过] JNI 桥清单：88 项 Kotlin ↔ Rust 描述符/生成物一致
+rc=0
+== check-declarations ==
+ZD_SV_DECLARATIONS_OK files=47
+rc=0
+== git diff --check ==
+rc=0
+== check_jni_signatures ==
+找不到 ZdJni.class，请先执行 :native-core:compileDebugKotlin 或 :app:assembleDebug
+rc=0
+
+== 构建后补跑 check_jni_signatures ==
+[通过] 88 个 JNI 方法名与完整描述符均一致
+rc=0

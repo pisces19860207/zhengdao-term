@@ -1,0 +1,155 @@
+# M6c release APK 内容/签名核验 2027-01-01 21:02:03+0800
+== APK ==
+app/build/outputs/apk/release/app-release.apk 12001051
+25ed7c09cd09fe76c500ece57cd6dd3954c45b72d2729910aba9d94d658ef8fe *app/build/outputs/apk/release/app-release.apk
+== output-metadata ==
+{
+  "version": 3,
+  "artifactType": {
+    "type": "APK",
+    "kind": "Directory"
+  },
+  "applicationId": "com.example.zhengdao.term",
+  "variantName": "release",
+  "elements": [
+    {
+      "type": "SINGLE",
+      "filters": [],
+      "attributes": [],
+      "versionCode": 28,
+      "versionName": "0.2.7",
+      "outputFile": "app-release.apk"
+    }
+  ],
+  "elementType": "File",
+  "baselineProfiles": [
+    {
+      "minApi": 28,
+      "maxApi": 30,
+      "baselineProfiles": [
+        "baselineProfiles/1/app-release.dm"
+      ]
+    },
+    {
+      "minApi": 31,
+      "maxApi": 2147483647,
+      "baselineProfiles": [
+        "baselineProfiles/0/app-release.dm"
+      ]
+    }
+  ],
+  "minSdkVersionForDexing": 36
+}== apksigner ==
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Number of signers: 1
+Signer #1 certificate DN: CN=Zhengdao, O=Zhengdao, C=CN
+Signer #1 certificate SHA-256 digest: b93169f211c6b3d9fdae36b2c614c23bef28eae3582e4d8bca0657c27ac86ec2
+Signer #1 key algorithm: RSA
+Signer #1 key size (bits): 4096
+== badging ==
+package: name='com.example.zhengdao.term' versionCode='28' versionName='0.2.7' platformBuildVersionName='17' platformBuildVersionCode='37' compileSdkVersion='37' compileSdkVersionCodename='17'
+application-label:'证道终端'
+application-label-af:'证道终端'
+application-label-am:'证道终端'
+application-label-ar:'证道终端'
+application-label-as:'证道终端'
+application-label-az:'证道终端'
+application-label-be:'证道终端'
+application-label-bg:'证道终端'
+application-label-bn:'证道终端'
+application-label-bs:'证道终端'
+application-label-ca:'证道终端'
+application-label-cs:'证道终端'
+application-label-da:'证道终端'
+application-label-de:'证道终端'
+application-label-el:'证道终端'
+application-label-en:'Zhengdao Terminal'
+application-label-en-AU:'Zhengdao Terminal'
+application-label-en-CA:'Zhengdao Terminal'
+application-label-en-GB:'Zhengdao Terminal'
+application-label-en-IN:'Zhengdao Terminal'
+application-label-en-XC:'Zhengdao Terminal'
+application-label-es:'证道终端'
+application-label-es-US:'证道终端'
+application-label-et:'证道终端'
+application-label-eu:'证道终端'
+application-label-fa:'证道终端'
+application-label-fi:'证道终端'
+application-label-fr:'证道终端'
+application-label-fr-CA:'证道终端'
+application-label-gl:'证道终端'
+application-label-gu:'证道终端'
+application-label-hi:'证道终端'
+application-label-hr:'证道终端'
+application-label-hu:'证道终端'
+application-label-hy:'证道终端'
+application-label-in:'证道终端'
+application-label-is:'证道终端'
+application-label-it:'证道终端'
+application-label-iw:'证道终端'
+application-label-ja:'证道终端'
+application-label-ka:'证道终端'
+application-label-kk:'证道终端'
+application-label-km:'证道终端'
+application-label-kn:'证道终端'
+application-label-ko:'证道终端'
+application-label-ky:'证道终端'
+application-label-lo:'证道终端'
+application-label-lt:'证道终端'
+application-label-lv:'证道终端'
+application-label-mk:'证道终端'
+application-label-ml:'证道终端'
+application-label-mn:'证道终端'
+application-label-mr:'证道终端'
+application-label-ms:'证道终端'
+application-label-my:'证道终端'
+application-label-nb:'证道终端'
+application-label-ne:'证道终端'
+application-label-nl:'证道终端'
+application-label-or:'证道终端'
+application-label-pa:'证道终端'
+application-label-pl:'证道终端'
+application-label-pt:'证道终端'
+application-label-pt-BR:'证道终端'
+application-label-pt-PT:'证道终端'
+application-label-ro:'证道终端'
+application-label-ru:'证道终端'
+application-label-si:'证道终端'
+application-label-sk:'证道终端'
+application-label-sl:'证道终端'
+application-label-sq:'证道终端'
+application-label-sr:'证道终端'
+application-label-sr-Latn:'证道终端'
+application-label-sv:'证道终端'
+application-label-sw:'证道终端'
+application-label-ta:'证道终端'
+application-label-te:'证道终端'
+application-label-th:'证道终端'
+application-label-tl:'证道终端'
+application-label-tr:'证道终端'
+application-label-uk:'证道终端'
+application-label-ur:'证道终端'
+application-label-uz:'证道终端'
+application-label-vi:'证道终端'
+application-label-zh-CN:'证道终端'
+application-label-zh-HK:'证道终端'
+application-label-zh-TW:'证道终端'
+application-label-zu:'证道终端'
+launchable-activity: name='com.example.zhengdao.term.MainActivity'  label='证道终端' icon=''
+native-code: 'arm64-v8a'
+== zipalign ==
+Verification successful
+lib/arm64-v8a/libandroidx.graphics.path.so 10096 41e9a793c43a0f4fddb19e33f346bace464f30f888ba7b9eaf96294ea115bfb6
+lib/arm64-v8a/libzd_jni.so 14225448 5d03c795723627940ba69dda7eae4cfe55d3960a55f2a6ef0c8a26bbf06a84da
+lib/arm64-v8a/libzd_proot.so 785960 c65711968e70a0076d84392e1b3d333d36e8dfb3057f474c3ce862f68fcda6a4
+lib/arm64-v8a/libzd_sv_launch.so 196648 d8193372e9ca73c7ec37544a2b5a3e5277fbe402186734de50f62fba3db10d0f
+entries 83
+contains libzd_sv.so 0
+contains zd_sv.c 0
+contains zd_sv_launch.c 0
+launcher rust-m5 1 _oracle_c 0 libzd_sv.so 0 LD_PRELOAD 0
