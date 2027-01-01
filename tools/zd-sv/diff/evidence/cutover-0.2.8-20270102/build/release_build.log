@@ -1,0 +1,235 @@
+BUILD_START=2027-01-02T00:16:16.3569891+08:00
+repo: D:\zd-wt\wt-zd-vseat-release-20270102
+ps: 7.7.0 (PSEdition=Core)
+boot: 2026-12-31T10:05:50Z (UTC), cross-boot cutoff 2026-12-31T10:03:50Z (lock older than this = leftover from a previous boot)
+repo: D:\zd-wt\wt-zd-vseat-release-20270102
+ps: 7.7.0 (PSEdition=Core)
+anchor: lock binds to pid 25452 (proc start 2027-01-01T16:16:16.397Z) — guard will keep the slot while that process lives
+boot: 2026-12-31T10:05:50Z (UTC), cross-boot cutoff 2026-12-31T10:03:50Z (lock older than this = leftover from a previous boot)
+2027-01-02T00:16:18+08:00 queue: YOUR TURN (ticket t-1798820178053-25452-vcokm7) — slot 1 granted to :app:assembleRelease --offline --max-workers=2 --no-build-cache; leaving the queue (next build must take a NEW ticket, 轮过了就重新排队)
+2027-01-02T00:16:18+08:00 heavy: acquired heavy slot (pid=25452) — no other full-suite build may run; released on exit
+guard: pid 1972 keeps slot 1 alive (same-life-same-death; lease 120min when no anchor)
+release when done: -Release -Slot 1
+acquired: slot 1 pid=25452 host=小信多多 run=:app:assembleRelease --offline --max-workers=2 --no-build-cache
+Calculating task graph as no cached configuration is available for tasks: :app:assembleRelease
+
+> Configure project :app
+WARNING: The option setting 'android.aapt2FromMavenOverride=C:/Users/guoli/AppData/Local/Android/Sdk/build-tools/36.0.0/aapt2.exe' is experimental.
+Add android.sync.suppressAgpWarnings=UNSUPPORTED_PROJECT_OPTION_USE to the gradle.properties file to suppress this warning.
+
+> Task :app:preBuild UP-TO-DATE
+> Task :core:preBuild UP-TO-DATE
+> Task :app:preReleaseBuild UP-TO-DATE
+> Task :core:preReleaseBuild UP-TO-DATE
+> Task :core:mergeReleaseJniLibFolders
+> Task :app:mergeReleaseJniLibFolders
+> Task :native-core:preBuild UP-TO-DATE
+> Task :native-core:preReleaseBuild UP-TO-DATE
+> Task :core:mergeReleaseNativeLibs NO-SOURCE
+> Task :core:copyReleaseJniLibsProjectOnly
+> Task :terminal-core:preBuild UP-TO-DATE
+> Task :terminal-core:preReleaseBuild UP-TO-DATE
+> Task :terminal-core:mergeReleaseJniLibFolders
+> Task :native-core:mergeReleaseJniLibFolders
+> Task :terminal-core:mergeReleaseNativeLibs
+> Task :native-core:mergeReleaseNativeLibs
+> Task :terminal-core:copyReleaseJniLibsProjectOnly
+> Task :core:generateReleaseBuildConfig
+> Task :core:generateReleaseResources
+> Task :native-core:copyReleaseJniLibsProjectOnly
+> Task :core:packageReleaseResources
+> Task :core:processReleaseNavigationResources
+> Task :core:parseReleaseLocalResources
+> Task :core:generateReleaseRFile
+> Task :native-core:generateReleaseResources
+> Task :native-core:packageReleaseResources
+> Task :native-core:processReleaseNavigationResources
+> Task :native-core:parseReleaseLocalResources
+> Task :native-core:generateReleaseRFile
+> Task :app:mergeReleaseNativeLibs
+
+> Task :app:stripReleaseDebugSymbols
+Unable to strip the following libraries, packaging them as they are: libandroidx.graphics.path.so, libzd_jni.so, libzd_proot.so, libzd_sv_launch.so. Run with --info option to learn more.
+
+> Task :app:extractReleaseNativeSymbolTables
+> Task :app:mergeReleaseNativeDebugMetadata NO-SOURCE
+> Task :native-core:javaPreCompileRelease
+> Task :core:javaPreCompileRelease
+> Task :terminal-core:generateReleaseBuildConfig
+> Task :terminal-core:generateReleaseResources
+> Task :terminal-core:packageReleaseResources
+> Task :terminal-core:processReleaseNavigationResources
+> Task :terminal-core:parseReleaseLocalResources
+> Task :terminal-core:generateReleaseRFile
+> Task :terminal-core:javaPreCompileRelease
+> Task :app:checkReleaseDuplicateClasses
+> Task :app:generateReleaseBuildConfig
+> Task :app:generateReleaseResValues
+> Task :app:generateReleaseResources
+> Task :app:packageReleaseResources
+> Task :app:processReleaseNavigationResources
+> Task :app:parseReleaseLocalResources
+> Task :app:generateReleaseRFile
+> Task :app:javaPreCompileRelease
+> Task :core:prepareReleaseArtProfile
+> Task :native-core:prepareReleaseArtProfile
+> Task :terminal-core:prepareReleaseArtProfile
+> Task :app:mergeReleaseArtProfile
+> Task :core:writeReleaseAarMetadata
+> Task :native-core:writeReleaseAarMetadata
+> Task :terminal-core:writeReleaseAarMetadata
+> Task :app:checkReleaseAarMetadata
+> Task :app:mapReleaseSourceSetPaths
+> Task :app:compileReleaseNavigationResources
+> Task :native-core:compileReleaseKotlin
+> Task :native-core:compileReleaseJavaWithJavac NO-SOURCE
+> Task :native-core:bundleLibCompileToJarRelease
+> Task :core:compileReleaseKotlin
+> Task :core:compileReleaseJavaWithJavac
+> Task :core:bundleLibCompileToJarRelease
+> Task :app:mergeReleaseResources
+> Task :core:mergeReleaseGeneratedProguardFiles
+> Task :core:exportReleaseConsumerProguardFiles
+> Task :native-core:mergeReleaseGeneratedProguardFiles
+> Task :native-core:exportReleaseConsumerProguardFiles
+> Task :app:createReleaseCompatibleScreenManifests
+> Task :app:extractDeepLinksRelease
+> Task :core:extractDeepLinksRelease
+> Task :core:processReleaseManifest
+> Task :native-core:extractDeepLinksRelease
+> Task :native-core:processReleaseManifest
+> Task :terminal-core:extractDeepLinksRelease
+> Task :terminal-core:processReleaseManifest
+> Task :app:processReleaseMainManifest
+> Task :app:processReleaseManifest
+> Task :app:processReleaseManifestForPackage
+> Task :core:mapReleaseSourceSetPaths
+> Task :core:compileReleaseLibraryResources
+> Task :native-core:mapReleaseSourceSetPaths
+> Task :native-core:compileReleaseLibraryResources
+> Task :terminal-core:mapReleaseSourceSetPaths
+> Task :terminal-core:compileReleaseLibraryResources
+> Task :app:processReleaseResources
+> Task :core:bundleLibRuntimeToJarRelease
+> Task :native-core:bundleLibRuntimeToJarRelease
+> Task :app:extractProguardFiles
+> Task :core:processReleaseJavaRes
+> Task :native-core:processReleaseJavaRes
+> Task :app:mergeReleaseStartupProfile
+> Task :app:generateReleaseAssets UP-TO-DATE
+> Task :core:generateReleaseAssets UP-TO-DATE
+> Task :core:mergeReleaseAssets
+> Task :native-core:generateReleaseAssets UP-TO-DATE
+> Task :native-core:mergeReleaseAssets
+> Task :terminal-core:generateReleaseAssets UP-TO-DATE
+> Task :terminal-core:mergeReleaseAssets
+> Task :app:mergeReleaseAssets
+> Task :app:compressReleaseAssets
+> Task :app:extractReleaseVersionControlInfo
+> Task :core:createFullJarRelease
+> Task :core:extractProguardFiles
+> Task :native-core:createFullJarRelease
+> Task :native-core:extractProguardFiles
+> Task :native-core:generateReleaseLintModel
+> Task :native-core:prepareLintJarForPublish
+> Task :core:generateReleaseLintModel
+> Task :core:prepareLintJarForPublish
+> Task :terminal-core:extractProguardFiles
+> Task :terminal-core:prepareLintJarForPublish
+> Task :terminal-core:checkReleaseAarMetadata
+> Task :terminal-core:extractDeepLinksForAarRelease
+> Task :terminal-core:extractReleaseAnnotations
+> Task :core:checkReleaseAarMetadata
+> Task :core:extractDeepLinksForAarRelease
+> Task :core:extractReleaseAnnotations
+> Task :core:mergeReleaseConsumerProguardFiles
+> Task :core:mergeReleaseJavaResource
+> Task :core:syncReleaseLibJars
+> Task :core:bundleReleaseLocalLintAar
+> Task :native-core:checkReleaseAarMetadata
+> Task :native-core:extractDeepLinksForAarRelease
+> Task :native-core:extractReleaseAnnotations
+> Task :native-core:mergeReleaseConsumerProguardFiles
+> Task :native-core:mergeReleaseJavaResource
+> Task :native-core:syncReleaseLibJars
+> Task :native-core:bundleReleaseLocalLintAar
+> Task :native-core:writeReleaseLintModelMetadata
+
+> Task :terminal-core:compileReleaseKotlin
+w: file:///D:/zd-wt/wt-zd-vseat-release-20270102/terminal-core/src/main/kotlin/com/example/zhengdao/terminal/SessionService.kt:425:14 'fun addAction(p0: Int, p1: CharSequence!, p2: PendingIntent!): Notification.Builder!' is deprecated. Deprecated in Java.
+w: file:///D:/zd-wt/wt-zd-vseat-release-20270102/terminal-core/src/main/kotlin/com/example/zhengdao/terminal/SessionService.kt:426:14 'fun addAction(p0: Int, p1: CharSequence!, p2: PendingIntent!): Notification.Builder!' is deprecated. Deprecated in Java.
+
+> Task :terminal-core:compileReleaseJavaWithJavac
+> Task :terminal-core:mergeReleaseGeneratedProguardFiles
+> Task :terminal-core:exportReleaseConsumerProguardFiles
+> Task :terminal-core:bundleLibCompileToJarRelease
+> Task :core:lintVitalAnalyzeRelease
+> Task :terminal-core:bundleLibRuntimeToJarRelease
+> Task :terminal-core:processReleaseJavaRes
+> Task :terminal-core:createFullJarRelease
+> Task :terminal-core:generateReleaseLintModel
+> Task :terminal-core:mergeReleaseConsumerProguardFiles
+> Task :terminal-core:mergeReleaseJavaResource
+> Task :terminal-core:syncReleaseLibJars
+> Task :terminal-core:bundleReleaseLocalLintAar
+> Task :core:writeReleaseLintModelMetadata
+> Task :native-core:lintVitalAnalyzeRelease
+> Task :app:compileReleaseKotlin
+w: file:///D:/zd-wt/wt-zd-vseat-release-20270102/app/src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt:957:25 'fun startActivityForResult(intent: Intent, requestCode: Int): Unit' is deprecated. This method has been deprecated in favor of using the Activity Result API
+      which brings increased type safety via an {@link ActivityResultContract} and the prebuilt
+      contracts for common intents available in
+      {@link androidx.activity.result.contract.ActivityResultContracts}, provides hooks for
+      testing, and allow receiving results in separate, testable classes independent from your
+      activity. Use
+      {@link #registerForActivityResult(ActivityResultContract, ActivityResultCallback)}
+      passing in a {@link StartActivityForResult} object for the {@link ActivityResultContract}.
+w: file:///D:/zd-wt/wt-zd-vseat-release-20270102/app/src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt:980:18 This declaration overrides a deprecated member but is not marked as deprecated itself. Add the '@Deprecated' annotation or suppress the diagnostic.
+w: file:///D:/zd-wt/wt-zd-vseat-release-20270102/app/src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt:981:15 'fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Unit' is deprecated. This method has been deprecated in favor of using the Activity Result API
+      which brings increased type safety via an {@link ActivityResultContract} and the prebuilt
+      contracts for common intents available in
+      {@link androidx.activity.result.contract.ActivityResultContracts}, provides hooks for
+      testing, and allow receiving results in separate, testable classes independent from your
+      activity. Use
+      {@link #registerForActivityResult(ActivityResultContract, ActivityResultCallback)}
+      with the appropriate {@link ActivityResultContract} and handling the result in the
+      {@link ActivityResultCallback#onActivityResult(Object) callback}.
+
+> Task :app:compileReleaseJavaWithJavac
+> Task :app:expandReleaseArtProfileWildcards
+> Task :app:mergeReleaseGeneratedProguardFiles
+> Task :app:processReleaseJavaRes
+> Task :app:mergeReleaseJavaResource
+> Task :terminal-core:lintVitalAnalyzeRelease
+> Task :app:minifyReleaseWithR8
+> Task :app:generateReleaseLintVitalReportModel
+> Task :terminal-core:writeReleaseLintModelMetadata
+> Task :app:lintVitalAnalyzeRelease
+> Task :core:generateReleaseLintVitalModel
+> Task :native-core:generateReleaseLintVitalModel
+> Task :terminal-core:generateReleaseLintVitalModel
+> Task :app:lintVitalReportRelease
+> Task :app:lintVitalRelease
+> Task :app:collectReleaseDependencies
+> Task :app:convertShrunkResourcesToBinaryRelease
+> Task :app:optimizeReleaseResources
+> Task :app:compileReleaseArtProfile
+> Task :app:validateSigningRelease
+> Task :app:writeReleaseAppMetadata
+> Task :app:writeReleaseSigningConfigVersions
+> Task :app:sdkReleaseDependencyData
+> Task :app:packageRelease
+> Task :app:assembleRelease
+> Task :app:createReleaseApkListingFileRedirect
+
+BUILD SUCCESSFUL in 3m 46s
+161 actionable tasks: 161 executed
+Configuration cache entry stored.
+repo: D:\zd-wt\wt-zd-vseat-release-20270102
+ps: 7.7.0 (PSEdition=Core)
+boot: 2026-12-31T10:05:50Z (UTC), cross-boot cutoff 2026-12-31T10:03:50Z (lock older than this = leftover from a previous boot)
+released: slot 1 (was pid=25452 host=小信多多 run=:app:assembleRelease --offline --max-workers=2 --no-build-cache liveness=alive)
+holder-raw: slot 1 (C:\Users\guoli\AndroidStudioProjects\.build-slot-1)
+--- holder raw begin ---
+{"slot":1,"owner":25452,"ownerStart":"2027-01-01T16:16:16.397Z","run":":app:assembleRelease --offline --max-workers=2 --no-build-cache","startedAt":"2027-01-01T16:16:18.627Z","heartbeat":"2027-01-01T16:18:21.343Z","host":"小信多多","tree":"D:\\zd-wt\\wt-zd-vseat-release-20270102","leaseMin":120,"v":2}
+--- holder raw end ---
+BUILD_END=2027-01-02T00:20:06.5391113+08:00 EXIT=0

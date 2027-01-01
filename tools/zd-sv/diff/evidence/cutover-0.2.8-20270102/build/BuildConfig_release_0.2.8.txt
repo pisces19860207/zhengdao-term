@@ -1,0 +1,10 @@
+--- terminal-core/build/generated/source/buildConfig/release/com/example/zhengdao/termcore/BuildConfig.java ---
+  public static final boolean DEBUG = false;
+  public static final String BUILD_TYPE = "release";
+  public static final boolean VSEAT_PROD = true;
+  public static final boolean VSEAT_QA = false;
+--- app/build/generated/source/buildConfig/release/com/example/zhengdao/term/BuildConfig.java ---
+  public static final boolean DEBUG = false;
+  public static final String BUILD_TYPE = "release";
+  public static final int VERSION_CODE = 29;
+  public static final String VERSION_NAME = "0.2.8";

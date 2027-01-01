@@ -1,0 +1,155 @@
+repo: D:\zd-wt\wt-zd-vseat-release-20270102
+ps: 7.7.0 (PSEdition=Core)
+boot: 2026-12-31T10:05:50Z (UTC), cross-boot cutoff 2026-12-31T10:03:50Z (lock older than this = leftover from a previous boot)
+repo: D:\zd-wt\wt-zd-vseat-release-20270102
+ps: 7.7.0 (PSEdition=Core)
+anchor: lock binds to pid 26048 (proc start 2027-01-01T16:14:11.667Z) — guard will keep the slot while that process lives
+boot: 2026-12-31T10:05:50Z (UTC), cross-boot cutoff 2026-12-31T10:03:50Z (lock older than this = leftover from a previous boot)
+2027-01-02T00:14:12+08:00 queue: YOUR TURN (ticket t-1798820052848-26048-4rge44) — slot 1 granted to :app:testDebugUnitTest :terminal-core:testDebugUnitTest --offline --max-workers=2; leaving the queue (next build must take a NEW ticket, 轮过了就重新排队)
+2027-01-02T00:14:12+08:00 heavy: acquired heavy slot (pid=26048) — no other full-suite build may run; released on exit
+guard: pid 22928 keeps slot 1 alive (same-life-same-death; lease 120min when no anchor)
+release when done: -Release -Slot 1
+acquired: slot 1 pid=26048 host=小信多多 run=:app:testDebugUnitTest :terminal-core:testDebugUnitTest --offline --max-workers=2
+Starting a Gradle Daemon, 1 busy Daemon could not be reused, use --status for details
+Reusing configuration cache.
+> Task :app:preBuild UP-TO-DATE
+> Task :core:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :core:preDebugBuild UP-TO-DATE
+> Task :app:generateDebugResValues UP-TO-DATE
+> Task :app:generateDebugBuildConfig UP-TO-DATE
+> Task :core:processDebugNavigationResources UP-TO-DATE
+> Task :native-core:preBuild UP-TO-DATE
+> Task :native-core:preDebugBuild UP-TO-DATE
+> Task :app:generateDebugResources UP-TO-DATE
+> Task :native-core:processDebugNavigationResources UP-TO-DATE
+> Task :terminal-core:preBuild UP-TO-DATE
+> Task :terminal-core:preDebugBuild UP-TO-DATE
+> Task :terminal-core:processDebugNavigationResources UP-TO-DATE
+> Task :app:packageDebugResources UP-TO-DATE
+> Task :core:generateDebugBuildConfig UP-TO-DATE
+> Task :core:generateDebugResources UP-TO-DATE
+> Task :core:packageDebugResources UP-TO-DATE
+> Task :core:parseDebugLocalResources UP-TO-DATE
+> Task :core:generateDebugRFile UP-TO-DATE
+> Task :native-core:generateDebugResources UP-TO-DATE
+> Task :native-core:packageDebugResources UP-TO-DATE
+> Task :native-core:parseDebugLocalResources UP-TO-DATE
+> Task :native-core:generateDebugRFile UP-TO-DATE
+> Task :native-core:compileDebugKotlin UP-TO-DATE
+> Task :native-core:javaPreCompileDebug UP-TO-DATE
+> Task :native-core:compileDebugJavaWithJavac NO-SOURCE
+> Task :native-core:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :app:processDebugNavigationResources UP-TO-DATE
+> Task :app:parseDebugLocalResources UP-TO-DATE
+> Task :app:generateDebugRFile UP-TO-DATE
+> Task :core:javaPreCompileDebug UP-TO-DATE
+> Task :terminal-core:generateDebugBuildConfig UP-TO-DATE
+> Task :terminal-core:generateDebugResources UP-TO-DATE
+> Task :terminal-core:packageDebugResources UP-TO-DATE
+> Task :terminal-core:parseDebugLocalResources UP-TO-DATE
+> Task :terminal-core:generateDebugRFile UP-TO-DATE
+> Task :terminal-core:javaPreCompileDebug UP-TO-DATE
+> Task :app:javaPreCompileDebug UP-TO-DATE
+> Task :core:writeDebugAarMetadata UP-TO-DATE
+> Task :native-core:writeDebugAarMetadata UP-TO-DATE
+> Task :terminal-core:writeDebugAarMetadata UP-TO-DATE
+> Task :core:compileDebugKotlin UP-TO-DATE
+> Task :core:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :app:checkDebugAarMetadata UP-TO-DATE
+> Task :app:mapDebugSourceSetPaths UP-TO-DATE
+> Task :app:compileDebugNavigationResources UP-TO-DATE
+> Task :terminal-core:compileDebugKotlin UP-TO-DATE
+> Task :terminal-core:compileDebugJavaWithJavac UP-TO-DATE
+> Task :terminal-core:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :app:mergeDebugResources UP-TO-DATE
+> Task :app:createDebugCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksDebug UP-TO-DATE
+> Task :core:extractDeepLinksDebug UP-TO-DATE
+> Task :core:processDebugManifest UP-TO-DATE
+> Task :native-core:extractDeepLinksDebug UP-TO-DATE
+> Task :native-core:processDebugManifest UP-TO-DATE
+> Task :terminal-core:extractDeepLinksDebug UP-TO-DATE
+> Task :terminal-core:processDebugManifest UP-TO-DATE
+> Task :app:processDebugMainManifest UP-TO-DATE
+> Task :app:processDebugManifest UP-TO-DATE
+> Task :app:processDebugManifestForPackage UP-TO-DATE
+> Task :core:mapDebugSourceSetPaths UP-TO-DATE
+> Task :core:compileDebugLibraryResources UP-TO-DATE
+> Task :native-core:mapDebugSourceSetPaths UP-TO-DATE
+> Task :native-core:compileDebugLibraryResources UP-TO-DATE
+> Task :terminal-core:mapDebugSourceSetPaths UP-TO-DATE
+> Task :terminal-core:compileDebugLibraryResources UP-TO-DATE
+> Task :app:processDebugResources UP-TO-DATE
+> Task :app:preDebugUnitTestBuild UP-TO-DATE
+> Task :app:javaPreCompileDebugUnitTest UP-TO-DATE
+> Task :core:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core:processDebugJavaRes UP-TO-DATE
+> Task :native-core:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :native-core:processDebugJavaRes UP-TO-DATE
+> Task :terminal-core:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :terminal-core:processDebugJavaRes UP-TO-DATE
+> Task :terminal-core:preDebugUnitTestBuild UP-TO-DATE
+> Task :terminal-core:generateDebugUnitTestStubRFile UP-TO-DATE
+> Task :app:compileDebugKotlin
+> Task :terminal-core:compileDebugUnitTestKotlin
+> Task :terminal-core:javaPreCompileDebugUnitTest UP-TO-DATE
+> Task :terminal-core:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :terminal-core:processDebugUnitTestJavaRes
+WARNING: A restricted method in java.lang.System has been called
+WARNING: java.lang.System::loadLibrary has been called by com.example.zhengdao.zdjni.ZdJni in an unnamed module (file:/D:/zd-wt/wt-zd-vseat-release-20270102/native-core/build/intermediates/runtime_library_classes_jar/debug/bundleLibRuntimeToJarDebug/classes.jar)
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+
+> Task :terminal-core:testDebugUnitTest
+
+> Task :app:compileDebugKotlin
+w: file:///D:/zd-wt/wt-zd-vseat-release-20270102/app/src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt:957:25 'fun startActivityForResult(intent: Intent, requestCode: Int): Unit' is deprecated. This method has been deprecated in favor of using the Activity Result API
+      which brings increased type safety via an {@link ActivityResultContract} and the prebuilt
+      contracts for common intents available in
+      {@link androidx.activity.result.contract.ActivityResultContracts}, provides hooks for
+      testing, and allow receiving results in separate, testable classes independent from your
+      activity. Use
+      {@link #registerForActivityResult(ActivityResultContract, ActivityResultCallback)}
+      passing in a {@link StartActivityForResult} object for the {@link ActivityResultContract}.
+w: file:///D:/zd-wt/wt-zd-vseat-release-20270102/app/src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt:980:18 This declaration overrides a deprecated member but is not marked as deprecated itself. Add the '@Deprecated' annotation or suppress the diagnostic.
+w: file:///D:/zd-wt/wt-zd-vseat-release-20270102/app/src/main/kotlin/com/example/zhengdao/ComposeTerminalActivity.kt:981:15 'fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Unit' is deprecated. This method has been deprecated in favor of using the Activity Result API
+      which brings increased type safety via an {@link ActivityResultContract} and the prebuilt
+      contracts for common intents available in
+      {@link androidx.activity.result.contract.ActivityResultContracts}, provides hooks for
+      testing, and allow receiving results in separate, testable classes independent from your
+      activity. Use
+      {@link #registerForActivityResult(ActivityResultContract, ActivityResultCallback)}
+      with the appropriate {@link ActivityResultContract} and handling the result in the
+      {@link ActivityResultCallback#onActivityResult(Object) callback}.
+
+> Task :app:processDebugJavaRes
+> Task :app:compileDebugJavaWithJavac
+> Task :app:bundleDebugClassesToCompileJar
+> Task :app:bundleDebugClassesToRuntimeJar
+
+> Task :app:compileDebugUnitTestKotlin
+w: file:///D:/zd-wt/wt-zd-vseat-release-20270102/app/src/test/kotlin/com/example/zhengdao/terminal/TerminalProgressRulesTest.kt:25:9 Name contains character(s) that can cause problems on Windows: %
+
+> Task :app:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :app:processDebugUnitTestJavaRes
+WARNING: A restricted method in java.lang.System has been called
+WARNING: java.lang.System::loadLibrary has been called by com.example.zhengdao.zdjni.ZdJni in an unnamed module (file:/D:/zd-wt/wt-zd-vseat-release-20270102/native-core/build/intermediates/runtime_library_classes_jar/debug/bundleLibRuntimeToJarDebug/classes.jar)
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+
+> Task :app:testDebugUnitTest
+w: Detected multiple Kotlin daemon sessions at 
+
+BUILD SUCCESSFUL in 1m 48s
+81 actionable tasks: 11 executed, 70 up-to-date
+Configuration cache entry reused.
+repo: D:\zd-wt\wt-zd-vseat-release-20270102
+ps: 7.7.0 (PSEdition=Core)
+boot: 2026-12-31T10:05:50Z (UTC), cross-boot cutoff 2026-12-31T10:03:50Z (lock older than this = leftover from a previous boot)
+released: slot 1 (was pid=26048 host=小信多多 run=:app:testDebugUnitTest :terminal-core:testDebugUnitTest --offline --max-workers=2 liveness=alive)
+holder-raw: slot 1 (C:\Users\guoli\AndroidStudioProjects\.build-slot-1)
+--- holder raw begin ---
+{"slot":1,"owner":26048,"ownerStart":"2027-01-01T16:14:11.667Z","run":":app:testDebugUnitTest :terminal-core:testDebugUnitTest --offline --max-workers=2","startedAt":"2027-01-01T16:14:13.281Z","heartbeat":"2027-01-01T16:14:13.281Z","host":"小信多多","tree":"D:\\zd-wt\\wt-zd-vseat-release-20270102","leaseMin":120,"v":2}
+--- holder raw end ---
