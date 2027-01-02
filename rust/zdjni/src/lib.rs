@@ -36,7 +36,7 @@ mod jni_support;
 #[cfg(target_os = "android")]
 mod probe_api;
 #[cfg(all(target_os = "android", not(feature = "vseat-qa")))]
-mod prootexec_api;
+mod guestexec_api;
 #[cfg(target_os = "android")]
 mod scene_api;
 #[cfg(target_os = "android")]

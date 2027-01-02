@@ -1630,6 +1630,7 @@ dependencies = [
  "ruzstd",
  "sha2",
  "tar",
+ "zd_vpath_launch",
 ]
 
 [[package]]

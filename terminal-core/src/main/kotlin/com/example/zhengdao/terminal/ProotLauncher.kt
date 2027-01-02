@@ -1,19 +1,13 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 // 可参考的官方资料清单见仓库根目录 PROVENANCE.md。
 //
-// T13 阶段 2：`ProotLauncher` 只保留 Android 侧取值与事件回放；启动准备的所有
-// 策略/文件副作用/回退计划/互斥锁已收口到 `rust/core/src/runtime_launch.rs`。
+// 会话启动计划只保留虚席路径（`SessionManager.buildVseatLaunchPlan` / Rust `zd_vpath_launch`）；
+// 本对象仅保留公共历史符号（rootfs 地址、LaunchPlan 载体、共享缓存清单与存储授权查询）。
+// APK 不再包含 proot 引擎；`buildLaunchPlan` / `runtime.prepare_launch` 已切离主仓生产路径。
 package com.example.zhengdao.terminal
 
 import android.content.Context
-import com.example.zhengdao.core.AppPrefs
-import com.example.zhengdao.core.IssueCenter
-import com.example.zhengdao.core.RunLog
-import com.example.zhengdao.core.ZhengdaoDirs
-import com.example.zhengdao.core.kb.KnowledgeBase
-import com.example.zhengdao.rootfs.RootfsInstaller
 import com.example.zhengdao.rust.CoreNative
-import java.io.File
 
 object ProotLauncher {
 
@@ -26,9 +20,9 @@ object ProotLauncher {
 
     /**
      * 一次启动的完整计划。
-     * @param cmd  宿主侧可直接 execve 的程序路径（proot 模式下 = proot 二进制；回退模式 = /system/bin/sh）
-     * @param args 命令行参数（proot 模式下末尾附带 guest 内要执行的命令 /bin/bash -l）
-     * @param env  传给子进程的环境变量（proot 会透传给 guest，guest 内进程全部可见）
+     * @param cmd  宿主侧可直接 execve 的程序路径（虚席路径为历史占位，由 SessionHostNative 接管）
+     * @param args 命令行参数（虚席路径为空；保留字段给分屏/日志兼容）
+     * @param env  传给子进程的环境变量（虚席路径为空；保留字段给分屏/日志兼容）
      */
     data class LaunchPlan(
         val cmd: String,
@@ -40,62 +34,6 @@ object ProotLauncher {
     /** 手机存储可直通判定（委托 :core 的唯一判据）。 */
     fun storageGranted(context: Context): Boolean =
         com.example.zhengdao.core.EnvironmentScope.hasAllFilesAccess(context)
-
-    /**
-     * 组装启动计划。
-     *
-     * 会话准备与安装的互斥锁在 Rust RuntimeState 内；Kotlin 只收集 Android 侧路径/开关、
-     * 把 Rust 回执事件回放到 RunLog / IssueCenter，并处理资料库刷新这一处 Android 编排。
-     */
-    fun buildLaunchPlan(context: Context): LaunchPlan {
-        val files = context.filesDir
-        val rootfsDir = File(files, "rootfs")
-        val homeDir = File(files, "home")
-        val payload = RuntimeLaunchCodec.encodePayload(
-            filesDir = files.absolutePath,
-            cacheDir = context.cacheDir.absolutePath,
-            nativeDir = ProotBinaries.nativeLibDir(context).absolutePath,
-            rootfsDir = rootfsDir.absolutePath,
-            homeDir = homeDir.absolutePath,
-            prootBin = ProotBinaries.prootSo(context).absolutePath,
-            wsHost = Workspace.hostDir(context).absolutePath,
-            storeRoot = ZhengdaoDirs.root(context).absolutePath,
-            guestRoot = ZhengdaoDirs.GUEST_ROOT,
-            wsShared = Workspace.isShared(context),
-            storageGranted = storageGranted(context),
-            memLimitRaw = AppPrefs.prefs(context).getString("guest_mem_limit_mb", "0"),
-            pinned = ProotBinaries.PINNED,
-        )
-        val raw = CoreNative.op("runtime.prepare_launch", payload)
-            ?: throw IllegalStateException("Rust runtime.prepare_launch 不可用（fail-closed）")
-        val decoded = RuntimeLaunchCodec.decode(raw)
-        for (event in decoded.events) {
-            when (event) {
-                is RuntimeLaunchCodec.Event.Log -> RunLog.log(event.text)
-                is RuntimeLaunchCodec.Event.Resolve -> IssueCenter.resolve(event.id)
-                is RuntimeLaunchCodec.Event.Report -> IssueCenter.report(
-                    id = event.id,
-                    title = event.title,
-                    detail = event.detail,
-                    actionLabel = event.actionLabel,
-                    actionId = event.actionId,
-                )
-                RuntimeLaunchCodec.Event.KbRefresh -> runCatching { KnowledgeBase.refresh(context) }
-                    .onFailure { RunLog.log("资料库刷新失败：${it.message}") }
-            }
-        }
-        val fatal = decoded.fatal
-        if (fatal != null) {
-            if (decoded.fatalKind == "install_busy") throw RootfsInstaller.InstallFailed(fatal)
-            throw IllegalStateException(fatal)
-        }
-        return LaunchPlan(
-            cmd = decoded.cmd,
-            args = decoded.args.toTypedArray(),
-            env = decoded.env.toTypedArray(),
-            isFallback = decoded.isFallback,
-        )
-    }
 
     /** 要挂到公共区的包缓存清单（真源在 Rust `runtime.shared_cache_bindings`）。 */
     fun sharedCacheBindings(): List<Pair<String, String>> {

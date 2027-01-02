@@ -21,6 +21,8 @@ ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 # 去掉它既**少一个依赖**又让 .so 能在本机重建。2026-10-09 Rust 化审计发现。
 tar = { version = "0.4", default-features = false }
 flate2 = "1.0"
+# —— 虚径启动规划（纯 std，零第三方 crate；与生产虚席共用唯一真源）——
+zd_vpath_launch = { path = "../../tools/zd-sv/vpath-launch" }
 # —— 自研 HTTP/1.1 客户端（P5 第 24 项，去 OkHttp）——
 # 协议层第一方实现（http.rs），TLS 使用 rustls + 系统证书库验证器（Android TrustManager /
 # 桌面系统证书）；不引 reqwest/hyper/tokio。ring 提供密码学原语（MIT/Apache/ISC/BSD 风格）。

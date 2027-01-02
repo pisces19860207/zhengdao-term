@@ -87,8 +87,8 @@ object AgentStore {
 
     /**
      * 校验 sha256 并把直下归档解包到 guest 路径（/root/... 或系统目录）。
-     * tar/tar.gz/tar.zst 直接解包；AppImage 需传 [prootBin]，由 Rust 在 guest proot 内执行 --appimage-extract。
-     * 成功返回汇报文本。
+     * tar/tar.gz/tar.zst 直接解包；AppImage 需传 [launcherBin] 与共享目录参数，
+     * 由 Rust 通过虚径启动器在 guest 内执行 --appimage-extract。成功返回汇报文本。
      */
     fun extractDirect(
         home: File,
@@ -96,13 +96,23 @@ object AgentStore {
         archive: File,
         destGuest: String,
         sha256: String,
-        prootBin: String? = null,
+        launcherBin: String? = null,
+        workspaceHost: String? = null,
+        storeRoot: String? = null,
+        sharedStorage: Boolean = false,
     ): String? =
         CoreNative.op(
             "agent.extract",
             homeDir(home),
             rootfs.absolutePath,
             archive.absolutePath,
-            "$destGuest\n$sha256\n${prootBin.orEmpty()}",
+            listOf(
+                destGuest,
+                sha256,
+                launcherBin.orEmpty(),
+                workspaceHost.orEmpty(),
+                storeRoot.orEmpty(),
+                if (sharedStorage) "1" else "0",
+            ).joinToString("\n"),
         )
 }

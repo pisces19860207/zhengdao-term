@@ -6,7 +6,7 @@
 
 > **当前状态（2027-01-02）**
 >
-> - **会话引擎切割（2027-01-02，未发版，main）**：proot 与内核 PTY 停止维护，终端会话只保留 Rust 虚径（`zd_sv` + `zd_sv_launch`）与虚席（`zd_vseat`）。`rust/zdjni` 移除 `legacy-pty`/`zd_pty`/`zd_session`/`pty_api.rs` 与 5 个旧 PTY JNI 导出（桥 89→84 项），debug/release `VSEAT_PROD=true`、QA 变体 `VSEAT_QA=true` 统一走虚席，旧引擎回退 fail-closed；重编生产/QA `libzd_jni.so` 并同步 PROVENANCE，新增门禁禁止生产库再导出旧 PTY 符号。`rust/pty`/`rust/session` 与 `tools/zd-sv` C oracle 冻结为源码档案，不再编入 APK。`rust/proot`/`libzd_proot.so` 因 ACP 原生会话、AppImage 解包与管家软件面板仍走一次性 `prootExec` 暂留包内，待虚席执行通道替换后删除；详见 [`docs/FEATURE-LEDGER.md`](docs/FEATURE-LEDGER.md) §6.65。
+> - **会话引擎与 proot 彻底切割（2027-01-02，未发版，main）**：proot 与内核 PTY 停止维护，终端会话与一次性 guest 执行全部只保留 Rust 虚径（`zd_sv` + `zd_sv_launch`）与虚席（`zd_vseat`）。ACP 原生会话、ACP terminal、管家软件面板一次性命令与 Agent AppImage 解包统一改走 `GuestExec`（`guestExec*` JNI）+ `zd_vpath_launch::plan_launch` + `libzd_sv_launch.so`；删除 `libzd_proot.so`、`ProotBinaries.kt`、`ProotExec.kt`/`ProotExecNative.kt`、`prootexec_api.rs`（改名 `guestexec_api.rs`，JNI 桥 84 项），CI 移除 proot 单测/矩阵/集成 job，`rust/proot` 冻结为源码档案不再构建；所有构建变体一律虚席，旧引擎回退 fail-closed。重编生产/QA `libzd_jni.so` 并同步 PROVENANCE，新增门禁禁止任何 APK 再打包 `libzd_proot.so` 与旧 PTY 导出；详见 [`docs/FEATURE-LEDGER.md`](docs/FEATURE-LEDGER.md) §6.65/§6.66。
 >
 > - **安全审计修复批次（2027-01-02，未发版，main）**：关闭 OSC 52 剪贴板自动读取（`?` 查询忽略）与静默写入（改为用户确认弹窗）；粘贴改由 Rust `paste_payload`/`nativePreparePaste` 按当前 pane 做换行归一与 bracketed paste 包裹后后台分块定向写入；`zd_sv` 与 `proot` fake-root 补 `getgroups(2)` 虚拟化（只返回 gid 0）；虚席 `try_feed_input`/`apply_winsize` 改用 `pidfd_open`+`starttime` 复核+`pidfd_send_signal` 消除 check→kill TOCTOU；`ed25519::verify` 严格拒绝小阶点 A/R 与非规范 `S>=L` 并补 B17① 负例。重编生产/QA `libzd_jni.so`、`libzd_proot.so`、`libzd_sv_launch.so` 并同步 PROVENANCE；云主机 host 单测与安全门禁全过，Kotlin/Gradle 与真机未在云主机跑、由 CI/后续复核。详见 [`docs/ZD-SECURITY-FIXES-20270102.md`](docs/ZD-SECURITY-FIXES-20270102.md)。
 >
@@ -15,9 +15,9 @@
 > - **`main` 未发版修复（2027-01-02）**：Rust 虚席引擎在 fake-root 下 trap `uname(2)` 并把 `nodename` 改写为 `ZD_GUEST_HOSTNAME`（`zhengdao`），修正 v0.2.8 生产默认路径终端提示符显示 `root@localhost` 的已知偏差（v0.2.7 的 proot 路径为 `root@zhengdao`）；已重编 `libzd_sv_launch.so`/`libzd_jni.so` 并同步 PROVENANCE，版本号未改，随下一版本发布，详见 [`docs/ZD-VSEAT-HOSTNAME-FIX-20270102.md`](docs/ZD-VSEAT-HOSTNAME-FIX-20270102.md)。
 > - **`main` 未发版修复（2027-01-02，第二批）**：虚席路径起会话前补齐与 proot 路径同一套 guest 环境准备（DNS/时区自愈、`/etc/profile.d/` 脚本注入、`/tmp` 清理、启动提示横幅）——修正 v0.2.8 虚席会话缺启动提示横幅、纯新装环境缺彩色提示符/命令时间线（OSC 133）的回归；Agent 安装卡 direct 直链下载改走镜像候选链（多源/分片/续传在 Rust 下载内核），修正 Hermes 1.1.3（535MB）直连 GitHub 下载极慢的问题。详见提交记录与 [`PROVENANCE.md`](PROVENANCE.md) 条目 63。
 > - **安装与许可**：支持 Obtainium / ObtainX 跟进 GitHub Releases 与自建 F-Droid 源（含签名指纹）；第一方源码为纯「保留所有权利」，官方安装包另给个人非商业使用许可（源码许可不放宽）。`v0.2.5` 的快捷键、可信本地包校验与链接安全修复全部保留。
-> - **自研为主的技术栈**：Kotlin / Compose 负责界面与 Android 平台接入，Rust 负责终端仿真、虚径 guest 引擎与启动规划、虚席会话宿主、能力探测、rootfs/运行时、网络与业务核心（`rust/scene3d` 冻结保留）；经 `rust/zdjni` 的单一 JNI 桥进入 App。proot 仅暂留为管理侧一次性 guest 执行过渡件（ACP/软件面板/AppImage 解包），内核 PTY（`zd_pty`/`zd_session`）已冻结不编入。生产路径不再保留 Kotlin 备用实现，原生核心不可用时明确失败（fail-closed）。
+> - **自研为主的技术栈**：Kotlin / Compose 负责界面与 Android 平台接入，Rust 负责终端仿真、虚径 guest 引擎与启动规划、虚席会话宿主、能力探测、rootfs/运行时、网络与业务核心（`rust/scene3d` 冻结保留）；经 `rust/zdjni` 的单一 JNI 桥进入 App。proot 与内核 PTY（`zd_pty`/`zd_session`）均已冻结不编入，APK 不再包含 `libzd_proot.so`；管理侧一次性 guest 执行（ACP/软件面板/AppImage 解包）统一走虚径启动器。生产路径不再保留 Kotlin 备用实现，原生核心不可用时明确失败（fail-closed）。
 > - **历史原型与契约（2026-12-28 → 2027-01-01，已收编为生产引擎）**：`zd_sv`（证道·虚径）最初是本地 `proto/zd-sv` 分支的 App 域进程内系统调用/路径与 ELF exec 虚拟化原型（七轮复核、热路径 v2、契约收口 WP-1–4，权威短契约 [`docs/ZD-SV-CONTRACT.md`](docs/ZD-SV-CONTRACT.md) 冻结于代码基线 `0d101b5`，本地 tag `accept/20261228/zd-sv-contract`）；2026-12-31 起按 [`docs/ZD-SV-VSEAT-RUSTIFICATION-20261231.md`](docs/ZD-SV-VSEAT-RUSTIFICATION-20261231.md) 逐族 Rust 化，现为第一方生产 crate `rust/zd_sv` / `rust/zd_vseat` / `rust/zd_sv_launch`（v0.2.8 起 release 生产默认引擎，见 [`PROVENANCE.md`](PROVENANCE.md) §2/§4）。历史性能基线与口径（同域对照、非安全沙箱、宿主内核视图项与 `/proc` 白名单等限制）见 [`docs/ZD-SV-PERF-BASELINE-2026-12-28.md`](docs/ZD-SV-PERF-BASELINE-2026-12-28.md)、[`docs/ZD-SV-APP-DOMAIN-OLD-BACKEND-2026-12-28.md`](docs/ZD-SV-APP-DOMAIN-OLD-BACKEND-2026-12-28.md)、[`docs/ZD-SV-PROTOTYPE.md`](docs/ZD-SV-PROTOTYPE.md) 与 [`docs/ZD-SV-ROADMAP.md`](docs/ZD-SV-ROADMAP.md)。
-> - **无第三方终端栈**：终端仿真 `zd_vt`、虚径 guest 引擎 `zd_sv`、虚席会话宿主 `zd_vseat` 均为第一方 Rust 实现；旧 `zd_pty`/`zd_session` 与 C oracle 冻结留档，proot 过渡件为第一方 `zd_proot`；旧第三方终端、proot 套件、zstd-jni 及其兼容层均已清零。
+> - **无第三方终端栈**：终端仿真 `zd_vt`、虚径 guest 引擎 `zd_sv`、虚席会话宿主 `zd_vseat` 均为第一方 Rust 实现；旧 `zd_pty`/`zd_session`、`rust/proot` 与 C oracle 冻结留档，不再构建/打包；旧第三方终端、proot 套件、zstd-jni 及其兼容层均已清零。
 > - **无第三方 HTTP 客户端**：`zdhttp` 是 Rust 自研的 HTTP/1.1 客户端，TLS 使用 `rustls` + `rustls-platform-verifier`（复用 Android 系统证书库）；原 HTTP 依赖与对应的 MPL-2.0 文本已移除。
 > - **当前 UI**：首页、设置、终端、工作台、Agent 安装卡、ACP 原生会话均为 Compose；终端顶栏提供「管家」全屏管理面板，首页提供 5 页签工作台（权限 / 会话 / 环境 / 文件 / 文档）。
 
@@ -44,12 +44,12 @@
 
 ### 内置 Debian 与自研引擎（虚层 / 虚席）
 
-- **唯一会话引擎（2027-01-02 起）**：debug/release/QA 全部走 Rust 虚席——`libzd_sv_launch.so` 静态内嵌 `zd_sv` 引擎（进程内 `SECCOMP_RET_TRAP + SIGSYS` 系统调用/路径/exec 虚拟化，无 LD_PRELOAD、无独立 `libzd_sv.so`）+ `zd_vseat` host；旧 proot + 内核 PTY 会话路径已切离并 fail-closed，rootfs 未就绪时拒绝回退系统 shell。`libzd_proot.so` 暂留仅为 ACP 原生会话/软件面板/Agent AppImage 解包的一次性 guest 执行过渡件。
+- **唯一会话引擎（2027-01-02 起）**：debug/release/QA 全部走 Rust 虚席——`libzd_sv_launch.so` 静态内嵌 `zd_sv` 引擎（进程内 `SECCOMP_RET_TRAP + SIGSYS` 系统调用/路径/exec 虚拟化，无 LD_PRELOAD、无独立 `libzd_sv.so`）+ `zd_vseat` host；旧 proot + 内核 PTY 会话路径已切离并 fail-closed，rootfs 未就绪时拒绝回退系统 shell。`libzd_proot.so` 已移除；ACP 原生会话/软件面板/Agent AppImage 解包统一走 `GuestExec` + `libzd_sv_launch.so`。
 - **Debian 13.8**：运行时环境来自本仓 Release [`rootfs-13.8-2026.12.19`](https://github.com/pisces19860207/zhengdao-term/releases/tag/rootfs-13.8-2026.12.19)（签名索引已发布）；首次下载约 300 MB，之后可离线使用、`apt` 可安装软件。
 - **签名索引与增量更新**：`schema 2` 的 rootfs 索引由 Ed25519 签名；App 按 `env` 比对版本，命中基线走 `RootfsDelta` 增量补丁（13.7→13.8 已发布），失败自动回退全量；下载支持断点续传、镜像与分片。
-- **免 root**：由虚席引擎在进程内映射 rootfs 视图（见上）；管理侧一次性 guest 执行过渡件仍为干净的 `zd_proot`（ptrace 系统调用翻译、用户态 ELF loader、路径/bind 映射、伪 root、`--link2symlink`），仅依赖系统 libc，无第三方 proot 二进制。
+- **免 root**：由虚席引擎在进程内映射 rootfs 视图（见上）；管理侧一次性 guest 执行统一复用 `zd_sv_launch` 静态内嵌虚径引擎，不依赖任何 proot 或第三方二进制。
 - **兼容修复**：按 Hermes 实测修复 `/dev/shm`、缓存 bind 与 Git 低速阈值；修正初始栈 argv/env 排列，避免 Node/npm/npx 在 libuv `process.title` 下溢时崩溃；保留 shebang 解释器 `argv[0]` 以兼容 busybox `/bin/sh`。
-- **运行时保真度**：虚席与 proot 两条路径起会话前执行同一套 guest 环境准备（DNS/时区自愈、`/etc/profile.d/` 脚本、`/tmp` 清理、启动提示横幅）；客户机 hostname 固定 `zhengdao`（两条路径一致：`uname(2)` nodename 改写 + `/etc/hostname`）；proot 路径另按宿主内存 1/12 夹取 512MiB–1GiB 合成 `/proc/meminfo`、实现 `sethostname`/`setdomainname`、`zdcap` 能力探测与 inotify 别名事件，虚席路径 `/proc` 为白名单直通（`/proc/meminfo` 为宿主视图、`/proc/sys/kernel/hostname` 隐藏）；PTY leader 退出后同组后台回收、`Ctrl+C`/`jobs` 作业控制回归与 200 轮 soak；VT 将 ZWJ、肤色修饰符、区域指示符与键帽保留为单格 grapheme。
+- **运行时保真度**：虚席起会话前执行 guest 环境准备（DNS/时区自愈、`/etc/profile.d/` 脚本、`/tmp` 清理、启动提示横幅）；客户机 hostname 固定 `zhengdao`（`uname(2)` nodename 改写 + `/etc/hostname`）；虚席/虚径路径 `/proc` 为宿主直通（`/proc/meminfo` 为宿主视图、`/proc/sys/kernel/hostname` 隐藏，见 launch plan 告警）；PTY leader 退出后同组后台回收、`Ctrl+C`/`jobs` 作业控制回归与 200 轮 soak；VT 将 ZWJ、肤色修饰符、区域指示符与键帽保留为单格 grapheme。
 
 ### 管家面板（终端顶栏）
 
@@ -64,7 +64,7 @@
 ### ACP 原生会话
 
 - Rust 侧 `acpsession` / `acpfs` / `acpterm` 通过 **stdio JSON-RPC** 驱动 Agent；`AcpSessionActivity` 提供原生 Compose 消息流、思考折叠、计划待办、工具调用（text / diff 着色 / terminal 输出 / image / resource 卡片）、权限确认、取消与停止，不使用 WebView。
-- 客户端能力包括 `fs/read_text_file`、`fs/write_text_file` 和 `terminal/create|output|wait_for_exit|kill|release`，统一走 proot guest 视图；支持模式/配置切换、`/` 命令补全、图片/音频/资源附件与 `resource_link`。
+- 客户端能力包括 `fs/read_text_file`、`fs/write_text_file` 和 `terminal/create|output|wait_for_exit|kill|release`，统一走虚径 guest 视图；支持模式/配置切换、`/` 命令补全、图片/音频/资源附件与 `resource_link`。
 - ACP 入口注册表共 8 项：CodeBuddy、Kimi、Qwen、Gemini、DSH、`claude-code-acp`、`codex-acp`、Antigravity；无 ACP 的 Agent 可回退终端 TUI。
 - 登录引导覆盖 API Key、设备码/二维码（第一方 `AcpQr`）和 OAuth（打开系统浏览器、PKCE/loopback 回调后自动确认）；登录状态原子写到 `~/.zhengdao`，权限 0600。
 
@@ -74,7 +74,7 @@
 
 - **权限**：通知权限 → 所有文件访问 → 电池优化白名单，逐项展示真实状态与入口；新装默认未授予，首次进入即显化引导。
 - **会话**：前台保活服务与终端会话状态、保活开关；不伪造任务队列，进程列表归「管家」。
-- **环境**：环境体检（发行版 / proot 引擎 / 根文件系统占用 / 可清理缓存）、配置快照导入导出、本机监听端口（127.0.0.1）状态与快捷打开。
+- **环境**：环境体检（发行版 / 虚径启动器 / 根文件系统占用 / 可清理缓存）、配置快照导入导出、本机监听端口（127.0.0.1）状态与快捷打开。
 - **文件**：App 内 SD 卡文件管理（浏览、打开、重命名、删除、新建文件夹、从私有目录导入、导出），不再混放端口。
 - **文档**：`txt` / `md`（仅 UTF-8）分页阅读与编辑；查找/替换、字号与换行设置、页码/字数/行字节状态、最近打开按日期分组与长按删除、未保存关闭确认、记住上次位置、外部修改冲突提示与原子保存；新建/打开/保存统一在上方工具栏，文件浏览优先 App 内 SD 卡浏览器，SAF 仅作补充入口，仍支持直写 sdcard。Rust `textdoc` 常驻文档切片与行索引，Compose 只取当前页；guest 可用 `zd doc list|read|search|replace|open|save|status` 经私有 Unix socket 文档桥操作同一份文档（不监听 TCP 端口）。
 
@@ -89,7 +89,7 @@ Compose UI / Android 平台接入（Kotlin）
                  │
            rust/zdjni（统一 JNI 桥）
                  │
-  Rust：core / vt / pty / session / proot / probe / scene3d / zd_sv / zd_vseat / zd_sv_launch
+  Rust：core / vt / pty / session / probe / scene3d / zd_sv / zd_vseat / zd_sv_launch
 ```
 
 ### Rust 核心（`rust/`）
@@ -97,18 +97,18 @@ Compose UI / Android 平台接入（Kotlin）
 | crate | 产物 | 负责 |
 |---|---|---|
 | `rust/zdjni` | `libzd_jni.so` | 统一 JNI 桥 `ZdJni`：参数/数组预算、错误映射、句柄、回调、模块调度；静态编入 core / vt / probe / scene3d / zd_vseat（及 read-only `zd_vpath_launch`）。内核 PTY / `zd_session` 已于 2027-01-02 切离。桥声明、Rust 出口与文档由单一清单门禁对齐。 |
-| `rust/core` | 静态库（`rlib`） | 第一方业务与系统核心：SHA-256 / Ed25519、`runtime_*`（环境自愈、启动计划、rootfs 安装/索引/增量/归档）、`zdhttp`、`acpsession`/`acpfs`/`acpterm`、`textdoc`/`docbridge`、`agentstore`、`providerstore`、`software`、`prootexec`、文档/知识库、场景/工作台逻辑、日志与存储审计等。 |
+| `rust/core` | 静态库（`rlib`） | 第一方业务与系统核心：SHA-256 / Ed25519、`runtime_*`（环境自愈、启动计划、rootfs 安装/索引/增量/归档）、`zdhttp`、`acpsession`/`acpfs`/`acpterm`、`textdoc`/`docbridge`、`agentstore`、`providerstore`、`software`、`guestexec`/`vseat_exec`、文档/知识库、场景/工作台逻辑、日志与存储审计等。 |
 | `rust/vt` | 静态库（`rlib`） | 终端仿真核心 `zd_vt`：按 ECMA-48、DEC VT100/VT220、xterm ctlseqs、terminfo 与 Unicode 公开数据独立实现；解析、缓冲、真彩色、wcwidth、组合字符等。 |
 | `rust/pty` | 源码档案（冻结） | 第一方 PTY 核心 `zd_pty`；2027-01-02 起不再编入 `libzd_jni.so` / 不进 APK。 |
 | `rust/session` | 源码档案（冻结） | 第一方内核 PTY 会话宿主 `zd_session`；2027-01-02 起不再编入 `libzd_jni.so` / 不进 APK。 |
-| `rust/proot` | `libzd_proot.so`（独立可执行） | 干净实现的 `zd_proot`：ptrace 系统调用翻译、用户态 ELF loader、路径/bind 映射、伪 root、`--link2symlink`、`SO_PEERCRED` 处理、动态页大小与 `scratch` 槽位；seccomp-BPF 只让路径/模拟类 syscall 陷入 ptrace，`openat` 由双 supervisor 线程经 `SECCOMP_RET_USER_NOTIF` 并发处理（不可用时自动回退全 ptrace，`ZD_PROOT_NO_SECCOMP=1` 可强制关闭）；系统调用矩阵见 [`docs/PROOT-SYSCALL-MATRIX.md`](docs/PROOT-SYSCALL-MATRIX.md)。 |
+| `rust/proot` | 冻结源码档案（不构建/不打包） | 历史 `zd_proot` Clean-room 实现（2027-01-02 切离生产包，`libzd_proot.so` 已删除）；仅保留源码与历史文档 [`docs/PROOT-SYSCALL-MATRIX.md`](docs/PROOT-SYSCALL-MATRIX.md)。 |
 | `rust/zd_sv` | 静态库（`staticlib`，内嵌进启动器） | 虚席 guest 引擎：进程内 `SECCOMP_RET_TRAP + SIGSYS` 系统调用/路径/exec 虚拟化；`--features ffi,pure,embed` 产出 `libzd_sv.a` 静态编入 `libzd_sv_launch.so`（C 版 `tools/zd-sv/zd_sv.c` 仅作冻结 oracle）。 |
 | `rust/zd_vseat` | 静态库（`rlib`，编入 `libzd_jni.so`） | 虚席 host：行规程、共享页 seat 编解码、输出队列、pane 管理、会话 spawn/信号/resize 与回收。 |
 | `rust/zd_sv_launch` | `libzd_sv_launch.so`（独立 ET_DYN） | no_std 静态内嵌引擎启动器：`.init_array` 构造器自装 seccomp filter 后 execv 装载 guest ELF；v0.2.8 起 release 生产默认。 |
 | `rust/probe` | 静态库（`rlib`） | 内核能力探测 `zd_probe`（`no_new_privs`、seccomp、ptrace）。 |
 | `rust/scene3d` | 静态库（`rlib`） | 3D 核心 `zhengdao_scene3d`：第一方数学、程序化人体、Loop 细分、XPBD 布料、PBR/IBL/SSS、ACES/FXAA、极简 GLB/glTF 2.0 解析；GPU 抽象使用 `wgpu`。 |
 
-- Rust 预编产物（生产）共三个：`native-core/.../libzd_jni.so`、`terminal-core/.../libzd_proot.so`（仅管理侧一次性执行过渡件）、`terminal-core/.../libzd_sv_launch.so`；另有 `vseatqa` 变体专用 jniLibs（`libzd_jni.so` / `libzd_sv.so` 档案 / `libzd_sv_launch.so`，同为第一方）。均在仓库内预编、同提交更新源码指纹/大小/SHA-256 并受 CI 校验（见 [`PROVENANCE.md`](PROVENANCE.md) §4）。
+- Rust 预编产物（生产）共两个：`native-core/.../libzd_jni.so`、`terminal-core/.../libzd_sv_launch.so`（APK 不含 `libzd_proot.so`）；另有 `vseatqa` 变体专用 jniLibs（`libzd_jni.so` / `libzd_sv.so` 档案 / `libzd_sv_launch.so`，同为第一方）。均在仓库内预编、同提交更新源码指纹/大小/SHA-256 并受 CI 校验（见 [`PROVENANCE.md`](PROVENANCE.md) §4）。
 - **运行时收口（T13）**：环境自愈、启动计划、rootfs 安装/更新计划、增量补丁与归档编排全部由 `rust/core` 的 `runtime_*` 状态机负责；Kotlin 只做 Compose、Android 权限/生命周期与薄 JNI 调用。
 - 第三方 Rust 依赖已大幅收紧：`hex`、`pollster`、`num-bigint` 改为第一方，JNI 绑定第一方实现；保留 `libc`、`sha2`、`tar`、`flate2`、`ruzstd`、`rustls` 系、`wgpu` 等必要底层库。`unsafe` 仅允许在登记的 FFI/syscall 薄边界内并带 `SAFETY` 说明（见 [`docs/UNSAFE-AUDIT.md`](docs/UNSAFE-AUDIT.md)）。
 
@@ -121,7 +121,7 @@ Compose UI / Android 平台接入（Kotlin）
 
 | | 证道（主仓） | 证道终端（本仓） |
 |---|---|---|
-| 定位 | 认知型 harness：抱朴 ＋ 玄览 | 终端环境：PTY ＋ rootfs ＋ proot 引擎 ＋ Agent 工作台 |
+| 定位 | 认知型 harness：抱朴 ＋ 玄览 | 终端环境：虚席/虚径 ＋ rootfs ＋ Agent 工作台 |
 | 跑命令 | 不跑 shell、不起子进程 | 就是用来跑命令的 |
 | 安装包 | 独立 APK，Agent 不依赖终端 | 独立 APK，可与证道并存 |
 
@@ -162,7 +162,7 @@ Compose UI / Android 平台接入（Kotlin）
 
 ⚠️ **终端不是安全沙箱**：里面的进程与 App 是同一个 Android UID、同一个内核与网络栈，能读写 App 能读写的文件。只运行你信任的命令，不要拿它跑来源不明的脚本。
 
-已经落地的边界包括：rootfs 索引与 Agent 清单的 Ed25519 验签、下载/安装 SHA-256 校验、Agent 文件与路径的目录 fd / `O_NOFOLLOW` 防逃逸、卸载与供应商切换的事务回滚、JNI 数组/字符串预算、proot / 虚席引擎系统调用 fail-closed、TLS 证书链与装订 OCSP 校验。安全边界与未覆盖范围见 [`docs/FEATURE-LEDGER.md`](docs/FEATURE-LEDGER.md) 与 [`docs/UNSAFE-AUDIT.md`](docs/UNSAFE-AUDIT.md)。
+已经落地的边界包括：rootfs 索引与 Agent 清单的 Ed25519 验签、下载/安装 SHA-256 校验、Agent 文件与路径的目录 fd / `O_NOFOLLOW` 防逃逸、卸载与供应商切换的事务回滚、JNI 数组/字符串预算、虚径/虚席引擎系统调用 fail-closed、TLS 证书链与装订 OCSP 校验。安全边界与未覆盖范围见 [`docs/FEATURE-LEDGER.md`](docs/FEATURE-LEDGER.md) 与 [`docs/UNSAFE-AUDIT.md`](docs/UNSAFE-AUDIT.md)。
 
 ## 许可与第三方
 
@@ -172,7 +172,7 @@ Compose UI / Android 平台接入（Kotlin）
   - `Unicode License V3`：`rust/vt/src/wcwidth_tables.rs` 显示宽度区间表由 Unicode Character Database 15.1.0 生成；随包附带 `UNICODE-LICENSE.txt`。
   - Debian rootfs 及其中的软件包（各自许可证；当前运行时 13.8）。
   - JetBrains Maple Mono 字体（OFL-1.1，已子集化）。
-- 仓库内无第三方终端衍生源码或第三方预编译原生库；`jniLibs` 只有第一方自研产物（`libzd_jni.so`、`libzd_proot.so`、`libzd_sv_launch.so`，及 `vseatqa` 变体目录内的 QA 产物），见 [`PROVENANCE.md`](PROVENANCE.md) §4。许可证正文在 [`licenses/`](licenses/)，APK 随包装配第一方 `LICENSE`、第三方清单、许可证正文与 NOTICE，可在「设置 → 查看随包许可证」内阅读。
+- 仓库内无第三方终端衍生源码或第三方预编译原生库；`jniLibs` 只有第一方自研产物（`libzd_jni.so`、`libzd_sv_launch.so`，及 `vseatqa` 变体目录内的 QA 产物；不含 `libzd_proot.so`），见 [`PROVENANCE.md`](PROVENANCE.md) §4。许可证正文在 [`licenses/`](licenses/)，APK 随包装配第一方 `LICENSE`、第三方清单、许可证正文与 NOTICE，可在「设置 → 查看随包许可证」内阅读。
 
 ## 构建与测试
 
@@ -189,8 +189,8 @@ Compose UI / Android 平台接入（Kotlin）
 ./gradlew :app:assembleDebug      # 产物：app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:testDebugUnitTest :terminal-core:testDebugUnitTest
 
-# Rust 核心单测（与 CI 同口径的 10 个 crate；rust/scene3d 冻结不在测试环）
-for crate in rust/core rust/pty rust/probe rust/vt rust/zdjni rust/proot rust/session rust/zd_vseat rust/zd_sv rust/zd_sv_launch; do
+# Rust 核心单测（与 CI 同口径的 9 个 crate；rust/scene3d 冻结不在测试环）
+for crate in rust/core rust/pty rust/probe rust/vt rust/zdjni rust/session rust/zd_vseat rust/zd_sv rust/zd_sv_launch; do
   (cd "$crate" && cargo test --quiet --locked)
 done
 
@@ -200,8 +200,6 @@ ANDROID_NDK_HOME=/path/to/ndk/27.2.12479018 bash rust/build-android.sh
 # 重建静态内嵌引擎启动器 libzd_sv_launch.so（v0.2.8 起 release 生产默认）
 ANDROID_NDK_HOME=/path/to/ndk/27.2.12479018 bash tools/zd-sv/build-proto.sh
 
-# proot 真实行为集成测试（需 aarch64 Linux；CI 有独立 job）
-bash tools/proot-integration-test.sh
 
 # 重新生成显示宽度表（Unicode 15.1.0）
 python3 rust/vt/tools/gen_wcwidth.py
@@ -211,7 +209,6 @@ python3 tools/check-purity-and-deps.py          # 语言纯度 / 旧名 / 依赖
 python3 tools/check-unsafe.py                    # unsafe 边界与 SAFETY 登记
 python3 tools/jni_bridge_manifest.py --check     # JNI 桥单一来源清单
 python3 tools/check_jni_signatures.py            # JNI 描述符
-python3 tools/check-proot-matrix.py              # proot syscall 矩阵一致性
 python3 tools/check-security-gates.py           # 安全边界：Manifest / 原生产物来源 / Kotlin 宿主边界 / 密钥与 CI 权限
 ```
 
@@ -223,8 +220,8 @@ python3 tools/check-security-gates.py           # 安全边界：Manifest / 原�
 - [astral-sh/uv](https://github.com/astral-sh/uv) —— Hermes 等 Agent 安装依赖用的 Python 包管理器
 - [JetBrains Maple Mono](https://github.com/subframe7536/maple-font) —— 终端字体（OFL-1.1）
 - Rust 依赖 crate 与 [Unicode Character Database](https://www.unicode.org/) 显示宽度数据（Unicode License V3）
-- 终端仿真 `zd_vt`、PTY `zd_pty`、会话宿主 `zd_session`、proot 引擎 `zd_proot` 均为本仓自研实现
+- 终端仿真 `zd_vt`、虚径 `zd_sv`、虚席 `zd_vseat` 均为本仓自研实现；旧 `zd_pty`/`zd_session`/`rust/proot` 冻结留档不再打包
 
 ---
 
-**English (short)**: Zhengdao Terminal is a standalone Android app for a Linux terminal and Agent environment. A Debian 13.8 rootfs runs exclusively through the first-party Rust vseat in-process engine (`zd_vseat` + `zd_sv`); the legacy proot + kernel-PTY session stack has been cut and frozen (a minimal `zd_proot` binary remains only as a transitional one-shot guest exec helper for ACP/software management/AppImage extraction). Terminal emulation (`zd_vt`) is first-party. The Kotlin/Compose app adds a native management panel (processes, command timeline, apt software, signed agents, model providers), native ACP sessions over stdio JSON-RPC, and a five-tab workbench (permissions, sessions, environment, files, documents) with a UTF-8 document editor, in-app SD-card file management, and a full-app skin studio with terminal background photos/scrim, Apple and warm ANSI presets, JSON import/export, transparent textures and fine ANSI palette tuning (the former 3D tab entry is removed while the `scene3d` crate stays frozen in the repository). Network access uses the first-party Rust `zdhttp` HTTP/1.1 client with system-backed TLS, and rootfs/update/launch state machines are consolidated in Rust. No third-party terminal emulator, terminal multiplexer, or HTTP client remains. Requires Android 16+ on arm64. The terminal is **not a security sandbox** — run only commands you trust. Updates are published as GitHub Releases; adding this repository's GitHub URL to Obtainium (or ObtainX) gives automatic release-tracking and update notifications. F-Droid-compatible clients can also add the self-hosted repo `https://pisces19860207.github.io/zhengdao-term/fdroid/repo` (closed-source self-hosted repo, not the official F-Droid main repository). Full details, licensing and build commands are above.
+**English (short)**: Zhengdao Terminal is a standalone Android app for a Linux terminal and Agent environment. A Debian 13.8 rootfs runs exclusively through the first-party Rust vseat in-process engine (`zd_vseat` + `zd_sv`); the legacy proot + kernel-PTY stack has been fully cut: `libzd_proot.so` is removed, `rust/proot` is frozen as source archive only, and ACP/software management/AppImage extraction run through the same `libzd_sv_launch.so` path. Terminal emulation (`zd_vt`) is first-party. The Kotlin/Compose app adds a native management panel (processes, command timeline, apt software, signed agents, model providers), native ACP sessions over stdio JSON-RPC, and a five-tab workbench (permissions, sessions, environment, files, documents) with a UTF-8 document editor, in-app SD-card file management, and a full-app skin studio with terminal background photos/scrim, Apple and warm ANSI presets, JSON import/export, transparent textures and fine ANSI palette tuning (the former 3D tab entry is removed while the `scene3d` crate stays frozen in the repository). Network access uses the first-party Rust `zdhttp` HTTP/1.1 client with system-backed TLS, and rootfs/update/launch state machines are consolidated in Rust. No third-party terminal emulator, terminal multiplexer, or HTTP client remains. Requires Android 16+ on arm64. The terminal is **not a security sandbox** — run only commands you trust. Updates are published as GitHub Releases; adding this repository's GitHub URL to Obtainium (or ObtainX) gives automatic release-tracking and update notifications. F-Droid-compatible clients can also add the self-hosted repo `https://pisces19860207.github.io/zhengdao-term/fdroid/repo` (closed-source self-hosted repo, not the official F-Droid main repository). Full details, licensing and build commands are above.

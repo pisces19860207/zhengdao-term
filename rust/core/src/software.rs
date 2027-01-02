@@ -2,7 +2,7 @@
 //! P2 软件页的 Rust 纯逻辑：解析 dpkg 状态、基线/自动安装口径、筛选与 apt 命令规划。
 //!
 //! Kotlin 只负责把本模块返回的行渲染成卡片，以及把 `software.plan` 返回的 argv 交给
-//! `ProotExec` 执行；判定/过滤/命令拼装全部在这里，避免 Kotlin/Rust 双实现漂移。
+//! `GuestExec` 执行；判定/过滤/命令拼装全部在这里，避免 Kotlin/Rust 双实现漂移。
 
 use std::fs;
 use std::path::Path;
@@ -247,7 +247,7 @@ pub fn plan_action(rootfs: &Path, action: &str, arg: &str) -> Result<Vec<String>
     let s = |x: &str| x.to_string();
     match action {
         // PRoot 下 apt 无法把沙箱用户切到 _apt（setgroups 失败），显式指定 root 沙箱用户。
-        // 该参数对由 prootexec 校验白名单，拒绝其它任何 -o 配置注入。
+        // 该参数由 guestexec 校验白名单，拒绝其它任何 -o 配置注入。
         "update_lists" => Ok(vec![
             s("/usr/bin/apt-get"), s("-o"), s("APT::Sandbox::User=root"), s("update"),
         ]),

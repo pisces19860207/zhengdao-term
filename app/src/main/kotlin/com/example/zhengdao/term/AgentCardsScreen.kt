@@ -43,11 +43,15 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.zhengdao.ComposeTerminalActivity
 import com.example.zhengdao.core.RunLog
+import com.example.zhengdao.core.ZhengdaoDirs
 import com.example.zhengdao.rootfs.RootfsDownloader
 import com.example.zhengdao.terminal.AgentStore
-import com.example.zhengdao.terminal.ProotBinaries
-import com.example.zhengdao.terminal.ProotExec
+import com.example.zhengdao.terminal.GuestExec
+import com.example.zhengdao.terminal.ProotLaunchRules
+import com.example.zhengdao.terminal.ProotLauncher
 import com.example.zhengdao.terminal.SoftwareNative
+import com.example.zhengdao.terminal.VseatBinaries
+import com.example.zhengdao.terminal.Workspace
 import com.example.zhengdao.ui.AgentInstaller
 import com.example.zhengdao.ui.AgentManifest
 import com.example.zhengdao.ui.AgentRepository
@@ -170,7 +174,7 @@ internal fun AgentCardsContent() {
                         val argv = SoftwareNative.plan(rootfs, action, pkg)
                             ?: error("无法生成 apt 命令（$action $pkg）")
                         mainHandler.post { logText += "$ ${argv.joinToString(" ")}\n" }
-                        val res = ProotExec.run(context, argv, 300_000L) { out ->
+                        val res = GuestExec.run(context, argv, 300_000L) { out ->
                             mainHandler.post { logText = (logText + out).takeLast(12_000) }
                         }
                         if (!res.ok) {
@@ -206,13 +210,24 @@ internal fun AgentCardsContent() {
                                     statusLine = if (pct >= 0) "下载 ${agent.name} $pct%" else "下载 ${agent.name}…"
                                 }
                             })
+                            val workspaceHost = runCatching { Workspace.hostDir(context).absolutePath }.getOrDefault("")
+                            val storeRoot = runCatching { ZhengdaoDirs.root(context).absolutePath }.getOrDefault("")
+                            val sharedAllowed = runCatching {
+                                ProotLaunchRules.sharedStorageAllowed(
+                                    ProotLauncher.storageGranted(context),
+                                    Workspace.isShared(context),
+                                )
+                            }.getOrDefault(false)
                             val out = AgentStore.extractDirect(
                                 home,
                                 rootfs,
                                 archive,
                                 destGuest,
                                 sha,
-                                ProotBinaries.prootSo(context).absolutePath,
+                                VseatBinaries.launcherSo(context).absolutePath,
+                                workspaceHost,
+                                storeRoot,
+                                sharedAllowed,
                             ) ?: error("校验或解包失败（sha256 不匹配、归档格式不支持或 AppImage 自解包失败）")
                             mainHandler.post { logText = (logText + "解包完成：$out\n").takeLast(12_000) }
                         }
@@ -268,7 +283,7 @@ internal fun AgentCardsContent() {
                     val argv = SoftwareNative.plan(rootfs, "uninstall", agent.aptPackage)
                         ?: error("无法生成 apt 卸载命令")
                     mainHandler.post { logText += "$ ${argv.joinToString(" ")}\n" }
-                    val res = ProotExec.run(context, argv, 300_000L) { out ->
+                    val res = GuestExec.run(context, argv, 300_000L) { out ->
                         mainHandler.post { logText = (logText + out).takeLast(12_000) }
                     }
                     if (!res.ok) error(res.error ?: "apt 卸载失败（退出码 ${res.code}）")

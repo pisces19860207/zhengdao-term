@@ -189,14 +189,11 @@ object SessionManager {
      * 顺序说明：这里算 plan 发生在 [start] 的 `killInternal` **之前**（原先在之后）。
      * 两者互不依赖（plan 只读文件系统状态、kill 只动进程）⇒ 交换无副作用。
      */
-    fun prepareLaunchPlan(context: Context): ProotLauncher.LaunchPlan {
-        if (VseatCutover.ENABLED) return buildVseatLaunchPlan(context)
-        return ProotLauncher.buildLaunchPlan(context)
-    }
+    fun prepareLaunchPlan(context: Context): ProotLauncher.LaunchPlan =
+        buildVseatLaunchPlan(context)
 
     /**
-     * 生产 release / QA 虚席路径不执行 proot 的 `runtime.prepare_launch`（生产 release
-     * 仍保留 libzd_proot.so 但不经它启动会话，也不使用旧 PTY）。这里只检查真实 Debian
+     * 生产 release / QA 虚席路径不执行旧 proot 启动规划。这里只检查真实 Debian
      * rootfs 就绪标记：未就绪返回 `isFallback=true` 供页面拉起既有安装流程，但 [start]
      * 会 fail-closed 拒绝启动，绝不回退系统 shell/PTY。
      */
@@ -282,31 +279,18 @@ object SessionManager {
         val hostCwd = context.filesDir.absolutePath
         val p: ProotLauncher.LaunchPlan
         val created: Pair<Long, SessionHostNative.Spawned>
-        if (VseatCutover.ENABLED) {
-            val label = if (VseatCutover.QA_SWITCH) "QA" else "生产"
-            val vseatPlan = plan ?: buildVseatLaunchPlan(context)
-            VseatCutover.requireRootfsReady(!vseatPlan.isFallback, label)
-            // 虚席路径补齐 proot 路径同款的 guest 环境准备（DNS/时区自愈、profile.d 脚本注入、
-            // /tmp 清理、启动横幅提示等；v0.2.8 的虚席路径漏做这一步导致新装环境缺彩色提示符/
-            // 命令时间线/启动提示）。与 configureVseatPlan 同在主线程（同为一次性的文件 IO 成本级），
-            // 失败 fail-closed 不起会话、不回退。
-            if (!prepareGuestEnvForVseat(context)) {
-                throw IllegalStateException("$label：guest 环境准备失败（无回退，详情见运行日志）")
-            }
-            p = ProotLauncher.LaunchPlan("", emptyArray(), emptyArray(), isFallback = false)
-            created = startVseat(context)
-        } else {
-            p = plan ?: ProotLauncher.buildLaunchPlan(context)
-            // P0：会话由自研 Rust 宿主（zd_session）托管——主 pane 立即启动 proot→guest bash，
-            // 分屏是宿主里的第二个 pane。宿主创建失败直接抛错（fail-closed）。
-            created = SessionHostNative.create(
-                p.cmd, hostCwd, p.args, p.env,
-                INITIAL_ROWS, INITIAL_COLS, INITIAL_CELL_W, INITIAL_CELL_H,
-            ) ?: run {
-                RunLog.log("会话宿主创建失败（zd_session sessionHostCreate 返回 null）")
-                throw IllegalStateException("会话宿主创建失败")
-            }
+        val label = if (VseatCutover.QA_SWITCH) "QA" else "生产"
+        val vseatPlan = plan ?: buildVseatLaunchPlan(context)
+        VseatCutover.requireRootfsReady(!vseatPlan.isFallback, label)
+        // 虚席路径补齐 proot 路径同款的 guest 环境准备（DNS/时区自愈、profile.d 脚本注入、
+        // /tmp 清理、启动横幅提示等；v0.2.8 的虚席路径漏做这一步导致新装环境缺彩色提示符/
+        // 命令时间线/启动提示）。与 configureVseatPlan 同在主线程（同为一次性的文件 IO 成本级），
+        // 失败 fail-closed 不起会话、不回退。
+        if (!prepareGuestEnvForVseat(context)) {
+            throw IllegalStateException("$label：guest 环境准备失败（无回退，详情见运行日志）")
         }
+        p = ProotLauncher.LaunchPlan("", emptyArray(), emptyArray(), isFallback = false)
+        created = startVseat(context)
         val handle = created.first
         val spawned = created.second
         hostHandle = handle
@@ -337,15 +321,10 @@ object SessionManager {
         // 读回来只会在通知里显示一段"已运行 N 分钟"的假信息。进程内的 [startedAtMs] 才是真源。
         // #10：日志**排在**前台服务之前——startForegroundService 抛异常时，
         // 「会话启动」这条必须已经落盘（以前它排在后面，抛了就什么都没有）。
+        val mode = if (VseatCutover.QA_SWITCH) "虚席 QA" else "生产默认虚席 ENGINE_VSEAT"
         RunLog.log(
-            if (VseatCutover.ENABLED) {
-                val mode = if (VseatCutover.QA_SWITCH) "虚席 QA" else "生产默认虚席 ENGINE_VSEAT"
-                "会话启动（$mode：zd_vpath_launch + vseat-host + zd_vt）agent=${currentAgentId ?: "-"} " +
-                    "isFallback=false pane=${spawned.paneId} pid=${spawned.pid}"
-            } else {
-                "会话启动（zd_session 宿主 + zd_vt + zd_pty）agent=${currentAgentId ?: "-"} " +
-                    "isFallback=${p.isFallback} pane=${spawned.paneId} pid=${spawned.pid}"
-            }
+            "会话启动（$mode：zd_vpath_launch + vseat-host + zd_vt）agent=${currentAgentId ?: "-"} " +
+                "isFallback=false pane=${spawned.paneId} pid=${spawned.pid}"
         )
         SessionService.start(context)
         return p

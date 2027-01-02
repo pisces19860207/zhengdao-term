@@ -5,7 +5,7 @@
 1. AndroidManifest：禁止备份 / 禁止 debuggable / 仅 MainActivity 导出 / 组件显式声明 exported /
    FileProvider 仅允许 `${applicationId}.fileprovider` 且不导出。
 2. 原生库库存与来源：jniLibs 只允许本仓两个第一方 aarch64 `.so`；`PROVENANCE.md` §4 的字节数与
-   SHA-256 必须与磁盘一致；`libzd_proot.so` 的 `ProotBinaries.PINNED` 必须同步；`libzd_jni.so`
+   SHA-256 必须与磁盘一致；`libzd_sv_launch.so` 的 `VseatBinaries.PINNED` 必须同步；`libzd_jni.so`
    内嵌 `zd-jni-source:<sha256>` 必须匹配当前 Rust 源码。
 3. Kotlin 宿主边界：生产 Kotlin 禁止 `Runtime.exec` / `ProcessBuilder` / 动态类加载 / WebView；
    显式 `ACTION_VIEW` 只允许策略网关 `ExternalLinkOpener` 与受控的 `WorkbenchScreen`。
@@ -40,7 +40,6 @@ SKIP_DIRS = {
 
 ALLOWED_NATIVE = {
     "native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so",
-    "terminal-core/src/main/jniLibs/arm64-v8a/libzd_proot.so",
     # M6c：生产默认 Rust vseat 的 no_std 静态内嵌引擎启动器（与 QA 同指纹第一方产物）。
     "terminal-core/src/main/jniLibs/arm64-v8a/libzd_sv_launch.so",
 }
@@ -184,8 +183,8 @@ for extra in sorted(set(qa_jni) - QA_ALLOWED_NATIVE):
     err("QA jniLibs 混入非预期产物", f"{extra}（只允许 {sorted(QA_ALLOWED_NATIVE)}）")
 for missing in sorted(QA_ALLOWED_NATIVE - set(qa_jni)):
     err("QA jniLibs 缺少产物", f"{missing} 不存在")
-if any("libzd_proot.so" in k for k in qa_jni):
-    err("QA jniLibs 含 proot 产物", "vseatqa 变体不得打包 libzd_proot.so")
+if any("libzd_proot.so" in k for k in set(production_jni) | set(qa_jni)):
+    err("jniLibs 含 proot 产物", "生产/QA 均不得打包 libzd_proot.so（会话与一次性执行只走虚径/虚席）")
 
 actual_so: dict[str, tuple[pathlib.Path, int, str]] = {}
 for rel_path in sorted(ALLOWED_NATIVE & set(production_jni)):
@@ -200,7 +199,7 @@ if not prov_path.is_file():
 else:
     for line in prov_path.read_text(encoding="utf-8").splitlines():
         m = re.match(
-            r"^\|\s*`[^`]*/(libzd_(?:jni|proot|sv_launch)\.so)`\s*\|\s*[^|]+\|\s*(\d+)\s*\|\s*`([0-9a-f]{64})`\s*\|\s*$",
+            r"^\|\s*`[^`]*/(libzd_(?:jni|sv_launch)\.so)`\s*\|\s*[^|]+\|\s*(\d+)\s*\|\s*`([0-9a-f]{64})`\s*\|\s*$",
             line.strip(),
         )
         if not m:
@@ -226,19 +225,23 @@ for name, (p, size, digest) in sorted(actual_so.items()):
             f"{name}: 磁盘={digest}，PROVENANCE={want_digest}（改 Rust 后请重编并同步 PROVENANCE.md）",
         )
 
-proot_kt = ROOT / "terminal-core/src/main/kotlin/com/example/zhengdao/terminal/ProotBinaries.kt"
-if not proot_kt.is_file():
-    err("ProotBinaries 缺失", "terminal-core/src/main/kotlin/com/example/zhengdao/terminal/ProotBinaries.kt 不存在")
+if (ROOT / "terminal-core/src/main/kotlin/com/example/zhengdao/terminal/ProotBinaries.kt").exists():
+    err("ProotBinaries 残留", "ProotBinaries.kt 已删除，虚径启动器路径应只在 VseatBinaries.kt")
+if (ROOT / "terminal-core/src/main/kotlin/com/example/zhengdao/terminal/ProotExec.kt").exists():
+    err("ProotExec 残留", "ProotExec.kt 已改名 GuestExec.kt")
+vseat_kt = ROOT / "terminal-core/src/main/kotlin/com/example/zhengdao/terminal/VseatBinaries.kt"
+if not vseat_kt.is_file():
+    err("VseatBinaries 缺失", "terminal-core/src/main/kotlin/com/example/zhengdao/terminal/VseatBinaries.kt 不存在")
 else:
-    pinned = dict(re.findall(r'"([A-Za-z0-9_.-]+\.so)"\s+to\s+"([0-9a-f]{64})"', proot_kt.read_text(encoding="utf-8")))
-    if set(pinned) != {"libzd_proot.so"}:
-        err("ProotBinaries.PINNED 范围异常", f"只应钉住 libzd_proot.so，当前 {sorted(pinned)}")
-    elif "libzd_proot.so" in actual_so:
-        real_digest = actual_so["libzd_proot.so"][2]
-        if pinned["libzd_proot.so"] != real_digest:
+    pinned = dict(re.findall(r'"([A-Za-z0-9_.-]+\.so)"\s+to\s+"([0-9a-f]{64})"', vseat_kt.read_text(encoding="utf-8")))
+    if set(pinned) != {"libzd_sv_launch.so"}:
+        err("VseatBinaries.PINNED 范围异常", f"只应钉住 libzd_sv_launch.so，当前 {sorted(pinned)}")
+    elif "libzd_sv_launch.so" in actual_so:
+        real_digest = actual_so["libzd_sv_launch.so"][2]
+        if pinned["libzd_sv_launch.so"] != real_digest:
             err(
-                "ProotBinaries.PINNED 失配",
-                f"libzd_proot.so: 磁盘={real_digest}，PINNED={pinned['libzd_proot.so']}",
+                "VseatBinaries.PINNED 失配",
+                f"libzd_sv_launch.so: 磁盘={real_digest}，PINNED={pinned['libzd_sv_launch.so']}",
             )
 
 # 与 rust/zdjni/build.rs、CI 同口径：rust 源码 + 各 crate Cargo.toml/lock，按 LF 归一化。
@@ -288,9 +291,15 @@ if "libzd_jni.so" in actual_so:
     ):
         if forbidden in jni_data:
             err("生产 libzd_jni.so 含已切除的旧 PTY 符号", forbidden.decode("ascii"))
+    for forbidden in (
+        b"Java_com_example_zhengdao_zdjni_ZdJni_prootExec",
+    ):
+        if forbidden in jni_data:
+            err("生产 libzd_jni.so 含已切除的 prootExec 符号", forbidden.decode("ascii"))
     for required in (
         b"Java_com_example_zhengdao_zdjni_ZdJni_sessionHostConfigureVseatPlan",
         b"Java_com_example_zhengdao_zdjni_ZdJni_sessionHostCreate",
+        b"Java_com_example_zhengdao_zdjni_ZdJni_guestExecStart",
     ):
         if required not in jni_data:
             err("生产 libzd_jni.so 缺虚席宿主必需符号", required.decode("ascii"))
@@ -309,6 +318,7 @@ if qa_jni_path in qa_jni:
     for forbidden in (
         b"Java_com_example_zhengdao_zdjni_ZdJni_pty",
         b"Java_com_example_zhengdao_zdjni_ZdJni_prootExec",
+        b"Java_com_example_zhengdao_zdjni_ZdJni_guestExec",
     ):
         if forbidden in qa_data:
             err("QA libzd_jni.so 含禁用符号", forbidden.decode("ascii"))
@@ -334,9 +344,9 @@ if qa_jni_path in qa_jni:
             err("QA 启动器含 C oracle 符号", "libzd_sv_launch.so 不得含 _oracle_c")
 
 if actual_so and provenance_rows:
-    ok("原生产物：jniLibs 仅第一方 aarch64 .so（libzd_jni/libzd_proot/libzd_sv_launch），PROVENANCE/PINNED/JNI 源码指纹一致")
+    ok("原生产物：jniLibs 仅第一方 aarch64 .so（libzd_jni/libzd_sv_launch），无 proot，PROVENANCE/PINNED/JNI 源码指纹一致")
 if qa_jni and qa_jni_path in qa_jni:
-    ok("QA 变体产物：vseatqa jniLibs 仅 libzd_jni/libzd_sv/libzd_sv_launch，无 PTY/prootExec 导出")
+    ok("QA 变体产物：vseatqa jniLibs 仅 libzd_jni/libzd_sv/libzd_sv_launch，无 PTY/prootExec/guestExec 导出")
 
 # ---------------------------------------------------------------------------
 # 3) Kotlin 生产源宿主边界与显式外部 Intent 入口

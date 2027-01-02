@@ -3,7 +3,7 @@
 # 只允许在清理存量 unsafe 时同步减小；新增 unsafe 必须走允许模块 + SAFETY 注释。
 rust/core/src/acpsession.rs	4	unsafe {
 rust/core/src/acpterm.rs	4	unsafe {
-rust/core/src/prootexec.rs	4	unsafe {
+rust/core/src/guestexec.rs	4	unsafe {
 rust/core/src/tmpmanager.rs	2	Ok(unsafe { OwnedFd::from_raw_fd(raw) })
 rust/core/src/tmpmanager.rs	2	Ok(unsafe { st.assume_init() })
 rust/core/src/tmpmanager.rs	1	if unsafe { libc::fchmod(fd.as_raw_fd(), 0o1777) } != 0 {

@@ -2,8 +2,9 @@
 package com.example.zhengdao.terminal
 
 import android.content.Context
+import com.example.zhengdao.core.ZhengdaoDirs
 import com.example.zhengdao.rust.CoreNative
-import com.example.zhengdao.zdjni.ProotExecNative
+import com.example.zhengdao.zdjni.GuestExecNative
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -11,12 +12,12 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 
 /**
- * 管理面板的一次性 guest 命令通道（Rust `prootexec`）：
- * - 直接 execve proot + argv 数组，不经过持久会话、不拼 shell；
+ * 管理面板 / AppImage 解包的一次性 guest 命令通道（Rust `guestexec` + 虚径启动器）：
+ * - 直接 execve `libzd_sv_launch.so` + guest argv 数组，不经过持久会话、不拼 shell；
  * - 命令白名单在 Rust 侧强制；apt-get 全局互斥；超时/取消由 Rust 回收整个进程组；
  * - 输出分块流式回调，支持协程取消（取消即向 Rust 发取消信号）。
  */
-object ProotExec {
+object GuestExec {
 
     data class Result(
         val code: Int,
@@ -29,7 +30,7 @@ object ProotExec {
 
     fun isSupported(context: Context): Boolean =
         CoreNative.isRustAvailable() &&
-            ProotBinaries.prootSo(context).isFile &&
+            VseatBinaries.launcherSo(context).isFile &&
             File(context.filesDir, "rootfs").isDirectory
 
     /**
@@ -45,16 +46,26 @@ object ProotExec {
         if (!CoreNative.isRustAvailable()) {
             return Result(-1, false, false, "Rust 核心不可用")
         }
-        val proot = ProotBinaries.prootSo(context)
+        val launcher = VseatBinaries.launcherSo(context)
         val rootfs = File(context.filesDir, "rootfs")
         val home = File(context.filesDir, "home")
-        if (!proot.isFile || !rootfs.isDirectory) {
+        if (!launcher.isFile || !rootfs.isDirectory || !home.isDirectory) {
             return Result(-1, false, false, "运行环境未装好")
         }
+        val workspace = runCatching { Workspace.hostDir(context) }.getOrNull()
+            ?: return Result(-1, false, false, "工作区目录不可用")
+        val storeRoot = runCatching { ZhengdaoDirs.root(context) }.getOrNull()
+            ?: return Result(-1, false, false, "应用存储目录不可用")
+        val sharedStorage = runCatching {
+            ProotLaunchRules.sharedStorageAllowed(
+                ProotLauncher.storageGranted(context),
+                Workspace.isShared(context),
+            )
+        }.getOrDefault(false)
         return suspendCancellableCoroutine { cont ->
             val completed = AtomicBoolean(false)
             val nativeHandle = AtomicLong(0L)
-            val listener = object : ProotExecNative.Listener {
+            val listener = object : GuestExecNative.Listener {
                 override fun onOutput(token: Long, text: String) {
                     runCatching { onOutput(text) }
                 }
@@ -65,10 +76,13 @@ object ProotExec {
                     }
                 }
             }
-            val handle = ProotExecNative.start(
-                proot.absolutePath,
+            val handle = GuestExecNative.start(
+                launcher.absolutePath,
                 rootfs.absolutePath,
                 home.absolutePath,
+                workspace.absolutePath,
+                storeRoot.absolutePath,
+                sharedStorage,
                 argv.toTypedArray(),
                 timeoutMs,
                 listener,
@@ -81,10 +95,10 @@ object ProotExec {
             }
             nativeHandle.set(handle)
             if (cont.isCancelled && !completed.get()) {
-                ProotExecNative.cancel(handle)
+                GuestExecNative.cancel(handle)
             }
             cont.invokeOnCancellation {
-                if (!completed.get()) ProotExecNative.cancel(nativeHandle.get())
+                if (!completed.get()) GuestExecNative.cancel(nativeHandle.get())
             }
         }
     }

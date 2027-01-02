@@ -2,10 +2,9 @@
 package com.example.zhengdao.terminal
 
 /**
- * T13 阶段 2：`runtime.prepare_launch` 的纯字段编解码。
+ * 历史 `runtime.prepare_launch` 回执解码（仅旧回退计划规则测试与共享缓存清单使用）。
  *
- * 本文件不承载任何启动策略、路径判断或磁盘副作用；所有规则唯一真源在
- * `rust/core/src/runtime_launch.rs`。这里只做十六进制字段打包与回执解码。
+ * 本文件不承载任何启动策略、路径判断或磁盘副作用；生产会话走虚席 `zd_vpath_launch`。
  */
 internal object RuntimeLaunchCodec {
 
@@ -42,8 +41,6 @@ internal object RuntimeLaunchCodec {
         return out.toString()
     }
 
-    private fun optHex(s: String?): String = if (s == null) "-" else hex(s)
-
     fun unhex(raw: String): String {
         require(raw.length % 2 == 0) { "非法十六进制长度: ${raw.length}" }
         val bytes = ByteArray(raw.length / 2)
@@ -58,40 +55,6 @@ internal object RuntimeLaunchCodec {
     }
 
     private fun unhexOpt(raw: String): String? = if (raw == "-") null else unhex(raw)
-
-    fun encodePayload(
-        filesDir: String,
-        cacheDir: String,
-        nativeDir: String,
-        rootfsDir: String,
-        homeDir: String,
-        prootBin: String,
-        wsHost: String,
-        storeRoot: String,
-        guestRoot: String,
-        wsShared: Boolean,
-        storageGranted: Boolean,
-        memLimitRaw: String?,
-        pinned: Map<String, String>,
-    ): String {
-        val lines = mutableListOf<String>()
-        lines += "files=${hex(filesDir)}"
-        lines += "cache=${hex(cacheDir)}"
-        lines += "native=${hex(nativeDir)}"
-        lines += "rootfs=${hex(rootfsDir)}"
-        lines += "home=${hex(homeDir)}"
-        lines += "proot_bin=${hex(prootBin)}"
-        lines += "ws_host=${hex(wsHost)}"
-        lines += "store_root=${hex(storeRoot)}"
-        lines += "guest_root=${hex(guestRoot)}"
-        lines += "ws_shared=${if (wsShared) "1" else "0"}"
-        lines += "storage_granted=${if (storageGranted) "1" else "0"}"
-        lines += "mem_limit=${optHex(memLimitRaw)}"
-        for ((name, sha) in pinned) {
-            lines += "pinned=${hex("$name\t$sha")}"
-        }
-        return lines.joinToString("\n")
-    }
 
     fun decode(raw: String): DecodedPlan {
         var cmd = ""

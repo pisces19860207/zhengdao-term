@@ -7,7 +7,7 @@ import java.io.File
 /**
  * P2 软件页的薄桥：解析/过滤/分类/apt 命令规划都在 Rust `rust/core/src/software.rs`；
  * Kotlin 这里只把 `software.list` 的 TSV 行展开成 UI 模型，并把 `software.plan` 返回的
- * argv 逐行交给 [ProotExec] 执行。
+ * argv 逐行交给 [GuestExec] 执行。
  */
 object SoftwareNative {
 

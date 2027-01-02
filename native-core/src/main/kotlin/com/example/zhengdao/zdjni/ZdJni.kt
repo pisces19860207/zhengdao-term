@@ -28,19 +28,19 @@ object ZdJni {
         Log.i(TAG, "解压进度: $entries $name")
     }
 
-    /** ProotExec 流式输出回调（Rust 后台线程附着 JVM 后调用）。 */
+    /** GuestExec 流式输出回调（Rust 后台线程附着 JVM 后调用）。 */
     @JvmStatic
     fun onExecOutput(handle: Long, text: String) {
-        ProotExecNative.onOutput(handle, text)
+        GuestExecNative.onOutput(handle, text)
     }
 
-    /** ProotExec 退出回调；之后调用方需 prootExecRelease 释放句柄。 */
+    /** GuestExec 退出回调；之后调用方需 guestExecRelease 释放句柄。 */
     @JvmStatic
     fun onExecExit(handle: Long, code: Int, timedOut: Boolean, cancelled: Boolean) {
-        ProotExecNative.onExit(handle, code, timedOut, cancelled)
+        GuestExecNative.onExit(handle, code, timedOut, cancelled)
     }
 
-    // ────────────────────────── core：ProotExec 一次性命令通道 ──────────────────────────
+    // ────────────────────────── core：GuestExec 一次性命令通道 ──────────────────────────
 
 // ────────────────────────── core：哈希 / 验签 / 体积 ──────────────────────────
 
@@ -62,9 +62,9 @@ object ZdJni {
 // ────────────────────────── probe / wcwidth ──────────────────────────
 
     // <jni-externs:begin> 由 tools/jni_bridge_manifest.py --generate 生成，请勿手改
-    external fun prootExecStart(prootBin: String, rootfs: String, home: String, argv: Array<String>, timeoutMs: Long, callbackToken: Long): Long
-    external fun prootExecCancel(handle: Long): Boolean
-    external fun prootExecRelease(handle: Long)
+    external fun guestExecStart(launcherBin: String, rootfs: String, home: String, workspaceHost: String, storeRoot: String, sharedStorage: Boolean, argv: Array<String>, timeoutMs: Long, callbackToken: Long): Long
+    external fun guestExecCancel(handle: Long): Boolean
+    external fun guestExecRelease(handle: Long)
     external fun nativeSha256Hex(data: ByteArray): String?
     external fun nativeSha256File(path: String): String?
     external fun nativeVerifyEd25519(pubKey: ByteArray, sig: ByteArray, msg: ByteArray): Boolean

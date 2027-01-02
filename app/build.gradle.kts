@@ -26,9 +26,8 @@ android {
         versionCode = 29
         versionName = "0.2.8"
 
-        // README 写的是「只提供 arm64 单架构包」，这条与实物一致：交付 APK 里 8 个 .so
-        // 全在 lib/arm64-v8a/ 一个目录下（2026-10-28 把 zip 逐项读出来的）。第四刀搬进来的
-        // 自研单二进制 libzd_proot.so（P3 替换原四件套）沿用同一 ABI 口径。
+        // README 写的是「只提供 arm64 单架构包」，这条与实物一致：交付 APK 的原生 .so
+        // 全在 lib/arm64-v8a/ 一个目录下；虚径启动器 libzd_sv_launch.so 沿用同一 ABI 口径。
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -82,12 +81,11 @@ android {
         }
     }
 
-    // 自研引擎要 execve nativeLibraryDir 里的 libzd_proot.so（loadLibrary 的库也要求在那里），
+    // 自研虚径启动器要 execve nativeLibraryDir 里的 libzd_sv_launch.so（loadLibrary 的库也要求在那里），
     // 前提是「安装时系统真把 jniLibs 解压出来」。
     // AGP 默认 useLegacyPackaging=false（manifest 落 extractNativeLibs="false"），.so 只留在
-    // APK 里给 loadLibrary 用，nativeLibraryDir 是空目录 ⇒ 0.1.3 起 proot 在真机上起不来，
-    // 会话一直是「证道 - 系统 shell」。真机实测：打开这一项后 lib/arm64/ 出现带执行位的 .so，
-    // 启动决策 proot=true，终端进 Debian 13.8。
+    // APK 里给 loadLibrary 用，nativeLibraryDir 是空目录，虚径启动器与 guest 程序都无法 execve。
+    // 打开这一项后 lib/arm64/ 出现带执行位的 .so，虚席会话可正常进入 Debian 13.8。
     packaging {
         jniLibs {
             useLegacyPackaging = true
@@ -95,6 +93,8 @@ android {
             // vseatqa jniLibs 目录里保留的 M5 纯 Rust libzd_sv.so 仅作测试夹具/档案（不删文件），
             // 不进入任何 APK（生产/QA 均无）；见 docs/ZD-VSEAT-RUSTIFY-PHASE6-20270101.md。
             excludes += "**/libzd_sv.so"
+            // 防御式排除：旧 proot 过渡件已从源码/预编产物移除，任何构建变体都不得打包。
+            excludes += "**/libzd_proot.so"
         }
     }
 

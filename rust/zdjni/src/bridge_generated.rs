@@ -2,9 +2,9 @@
 // P5 第 28 项：JNI 桥单一来源清单的 Rust 侧描述符表（name, descriptor, rust_file, 说明）。
 #[allow(dead_code)]
 pub const BRIDGE_EXPORTS: &[(&str, &str, &str, &str)] = &[
-    ("prootExecStart", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;JJ)J", "rust/zdjni/src/prootexec_api.rs", "core：ProotExec 一次性命令通道"),
-    ("prootExecCancel", "(J)Z", "rust/zdjni/src/prootexec_api.rs", "core：ProotExec 一次性命令通道"),
-    ("prootExecRelease", "(J)V", "rust/zdjni/src/prootexec_api.rs", "core：ProotExec 一次性命令通道"),
+    ("guestExecStart", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z[Ljava/lang/String;JJ)J", "rust/zdjni/src/guestexec_api.rs", "core：GuestExec 虚径一次性命令通道"),
+    ("guestExecCancel", "(J)Z", "rust/zdjni/src/guestexec_api.rs", "core：GuestExec 虚径一次性命令通道"),
+    ("guestExecRelease", "(J)V", "rust/zdjni/src/guestexec_api.rs", "core：GuestExec 虚径一次性命令通道"),
     ("nativeSha256Hex", "([B)Ljava/lang/String;", "rust/zdjni/src/core_api.rs", "core：哈希 / 验签 / 体积"),
     ("nativeSha256File", "(Ljava/lang/String;)Ljava/lang/String;", "rust/zdjni/src/core_api.rs", "core：哈希 / 验签 / 体积"),
     ("nativeVerifyEd25519", "([B[B[B)Z", "rust/zdjni/src/core_api.rs", "core：哈希 / 验签 / 体积"),

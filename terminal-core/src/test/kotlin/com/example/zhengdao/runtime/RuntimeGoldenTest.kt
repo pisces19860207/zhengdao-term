@@ -304,7 +304,8 @@ class RuntimeGoldenTest {
         val rust = readRustSource("core/src/runtime_launch.rs") + "\n" +
             readRustSource("core/src/ops.rs") + "\n" +
             readRustSource("core/src/gitaccel.rs")
-        val combined = launcher + "\n" + envSelfHeal + "\n" + gitAccel + "\n" + rust
+        val kb = SrcRoots.find("src/main/kotlin/com/example/zhengdao/core/kb/KnowledgeBase.kt").readText()
+        val combined = launcher + "\n" + envSelfHeal + "\n" + gitAccel + "\n" + kb + "\n" + rust
         val probes = mapOf(
             "{rootfs}/etc/resolv.conf" to "resolv.conf",
             "{rootfs}/etc/hosts" to "etc/hosts",
@@ -319,8 +320,8 @@ class RuntimeGoldenTest {
             "{rootfs}/etc/uv/uv.toml" to "ensure_uv_config",
             "{home}/.gitconfig" to ".gitconfig",
             "{rootfs}/usr/local/bin/git" to "usr/local/bin/git",
-            "{home}/AGENTS.md" to "KnowledgeBase.refresh",
-            "{home}/CLAUDE.md" to "KnowledgeBase.refresh",
+            "{home}/AGENTS.md" to "F_AGENTS",
+            "{home}/CLAUDE.md" to "F_CLAUDE",
             "{wsHost}/.ignore" to ".ignore",
             "{rootfs}/opt/zhengdao/" to "opt/zhengdao",
             "{rootfs}/tmp/" to "ensure_and_clean_rootfs_tmp",

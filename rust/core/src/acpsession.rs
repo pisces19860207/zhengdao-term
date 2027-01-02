@@ -1,9 +1,9 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
-//! P4 ACP 原生会话：子进程（proot 内 Agent，双向 stdio 管道）+ JSON-RPC 2.0 协议状态机。
+//! P4 ACP 原生会话：子进程（虚径 `libzd_sv_launch.so` 内 Agent，双向 stdio 管道）+ JSON-RPC 2.0 协议状态机。
 //!
 //! 设计要点：
 //! - 进程不经过 shell、不开放任意命令：只允许注册表里的 ACP Agent 程序与固定参数；
-//! - 子进程由 Rust 直接 spawn 宿主侧 proot，stdin/stdout/stderr 独立管道（不用 PTY，避免回显/行规程
+//! - 子进程由 Rust 直接 spawn 虚径启动器，stdin/stdout/stderr 独立管道（不用 PTY，避免回显/行规程
 //!   污染 JSON-RPC）；取消/退出时按进程组回收，句柄表由 Koslin 显式 release；
 //! - JSON-RPC 解析/语义事件全部在 Rust 侧完成，Kotlin 只收语义行（TSV 转义）与发高层动作；
 //! - 登录状态保存在 `~/.zhengdao/acp-login-<app>.json`（原子替换，Unix 0600）。
@@ -28,7 +28,7 @@ use crate::acpterm::{
 };
 use crate::guest_identity;
 use crate::json::json_escape;
-use crate::prootexec::ExecControl;
+use crate::guestexec::ExecControl;
 use crate::providerstore::{escape_json_str, parse_json, serialize_json, J};
 
 pub const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
@@ -179,7 +179,7 @@ fn resolve_guest_program(rootfs: &Path, home: &Path, agent: &AcpAgent) -> String
             return p;
         }
     }
-    agent.program.to_string()
+    format!("/usr/bin/{}", agent.program)
 }
 
 fn valid_cwd(cwd: &str) -> bool {
@@ -234,16 +234,16 @@ pub struct AcpBinds {
     pub shared_storage: bool,
 }
 
-/// 纯规划函数：校验 appId/cwd 并组装 proot 命令行（不经过 shell）。
+/// 纯规划函数：校验 appId/cwd 并组装虚径启动计划（不经过 shell）。
 pub fn build_acp_plan(
-    proot_bin: &str,
+    launcher_bin: &str,
     rootfs: &str,
     home: &str,
     app_id: &str,
     cwd: &str,
 ) -> Result<AcpPlan, String> {
     build_acp_plan_ex(
-        proot_bin,
+        launcher_bin,
         rootfs,
         home,
         app_id,
@@ -253,7 +253,7 @@ pub fn build_acp_plan(
 }
 
 pub fn build_acp_plan_ex(
-    proot_bin: &str,
+    launcher_bin: &str,
     rootfs: &str,
     home: &str,
     app_id: &str,
@@ -261,7 +261,7 @@ pub fn build_acp_plan_ex(
     binds: &AcpBinds,
 ) -> Result<AcpPlan, String> {
     let agent = find_agent(app_id).ok_or_else(|| format!("未注册的 ACP 入口：{app_id}"))?;
-    for (name, value) in [("prootBin", proot_bin), ("rootfs", rootfs), ("home", home)] {
+    for (name, value) in [("launcherBin", launcher_bin), ("rootfs", rootfs), ("home", home)] {
         if value.is_empty() || value.contains('\0') {
             return Err(format!("{name} 非法"));
         }
@@ -272,48 +272,6 @@ pub fn build_acp_plan_ex(
     let rootfs_path = Path::new(rootfs);
     let home_path = Path::new(home);
     let program = resolve_guest_program(rootfs_path, home_path, agent);
-    let mut guest_argv = vec![program];
-    guest_argv.extend(agent.args.iter().map(|s| s.to_string()));
-    let mut args = vec![
-        "--kill-on-exit".to_string(),
-        "--link2symlink".to_string(),
-        "-0".to_string(),
-        "-r".to_string(),
-        rootfs.to_string(),
-        "-w".to_string(),
-        cwd.to_string(),
-        "-b".to_string(),
-        "/dev".to_string(),
-        "-b".to_string(),
-        "/proc".to_string(),
-        "-b".to_string(),
-        "/sys".to_string(),
-        "-b".to_string(),
-        format!("{home}:/root"),
-    ];
-    let (_, identity_binds) = guest_identity::prepare_binds(rootfs_path)?;
-    args.extend(identity_binds);
-    if let Some(ws) = binds.workspace_host.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        if ws.contains('\0') {
-            return Err("workspaceHost 非法".into());
-        }
-        args.push("-b".into());
-        args.push(format!("{ws}:/workspace"));
-    }
-    if let Some(store) = binds.store_root.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        if store.contains('\0') {
-            return Err("storeRoot 非法".into());
-        }
-        args.push("-b".into());
-        args.push(format!("{store}:/opt/zhengdao"));
-    }
-    if binds.shared_storage {
-        args.push("-b".into());
-        args.push("/storage/emulated/0:/storage/emulated/0".into());
-        args.push("-b".into());
-        args.push("/sdcard:/sdcard".into());
-    }
-    args.extend(guest_argv);
     let mut env = vec![
         (
             "PATH".to_string(),
@@ -337,11 +295,25 @@ pub fn build_acp_plan_ex(
             env.push((env_name.to_string(), key));
         }
     }
+    let workspace = binds.workspace_host.as_deref().map(str::trim).unwrap_or("");
+    let store_root = binds.store_root.as_deref().map(str::trim).unwrap_or("");
+    let plan = crate::vseat_exec::plan_vseat(
+        launcher_bin,
+        rootfs,
+        home,
+        workspace,
+        store_root,
+        binds.shared_storage,
+        &program,
+        &agent.args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        cwd,
+        &env,
+    )?;
     Ok(AcpPlan {
-        program: proot_bin.to_string(),
-        args,
-        env,
-        cwd: "/".to_string(),
+        program: plan.program,
+        args: plan.args,
+        env: plan.env,
+        cwd: plan.cwd,
     })
 }
 
@@ -1209,7 +1181,7 @@ fn handle_terminal_create(
             _ => return Err("outputByteLimit 类型非法".into()),
         };
         let req = validate_terminal_request(&conn.env, command, &args, cwd, &env_pairs, limit)?;
-        let plan = build_terminal_plan(&conn.proot_bin, &conn.env, &req)?;
+        let plan = build_terminal_plan(&conn.launcher_bin, &conn.env, &req)?;
         let term = spawn_terminal(plan)?;
         conn.next_terminal += 1;
         let id = format!("t{}", conn.next_terminal);
@@ -1586,7 +1558,7 @@ struct Conn {
     pending: Vec<String>,
     exit_reported: bool,
     stderr_reported: bool,
-    proot_bin: String,
+    launcher_bin: String,
     env: GuestEnv,
     terminals: HashMap<String, Terminal>,
     next_terminal: u64,
@@ -2113,7 +2085,7 @@ pub fn dispatch(
                 return Err("运行环境未装好（rootfs 不存在）".into());
             }
             if !Path::new(proot).is_file() {
-                return Err("proot 原生库不存在".into());
+                return Err("虚径启动器不存在".into());
             }
             let binds = AcpBinds {
                 workspace_host: if ws_host.is_empty() { None } else { Some(ws_host.to_string()) },
@@ -2121,7 +2093,7 @@ pub fn dispatch(
                 shared_storage: shared,
             };
             let plan = build_acp_plan_ex(proot, rootfs, home, app_id, cwd, &binds)?;
-            // 挂载点必须先在 rootfs 内存在，否则 proot 的 bind 会失败或写进宿主路径。
+            // 挂载点必须先在 rootfs 内存在，虚径启动器规划 bind 时会校验锚点；这里补齐。
             let rootfs_path = Path::new(rootfs);
             if binds.workspace_host.is_some() {
                 fs::create_dir_all(rootfs_path.join("workspace"))
@@ -2163,7 +2135,7 @@ pub fn dispatch(
                     pending: Vec::new(),
                     exit_reported: false,
                     stderr_reported: false,
-                    proot_bin: proot.to_string(),
+                    launcher_bin: proot.to_string(),
                     env,
                     terminals: HashMap::new(),
                     next_terminal: 0,
@@ -2496,6 +2468,51 @@ pub fn dispatch(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    fn plan_fixture(tag: &str, bins: &[&str]) -> (PathBuf, String, String, String) {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!(
+            "zd-acp-plan-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let rootfs = base.join("rootfs");
+        let home = base.join("home");
+        for d in ["usr/local/bin", "usr/bin", "bin", "root", "workspace", "opt/zhengdao"] {
+            fs::create_dir_all(rootfs.join(d)).unwrap();
+        }
+        fs::create_dir_all(home.join(".local/bin")).unwrap();
+        fs::create_dir_all(home.join(".npm-global/bin")).unwrap();
+        fs::create_dir_all(home.join(".zhengdao")).unwrap();
+        for bin in bins {
+            let p = rootfs.join("usr/local/bin").join(bin);
+            fs::write(&p, b"#!/bin/sh\n").unwrap();
+            let mut perm = fs::metadata(&p).unwrap().permissions();
+            perm.set_mode(0o755);
+            fs::set_permissions(&p, perm).unwrap();
+            let p2 = rootfs.join("usr/bin").join(bin);
+            fs::write(&p2, b"#!/bin/sh\n").unwrap();
+            let mut perm = fs::metadata(&p2).unwrap().permissions();
+            perm.set_mode(0o755);
+            fs::set_permissions(&p2, perm).unwrap();
+        }
+        let launcher = base.join("libzd_sv_launch.so");
+        fs::write(&launcher, b"fake launcher").unwrap();
+        let mut perm = fs::metadata(&launcher).unwrap().permissions();
+        perm.set_mode(0o755);
+        fs::set_permissions(&launcher, perm).unwrap();
+        (
+            base,
+            launcher.to_string_lossy().into_owned(),
+            rootfs.to_string_lossy().into_owned(),
+            home.to_string_lossy().into_owned(),
+        )
+    }
+
     fn conn_for_test() -> Conn {
         let pipe = Arc::new(Mutex::new(PipeBuf {
             out: String::new(),
@@ -2512,7 +2529,7 @@ mod tests {
             pending: Vec::new(),
             exit_reported: false,
             stderr_reported: false,
-            proot_bin: String::new(),
+            launcher_bin: String::new(),
             env: GuestEnv::new("", "", None, None, false),
             terminals: HashMap::new(),
             next_terminal: 0,
@@ -2534,23 +2551,30 @@ mod tests {
         ] {
             assert!(ids.contains(&want), "缺少 ACP 入口 {want}");
         }
-        assert!(build_acp_plan("/p", "/r", "/h", "antigravity", "/root").unwrap().args.iter().any(|a| a == "acp"));
-        let binds = AcpBinds {
-            workspace_host: Some("/ws".into()),
-            store_root: Some("/store".into()),
-            shared_storage: true,
-        };
-        let bp = build_acp_plan_ex("/p", "/r", "/h", "codex-acp", "/root", &binds).unwrap();
-        let joined = bp.args.join("|");
-        assert!(joined.contains("/ws:/workspace"));
-        assert!(joined.contains("/store:/opt/zhengdao"));
-        assert!(joined.contains("/sdcard:/sdcard"));
-        assert!(joined.contains("/storage/emulated/0:/storage/emulated/0"));
-        assert!(build_acp_plan("/p", "/r", "/h", "codebuddy", "/root").is_ok());
-        assert!(build_acp_plan("/p", "/r", "/h", "codebuddy", "/etc").is_err());
-        assert!(build_acp_plan("/p", "/r", "/h", "codebuddy", "/root/../etc").is_err());
-        assert!(build_acp_plan("/p", "/r", "/h", "/bin/sh", "/root").is_err());
-        assert!(build_acp_plan("", "/r", "/h", "kimi", "/root").is_err());
+        #[cfg(unix)]
+        {
+            let (base, launcher, rootfs, home) = plan_fixture("registry", &["agy", "codex-acp", "codebuddy", "kimi"]);
+            assert!(build_acp_plan(&launcher, &rootfs, &home, "antigravity", "/root").unwrap().args.iter().any(|a| a == "acp"));
+            let ws = base.join("ws");
+            let store = base.join("store");
+            fs::create_dir_all(&ws).unwrap();
+            fs::create_dir_all(&store).unwrap();
+            let binds = AcpBinds {
+                workspace_host: Some(ws.to_string_lossy().into_owned()),
+                store_root: Some(store.to_string_lossy().into_owned()),
+                shared_storage: false,
+            };
+            let bp = build_acp_plan_ex(&launcher, &rootfs, &home, "codex-acp", "/root", &binds).unwrap();
+            let binds_env = bp.env.iter().find(|(k, _)| k == "ZD_SV_BINDS").unwrap().1.clone();
+            assert!(binds_env.contains("/workspace"), "{binds_env}");
+            assert!(binds_env.contains("/opt/zhengdao"), "{binds_env}");
+            assert!(build_acp_plan(&launcher, &rootfs, &home, "codebuddy", "/root").is_ok());
+            assert!(build_acp_plan(&launcher, &rootfs, &home, "codebuddy", "/etc").is_err());
+            assert!(build_acp_plan(&launcher, &rootfs, &home, "codebuddy", "/root/../etc").is_err());
+            assert!(build_acp_plan(&launcher, &rootfs, &home, "/bin/sh", "/root").is_err());
+            assert!(build_acp_plan("", &rootfs, &home, "kimi", "/root").is_err());
+            let _ = fs::remove_dir_all(&base);
+        }
     }
 
     #[test]
@@ -2567,16 +2591,26 @@ mod tests {
 
     #[test]
     fn plan_has_expected_guest_argv_and_pipes_not_pty() {
-        let plan = build_acp_plan("/proot", "/rootfs", "/home", "codebuddy", "/root").unwrap();
-        let idx = plan
-            .args
-            .iter()
-            .position(|a| a == "/usr/local/bin/codebuddy" || a == "codebuddy")
-            .unwrap();
-        assert_eq!(plan.args[idx + 1], "--acp");
-        assert!(!plan.args.iter().any(|a| a == "-c" || a == "/bin/sh"));
-        assert!(plan.env.iter().any(|(k, v)| k == "TERM" && v == "dumb"));
-        assert!(plan.env.iter().any(|(k, v)| k == "HOME" && v == "/root"));
+        #[cfg(unix)]
+        {
+            let (base, launcher, rootfs, home) = plan_fixture("argv", &["codebuddy"]);
+            let plan = build_acp_plan(&launcher, &rootfs, &home, "codebuddy", "/root").unwrap();
+            assert!(plan.program.ends_with("libzd_sv_launch.so"));
+            assert_eq!(plan.args[0], plan.program);
+            let idx = plan
+                .args
+                .iter()
+                .position(|a| a == "/usr/local/bin/codebuddy" || a == "/usr/bin/codebuddy")
+                .unwrap();
+            assert_eq!(plan.args[idx + 1], "--acp");
+            assert!(!plan.args.iter().any(|a| a == "-c" || a == "/bin/sh"));
+            assert!(!plan.args.iter().any(|a| a == "--kill-on-exit"));
+            assert!(plan.cwd.starts_with(&rootfs));
+            assert!(plan.env.iter().any(|(k, v)| k == "TERM" && v == "dumb"));
+            assert!(plan.env.iter().any(|(k, v)| k == "HOME" && v == "/root"));
+            assert!(plan.env.iter().any(|(k, v)| k == "ZD_SV_ROOT" && v == &rootfs));
+            let _ = fs::remove_dir_all(&base);
+        }
     }
 
     #[test]
@@ -2802,15 +2836,16 @@ mod tests {
 
     #[test]
     fn saved_api_key_is_injected_as_provider_env_only_for_mapped_apps() {
-        let dir = std::env::temp_dir().join(format!("zd-acp-env-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        login_set(&dir, "gemini", r#"{"apiKey":"test-key-123","authenticated":true}"#).unwrap();
-        let plan = build_acp_plan("/p", "/r", dir.to_str().unwrap(), "gemini", "/root").unwrap();
-        assert!(plan.env.iter().any(|(k, v)| k == "GEMINI_API_KEY" && v == "test-key-123"));
-        let plan2 = build_acp_plan("/p", "/r", dir.to_str().unwrap(), "codebuddy", "/root").unwrap();
-        assert!(!plan2.env.iter().any(|(_, v)| v == "test-key-123"));
-        let _ = fs::remove_dir_all(&dir);
+        #[cfg(unix)]
+        {
+            let (base, launcher, rootfs, home) = plan_fixture("apikey", &["gemini", "codebuddy"]);
+            login_set(Path::new(&home), "gemini", r#"{"apiKey":"test-key-123","authenticated":true}"#).unwrap();
+            let plan = build_acp_plan(&launcher, &rootfs, &home, "gemini", "/root").unwrap();
+            assert!(plan.env.iter().any(|(k, v)| k == "GEMINI_API_KEY" && v == "test-key-123"));
+            let plan2 = build_acp_plan(&launcher, &rootfs, &home, "codebuddy", "/root").unwrap();
+            assert!(!plan2.env.iter().any(|(_, v)| v == "test-key-123"));
+            let _ = fs::remove_dir_all(&base);
+        }
     }
 
     #[test]

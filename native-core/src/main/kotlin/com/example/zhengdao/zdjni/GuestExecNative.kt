@@ -5,12 +5,12 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * ProotExec 的低层句柄分发：Rust 回调 `ZdJni.onExecOutput/onExecExit` → 这里按回调令牌找监听器。
+ * GuestExec 的低层句柄分发：Rust 回调 `ZdJni.onExecOutput/onExecExit` → 这里按回调令牌找监听器。
  *
  * 监听器在调用 native 之前就以令牌注册，避免短命命令在 native 返回 handle 之前就回调而丢事件；
  * 句柄在 Rust 退出回调后自动回收，调用方只需记住 handle 用于取消。
  */
-object ProotExecNative {
+object GuestExecNative {
 
     interface Listener {
         fun onOutput(token: Long, text: String)
@@ -22,9 +22,12 @@ object ProotExecNative {
 
     /** @return native 句柄（>0 成功；0 失败）。 */
     fun start(
-        prootBin: String,
+        launcherBin: String,
         rootfs: String,
         home: String,
+        workspaceHost: String,
+        storeRoot: String,
+        sharedStorage: Boolean,
         argv: Array<String>,
         timeoutMs: Long,
         listener: Listener,
@@ -33,14 +36,24 @@ object ProotExecNative {
         val token = tokenSeq.incrementAndGet()
         listeners[token] = listener
         val handle = runCatching {
-            ZdJni.prootExecStart(prootBin, rootfs, home, argv, timeoutMs, token)
+            ZdJni.guestExecStart(
+                launcherBin,
+                rootfs,
+                home,
+                workspaceHost,
+                storeRoot,
+                sharedStorage,
+                argv,
+                timeoutMs,
+                token,
+            )
         }.getOrNull() ?: 0L
         if (handle <= 0L) listeners.remove(token)
         return handle
     }
 
     fun cancel(handle: Long): Boolean =
-        handle > 0L && runCatching { ZdJni.prootExecCancel(handle) }.getOrDefault(false)
+        handle > 0L && runCatching { ZdJni.guestExecCancel(handle) }.getOrDefault(false)
 
     fun onOutput(token: Long, text: String) {
         listeners[token]?.onOutput(token, text)

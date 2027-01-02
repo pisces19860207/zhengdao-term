@@ -71,7 +71,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.zhengdao.core.EnvironmentScope
 import com.example.zhengdao.core.ZhengdaoDirs
 import com.example.zhengdao.terminal.AppSkin
-import com.example.zhengdao.terminal.ProotBinaries
+import com.example.zhengdao.terminal.VseatBinaries
 import com.example.zhengdao.terminal.SessionManager
 import com.example.zhengdao.terminal.SessionService
 import com.example.zhengdao.terminal.TerminalPrefs
@@ -463,19 +463,19 @@ private fun EnvironmentTab(
             val data = withContext(Dispatchers.IO) {
                 val snap = TermSettingsActions.snapshot(context)
                 val cache = TermSettingsActions.clearableBytes(context)
-                val proot = ProotBinaries.prootSo(context)
-                val pinned = ProotBinaries.PINNED["libzd_proot.so"]
+                val launcher = VseatBinaries.launcherSo(context)
+                val pinned = VseatBinaries.PINNED["libzd_sv_launch.so"]
                 val actual = runCatching {
-                    com.example.zhengdao.rust.CoreNative.sha256File(proot)
+                    com.example.zhengdao.rust.CoreNative.sha256File(launcher)
                 }.getOrNull()
                 val hashOk = pinned != null && actual != null && actual == pinned
                 val lines = buildList {
                     add(if (snap.installed) "✓ 运行环境已安装：${snap.distro ?: "debian"}"
                     else "✗ 运行环境未安装")
                     add("  rootfs 占用：${formatMb(snap.rootfsBytes / 1024)}")
-                    add(if (proot.isFile && hashOk) "✓ 自研 proot 引擎存在且哈希一致"
-                    else if (proot.isFile) "! proot 引擎存在，但哈希未校验通过"
-                    else "✗ 缺少 proot 引擎 libzd_proot.so")
+                    add(if (launcher.isFile && hashOk) "✓ 自研虚径启动器存在且哈希一致"
+                    else if (launcher.isFile) "! 虚径启动器存在，但哈希未校验通过"
+                    else "✗ 缺少虚径启动器 libzd_sv_launch.so")
                     add(
                         if (EnvironmentScope.hasAllFilesAccess(context)) "✓ 已授予所有文件访问权限"
                         else "✗ 未授予所有文件访问权限（终端只能访问私有目录）",

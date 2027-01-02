@@ -1,8 +1,8 @@
 # JNI 桥单一来源清单（P5 第 28 项）：name<TAB>descriptor<TAB>Kotlin 声明<TAB>Rust 文件<TAB>说明
 # 修改后运行：python3 tools/jni_bridge_manifest.py --generate（生成 ZdJni.kt / bridge_generated.rs / 文档）
-prootExecStart	(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;JJ)J	external fun prootExecStart(prootBin: String, rootfs: String, home: String, argv: Array<String>, timeoutMs: Long, callbackToken: Long): Long	rust/zdjni/src/prootexec_api.rs	core：ProotExec 一次性命令通道
-prootExecCancel	(J)Z	external fun prootExecCancel(handle: Long): Boolean	rust/zdjni/src/prootexec_api.rs	core：ProotExec 一次性命令通道
-prootExecRelease	(J)V	external fun prootExecRelease(handle: Long)	rust/zdjni/src/prootexec_api.rs	core：ProotExec 一次性命令通道
+guestExecStart	(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z[Ljava/lang/String;JJ)J	external fun guestExecStart(launcherBin: String, rootfs: String, home: String, workspaceHost: String, storeRoot: String, sharedStorage: Boolean, argv: Array<String>, timeoutMs: Long, callbackToken: Long): Long	rust/zdjni/src/guestexec_api.rs	core：GuestExec 虚径一次性命令通道
+guestExecCancel	(J)Z	external fun guestExecCancel(handle: Long): Boolean	rust/zdjni/src/guestexec_api.rs	core：GuestExec 虚径一次性命令通道
+guestExecRelease	(J)V	external fun guestExecRelease(handle: Long)	rust/zdjni/src/guestexec_api.rs	core：GuestExec 虚径一次性命令通道
 nativeSha256Hex	([B)Ljava/lang/String;	external fun nativeSha256Hex(data: ByteArray): String?	rust/zdjni/src/core_api.rs	core：哈希 / 验签 / 体积
 nativeSha256File	(Ljava/lang/String;)Ljava/lang/String;	external fun nativeSha256File(path: String): String?	rust/zdjni/src/core_api.rs	core：哈希 / 验签 / 体积
 nativeVerifyEd25519	([B[B[B)Z	external fun nativeVerifyEd25519(pubKey: ByteArray, sig: ByteArray, msg: ByteArray): Boolean	rust/zdjni/src/core_api.rs	core：哈希 / 验签 / 体积

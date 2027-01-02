@@ -69,7 +69,7 @@ jobs:
       # 规格驱动测试在 rust/vt/src/tests.rs），不再依赖旧第三方衍生 crate。
       - name: Rust 核心单元测试
         run: |
-          for crate in rust/core rust/pty rust/probe rust/vt rust/zdjni rust/proot rust/session rust/zd_vseat rust/zd_sv rust/zd_sv_launch; do
+          for crate in rust/core rust/pty rust/probe rust/vt rust/zdjni rust/session rust/zd_vseat rust/zd_sv rust/zd_sv_launch; do
             echo "== $crate =="
             (cd "$crate" && cargo test --quiet --locked)
           done
@@ -77,9 +77,6 @@ jobs:
       # 会话宿主 200 轮 spawn/退出/fd/线程/RSS 长跑基线（默认 #[ignore]，CI 显式触发）。
       - name: Rust 会话长跑回归（soak）
         run: (cd rust/session && cargo test --quiet --locked --test soak -- --ignored --test-threads=1)
-
-      - name: proot syscall 对照矩阵与夹具门禁（P5 第 29 项）
-        run: python3 tools/check-proot-matrix.py
 
       # 统一 JNI 桥的 Android 目标代码（term_api / pty_api / probe_api / core_api）只在
       # target_os = "android" 下编译，主机 cargo test 覆盖不到，所以 CI 必须打一次 Android 目标。
@@ -307,24 +304,3 @@ jobs:
           name: zhengdao-term-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 7
-
-  # PRoot 的 tracer / loader 只在 aarch64 Unix 编译，x86_64 上的 cargo test 测不到。
-  # 用 GitHub 公共仓库的 ARM64 Linux runner 跑真实行为集成测试（不占真机）。
-  proot-integration-arm64:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 25
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@v6
-
-      - name: 安装 Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: 安装 busybox-static
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y busybox-static gcc libc6-dev
-
-      - name: PRoot aarch64 集成测试
-        run: bash tools/proot-integration-test.sh

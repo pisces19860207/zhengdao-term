@@ -1,9 +1,9 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
-//! ProotExec JNI 层（`com.example.zhengdao.zdjni.ZdJni.prootExec*`）。
+//! GuestExec JNI 层（`com.example.zhengdao.zdjni.ZdJni.guestExec*`）。
 //!
-//! 任务由 Rust 后台线程管理：直接 spawn proot（无 shell），按 4KB 分块回调
+//! 任务由 Rust 后台线程管理：直接 spawn 虚径启动器（无 shell），按 4KB 分块回调
 //! `ZdJni.onExecOutput(handle, text)`，结束时回调 `ZdJni.onExecExit(handle, code, timedOut, cancelled)`。
-//! Kotlin 拿到 handle 后必须调用 `prootExecRelease`；取消调用 `prootExecCancel`。
+//! Kotlin 拿到 handle 后必须调用 `guestExecRelease`；取消调用 `guestExecCancel`。
 
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -11,7 +11,7 @@ use crate::jni_compat::objects::{GlobalRef, JString, JValue};
 use crate::jni_compat::sys::{jboolean, jint, jlong, jobjectArray, JNI_FALSE, JNI_TRUE};
 use crate::jni_compat::JNIEnv;
 
-use zhengdao_core::prootexec::{
+use zhengdao_core::guestexec::{
     build_plan, needs_apt_lock, spawn_exec, AptLease, ExecControl, ExecOutcome,
 };
 
@@ -58,27 +58,42 @@ fn exec_class(env: &mut JNIEnv) -> crate::jni_compat::errors::Result<GlobalRef> 
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_prootExecStart(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_guestExecStart(
     mut env: JNIEnv,
     _clazz: crate::jni_compat::objects::JClass,
-    proot_bin: JString,
+    launcher_bin: JString,
     rootfs: JString,
     home: JString,
+    workspace: JString,
+    store_root: JString,
+    shared_storage: jboolean,
     argv: jobjectArray,
     timeout_ms: jlong,
     callback_token: jlong,
 ) -> jlong {
     let result = guard(|| -> Result<jlong, ZdError> {
-        let proot_s = req_string(&mut env, &proot_bin, "prootBin")?;
+        let launcher_s = req_string(&mut env, &launcher_bin, "launcherBin")?;
         let rootfs_s = req_string(&mut env, &rootfs, "rootfs")?;
         let home_s = req_string(&mut env, &home, "home")?;
+        let workspace_s = req_string(&mut env, &workspace, "workspaceHost")?;
+        let store_root_s = req_string(&mut env, &store_root, "storeRoot")?;
+        let shared = shared_storage != JNI_FALSE;
         let argv_v = read_string_array(&mut env, argv)?;
         cache_exec_class(&mut env)?;
         let vm = std::sync::Arc::new(
             env.get_java_vm()
                 .map_err(|e| ZdError::internal(format!("取 JavaVM 失败: {e}")))?,
         );
-        let plan = build_plan(&proot_s, &rootfs_s, &home_s, &argv_v, timeout_ms)
+        let plan = build_plan(
+            &launcher_s,
+            &rootfs_s,
+            &home_s,
+            &workspace_s,
+            &store_root_s,
+            shared,
+            &argv_v,
+            timeout_ms,
+        )
             .map_err(ZdError::invalid_arg)?;
         let lease = if needs_apt_lock(&argv_v[0]) {
             Some(AptLease::acquire().map_err(ZdError::invalid_arg)?)
@@ -141,7 +156,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_prootExecStart(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_prootExecCancel(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_guestExecCancel(
     _env: JNIEnv,
     _clazz: crate::jni_compat::objects::JClass,
     handle: jlong,
@@ -160,7 +175,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_prootExecCancel(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_prootExecRelease(
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_guestExecRelease(
     _env: JNIEnv,
     _clazz: crate::jni_compat::objects::JClass,
     handle: jlong,

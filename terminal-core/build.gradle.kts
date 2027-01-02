@@ -3,7 +3,7 @@
 // 本模块装的是**终端自己的东西**（与证道/抱朴无关）：
 //   · com/example/zhengdao/zd/**  终端引擎与视图（Kotlin：zd/terminal / zd/view / zd/view/textselection）
 //   · rootfs/**                环境包下载/校验/解压/安装（RootfsInstaller 一族）
-//   · terminal/**              proot 启动（ProotLauncher）、ProotBinaries、包管理/缓存清理、
+//   · terminal/**              虚席启动（SessionManager）、VseatBinaries、GuestExec、包管理/缓存清理、
 //                              会话（SessionManager/SessionService）、体检依赖类
 //                              （CacheCleaner / EnvSelfHeal / HermesEnv / ResMonitor / StorageAudit）
 //   · rust/CoreNative          JNI 桥（sha256 / 解压 / 验签），rootfs 与抱朴两条链共用
@@ -35,7 +35,7 @@ android {
         minSdk = 36
 
         // 与 :app 的 `abiFilters += "arm64-v8a"` 对齐：本模块 jniLibs 只带 arm64-v8a
-        // （自研 Rust 核心 `libzd_proot.so`；统一 JNI 桥 `libzd_jni.so` 由 :native-core 提供），过滤掉其它 ABI 的原生产物。
+        // （生产/QA 均只带自研虚径启动器 `libzd_sv_launch.so`；统一 JNI 桥 `libzd_jni.so` 由 :native-core 提供），过滤掉其它 ABI 的原生产物。
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -55,13 +55,13 @@ android {
     buildTypes {
         getByName("debug") {
             buildConfigField("boolean", "VSEAT_QA", "false")
-            // 2027-01-02：proot + 内核 PTY 会话引擎切离后，debug 也强制走虚席。
+            // debug/release/release QA 全部强制走 Rust 虚席；APK 不含 proot 与内核 PTY。
             buildConfigField("boolean", "VSEAT_PROD", "true")
         }
         getByName("release") {
             buildConfigField("boolean", "VSEAT_QA", "false")
-            // v0.2.8 起 release 默认虚席；proot + 内核 PTY 回退路径已切离（仅保留管理侧一次性
-            // prootExec 直至 ACP/软件面板迁移完成）。
+            // v0.2.8 起 release 默认虚席；proot + 内核 PTY 回退路径已切离，一次性管理/ACP/
+            // AppImage 执行也统一走 GuestExec + 虚径启动器。
             buildConfigField("boolean", "VSEAT_PROD", "true")
         }
         create("vseatqa") {
@@ -76,10 +76,9 @@ android {
     }
 
     sourceSets {
-        // 生产 libzd_proot.so 留在 src/main/jniLibs 供 debug/release 使用；QA 仅用
-        // src/vseatqa/jniLibs（libzd_sv_launch.so = M6a 静态内嵌引擎启动器；
-        // libzd_sv.so 为 M5 纯 Rust 档案/测试夹具，已由 app packaging 从 APK 排除），
-        // 不含 libzd_proot.so。
+        // 生产/QA 均只带 src/main(jniLibs) 或 src/vseatqa(jniLibs) 中的
+        // libzd_sv_launch.so（M6a 静态内嵌引擎启动器）；生产目录已删除 libzd_proot.so，
+        // libzd_sv.so 为 M5 纯 Rust 档案/测试夹具，已由 app packaging 从 APK 排除。
         getByName("main").jniLibs.setSrcDirs(emptyList<String>())
         getByName("debug").jniLibs.setSrcDirs(listOf("src/main/jniLibs"))
         getByName("release").jniLibs.setSrcDirs(listOf("src/main/jniLibs"))

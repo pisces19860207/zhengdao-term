@@ -279,7 +279,7 @@ object AcpNative {
     }
 
     fun start(
-        prootBin: File,
+        launcherBin: File,
         rootfs: File,
         home: File,
         appId: String,
@@ -295,7 +295,7 @@ object AcpNative {
             append(storeRoot ?: "").append('\n')
             append(if (sharedStorage) "1" else "0")
         }
-        return CoreNative.op("acp.start", prootBin.absolutePath, rootfs.absolutePath, home.absolutePath, payload)
+        return CoreNative.op("acp.start", launcherBin.absolutePath, rootfs.absolutePath, home.absolutePath, payload)
             ?.trim()?.toLongOrNull()
     }
 

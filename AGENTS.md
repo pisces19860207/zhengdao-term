@@ -4,17 +4,17 @@
 
 ## 1. 原生产物与 Rust 源码必须同提交
 
-本仓的 `libzd_jni.so` / `libzd_proot.so` 是预编入库产物，CI 会校验源码指纹；**只改 Rust 不更新 `.so` 是红线**。
+本仓的 `libzd_jni.so` / `libzd_sv_launch.so` 是预编入库产物，CI 会校验源码指纹/哈希；**只改 Rust 不更新 `.so` 是红线**。APK 不再包含 proot 与内核 PTY，`libzd_proot.so` 已删除；`rust/proot` 冻结为源码档案，不再构建或入库。
 
 - 改动以下任一目录的 `.rs`、`Cargo.toml` 或 `Cargo.lock`：
-  `rust/zdjni`、`rust/core`、`rust/scene3d`、`rust/vt`、`rust/pty`、`rust/probe`、`rust/session`
+  `rust/zdjni`、`rust/core`、`rust/scene3d`、`rust/vt`、`rust/pty`、`rust/probe`、`rust/session`、`rust/zd_vseat`、`tools/zd-sv/vpath-launch`
   → 必须用 NDK r27 重编并同提交：
-  - `native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so`
+  - `native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so`（以及 QA `native-core/src/vseatqa/jniLibs/arm64-v8a/libzd_jni.so`）
   - 同步 `PROVENANCE.md` §4 中该产物的字节数与 SHA-256。
-- 改动 `rust/proot` 的 `.rs`、`Cargo.toml` 或 `Cargo.lock`
+- 改动 `rust/zd_sv`、`rust/zd_sv_launch` 或 `tools/zd-sv/build-embedded-launcher.sh`
   → 必须重编并同提交：
-  - `terminal-core/src/main/jniLibs/arm64-v8a/libzd_proot.so`
-  - 同步 `terminal-core/src/main/kotlin/com/example/zhengdao/terminal/ProotBinaries.kt` 的 `PINNED` 哈希，以及 `PROVENANCE.md` §4。
+  - `terminal-core/src/main/jniLibs/arm64-v8a/libzd_sv_launch.so` 与 `terminal-core/src/vseatqa/jniLibs/arm64-v8a/libzd_sv_launch.so`
+  - 同步 `terminal-core/src/main/kotlin/com/example/zhengdao/terminal/VseatBinaries.kt` 的 `PINNED` 哈希，以及 `PROVENANCE.md` §4。
 - 一键重建命令（需要 NDK `27.2.12479018`）：
   ```bash
   ANDROID_NDK_HOME=/path/to/ndk/27.2.12479018 bash rust/build-android.sh
@@ -23,7 +23,7 @@
 
 ## 2. 提交前门禁
 
-- Rust 改动：在对应 crate 跑 `cargo test --quiet --locked`；涉及 aarch64/proot 的另做目标检查，或依赖 CI 的 `tools/proot-integration-test.sh`。
+- Rust 改动：在对应 crate 跑 `cargo test --quiet --locked`；涉及 aarch64 的另做 Android 目标交叉编译检查（`libzd_proot.so` 已不再构建，`rust/proot` 仅为冻结档案）。
 - Kotlin 改动：跑受影响模块的单元测试，例如
   `./gradlew :app:testDebugUnitTest :terminal-core:testDebugUnitTest`。
 - JNI 声明改动：跑 `python3 tools/check_jni_signatures.py`。

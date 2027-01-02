@@ -84,7 +84,7 @@ import com.example.zhengdao.term.R
 import com.example.zhengdao.term.SkinStore
 import com.example.zhengdao.term.skinTextureBackground
 import com.example.zhengdao.terminal.AcpNative
-import com.example.zhengdao.terminal.ProotBinaries
+import com.example.zhengdao.terminal.VseatBinaries
 import com.example.zhengdao.terminal.ProotLaunchRules
 import com.example.zhengdao.terminal.ProotLauncher
 import com.example.zhengdao.terminal.TerminalLinkPolicy
@@ -914,15 +914,15 @@ private fun AcpSessionView(
             status = "未安装"
             return@LaunchedEffect
         }
-        val proot = ProotBinaries.prootSo(context)
-        if (!proot.isFile || !rootfs.isDirectory) {
-            fatal = "运行环境未装好（proot 或 rootfs 缺失）。"
+        val launcher = VseatBinaries.launcherSo(context)
+        if (!launcher.isFile || !rootfs.isDirectory) {
+            fatal = "运行环境未装好（虚径启动器或 rootfs 缺失）。"
             status = "环境不可用"
             return@LaunchedEffect
         }
         val h = withContext(Dispatchers.IO) {
             AcpNative.start(
-                prootBin = proot,
+                launcherBin = launcher,
                 rootfs = rootfs,
                 home = home,
                 appId = appId,

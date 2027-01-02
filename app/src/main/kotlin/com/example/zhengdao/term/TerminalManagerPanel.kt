@@ -47,7 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.zhengdao.terminal.ProotExec
+import com.example.zhengdao.terminal.GuestExec
 import com.example.zhengdao.terminal.SessionManager
 import com.example.zhengdao.terminal.SoftwareNative
 import com.example.zhengdao.terminal.TerminalCommandNotifier
@@ -107,7 +107,7 @@ private val PanelError: Color
 
 /**
  * 终端顶栏「管家」展开的全屏管理面板（覆盖顶栏以下的终端区域，不新建 Activity）。
- * 五个页签：进程（P1 全功能）/ 命令（OSC 133 时间线）/ 软件（查询走 Rust ProotExec）/
+ * 五个页签：进程（P1 全功能）/ 命令（OSC 133 时间线）/ 软件（查询走 Rust GuestExec）/
  * Agent、模型（占位）。
  */
 @Composable
@@ -366,7 +366,7 @@ private fun ProcessTab() {
 
     fun protectedPids(all: List<WorkbenchNative.ProcDetail>): Set<Int> {
         val myPid = android.os.Process.myPid()
-        fun engine(cmdline: String) = cmdline.contains("libzd_proot.so") || cmdline.contains("zd_proot")
+        fun engine(cmdline: String) = cmdline.contains("libzd_sv_launch.so") || cmdline.contains("zd_sv_launch")
         val roots = HashSet<Int>()
         // 会话宿主进程（ptty 直接子进程）与直接由本应用拉起的顶层引擎进程。
         listOfNotNull(SessionManager.session?.pid, SessionManager.secondarySession?.pid)
@@ -380,7 +380,7 @@ private fun ProcessTab() {
     }
 
     fun isProtected(p: WorkbenchNative.ProcDetail): Boolean {
-        // guest 进程的 cmdline 都包含 libzd_proot.so，不能按 cmdline 直接判保护，只能按进程树位置。
+        // guest 进程可能保留虚径启动器 cmdline，不能按 cmdline 直接判保护，只能按进程树位置。
         return p.pid in protectedPids(rows)
     }
 
@@ -630,7 +630,7 @@ private fun SoftwareTab() {
         scope.launch {
             val sb = StringBuilder()
             val posted = AtomicBoolean(false)
-            val res = ProotExec.run(
+            val res = GuestExec.run(
                 context,
                 argv,
                 timeoutMs = timeoutMs,
@@ -686,7 +686,7 @@ private fun SoftwareTab() {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = "软件（Rust 筛选/规划 · ProotExec 执行 · 不经过终端会话）",
+                text = "软件（Rust 筛选/规划 · GuestExec · 虚径启动器执行 · 不经过终端会话）",
                 color = PanelInk2,
                 fontSize = 11.sp,
                 modifier = Modifier.weight(1f),

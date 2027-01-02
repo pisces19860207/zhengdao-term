@@ -33,16 +33,13 @@ HOME_P="$(host_path "$HOME")"
 export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384 --remap-path-prefix=$HOME_P=/build --remap-path-prefix=$RUSTUP_HOME_P=/rustup --remap-path-prefix=$CARGO_HOME_P=/cargo --remap-path-prefix=$ROOT_P=/src"
 
 cd "$ROOT"
-for crate in zdjni proot; do
+for crate in zdjni; do
   echo "== build rust/$crate =="
   (cd "rust/$crate" && cargo build --release --locked --target aarch64-linux-android)
 done
 
 install -m 0644 rust/zdjni/target/aarch64-linux-android/release/libzd_jni.so \
   native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so
-install -m 0644 rust/proot/target/aarch64-linux-android/release/zd_proot \
-  terminal-core/src/main/jniLibs/arm64-v8a/libzd_proot.so
 
 sha256sum \
-  native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so \
-  terminal-core/src/main/jniLibs/arm64-v8a/libzd_proot.so
+  native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so

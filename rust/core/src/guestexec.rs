@@ -1,8 +1,9 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
-//! ProotExec：面向管理面板的一次性 proot 命令通道。
+//! GuestExec：面向管理面板 / ACP / AppImage 解包的一次性虚径命令通道。
 //!
-//! 与持久会话无关：独立进程、独立管道，argv 数组直接 execve（不拼 shell），
-//! 只允许命令白名单；支持超时、取消、进程组清理与流式输出回调；apt 变更操作全局互斥。
+//! 与持久会话无关：由 `libzd_sv_launch.so`（静态内嵌 zd_sv 引擎）拉起独立进程与管道，
+//! argv 数组直接 execve（不拼 shell），仅管理面板走命令白名单；支持超时、取消、
+//! 进程组清理与流式输出回调；apt 变更操作全局互斥。
 //! 纯规划函数全平台可单测；实际 spawn 仅在 Unix/Android 上编译。
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
@@ -165,55 +166,8 @@ pub struct ExecPlan {
     pub timeout_ms: u64,
 }
 
-/// 组装 proot 命令行：所有 proot 选项在前，guest argv 原样追加，绝不经过 shell。
-pub fn build_plan(
-    proot_bin: &str,
-    rootfs: &str,
-    home: &str,
-    guest_argv: &[String],
-    timeout_ms: i64,
-) -> Result<ExecPlan, String> {
-    validate_guest_argv(guest_argv)?;
-    compose_plan(proot_bin, rootfs, home, "/root", guest_argv, timeout_ms)
-}
-
-fn compose_plan(
-    proot_bin: &str,
-    rootfs: &str,
-    home: &str,
-    guest_cwd: &str,
-    guest_argv: &[String],
-    timeout_ms: i64,
-) -> Result<ExecPlan, String> {
-    for (name, value) in [
-        ("prootBin", proot_bin),
-        ("rootfs", rootfs),
-        ("home", home),
-        ("guestCwd", guest_cwd),
-    ] {
-        if value.is_empty() || value.contains('\0') {
-            return Err(format!("{name} 非法"));
-        }
-    }
-    let mut args = vec![
-        "--kill-on-exit".to_string(),
-        "--link2symlink".to_string(),
-        "-0".to_string(),
-        "-r".to_string(),
-        rootfs.to_string(),
-        "-w".to_string(),
-        guest_cwd.to_string(),
-        "-b".to_string(),
-        "/dev".to_string(),
-        "-b".to_string(),
-        "/proc".to_string(),
-        "-b".to_string(),
-        "/sys".to_string(),
-        "-b".to_string(),
-        format!("{home}:/root"),
-    ];
-    args.extend(guest_argv.iter().cloned());
-    let env = vec![
+fn one_shot_env() -> Vec<(String, String)> {
+    vec![
         (
             "PATH".to_string(),
             "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string(),
@@ -224,12 +178,67 @@ fn compose_plan(
         ("TERM".to_string(), "dumb".to_string()),
         ("TMPDIR".to_string(), "/tmp".to_string()),
         ("DEBIAN_FRONTEND".to_string(), "noninteractive".to_string()),
-    ];
+    ]
+}
+
+/// 组装虚径启动计划：规划完全复用 `zd_vpath_launch::plan_launch`，不再拼 proot 参数。
+#[allow(clippy::too_many_arguments)]
+pub fn build_plan(
+    launcher_bin: &str,
+    rootfs: &str,
+    home: &str,
+    workspace: &str,
+    store_root: &str,
+    shared_storage: bool,
+    guest_argv: &[String],
+    timeout_ms: i64,
+) -> Result<ExecPlan, String> {
+    validate_guest_argv(guest_argv)?;
+    compose_plan(
+        launcher_bin,
+        rootfs,
+        home,
+        workspace,
+        store_root,
+        shared_storage,
+        "/root",
+        guest_argv,
+        timeout_ms,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compose_plan(
+    launcher_bin: &str,
+    rootfs: &str,
+    home: &str,
+    workspace: &str,
+    store_root: &str,
+    shared_storage: bool,
+    guest_cwd: &str,
+    guest_argv: &[String],
+    timeout_ms: i64,
+) -> Result<ExecPlan, String> {
+    if guest_argv.is_empty() {
+        return Err("命令为空".to_string());
+    }
+    let plan = crate::vseat_exec::plan_vseat(
+        launcher_bin,
+        rootfs,
+        home,
+        workspace,
+        store_root,
+        shared_storage,
+        &guest_argv[0],
+        &guest_argv[1..],
+        guest_cwd,
+        &one_shot_env(),
+    )?;
     Ok(ExecPlan {
-        program: proot_bin.to_string(),
-        args,
-        cwd: "/".to_string(),
-        env,
+        program: plan.program,
+        args: plan.args,
+        cwd: plan.cwd,
+        env: plan.env,
         timeout_ms: normalize_timeout(timeout_ms),
     })
 }
@@ -253,7 +262,7 @@ fn safe_agent_segments(rest: &str) -> bool {
     })
 }
 
-/// 校验直下包位于 guest 下载目录（只有该目录内的 AppImage 允许交给 proot 执行）。
+/// 校验直下包位于 guest 下载目录（只有该目录内的 AppImage 允许交给虚径启动器执行）。
 pub(crate) fn validate_appimage_guest_path(guest: &str) -> Result<(), String> {
     const PREFIX: &str = "/root/.zhengdao/downloads/";
     let Some(rest) = guest.strip_prefix(PREFIX) else {
@@ -268,10 +277,14 @@ pub(crate) fn validate_appimage_guest_path(guest: &str) -> Result<(), String> {
 /// 组装 Agent 直下 AppImage 的自解包计划：在 guest 内以目标安装目录为 cwd
 /// 执行 `<archive> --appimage-extract`，产出自解包目录 `squashfs-root`。
 /// 独立于管理面板白名单，只允许固定参数 `--appimage-extract`，不经过 shell。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_appimage_extract_plan(
-    proot_bin: &str,
+    launcher_bin: &str,
     rootfs: &str,
     home: &str,
+    workspace: &str,
+    store_root: &str,
+    shared_storage: bool,
     guest_archive: &str,
     dest_guest: &str,
     timeout_ms: i64,
@@ -287,7 +300,17 @@ pub(crate) fn build_appimage_extract_plan(
         guest_archive.to_string(),
         "--appimage-extract".to_string(),
     ];
-    compose_plan(proot_bin, rootfs, home, dest_guest, &guest_argv, timeout_ms)
+    compose_plan(
+        launcher_bin,
+        rootfs,
+        home,
+        workspace,
+        store_root,
+        shared_storage,
+        dest_guest,
+        &guest_argv,
+        timeout_ms,
+    )
 }
 
 #[derive(Clone)]
@@ -395,7 +418,7 @@ pub fn spawn_exec(
             if TEST_FAIL_SETPGID.load(Ordering::SeqCst) {
                 return Err(std::io::Error::from_raw_os_error(libc::EPERM));
             }
-            // 自建进程组，超时/取消时整组回收（含 proot 拉起的子进程）。
+            // 自建进程组，超时/取消时整组回收（含启动器派生的 guest 子进程）。
             // 进程组建立失败必须显式启动失败，否则后续 kill(-pid) 会漏清理。
             if libc::setpgid(0, 0) != 0 {
                 return Err(std::io::Error::last_os_error());
@@ -413,7 +436,7 @@ pub fn spawn_exec(
         mut pipe: R,
         cb: Arc<dyn Fn(&str) + Send + Sync>,
     ) -> std::io::Result<std::thread::JoinHandle<()>> {
-        std::thread::Builder::new().name("zd-proot-reader".into()).spawn(move || {
+        std::thread::Builder::new().name("zd-guestexec-reader".into()).spawn(move || {
             let mut buf = [0u8; 4096];
             loop {
                 match pipe.read(&mut buf) {
@@ -545,7 +568,7 @@ pub fn spawn_exec(
     _output: Arc<dyn Fn(&str) + Send + Sync>,
     _exit: impl FnOnce(ExecOutcome) + Send + 'static,
 ) -> Result<(), String> {
-    Err("仅 Android/Unix 支持 ProotExec".to_string())
+    Err("仅 Android/Unix 支持 GuestExec".to_string())
 }
 
 #[cfg(test)]
@@ -577,12 +600,74 @@ mod tests {
         assert!(validate_guest_argv(&[s("/usr/bin/apt-cache"), s("dumpavail")]).is_err());
     }
 
+    #[cfg(unix)]
+    fn plan_fixture(tag: &str) -> (std::path::PathBuf, String, String, String, String, String) {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!(
+            "zd_guestexec_{tag}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let rootfs = base.join("rootfs");
+        let home = base.join("home");
+        let workspace = base.join("workspace");
+        let store = base.join("store");
+        fs::create_dir_all(rootfs.join("usr/bin")).unwrap();
+        fs::create_dir_all(rootfs.join("bin")).unwrap();
+        let apt_candidates = [
+            rootfs.join("usr/bin/apt-get"),
+            rootfs.join("usr/bin/dpkg-query"),
+            rootfs.join("usr/bin/apt-cache"),
+            rootfs.join("bin/echo"),
+        ];
+        for p in apt_candidates {
+            fs::write(&p, b"#!/bin/sh\n").unwrap();
+            let mut perm = fs::metadata(&p).unwrap().permissions();
+            perm.set_mode(0o755);
+            fs::set_permissions(&p, perm).unwrap();
+        }
+        fs::create_dir_all(rootfs.join("root/.zhengdao/agents/hermes")).unwrap();
+        fs::create_dir_all(rootfs.join("root/.zhengdao/downloads")).unwrap();
+        fs::create_dir_all(home.join(".zhengdao/downloads")).unwrap();
+        fs::create_dir_all(home.join(".zhengdao/agents/hermes")).unwrap();
+        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&store).unwrap();
+        let launcher = base.join("libzd_sv_launch.so");
+        fs::write(&launcher, b"fake launcher").unwrap();
+        let mut perm = fs::metadata(&launcher).unwrap().permissions();
+        perm.set_mode(0o755);
+        fs::set_permissions(&launcher, perm).unwrap();
+        let archive = home.join(".zhengdao/downloads/hermes-hermes.AppImage");
+        fs::write(&archive, b"fake appimage").unwrap();
+        let mut perm = fs::metadata(&archive).unwrap().permissions();
+        perm.set_mode(0o755);
+        fs::set_permissions(&archive, perm).unwrap();
+        (
+            base,
+            launcher.to_string_lossy().into_owned(),
+            rootfs.to_string_lossy().into_owned(),
+            home.to_string_lossy().into_owned(),
+            workspace.to_string_lossy().into_owned(),
+            store.to_string_lossy().into_owned(),
+        )
+    }
+
+    #[cfg(unix)]
     #[test]
-    fn plan_puts_proot_options_before_guest_argv_and_no_shell() {
+    fn plan_uses_vseat_launcher_guest_argv_and_no_shell() {
+        let (base, launcher, rootfs, home, workspace, store) = plan_fixture("plan");
         let plan = build_plan(
-            "/native/libzd_proot.so",
-            "/files/rootfs",
-            "/files/home",
+            &launcher,
+            &rootfs,
+            &home,
+            &workspace,
+            &store,
+            false,
             &[s("/usr/bin/apt-get"), s("install"), s("-y"), s("ripgrep")],
             15_000,
         )
@@ -592,21 +677,34 @@ mod tests {
             .iter()
             .position(|a| a == "/usr/bin/apt-get")
             .unwrap();
-        assert!(idx > 0);
+        assert_eq!(plan.args[0], plan.program);
+        assert!(plan.program.ends_with("libzd_sv_launch.so"));
+        assert_eq!(idx, 1);
         assert_eq!(plan.args[idx..], ["/usr/bin/apt-get", "install", "-y", "ripgrep"]);
         assert!(!plan.args.iter().any(|a| a == "-c" || a == "/bin/sh"));
         assert!(!plan.args.iter().any(|a| a == "bash"));
+        assert!(!plan.args.iter().any(|a| a == "--kill-on-exit"));
         assert_eq!(plan.timeout_ms, 15_000);
+        assert!(plan.cwd.starts_with(&rootfs));
         assert!(plan.env.iter().any(|(k, v)| k == "DEBIAN_FRONTEND" && v == "noninteractive"));
         assert!(plan.env.iter().any(|(k, v)| k == "HOME" && v == "/root"));
+        assert!(plan.env.iter().any(|(k, v)| k == "ZD_SV_ROOT" && v == &rootfs));
+        assert!(plan.env.iter().any(|(k, v)| k == "ZD_SV_FAKE_ROOT" && v == "1"));
+        assert!(plan.env.iter().any(|(k, v)| k == "ZD_SV_BINDS" && v.contains("/root")));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[cfg(unix)]
     #[test]
     fn appimage_extract_plan_is_fixed_and_path_validated() {
+        let (base, launcher, rootfs, home, workspace, store) = plan_fixture("appimg");
         let plan = build_appimage_extract_plan(
-            "/native/libzd_proot.so",
-            "/files/rootfs",
-            "/files/home",
+            &launcher,
+            &rootfs,
+            &home,
+            &workspace,
+            &store,
+            false,
             "/root/.zhengdao/downloads/hermes-hermes.AppImage",
             "/root/.zhengdao/agents/hermes",
             300_000,
@@ -621,8 +719,8 @@ mod tests {
             "/root/.zhengdao/downloads/hermes-hermes.AppImage",
             "--appimage-extract"
         ]);
-        let w = plan.args.iter().position(|a| a == "-w").unwrap();
-        assert_eq!(plan.args[w + 1], "/root/.zhengdao/agents/hermes");
+        assert!(plan.cwd.starts_with(&rootfs));
+        assert!(plan.cwd.ends_with("root/.zhengdao/agents/hermes"));
         assert!(!plan.args.iter().any(|a| a == "/bin/sh" || a == "-c"));
         // 管理面板白名单不因 AppImage 通道被放宽
         assert!(validate_guest_argv(&[s("/root/.zhengdao/downloads/hermes.AppImage"), s("--appimage-extract")]).is_err());
@@ -634,9 +732,12 @@ mod tests {
             "/root/.zhengdao/downloads/",
         ] {
             assert!(build_appimage_extract_plan(
-                "/native/libzd_proot.so",
-                "/files/rootfs",
-                "/files/home",
+                &launcher,
+                &rootfs,
+                &home,
+                &workspace,
+                &store,
+                false,
                 bad,
                 "/root/.zhengdao/agents/hermes",
                 300_000,
@@ -645,15 +746,19 @@ mod tests {
         }
         for bad_dest in ["/root", "/root/../etc", "/root/a/../../b", "/usr/bin", "/root/a b"] {
             assert!(build_appimage_extract_plan(
-                "/native/libzd_proot.so",
-                "/files/rootfs",
-                "/files/home",
+                &launcher,
+                &rootfs,
+                &home,
+                &workspace,
+                &store,
+                false,
                 "/root/.zhengdao/downloads/hermes.AppImage",
                 bad_dest,
                 300_000,
             )
             .is_err(), "应拒绝目标目录 {bad_dest}");
         }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

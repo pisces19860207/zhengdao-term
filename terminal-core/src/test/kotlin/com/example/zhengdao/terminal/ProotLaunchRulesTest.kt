@@ -519,11 +519,13 @@ class ProotLaunchRulesTest {
     }
 
     @Test
-    fun `launcher_只做取值与事件回放_不再持锁写盘或拼策略`() {
+    fun `launcher_已切离proot启动规划_只保留虚席共享缓存清单`() {
         val launcher = launcherSrc()
-        assertTrue("必须调用唯一启动准备 op", launcher.contains("CoreNative.op(\"runtime.prepare_launch\""))
-        assertTrue("必须用 codec 打包 Android 侧输入", launcher.contains("RuntimeLaunchCodec.encodePayload("))
-        assertTrue("资料库刷新仍由 Kotlin 事件回放触发", launcher.contains("KnowledgeBase.refresh(context)"))
+        val code = codeOnly(launcher)
+        assertTrue("必须保留共享缓存清单", launcher.contains("sharedCacheBindings"))
+        assertFalse("不应再调用旧 runtime.prepare_launch", code.contains("runtime.prepare_launch"))
+        assertFalse("不应再打包旧 encodePayload", code.contains("RuntimeLaunchCodec.encodePayload("))
+        assertFalse("不应再触发旧资料库刷新编排", code.contains("KnowledgeBase.refresh(context)"))
         for (bad in listOf(
             "withPrepareLock", "buildLaunchPlanLocked", "withInstallLock",
             "writeText(", "Os.symlink", "mkdirs(", "deleteRecursively",

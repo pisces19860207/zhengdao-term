@@ -47,7 +47,7 @@ ALLOWED_PREFIXES = (
     "rust/core/src/docpeer.rs",      # 文档桥 UDS SO_PEERCRED 对端 UID 查询
     "rust/core/src/acpfs.rs",        # ACP 文件能力 openat/fstatat/readlinkat/mkdirat/renameat 目录句柄
     "rust/core/src/agentstore.rs",   # Agent 卸载 openat/fstatat/unlinkat 目录句柄
-    "rust/core/src/prootexec.rs",    # proot 子进程 spawn/kill/wait syscall
+    "rust/core/src/guestexec.rs",    # guest 子进程 spawn/kill/wait syscall
     "rust/core/src/acpsession.rs",   # ACP 终端独立进程组/管道 syscall
     "rust/core/src/acpterm.rs",      # ACP terminal 子进程生命周期 syscall
     "rust/core/src/workbench.rs",    # 进程组探活/发送信号 syscall

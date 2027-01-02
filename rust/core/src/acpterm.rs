@@ -1,5 +1,5 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
-//! ACP 客户端 terminal 能力：在同一个 proot guest rootfs 内以 argv 直传方式执行命令。
+//! ACP 客户端 terminal 能力：在同一个虚径 guest rootfs 内以 argv 直传方式执行命令。
 //!
 //! 安全约束：
 //! - 不经过 shell（`/bin/sh -c` 一律拒绝）；command 必须是 guest 内存在的绝对路径，
@@ -16,7 +16,7 @@ use std::process::ChildStdin;
 use std::time::{Duration, Instant};
 
 use crate::acpfs::{guest_file_exists, guest_is_dir, resolve_guest_host, GuestEnv};
-use crate::prootexec::ExecControl;
+use crate::guestexec::ExecControl;
 
 pub const DEFAULT_OUTPUT_LIMIT: usize = 64 * 1024;
 pub const MAX_OUTPUT_LIMIT: usize = 1024 * 1024;
@@ -283,47 +283,13 @@ pub struct TerminalPlan {
 }
 
 pub fn build_terminal_plan(
-    proot_bin: &str,
+    launcher_bin: &str,
     env: &GuestEnv,
     req: &TerminalRequest,
 ) -> Result<TerminalPlan, String> {
-    if proot_bin.is_empty() || proot_bin.contains('\0') {
-        return Err("proot 路径非法".into());
+    if launcher_bin.is_empty() || launcher_bin.contains('\0') {
+        return Err("虚径启动器路径非法".into());
     }
-    let mut args = vec![
-        "--kill-on-exit".to_string(),
-        "--link2symlink".to_string(),
-        "-0".to_string(),
-        "-r".to_string(),
-        env.rootfs.to_string_lossy().to_string(),
-        "-w".to_string(),
-        req.cwd.clone(),
-        "-b".to_string(),
-        "/dev".to_string(),
-        "-b".to_string(),
-        "/proc".to_string(),
-        "-b".to_string(),
-        "/sys".to_string(),
-        "-b".to_string(),
-        format!("{}:/root", env.home.to_string_lossy()),
-    ];
-    if let Some(ws) = &env.workspace {
-        args.push("-b".into());
-        args.push(format!("{}:/workspace", ws.to_string_lossy()));
-    }
-    if let Some(store) = &env.store_root {
-        args.push("-b".into());
-        args.push(format!("{}:/opt/zhengdao", store.to_string_lossy()));
-    }
-    if env.shared_storage {
-        args.push("-b".into());
-        args.push("/storage/emulated/0:/storage/emulated/0".into());
-        args.push("-b".into());
-        args.push("/sdcard:/sdcard".into());
-    }
-    args.push(req.command.clone());
-    args.extend(req.args.iter().cloned());
-
     let mut child_env = vec![
         (
             "PATH".to_string(),
@@ -339,11 +305,33 @@ pub fn build_terminal_plan(
         ("FORCE_COLOR".to_string(), "0".to_string()),
     ];
     child_env.extend(req.env.iter().cloned());
+    let workspace = env
+        .workspace
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let store_root = env
+        .store_root
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let plan = crate::vseat_exec::plan_vseat(
+        launcher_bin,
+        &env.rootfs.to_string_lossy(),
+        &env.home.to_string_lossy(),
+        &workspace,
+        &store_root,
+        env.shared_storage,
+        &req.command,
+        &req.args,
+        &req.cwd,
+        &child_env,
+    )?;
     Ok(TerminalPlan {
-        program: proot_bin.to_string(),
-        args,
-        env: child_env,
-        cwd: "/".to_string(),
+        program: plan.program,
+        args: plan.args,
+        env: plan.env,
+        cwd: plan.cwd,
         output_limit: req.output_limit,
     })
 }
@@ -544,10 +532,21 @@ mod tests {
         let rootfs = dir.join("rootfs");
         let home = dir.join("home");
         let ws = dir.join("ws");
+        use std::os::unix::fs::PermissionsExt;
         fs::create_dir_all(rootfs.join("usr/bin")).unwrap();
+        fs::create_dir_all(rootfs.join("root")).unwrap();
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&ws).unwrap();
-        fs::write(rootfs.join("usr/bin/echo"), "x").unwrap();
+        let echo = rootfs.join("usr/bin/echo");
+        fs::write(&echo, "x").unwrap();
+        let mut perm = fs::metadata(&echo).unwrap().permissions();
+        perm.set_mode(0o755);
+        fs::set_permissions(&echo, perm).unwrap();
+        let launcher = dir.join("libzd_sv_launch.so");
+        fs::write(&launcher, "fake launcher").unwrap();
+        let mut perm = fs::metadata(&launcher).unwrap().permissions();
+        perm.set_mode(0o755);
+        fs::set_permissions(&launcher, perm).unwrap();
         let env = GuestEnv::new(
             rootfs.to_str().unwrap(),
             home.to_str().unwrap(),
@@ -572,10 +571,14 @@ mod tests {
         .unwrap();
         assert_eq!(req.command, "/usr/bin/echo");
         assert_eq!(req.output_limit, 4096);
-        let plan = build_terminal_plan("/proot", &env, &req).unwrap();
+        let launcher = dir.join("libzd_sv_launch.so");
+        let plan = build_terminal_plan(launcher.to_str().unwrap(), &env, &req).unwrap();
+        assert!(plan.program.ends_with("libzd_sv_launch.so"));
         assert!(!plan.args.iter().any(|a| a == "-c" || a == "/bin/sh"));
         assert!(plan.args.iter().any(|a| a == "/usr/bin/echo"));
         assert!(plan.args.iter().any(|a| a == "hello"));
+        assert!(plan.cwd.starts_with(env.rootfs.to_str().unwrap()));
+        assert!(!plan.args.iter().any(|a| a == "--kill-on-exit"));
         assert!(validate_request(&env, "/bin/sh", &["-c".into(), "id".into()], Some("/root"), &[], None).is_err());
         assert!(validate_request(&env, "echo", &[], Some("/root/../etc"), &[], None).is_err());
         assert!(validate_request(&env, "echo", &[], Some("/sdcard"), &[], None).is_err());

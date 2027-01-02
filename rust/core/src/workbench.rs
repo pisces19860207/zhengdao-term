@@ -138,14 +138,14 @@ pub fn list_processes(proc_root: &Path, uid: u32, self_pid: i32) -> String {
 /// 受保护的进程：init、面板自身，或调用方传入的关键 pid（会话宿主、guest shell 及其祖先链）。
 ///
 /// 注意：自研 proot 的用户态 ELF loader 让 guest 内所有进程的 `/proc/<pid>/cmdline`
-/// 都包含 `libzd_proot.so`，不能按 cmdline 一刀切判定——那会把 guest 子进程也全部锁死。
+/// 可能都包含虚径启动器 `libzd_sv_launch.so`，不能按 cmdline 一刀切判定——那会把 guest 子进程也全部锁死。
 /// 引擎相关进程另行用 [`is_session_engine_process`] 按「本进程直接拉起的根引擎 + 其直接子进程」识别。
 pub fn is_protected_process(pid: i32, self_pid: i32, _cmdline: &str, protected: &[i32]) -> bool {
     pid <= 1 || pid == self_pid || protected.contains(&pid)
 }
 
 fn is_engine_cmdline(cmdline: &str) -> bool {
-    cmdline.contains("libzd_proot.so") || cmdline.contains("zd_proot")
+    cmdline.contains("libzd_sv_launch.so") || cmdline.contains("zd_sv_launch")
 }
 
 fn proc_ppid(proc_root: &Path, pid: i32) -> Option<i32> {
