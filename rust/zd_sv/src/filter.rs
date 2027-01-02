@@ -131,7 +131,7 @@ pub fn install_filter() -> i32 {
     filter[n] = ld_abs(m::OFF_SECCOMP_DATA_NR as u32);
     n += 1;
     for t in TRAPPED.iter() {
-        if ntrap >= 192 {
+        if n >= filter.len() || ntrap >= trap_jeq.len() {
             return -1;
         }
         trap_jeq[ntrap] = n;
@@ -142,7 +142,7 @@ pub fn install_filter() -> i32 {
     if state::FAKE_ROOT.load(core::sync::atomic::Ordering::Relaxed) != 0 {
         // Identity syscalls are trapped only when ZD_SV_FAKE_ROOT=1.
         for t in TRAPPED_IDENTITY.iter() {
-            if ntrap >= 192 {
+            if n >= filter.len() || ntrap >= trap_jeq.len() {
                 return -1;
             }
             trap_jeq[ntrap] = n;
@@ -172,15 +172,31 @@ pub fn install_filter() -> i32 {
 
     // Any arch mismatch must fail closed: no translation table exists for a
     // foreign ABI, so never fall through to ALLOW.
-    filter[arch_jeq].jf = (kill_idx - arch_jeq - 1) as u8;
-    filter[gate_hi_jeq].jf = (normal_ld_nr - gate_hi_jeq - 1) as u8;
-    filter[gate_lo_jge].jf = (normal_ld_nr - gate_lo_jge - 1) as u8;
-    for i in 0..ntrap {
-        filter[trap_jeq[i]].jt = (trap_idx - trap_jeq[i] - 1) as u8;
+    // BPF 的 jt/jf 是 u8；相对偏移超过 255 会被截断成错误跳转目标，超限即 fail-closed。
+    fn rel8(from: usize, to: usize) -> Option<u8> {
+        let d = to.checked_sub(from + 1)?;
+        if d <= u8::MAX as usize {
+            Some(d as u8)
+        } else {
+            None
+        }
     }
-    filter[clone_jeq].jf = (allow2_idx - clone_jeq - 1) as u8;
-    filter[clone_vfork_js].jt = (trap_idx - clone_vfork_js - 1) as u8;
-    filter[clone_vfork_js].jf = (allow2_idx - clone_vfork_js - 1) as u8;
+    let Some(k) = rel8(arch_jeq, kill_idx) else { return -1 };
+    filter[arch_jeq].jf = k;
+    let Some(k) = rel8(gate_hi_jeq, normal_ld_nr) else { return -1 };
+    filter[gate_hi_jeq].jf = k;
+    let Some(k) = rel8(gate_lo_jge, normal_ld_nr) else { return -1 };
+    filter[gate_lo_jge].jf = k;
+    for i in 0..ntrap {
+        let Some(k) = rel8(trap_jeq[i], trap_idx) else { return -1 };
+        filter[trap_jeq[i]].jt = k;
+    }
+    let Some(k) = rel8(clone_jeq, allow2_idx) else { return -1 };
+    filter[clone_jeq].jf = k;
+    let Some(k) = rel8(clone_vfork_js, trap_idx) else { return -1 };
+    filter[clone_vfork_js].jt = k;
+    let Some(k) = rel8(clone_vfork_js, allow2_idx) else { return -1 };
+    filter[clone_vfork_js].jf = k;
 
     let mut prog = SockFprog { len: n as u16, filter: filter.as_mut_ptr() };
     if sys::gate6(m::NR_PRCTL, m::PR_SET_NO_NEW_PRIVS as i64, 1, 0, 0, 0, 0) != 0 {
@@ -216,5 +232,10 @@ mod tests {
         assert_eq!(TRAPPED_IDENTITY.len(), 21);
         assert!(TRAPPED_IDENTITY.contains(&m::NR_UNAME));
         assert!(TRAPPED_IDENTITY.contains(&m::NR_GETGROUPS));
+        // 指令预算：前缀 9 条 + 每项 trap 一条 jeq + clone 段 6 条 ≤ 192 槽；
+        // 最远跳转 ≤ 255（BPF jt/jf 为 u8）。加 trap 条目时若超限 install_filter 返回 -1。
+        let insns = 9 + TRAPPED.len() + TRAPPED_IDENTITY.len() + 6;
+        assert!(insns <= 192, "BPF 指令预算超限: {insns} > 192");
+        assert!(insns - 1 <= u8::MAX as usize);
     }
 }

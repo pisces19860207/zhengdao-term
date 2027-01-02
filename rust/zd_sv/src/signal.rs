@@ -20,7 +20,11 @@ fn sigsys_bit() -> u64 {
 /// siginfo 布局（arm64）：si_signo@0、si_errno@4、si_code@8、
 /// _sifields._sigsys.{_call_addr@16, _syscall@24, _arch@28}（128 字节总长）。
 const OFF_SIGINFO_CODE: usize = 8;
+/// `_sifields` 起始偏移（`_kill._pid` / `_rt._pid` / `_sigsys._call_addr` 均由此起）。
+const OFF_SIGINFO_PID: usize = 16;
 const OFF_SIGINFO_SYSCALL: usize = 24;
+/// `_sifields._rt.si_sigval`：`SI_QUEUE` 负载（8 字节，仅 si_code == SI_QUEUE 时有效）。
+const OFF_SIGINFO_SIGVAL: usize = 24;
 const SI_USER: i32 = 0;
 const SI_TKILL: i32 = -6;
 const SYS_SECCOMP: i32 = 1;
@@ -188,6 +192,22 @@ pub extern "C" fn sigsys_handler(_sig: i32, info: usize, uctx: usize) {
     let kill_owner = sys::exec_kill_owner().atomic_load();
     let si_code = if info != 0 { sys::read_i32_at(info + OFF_SIGINFO_CODE) } else { 0 };
     let si_signo = if info != 0 { sys::read_i32_at(info) } else { 0 };
+    // in-process exec 清理兄弟线程：rt_tgsigqueueinfo(SIGSYS, SI_QUEUE, ZD_EXEC_KILL_MAGIC)。
+    // 用 si_code + 负载识别（不依赖 kill_owner 是否已被超时路径清零），这样超时返回后
+    // 迟到的信号也能直接终止目标线程，不会被当作 guest 自己的 SIGSYS 交给虚拟处置。
+    if info != 0
+        && si_signo == m::SIGSYS as i32
+        && si_code == crate::exec::SI_QUEUE
+        && sys::read_u64_at(info + OFF_SIGINFO_SIGVAL) == crate::exec::ZD_EXEC_KILL_MAGIC
+        && sys::read_i32_at(info + OFF_SIGINFO_PID) as i64
+            == sys::gate6(m::NR_GETPID, 0, 0, 0, 0, 0, 0)
+    {
+        // 只终止接收线程本身（发起 exec 的线程不会收到该信号，核验 si_pid 防外部伪造）。
+        let _ = sys::gate6(m::NR_EXIT, 0, 0, 0, 0, 0, 0);
+        loop {
+            core::hint::spin_loop();
+        }
+    }
     if kill_owner != 0
         && info != 0
         && si_signo == m::SIGSYS as i32

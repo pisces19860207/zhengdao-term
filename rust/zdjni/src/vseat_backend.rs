@@ -374,53 +374,65 @@ impl<B: PaneBackend> VseatHost<B> {
         }
         let cols = cols.max(1);
         let rows = rows.max(1);
+        let old_total = (self.total_cols, self.total_rows);
         self.total_cols = cols;
         self.total_rows = rows;
-        let ids: Vec<PaneId> = self.manager.pane_ids();
-        match ids.as_slice() {
-            [] => Ok(Vec::new()),
-            [main] => {
-                self.manager
-                    .resize_pane_with_cells(*main, rows, cols, cell_width, cell_height)?;
-                Ok(vec![PaneGeometry {
-                    pane_id: main.raw(),
-                    cols,
-                    rows,
-                }])
-            }
-            [main, split] => {
-                let (top, bottom) = split_geometry(rows);
-                let old_main = self.manager.snapshot(*main)?;
-                self.manager
-                    .resize_pane_with_cells(*main, top, cols, cell_width, cell_height)?;
-                if let Err(err) = self
-                    .manager
-                    .resize_pane_with_cells(*split, bottom, cols, cell_width, cell_height)
-                {
-                    let _ = self.manager.resize_pane_with_cells(
-                        *main,
-                        old_main.rows,
-                        old_main.cols,
-                        cell_width,
-                        cell_height,
-                    );
-                    return Err(err);
-                }
-                Ok(vec![
-                    PaneGeometry {
+        let res = (|| -> Result<Vec<PaneGeometry>, PaneError> {
+            let ids: Vec<PaneId> = self.manager.pane_ids();
+            match ids.as_slice() {
+                [] => Ok(Vec::new()),
+                [main] => {
+                    self.manager
+                        .resize_pane_with_cells(*main, rows, cols, cell_width, cell_height)?;
+                    Ok(vec![PaneGeometry {
                         pane_id: main.raw(),
                         cols,
-                        rows: top,
-                    },
-                    PaneGeometry {
-                        pane_id: split.raw(),
+                        rows,
+                    }])
+                }
+                [main, split] => {
+                    let (top, bottom) = split_geometry(rows);
+                    let old_main = self.manager.snapshot(*main)?;
+                    self.manager
+                        .resize_pane_with_cells(*main, top, cols, cell_width, cell_height)?;
+                    if let Err(err) = self.manager.resize_pane_with_cells(
+                        *split,
+                        bottom,
                         cols,
-                        rows: bottom,
-                    },
-                ])
+                        cell_width,
+                        cell_height,
+                    ) {
+                        let _ = self.manager.resize_pane_with_cells(
+                            *main,
+                            old_main.rows,
+                            old_main.cols,
+                            cell_width,
+                            cell_height,
+                        );
+                        return Err(err);
+                    }
+                    Ok(vec![
+                        PaneGeometry {
+                            pane_id: main.raw(),
+                            cols,
+                            rows: top,
+                        },
+                        PaneGeometry {
+                            pane_id: split.raw(),
+                            cols,
+                            rows: bottom,
+                        },
+                    ])
+                }
+                _ => Ok(Vec::new()),
             }
-            _ => Ok(Vec::new()),
+        })();
+        if res.is_err() {
+            // 任一步失败都回滚几何总数，避免后续 split/resize 用错误高度布局。
+            self.total_cols = old_total.0;
+            self.total_rows = old_total.1;
         }
+        res
     }
 
     pub fn write_input(&mut self, pane_id: u32, bytes: &[u8]) -> Result<usize, PaneError> {

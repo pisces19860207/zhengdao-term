@@ -173,6 +173,32 @@ fn atomic_at(map: *mut u8, off: usize) -> &'static AtomicU32 {
     unsafe { &*(map.add(off) as *const AtomicU32) }
 }
 
+/// 读者重试上限：写者持锁/写序列可能被抢占，1024 次纯自旋在低端机上会误判 -EIO。
+const SEAT_READ_RETRY: u32 = 16_384;
+/// 写锁获取重试上限（含 owner 死亡恢复探测）。
+const SEAT_LOCK_RETRY: u32 = 20_000;
+/// 每隔多少次重试让出一次 CPU / 做一次 owner 存活探测。
+const SEAT_YIELD_EVERY: u32 = 64;
+
+/// 共享页写锁 owner 是否仍存活（`/proc/<pid>/stat` 状态非 Z/X）。
+/// `pid <= 1`（含旧 0/1 锁值与 init）保守视为存活。只在 host 普通路径调用；
+/// `pre_exec` 的子进程里不调用（避免 fork 后做文件 IO/分配）。
+fn pid_owner_alive(pid: u32) -> bool {
+    if pid <= 1 {
+        return true;
+    }
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(text) => match text.rfind(')') {
+            Some(i) => match text[i + 1..].split_whitespace().next() {
+                Some("Z") | Some("X") | None => false,
+                Some(_) => true,
+            },
+            None => false,
+        },
+        Err(_) => false,
+    }
+}
+
 pub struct SharedSeat {
     map: *mut u8,
     file: File,
@@ -202,24 +228,38 @@ impl SharedSeat {
                 .truncate(true)
                 .open(fallback_path)?
         };
-        file.set_len(PAGE_SIZE as u64)?;
-        // SAFETY: mmap maps PAGE_SIZE bytes of the file we own; the returned
-        // pointer is page-aligned and kept alive in SharedSeat until munmap.
-        let ptr = unsafe {
-            ffi::mmap(
-                null_mut(),
-                PAGE_SIZE,
-                PROT_READ | PROT_WRITE,
-                MAP_SHARED,
-                file.as_raw_fd(),
-                0,
-            )
+        // 失败路径要清理 fallback 文件（此时 SharedSeat 尚未构造，Drop 不会跑）。
+        let setup = (|| -> io::Result<*mut u8> {
+            file.set_len(PAGE_SIZE as u64)?;
+            // SAFETY: mmap maps PAGE_SIZE bytes of the file we own; the returned
+            // pointer is page-aligned and kept alive in SharedSeat until munmap.
+            let ptr = unsafe {
+                ffi::mmap(
+                    null_mut(),
+                    PAGE_SIZE,
+                    PROT_READ | PROT_WRITE,
+                    MAP_SHARED,
+                    file.as_raw_fd(),
+                    0,
+                )
+            };
+            if ptr.is_null() || ptr == usize::MAX as *mut c_void {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(ptr as *mut u8)
+        })();
+        let map = match setup {
+            Ok(p) => p,
+            Err(e) => {
+                drop(file);
+                if let Some(p) = &path_used {
+                    let _ = std::fs::remove_file(p);
+                }
+                return Err(e);
+            }
         };
-        if ptr.is_null() || ptr == usize::MAX as *mut c_void {
-            return Err(io::Error::last_os_error());
-        }
         let seat = SharedSeat {
-            map: ptr as *mut u8,
+            map,
             file,
             fallback_path: path_used,
         };
@@ -249,10 +289,13 @@ impl SharedSeat {
 
     fn read_field(&self, off: usize, dst: &mut [u8]) -> Result<(), i32> {
         let seq = atomic_at(self.map, crate::seat::OFF_SEQ);
-        for _ in 0..1024 {
+        for iter in 0..SEAT_READ_RETRY {
             let s1 = seq.load(Ordering::Acquire);
             if s1 & 1 != 0 {
                 std::hint::spin_loop();
+                if (iter + 1) % SEAT_YIELD_EVERY == 0 {
+                    std::thread::yield_now();
+                }
                 continue;
             }
             for (i, slot) in dst.iter_mut().enumerate() {
@@ -267,26 +310,60 @@ impl SharedSeat {
             if s1 == s2 {
                 return Ok(());
             }
+            if (iter + 1) % SEAT_YIELD_EVERY == 0 {
+                std::thread::yield_now();
+            }
         }
         Err(-5) // -EIO
     }
 
-    fn write_field(&self, off: usize, src: &[u8]) -> Result<(), i32> {
+    /// 取共享页写锁；锁值存 owner pid（0 = 空闲）。`recover` 为 true（普通路径）时
+    /// 若 owner 进程已不存在/僵尸则强拆并把奇数 seq 补成偶数；`pre_exec` 子进程里
+    /// `recover=false`，只做纯自旋（不做文件 IO/分配，保持 async-signal-safe）。
+    fn acquire_lock(&self, recover: bool) -> Result<(), i32> {
         let lock = atomic_at(self.map, crate::seat::OFF_LOCK);
-        let mut got = false;
-        for _ in 0..10000 {
+        let me = std::process::id().max(1);
+        for iter in 0..SEAT_LOCK_RETRY {
             if lock
-                .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Relaxed)
+                .compare_exchange(0, me, Ordering::AcqRel, Ordering::Relaxed)
                 .is_ok()
             {
-                got = true;
-                break;
+                return Ok(());
             }
-            std::hint::spin_loop();
+            if recover && iter % SEAT_YIELD_EVERY == 0 {
+                let cur = lock.load(Ordering::Acquire);
+                if cur != 0
+                    && cur != me
+                    && !pid_owner_alive(cur)
+                    && lock
+                        .compare_exchange(cur, me, Ordering::AcqRel, Ordering::Relaxed)
+                        .is_ok()
+                {
+                    // 持锁者死在写序列中途时 seq 可能停在奇数：补成偶数让读者恢复。
+                    let seq = atomic_at(self.map, crate::seat::OFF_SEQ);
+                    let s = seq.load(Ordering::Acquire);
+                    if s & 1 != 0 {
+                        seq.store(s.wrapping_add(1), Ordering::Release);
+                    }
+                    return Ok(());
+                }
+            } else {
+                std::hint::spin_loop();
+            }
+            if recover && (iter + 1) % SEAT_YIELD_EVERY == 0 {
+                std::thread::yield_now();
+            }
         }
-        if !got {
-            return Err(-16); // -EBUSY
-        }
+        Err(-16) // -EBUSY
+    }
+
+    fn write_field(&self, off: usize, src: &[u8]) -> Result<(), i32> {
+        self.write_field_ex(off, src, true)
+    }
+
+    fn write_field_ex(&self, off: usize, src: &[u8], recover: bool) -> Result<(), i32> {
+        self.acquire_lock(recover)?;
+        let lock = atomic_at(self.map, crate::seat::OFF_LOCK);
         let seq = atomic_at(self.map, crate::seat::OFF_SEQ);
         let s = seq.load(Ordering::Relaxed);
         seq.store(s.wrapping_add(1), Ordering::Relaxed);
@@ -299,6 +376,26 @@ impl SharedSeat {
         seq.store(s.wrapping_add(2), Ordering::Release);
         lock.store(0, Ordering::Release);
         Ok(())
+    }
+
+    /// 锁内对 u32 字段 +1 并返回新值（单事务 CAS 读改写），用于 eof 等递增序号字段。
+    fn bump_u32(&self, off: usize) -> Result<u32, i32> {
+        self.acquire_lock(true)?;
+        let lock = atomic_at(self.map, crate::seat::OFF_LOCK);
+        let seq = atomic_at(self.map, crate::seat::OFF_SEQ);
+        let s = seq.load(Ordering::Relaxed);
+        seq.store(s.wrapping_add(1), Ordering::Relaxed);
+        fence(Ordering::Release);
+        let cur = atomic_at(self.map, off).load(Ordering::Relaxed);
+        let new = cur.wrapping_add(1);
+        for (i, b) in new.to_le_bytes().iter().enumerate() {
+            // SAFETY: off+i stays within the PAGE_SIZE mapping for known fields.
+            unsafe { write_volatile(self.map.add(off + i), *b) };
+        }
+        fence(Ordering::Release);
+        seq.store(s.wrapping_add(2), Ordering::Release);
+        lock.store(0, Ordering::Release);
+        Ok(new)
     }
 
     pub fn read_state(&self) -> Result<SeatState, i32> {
@@ -332,11 +429,8 @@ impl SharedSeat {
     /// Publishes one empty-buffer VEOF event to the guest read trap. The guest
     /// consumes it by advancing OFF_EOF_ACK; ordering is seq==ack.
     pub fn bump_eof_seq(&self) -> Result<(), i32> {
-        let st = self.read_state()?;
-        self.write_field(
-            crate::seat::OFF_EOF_SEQ,
-            &st.eof_seq.wrapping_add(1).to_le_bytes(),
-        )
+        // 单事务读-改-写：两次独立事务在并发 EOF/关闭路径下可能写回同一个新值。
+        self.bump_u32(crate::seat::OFF_EOF_SEQ).map(|_| ())
     }
 
     pub fn read_termios(&self) -> Termios {
@@ -378,9 +472,9 @@ impl SharedSeat {
     /// publication is returned to pre_exec so spawn fails instead of exec'ing a
     /// guest with an unowned/stale seat state.
     pub fn preexec_set_guest_pid(&self, pid: i32, partial: bool) -> Result<(), i32> {
-        self.write_field(crate::seat::OFF_GUEST_PID, &pid.to_le_bytes())?;
+        self.write_field_ex(crate::seat::OFF_GUEST_PID, &pid.to_le_bytes(), false)?;
         if !partial {
-            self.write_field(crate::seat::OFF_FG_PGID, &pid.to_le_bytes())?;
+            self.write_field_ex(crate::seat::OFF_FG_PGID, &pid.to_le_bytes(), false)?;
         }
         Ok(())
     }

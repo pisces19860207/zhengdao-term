@@ -142,7 +142,22 @@ pub unsafe extern "C" fn zdsv_init() {
                 let src = core::slice::from_raw_parts(rnd as *const u8, 16);
                 sys::random_write(src);
             } else {
-                sys::random_write(&[0x5a; 16]);
+                // AT_RANDOM 缺失不得回落固定常量（guest stack canary 熵源会变成可预测值）：
+                // 用 getrandom 取 16 字节；失败则 fail-closed abort。
+                let mut buf = [0u8; 16];
+                let n = sys::gate6(
+                    e::NR_GETRANDOM,
+                    buf.as_mut_ptr() as i64,
+                    buf.len() as i64,
+                    0,
+                    0,
+                    0,
+                    0,
+                );
+                if n != buf.len() as i64 {
+                    sys::abort();
+                }
+                sys::random_write(&buf);
             }
         }
 
@@ -378,18 +393,19 @@ unsafe fn init_binds(binds: &[u8]) -> i32 {
             gl -= 1;
         }
         let guest_v = &guest[..gl];
-        // realpath(host)。
-        let mut zh = [0u8; 2048];
-        if host.len() >= 2048 {
+        // realpath(host)。长度上限在打开 fd 之前校验，避免失败分支泄漏内部 fd。
+        if host.len() >= 2048 || guest_v.len() >= 128 {
             return -1;
         }
-        zh[..host.len()].copy_from_slice(host);
         let mut real = [0u8; 2048];
         // SAFETY: realpath 输入为 NUL 结尾缓冲。
         if !canon(host, &mut real) {
             return -1;
         }
         let real = sys::cstr_bytes_static(real.as_ptr() as usize);
+        if real.len() >= 512 {
+            return -1;
+        }
         // Reject ambiguous bind configurations.
         let rhb = (*state::G_ROOT_HOST.get());
         let root_host_v = util::zslen_slice(&rhb);
@@ -420,12 +436,9 @@ unsafe fn init_binds(binds: &[u8]) -> i32 {
             return -1;
         }
         {
-            // SAFETY: 写第 nb 个 bind 槽（nb < 16）。
+            // SAFETY: 写第 nb 个 bind 槽（nb < 16）；guest_v/real 长度已在上方校验。
             let arr = state::G_BINDS.get();
             let ent = &mut (*arr)[nb];
-            if guest_v.len() >= 128 || real.len() >= 512 {
-                return -1;
-            }
             ent.guest[..guest_v.len()].copy_from_slice(guest_v);
             ent.guest[guest_v.len()] = 0;
             ent.host[..real.len()].copy_from_slice(&real);

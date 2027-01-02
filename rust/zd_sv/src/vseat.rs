@@ -125,10 +125,9 @@ const OFF_PENDING_LEN: usize = v::OFF_PENDING_LEN as usize;
 const OFF_SEQ: usize = v::OFF_SEQ as usize;
 const OFF_LOCK: usize = v::OFF_LOCK as usize;
 
-/// 共享页 64 字节快照起点（`OFF_TERMIOS`）：覆盖 termios/winsize/fg_pgid/flush_seq。
+/// 共享页 64 字节快照起点（`OFF_TERMIOS`）：覆盖 termios/winsize/fg_pgid。
 const STATE_REL_WINSIZE: usize = OFF_WINSIZE - OFF_TERMIOS;
 const STATE_REL_FG_PGID: usize = OFF_FG_PGID - OFF_TERMIOS;
-const STATE_REL_FLUSH_SEQ: usize = OFF_FLUSH_SEQ - OFF_TERMIOS;
 
 const TERMIOS_OFF_LFLAG: usize = v::OFF_TERMIOS_LFLAG as usize;
 const TERMIOS_OFF_CC: usize = v::OFF_TERMIOS_CC as usize;
@@ -170,16 +169,152 @@ fn munmap(addr: usize, len: usize) {
 // 共享页读写（seqlock/CAS 协议）
 // ===========================================================================
 
+/// aarch64 `__NR_sched_yield`（仅经 gate6 调用，不走翻译门）。
+const NR_SCHED_YIELD: i64 = 124;
+/// 读者重试上限：写者持锁/写序列最多被抢占若干次，1024 次纯自旋在单核/低端机上会
+/// 误判 -EIO；放大重试并周期性让出 CPU。
+const SEAT_READ_RETRY: u32 = 16_384;
+/// 写锁获取重试上限（含 owner 死亡恢复探测）。
+const SEAT_LOCK_RETRY: u32 = 20_000;
+/// 每隔多少次重试让出一次 CPU / 做一次 owner 存活探测。
+const SEAT_YIELD_EVERY: u32 = 64;
+
+fn seat_yield() {
+    let _ = sys::gate6(NR_SCHED_YIELD, 0, 0, 0, 0, 0, 0);
+}
+
+/// 把 `pid` 写成十进制到 `dst`，返回写的字节数。
+fn write_pid_digits(pid: u32, dst: &mut [u8]) -> usize {
+    let mut tmp = [0u8; 10];
+    let mut n = 0usize;
+    let mut v = pid;
+    loop {
+        tmp[n] = b'0' + (v % 10) as u8;
+        n += 1;
+        v /= 10;
+        if v == 0 || n >= tmp.len() {
+            break;
+        }
+    }
+    for i in 0..n {
+        dst[i] = tmp[n - 1 - i];
+    }
+    n
+}
+
+/// 锁 owner 是否仍存活：经 gate6 直接读宿主 `/proc/<pid>/stat`（gate 地址在 filter 的
+/// ALLOW 区间，不会被再次 trap），状态 Z/X 或读取失败视为已死。
+/// `pid <= 1` 保守视为存活（旧 0/1 锁值与 init 进程）。
+fn owner_alive(pid: u32) -> bool {
+    if pid <= 1 {
+        return true;
+    }
+    let mut path = [0u8; 32];
+    path[..6].copy_from_slice(b"/proc/");
+    let d = write_pid_digits(pid, &mut path[6..]);
+    let mut n = 6 + d;
+    path[n..n + 5].copy_from_slice(b"/stat");
+    n += 5;
+    path[n] = 0;
+    let fd = sys::gate6(
+        v::NR_OPENAT,
+        v::AT_FDCWD,
+        path.as_ptr() as i64,
+        0, // O_RDONLY
+        0,
+        0,
+        0,
+    );
+    if fd < 0 {
+        return false;
+    }
+    let mut buf = [0u8; 64];
+    let r = sys::gate6(
+        v::NR_READ,
+        fd,
+        buf.as_mut_ptr() as i64,
+        buf.len() as i64,
+        0,
+        0,
+        0,
+    );
+    let _ = sys::gate6(v::NR_CLOSE, fd, 0, 0, 0, 0, 0);
+    if r <= 0 {
+        return false;
+    }
+    let n = r as usize;
+    // state 在最后一个 ')' 后的第一个非空格字符（comm 可能含空格/括号）。
+    let mut close = n;
+    while close > 0 {
+        close -= 1;
+        if buf[close] == b')' {
+            break;
+        }
+    }
+    let mut j = close + 1;
+    while j < n && buf[j] == b' ' {
+        j += 1;
+    }
+    !(j < n && (buf[j] == b'Z' || buf[j] == b'X'))
+}
+
+fn current_pid() -> u32 {
+    sys::gate6(v::NR_GETPID, 0, 0, 0, 0, 0, 0) as u32
+}
+
+/// 取共享页写锁；锁值存 owner pid（0 = 空闲）。owner 进程已死（持锁时被 SIGKILL
+/// 等）时强拆并把奇数 seq 补成偶数，避免当前会话的 seat 操作永久 -EBUSY/-EIO。
+fn seat_lock(map: usize) -> Result<(), i32> {
+    let me = current_pid().max(1);
+    for iter in 0..SEAT_LOCK_RETRY {
+        if sys::seat_map_cas_u32(map, OFF_LOCK, 0, me, Ordering::AcqRel, Ordering::Relaxed) {
+            return Ok(());
+        }
+        if iter % SEAT_YIELD_EVERY == 0 {
+            let cur = sys::seat_map_load_u32(map, OFF_LOCK, Ordering::Acquire);
+            if cur != 0
+                && cur != me
+                && !owner_alive(cur)
+                && sys::seat_map_cas_u32(map, OFF_LOCK, cur, me, Ordering::AcqRel, Ordering::Relaxed)
+            {
+                let s = sys::seat_map_load_u32(map, OFF_SEQ, Ordering::Acquire);
+                if s & 1 != 0 {
+                    sys::seat_map_store_u32(
+                        map,
+                        OFF_SEQ,
+                        s.wrapping_add(1),
+                        Ordering::Release,
+                    );
+                }
+                return Ok(());
+            }
+        } else {
+            sys::cpu_relax();
+        }
+        if (iter + 1) % SEAT_YIELD_EVERY == 0 {
+            seat_yield();
+        }
+    }
+    Err(-EBUSY)
+}
+
+fn seat_unlock(map: usize) {
+    sys::seat_map_store_u32(map, OFF_LOCK, 0, Ordering::Release);
+}
+
 /// C `vseat_seat_read_state`（zd_sv.c:3145）：seqlock 读 64 字节状态快照。
 fn seat_read_state(out: &mut [u8; 64]) -> i32 {
     let map = sys::vseat_map();
     if !sys::vseat_cfg() || !sys::vseat_active() || map == 0 {
         return -EIO;
     }
-    for _ in 0..1024 {
+    for iter in 0..SEAT_READ_RETRY {
         let s1 = sys::seat_map_load_u32(map, OFF_SEQ, Ordering::Acquire);
         if s1 & 1 != 0 {
             sys::cpu_relax();
+            if (iter + 1) % SEAT_YIELD_EVERY == 0 {
+                seat_yield();
+            }
             continue;
         }
         sys::seat_map_read_bytes(map, OFF_TERMIOS, out);
@@ -188,11 +323,14 @@ fn seat_read_state(out: &mut [u8; 64]) -> i32 {
         if s1 == s2 {
             return 0;
         }
+        if (iter + 1) % SEAT_YIELD_EVERY == 0 {
+            seat_yield();
+        }
     }
     -EIO
 }
 
-/// C `vseat_seat_write_field`（zd_sv.c:3165）：lock CAS 写字段 + seq 奇偶。
+/// C `vseat_seat_write_field`（zd_sv.c:3165）：锁内写字段 + seq 奇偶。
 fn seat_write_field(off: usize, src: &[u8]) -> i32 {
     let map = sys::vseat_map();
     if !sys::vseat_cfg() || !sys::vseat_active() || map == 0 {
@@ -201,16 +339,8 @@ fn seat_write_field(off: usize, src: &[u8]) -> i32 {
     if off + src.len() > PAGE_SIZE {
         return -EINVAL;
     }
-    let mut got = false;
-    for _ in 0..10000 {
-        if sys::seat_map_cas_u32(map, OFF_LOCK, 0, 1, Ordering::AcqRel, Ordering::Relaxed) {
-            got = true;
-            break;
-        }
-        sys::cpu_relax();
-    }
-    if !got {
-        return -EBUSY;
+    if let Err(e) = seat_lock(map) {
+        return e;
     }
     let s = sys::seat_map_load_u32(map, OFF_SEQ, Ordering::Relaxed);
     sys::seat_map_store_u32(map, OFF_SEQ, s.wrapping_add(1), Ordering::Relaxed);
@@ -218,8 +348,32 @@ fn seat_write_field(off: usize, src: &[u8]) -> i32 {
     sys::seat_map_write_bytes(map, off, src);
     sys::fence(Ordering::Release);
     sys::seat_map_store_u32(map, OFF_SEQ, s.wrapping_add(2), Ordering::Release);
-    sys::seat_map_store_u32(map, OFF_LOCK, 0, Ordering::Release);
+    seat_unlock(map);
     0
+}
+
+/// 锁内对 u32 字段做 +1 并返回新值（单事务 CAS 读改写）。
+/// 用于 flush/drain/eof 这类「递增序号」字段：`seat_u32_get` + `seat_u32_set` 两次独立
+/// 事务会在并发调用时读到同一旧值并写回同一新值，丢事件。
+fn seat_bump_u32(off: usize) -> Result<u32, i32> {
+    let map = sys::vseat_map();
+    if !sys::vseat_cfg() || !sys::vseat_active() || map == 0 {
+        return Err(-EIO);
+    }
+    if off + 4 > PAGE_SIZE {
+        return Err(-EINVAL);
+    }
+    seat_lock(map)?;
+    let old = sys::seat_map_load_u32(map, off, Ordering::Relaxed);
+    let new = old.wrapping_add(1);
+    let s = sys::seat_map_load_u32(map, OFF_SEQ, Ordering::Relaxed);
+    sys::seat_map_store_u32(map, OFF_SEQ, s.wrapping_add(1), Ordering::Relaxed);
+    sys::fence(Ordering::Release);
+    sys::seat_map_store_u32(map, off, new, Ordering::Relaxed);
+    sys::fence(Ordering::Release);
+    sys::seat_map_store_u32(map, OFF_SEQ, s.wrapping_add(2), Ordering::Release);
+    seat_unlock(map);
+    Ok(new)
 }
 
 /// C `vseat_seat_read_field`（zd_sv.c:3349）：seqlock 读任意字段。
@@ -231,10 +385,13 @@ fn seat_read_field(off: usize, dst: &mut [u8]) -> i32 {
     if off + dst.len() > PAGE_SIZE {
         return -EINVAL;
     }
-    for _ in 0..1024 {
+    for iter in 0..SEAT_READ_RETRY {
         let s1 = sys::seat_map_load_u32(map, OFF_SEQ, Ordering::Acquire);
         if s1 & 1 != 0 {
             sys::cpu_relax();
+            if (iter + 1) % SEAT_YIELD_EVERY == 0 {
+                seat_yield();
+            }
             continue;
         }
         sys::seat_map_read_bytes(map, off, dst);
@@ -242,6 +399,9 @@ fn seat_read_field(off: usize, dst: &mut [u8]) -> i32 {
         let s2 = sys::seat_map_load_u32(map, OFF_SEQ, Ordering::Acquire);
         if s1 == s2 {
             return 0;
+        }
+        if (iter + 1) % SEAT_YIELD_EVERY == 0 {
+            seat_yield();
         }
     }
     -EIO
@@ -2317,15 +2477,8 @@ pub fn handle_ioctl(fd: i32, request: u64, arg: usize, uc: usize) -> i64 {
                 return rr as i64;
             }
             if req == TCSETSF {
-                let mut buf = [0u8; 64];
-                let rr = seat_read_state(&mut buf);
-                if rr != 0 {
-                    return rr as i64;
-                }
-                let flush = rd_u32(&buf, STATE_REL_FLUSH_SEQ).wrapping_add(1);
-                let rr = seat_write_field(OFF_FLUSH_SEQ, &flush.to_le_bytes());
-                if rr != 0 {
-                    return rr as i64;
+                if let Err(e) = seat_bump_u32(OFF_FLUSH_SEQ) {
+                    return e as i64;
                 }
             }
             0
@@ -2532,14 +2685,11 @@ pub fn handle_ioctl(fd: i32, request: u64, arg: usize, uc: usize) -> i64 {
                 if dr < 0 {
                     return dr;
                 }
-                let fseq = match seat_u32_get(OFF_FLUSH_SEQ) {
+                let fseq = match seat_bump_u32(OFF_FLUSH_SEQ) {
                     Ok(x) => x,
                     Err(e) => return e as i64,
                 };
-                rr = seat_u32_set(OFF_FLUSH_SEQ, fseq.wrapping_add(1));
-                if rr != 0 {
-                    return rr as i64;
-                }
+                let _ = fseq;
                 rr = seat_u32_set(OFF_PENDING_LEN, 0);
                 if rr != 0 {
                     return rr as i64;
@@ -2556,15 +2706,10 @@ pub fn handle_ioctl(fd: i32, request: u64, arg: usize, uc: usize) -> i64 {
                 }
             }
             if sel == 1 || sel == 2 {
-                let oseq = match seat_u32_get(OFF_OUTPUT_FLUSH_SEQ) {
+                let want = match seat_bump_u32(OFF_OUTPUT_FLUSH_SEQ) {
                     Ok(x) => x,
                     Err(e) => return e as i64,
                 };
-                let want = oseq.wrapping_add(1);
-                rr = seat_u32_set(OFF_OUTPUT_FLUSH_SEQ, want);
-                if rr != 0 {
-                    return rr as i64;
-                }
                 rr = wait_ack(OFF_OUTPUT_FLUSH_SEQ, OFF_OUTPUT_FLUSH_ACK, want, 500);
                 if rr != 0 {
                     return rr as i64;
@@ -2584,15 +2729,10 @@ pub fn handle_ioctl(fd: i32, request: u64, arg: usize, uc: usize) -> i64 {
             if n == 0 {
                 return -(EOPNOTSUPP as i64);
             }
-            let dseq = match seat_u32_get(OFF_DRAIN_SEQ) {
+            let want = match seat_bump_u32(OFF_DRAIN_SEQ) {
                 Ok(x) => x,
                 Err(e) => return e as i64,
             };
-            let want = dseq.wrapping_add(1);
-            let rr = seat_u32_set(OFF_DRAIN_SEQ, want);
-            if rr != 0 {
-                return rr as i64;
-            }
             wait_ack(OFF_DRAIN_SEQ, OFF_DRAIN_ACK, want, 500) as i64
         }
         TCXONC => {

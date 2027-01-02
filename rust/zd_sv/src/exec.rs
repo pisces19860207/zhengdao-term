@@ -52,6 +52,38 @@ const ZD_ELF_SPAN_MAX: u64 = e::ZD_ELF_SPAN_MAX as u64;
 
 const PLATFORM: &[u8] = b"aarch64\0";
 
+// --- in-process exec 杀兄弟线程的可识别 SIGSYS 与 exec 锁等待上限 ---
+/// aarch64 `__NR_rt_tgsigqueueinfo`：带 `SI_QUEUE` + 魔数 `sigval` 发线程定向 SIGSYS，
+/// 使 `sigsys_handler` 能把「exec 清理兄弟线程」与我们发出的其它 SIGSYS 区分开
+/// （`tgkill` 产生的 siginfo 只有 `SI_TKILL`，无负载可区分）。
+const NR_RT_TGSIGQUEUEINFO: i64 = 240;
+/// `rt_tgsigqueueinfo` 负载：`_sifields._rt.si_sigval`（siginfo 偏移 24，8 字节）。
+pub const ZD_EXEC_KILL_MAGIC: u64 = 0x5a44_4b49_4c4c_3031; // "ZDKILL01"
+/// Linux `SI_QUEUE`（`rt_*sigqueueinfo` 允许的 si_code）。
+pub const SI_QUEUE: i32 = -1;
+/// exec 清理兄弟线程的等待上限（500 × 2ms ≈ 1s，与原有行为一致）。
+const EXEC_KILL_WAIT_ITERS: u32 = 500;
+/// exec 锁的总等待上限（2500 × 2ms ≈ 5s）：持锁线程长期不释放（D 状态/被停止）时
+/// 返回 `-EAGAIN`，避免 SIGSYS handler 内无限睡眠把本线程后续 syscall 全部拖死。
+const EXEC_LOCK_WAIT_ITERS: u32 = 2500;
+
+/// `siginfo_t`（arm64，128 字节，8 字节对齐）的 `rt_tgsigqueueinfo` 入参缓冲。
+#[repr(align(8))]
+struct KillSiginfo([u8; 128]);
+
+impl KillSiginfo {
+    /// `si_signo=SIGSYS, si_errno=0, si_code=SI_QUEUE, si_pid=tgid, si_uid=0, si_sigval=MAGIC`。
+    /// `si_pid` 显式填当前 tgid：无论内核是否用发送者 tgid 覆写它，接收侧校验都成立。
+    fn new(tgid: i64) -> Self {
+        let mut b = [0u8; 128];
+        b[0..4].copy_from_slice(&(e::SIGSYS as i32).to_le_bytes());
+        b[8..12].copy_from_slice(&SI_QUEUE.to_le_bytes());
+        b[16..20].copy_from_slice(&(tgid as i32).to_le_bytes());
+        b[24..32].copy_from_slice(&ZD_EXEC_KILL_MAGIC.to_le_bytes());
+        Self(b)
+    }
+}
+
 // --- 小工具 ---
 fn syscall_err(r: i64) -> i32 {
     if r < 0 && r >= -4095 {
@@ -1207,6 +1239,8 @@ fn scan_task_tids(send_sig: bool, tgid: i64, out_rem: &mut i32, out_sent: &mut b
     }
     let mut buf = Align8([0u8; 4096]);
     let mut rem = 0i32;
+    // 发给兄弟线程的 SIGSYS 带 SI_QUEUE + 魔数负载（与 guest 自己的 tgkill(SIGSYS) 可区分）。
+    let kill_si = KillSiginfo::new(if tgid > 0 { tgid } else { 0 });
     loop {
         let n = sys::gate6(
             e::NR_GETDENTS64,
@@ -1233,7 +1267,15 @@ fn scan_task_tids(send_sig: bool, tgid: i64, out_rem: &mut i32, out_sent: &mut b
             if tid > 0 && tid != this_tid && !task_is_zombie(tid) {
                 rem += 1;
                 if send_sig && tgid > 0 {
-                    let tr = sys::gate6(e::NR_TGKILL, tgid, tid as i64, e::SIGSYS, 0, 0, 0);
+                    let tr = sys::gate6(
+                        NR_RT_TGSIGQUEUEINFO,
+                        tgid,
+                        tid as i64,
+                        e::SIGSYS,
+                        kill_si.0.as_ptr() as i64,
+                        0,
+                        0,
+                    );
                     if tr >= 0 || tr == -(ESRCH as i64) {
                         *out_sent = true;
                     }
@@ -1273,7 +1315,7 @@ pub fn terminate_other_threads() -> i32 {
     let kill_owner_word = (((tgid as u32) as u64) << 32) | ((this_tid as u32) as u64);
     kill_owner.atomic_store(kill_owner_word);
     let mut sent = false;
-    for _ in 0..500 {
+    for _ in 0..EXEC_KILL_WAIT_ITERS {
         let r = scan_task_tids(true, tgid, &mut rem, &mut sent);
         if r == 0 && rem == 0 {
             kill_owner.atomic_store(0);
@@ -1293,6 +1335,9 @@ pub fn terminate_other_threads() -> i32 {
             0,
         );
     }
+    // 超时不返回 0：已发出的 SIGSYS 可能仍在投递途中。清零 kill_owner 后这些迟到信号
+    // 不再走 kill_owner 分支，但 handler 会按 SI_QUEUE + ZD_EXEC_KILL_MAGIC 识别它们
+    // 并终止目标线程，不会落入 guest 自己的 SIGSYS 处置。
     kill_owner.atomic_store(0);
     -EAGAIN
 }
@@ -1305,6 +1350,7 @@ pub fn exec_lock_acquire() -> i32 {
     }
     let lock = sys::exec_lock_owner();
     let kill_owner = sys::exec_kill_owner();
+    let mut waited: u32 = 0;
     loop {
         match lock.compare_exchange(0, this_tid) {
             Ok(_) => return 0,
@@ -1317,10 +1363,16 @@ pub fn exec_lock_acquire() -> i32 {
                         kill_owner.atomic_store(0);
                         return 0;
                     }
-                    continue;
                 }
             }
         }
+        // 持锁线程非 zombie（D 状态/被停止）时不再无限等待：总预算耗尽返回 -EAGAIN，
+        // 由调用方 fail-closed 回给 guest；本函数运行在 SIGSYS handler 内，永久睡眠会
+        // 拖死当前线程的后续所有 syscall。
+        if waited >= EXEC_LOCK_WAIT_ITERS {
+            return -EAGAIN;
+        }
+        waited += 1;
         let ts = abi::Timespec {
             tv_sec: 0,
             tv_nsec: 2 * 1000 * 1000,
@@ -2594,6 +2646,23 @@ pub fn emulate_vfork_clone(uc: usize, r: usize, set_sp: bool) {
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kill_siginfo_layout_matches_si_queue() {
+        // exec 杀兄弟线程的 SIGSYS 入参：si_signo=SIGSYS、si_code=SI_QUEUE(-1)、
+        // si_sigval=MAGIC（偏移 24），与 signal.rs 的读取偏移逐字节对齐。
+        let si = KillSiginfo::new(4242);
+        assert_eq!(si.0.len(), 128);
+        assert_eq!(i32::from_le_bytes(si.0[0..4].try_into().unwrap()), e::SIGSYS as i32);
+        assert_eq!(i32::from_le_bytes(si.0[4..8].try_into().unwrap()), 0);
+        assert_eq!(i32::from_le_bytes(si.0[8..12].try_into().unwrap()), SI_QUEUE);
+        assert_eq!(SI_QUEUE, -1);
+        assert_eq!(i32::from_le_bytes(si.0[16..20].try_into().unwrap()), 4242);
+        assert_eq!(
+            u64::from_le_bytes(si.0[24..32].try_into().unwrap()),
+            ZD_EXEC_KILL_MAGIC
+        );
+    }
 
     #[test]
     fn hex_val_and_align_semantics() {

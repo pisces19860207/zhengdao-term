@@ -1420,3 +1420,17 @@ Compose UI / Android 壳（Kotlin）
   - 静态门禁：`check-security-gates.py`、`check-unsafe.py`（604 处/465 SAFETY/24 模块）、`check-purity-and-deps.py`、`jni_bridge_manifest.py --check`（84 项）、`zd-sv/check-declarations.sh`（47 文件）、`git diff --check` 全 PASS。
 - **CI（推送后核对）**：GitHub Actions run `53247970934`（head `3ed8245d2dcae97ced0834b82e05784428690b27`）`completed/success`，`build` job 全部步骤 `success`（Debug APK 编译、两模块单测、9 个 Rust crate 单测、soak、aarch64 `zd_jni` 交叉编译与导出符号、语言纯度、unsafe、JNI 桥清单、JNI 描述符、安全边界门禁、16KB 页对齐、许可证三件门禁），无失败注解。
 - **未做/边界**：未改 `versionCode`/`versionName`、未打 tag、未发 Release、未跑真机；`rust/proot` 仅冻结未物理删源码，历史 `tools/proot-*` 未删除但不再进 CI/构建/APK。
+
+### 6.67 虚径/虚席健壮化批次（2027-01-02，基线 `63825af`）
+
+- **范围**（2027-01-02 只读审查 A1–A5 + B1–B3 与卫生项）：
+  - **A1 座位页锁 owner 死亡恢复 + 读写退避**：共享页 `OFF_LOCK` 由 0/1 改为存 owner pid（偏移/布局不变）；`rust/zd_vseat/src/unix.rs`（host）与 `rust/zd_sv/src/vseat.rs`（guest）写锁获取失败时检查 owner 进程是否仍存活（`/proc/<pid>/stat` 状态非 Z/X；host 在 `pre_exec` 传 `recover=false`，不做文件 IO/分配），确认死亡即 CAS 强拆并把奇数 seq 补成偶数；读方重试 1024→16384、每 64 次 `yield_now`/`sched_yield`，写方重试 10000→20000 并让出 CPU；`pid<=1` 保守视为存活（兼容旧 0/1 锁值与 init）。
+  - **A2 exec 杀兄弟线程的 SIGSYS 可识别**：`scan_task_tids` 由 `tgkill` 改 `rt_tgsigqueueinfo(SIGSYS, si_code=SI_QUEUE, si_pid=tgid, si_sigval=ZD_EXEC_KILL_MAGIC)`；`sigsys_handler` 先按 `si_code==SI_QUEUE && magic && si_pid==getpid()` 判 exec-kill 并 `NR_EXIT` 当前线程，再走 kill_owner/guest 虚拟处置——超时路径清零 kill_owner 后迟到的信号仍终止目标线程，不会落入 guest 的 SIGSYS 处置。
+  - **A3 exec 锁总超时**：`exec_lock_acquire` 2500×2ms≈5s 超时返回 `-EAGAIN`（原为持锁者非 zombie 时无限等待）。
+  - **A4 流控序号单事务递增**：guest 新增 `seat_bump_u32`（`TCFLSH`/`TCSETSF`/`TCSBRK`）、host 新增 `SharedSeat::bump_u32`（`bump_eof_seq`），消除并发 read-modify-write 丢事件。
+  - **A5 AT_RANDOM 缺失 fail-closed**：`rust/zd_sv/src/init.rs` 不再回落固定 `[0x5a;16]`，改 `getrandom(278)` 取 16 字节，失败 `abort()`。
+  - **B1–B3**：`filter.rs` BPF 指令槽与 jt/jf 偏移越界检查（超限返回 -1）+ 指令预算测试；`userptr.rs` 页大小校验（2 的幂且 ≥4096，否则 4096）+ 单测；`rust/zdjni/src/vseat_backend.rs` `VseatHost::resize_with_cells` 失败回滚 `total_cols/total_rows`。
+  - **卫生**：`SharedSeat::create` 失败路径删除 fallback 文件；`init_binds` 长度校验前移到 open 之前（不泄漏内部 fd）；删未用常量 `STATE_REL_FLUSH_SEQ` 与死变量 `zh`。
+- **产物重编（Windows rustc 1.99.0 + NDK r27.2.12479018，16KB 页对齐，`--remap-path-prefix` 清理构建机路径）**：
+  - 生产 `libzd_jni.so` 9,678,976 B / `34366976cfb509ce6698b69c002f86cbf74f12c0eadca5c34bbc40f28655b2d1`、QA `libzd_jni.so` 9,637,088 B / `3a885e4ea9517ecfee259b1a6669fc8b5b3e2c6dd31743df60e9a5004848258c`（源码指纹 `zd-jni-source:4b08c0d6…9c589`）；生产/QA `libzd_sv_launch.so` 212,720 B / `5ed9b619a9c8f2d2606d1463c03413323cfa66b477076e6254189838f67d39ee`；`VseatBinaries.PINNED`、`PROVENANCE.md` §4 同步。
+- **验证**：本机 `rust/zd_sv` host 单测 54 passed、`zd_sv` aarch64 `ffi,pure,embed` 编译通过；`rust/zd_vseat` 的 unix 单测在 Windows 不编译（由 Linux CI 覆盖）；`check-security-gates.py`、`check-unsafe.py`、`check-purity-and-deps.py`、`jni_bridge_manifest.py --check` 全过。**真机行为未跑**（A1/A2/A4 运行时路径待 CI 与后续真机验证）；`versionCode`/`versionName` 未改、未打 tag、未发版。

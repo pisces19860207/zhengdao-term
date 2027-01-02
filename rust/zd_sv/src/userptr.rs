@@ -93,6 +93,16 @@ pub fn user_write(udst: usize, src: &[u8]) -> i32 {
     }
 }
 
+/// `user_strcpy` 页粒度裁剪用的页大小：必须是 2 的幂且 ≥4096；畸形 auxv 回落 4096，
+/// 避免 `pg - (addr & (pg - 1))` 下溢（release 开 `overflow-checks` 会 abort）。
+fn pagesz_for_strcpy(raw: usize) -> usize {
+    if raw >= 4096 && raw.is_power_of_two() {
+        raw
+    } else {
+        4096
+    }
+}
+
 /// C `zdsv_user_strcpy`（zd_sv.c:4899）：页粒度读取 guest NUL 结尾串到 dst。
 pub fn user_strcpy(dst: &mut [u8], usrc: usize) -> i32 {
     if usrc == 0 {
@@ -102,8 +112,7 @@ pub fn user_strcpy(dst: &mut [u8], usrc: usize) -> i32 {
     if cap <= 1 {
         return -abi::ENAMETOOLONG;
     }
-    let pg_raw = sys::pagesz();
-    let pg = if pg_raw != 0 { pg_raw as usize } else { 4096 };
+    let pg = pagesz_for_strcpy(sys::pagesz() as usize);
     let mut off = 0usize;
     while off + 1 < cap {
         let addr = usrc.wrapping_add(off);
@@ -209,5 +218,16 @@ mod tests {
         assert_eq!(user_write(0, b"x"), -abi::EFAULT);
         assert_eq!(user_strcpy(&mut d, 0), -abi::EFAULT);
         assert_eq!(user_strcpy(&mut [0u8; 1], 0x1000), -abi::ENAMETOOLONG);
+    }
+
+    #[test]
+    fn strcpy_pagesz_falls_back_on_malformed_auxv() {
+        assert_eq!(pagesz_for_strcpy(0), 4096);
+        assert_eq!(pagesz_for_strcpy(1), 4096);
+        assert_eq!(pagesz_for_strcpy(4097), 4096);
+        assert_eq!(pagesz_for_strcpy(0x6000), 4096);
+        assert_eq!(pagesz_for_strcpy(4096), 4096);
+        assert_eq!(pagesz_for_strcpy(16384), 16384);
+        assert_eq!(pagesz_for_strcpy(65536), 65536);
     }
 }

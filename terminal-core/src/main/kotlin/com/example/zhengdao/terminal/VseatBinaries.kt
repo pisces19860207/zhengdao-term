@@ -19,7 +19,7 @@ object VseatBinaries {
 
     /** 内置虚径启动器（jniLibs 文件名 → 钉住的 SHA256；与 PROVENANCE.md、CI 门禁共用同一组值）。 */
     val PINNED: Map<String, String> = mapOf(
-        "libzd_sv_launch.so" to "5b9046154bc1ebe74896f7f823e93ac95f6d3b715d890b675508b060ce5b1399",
+        "libzd_sv_launch.so" to "5ed9b619a9c8f2d2606d1463c03413323cfa66b477076e6254189838f67d39ee",
     )
 
     /** APK 安装器解压原生库的目录（只读、带执行位；W^X 规则放行 exec 的位置）。 */
