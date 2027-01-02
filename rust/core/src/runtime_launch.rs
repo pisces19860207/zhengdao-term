@@ -186,7 +186,14 @@ fn encode_outcome(o: &Outcome) -> String {
         out.push_str(&format!("fatal_kind={}\n", f.kind));
         out.push_str(&format!("fatal={}\n", hex(&f.message)));
     }
-    for ev in &o.events {
+    out.push_str(&serialize_events(&o.events));
+    out
+}
+
+/// 事件序列化（`runtime.prepare_launch` 与 `runtime.guest_env_prepare` 共用同一编码）。
+fn serialize_events(events: &[Event]) -> String {
+    let mut out = String::new();
+    for ev in events {
         match ev {
             Event::Log(s) => out.push_str(&format!("event.log={}\n", hex(s))),
             Event::Resolve(id) => out.push_str(&format!("event.resolve={}\n", hex(id))),
@@ -935,6 +942,147 @@ fn run_prepare(inp: &Input) -> Outcome {
     events.push(Event::Resolve("proot-fallback".to_string()));
     events.push(Event::Resolve("proot-asset-sha".to_string()));
 
+    guest_env_scripts_ensure(
+        &GuestEnvInput {
+            rootfs: inp.rootfs.clone(),
+            home: inp.home.clone(),
+            ws_host: inp.ws_host.clone(),
+        },
+        &mut events,
+    );
+    // 资料库刷新由 Kotlin 处理（Android Context 编排不搬进 Rust），事件顺序保持一致。
+    events.push(Event::KbRefresh);
+
+    // 启动环境变量与参数
+    let tz = prootrules::tz_name_for(inp.rootfs.join("usr/share/zoneinfo/Asia/Shanghai").is_file());
+    let env = ops::proot_env_entries(tz);
+    let mut args = prootrules::base_args(&inp.proot_bin_raw, &inp.rootfs_raw, &inp.home_raw);
+    // guest 的 /dev 是宿主 /dev 的 passthrough，Android 上不存在 /dev/shm；
+    // 在 rootfs 私有盘上建 1777 后备目录并以更长前缀 bind 覆盖，供 POSIX 共享内存与 Python 多进程使用。
+    match dev_shm_backing(&inp.rootfs) {
+        Ok(shm) => {
+            args.push("-b".to_string());
+            args.push(format!("{}:/dev/shm", shm.to_string_lossy()));
+        }
+        Err(e) => events.push(Event::Log(format!(
+            "/dev/shm 准备失败（Python 多进程/共享内存可能不可用）：{e}"
+        ))),
+    }
+    match guest_identity::prepare_binds(&inp.rootfs) {
+        Ok((identity, binds)) => {
+            args.extend(binds);
+            events.push(Event::Log(format!(
+                "guest 身份已就绪：hostname={} / MemTotal={} kB",
+                identity.hostname, identity.mem_budget_kb
+            )));
+        }
+        Err(e) => events.push(Event::Log(format!(
+            "guest 身份文件准备失败（uname/hostname/meminfo 可能回落宿主视图）：{e}"
+        ))),
+    }
+    let shared = prootrules::shared_storage_allowed(inp.storage_granted, inp.ws_shared);
+    if shared {
+        args.extend(prootrules::shared_storage_bind_args());
+        let link = inp.home.join("工作区");
+        if let Some(p) = link.parent() {
+            let _ = fs::create_dir_all(p);
+        }
+        let target = prootrules::guest_symlink_target_for(&inp.ws_host_raw);
+        let cur = fs::read_link(&link)
+            .ok()
+            .map(|p| p.to_string_lossy().to_string());
+        if cur.as_deref() != Some(target.as_str()) {
+            let _ = fs::remove_file(&link);
+            #[cfg(unix)]
+            {
+                if let Err(e) = std::os::unix::fs::symlink(&target, &link) {
+                    events.push(Event::Log(format!("工作区软链刷新失败（忽略）：{e}")));
+                }
+            }
+        }
+    }
+    events.push(Event::Log(format!(
+        "工作区: /workspace <- {}{}",
+        inp.ws_host_raw,
+        if inp.ws_shared {
+            "（共享存储，卸载保留）"
+        } else {
+            "（仅私有，随卸载删除）"
+        }
+    )));
+    args.extend(prootrules::workspace_bind_arg(&inp.ws_host_raw));
+
+    let _ = fs::create_dir_all(inp.rootfs.join("opt/zhengdao"));
+    args.extend(prootrules::store_root_bind_arg(
+        &inp.store_root_raw,
+        &inp.guest_root_raw,
+    ));
+
+    if shared {
+        for (kind, rel) in SHARED_CACHE_BINDINGS {
+            match bind_shared_cache(inp, kind, rel, &mut events) {
+                Ok(pub_path) => {
+                    args.push("-b".to_string());
+                    args.push(format!("{pub_path}:/root/{rel}"));
+                }
+                Err(e) => events.push(Event::Log(format!(
+                    "缓存挂载失败({kind} → /root/{rel})：{e}（该缓存留在私有 home）"
+                ))),
+            }
+        }
+    }
+
+    let mem_mb = prootrules::parse_mem_limit_mb(inp.mem_limit_raw.as_deref());
+    let mem_prefix = prootrules::mem_limit_prefix(mem_mb);
+    events.push(Event::Log(
+        "会话由 zd_session 宿主托管（guest 直接跑 /bin/bash -l）".to_string(),
+    ));
+    args.extend(prootrules::guest_command_args(&mem_prefix));
+    if mem_mb > 0 {
+        events.push(Event::Log(format!(
+            "guest 内存上限: {mem_mb}MB (ulimit -v)"
+        )));
+    }
+
+    if let Err(msg) = guest_env_finalize(
+        &GuestEnvInput {
+            rootfs: inp.rootfs.clone(),
+            home: inp.home.clone(),
+            ws_host: inp.ws_host.clone(),
+        },
+        &mut events,
+    ) {
+        return Outcome {
+            cmd: String::new(),
+            args: Vec::new(),
+            env: Vec::new(),
+            is_fallback: false,
+            events,
+            fatal: Some(Fatal { kind: "tmp", message: msg }),
+        };
+    }
+
+    Outcome {
+        cmd: inp.proot_bin_raw.clone(),
+        args,
+        env,
+        is_fallback: false,
+        events,
+        fatal: None,
+    }
+}
+
+/// 虚席 / proot 两条路径共用的 guest 环境输入（两段式准备的公共字段）。
+struct GuestEnvInput {
+    rootfs: PathBuf,
+    home: PathBuf,
+    ws_host: PathBuf,
+}
+
+/// guest 环境准备第一段（自愈 + 脚本注入）：DNS/时区/旧残留清理/工作区 .ignore/
+/// `~/.profile`/hermes 软链与 uv 包装/profile.d（cursor/npm/local-bin/colors/osc133）/
+/// `/usr/local/bin`（zzclean/zd/zdcap）/uv 系统配置/git 加速。全部尽力而为（失败只记事件）。
+fn guest_env_scripts_ensure(inp: &GuestEnvInput, events: &mut Vec<Event>) {
     // DNS 自愈（与 EnvSelfHeal.ensureDnsFiles 同语义）
     events.push(Event::Resolve("selfheal-dns".to_string()));
     match ops::ensure_dns_files(
@@ -1146,100 +1294,11 @@ fn run_prepare(inp: &Input) -> Outcome {
         Err(e) => events.push(Event::Log(format!("git 加速配置失败：{e}"))),
     }
 
-    // 资料库刷新由 Kotlin 处理（Android Context 编排不搬进 Rust），事件顺序保持一致。
-    events.push(Event::KbRefresh);
+}
 
-    // 启动环境变量与参数
-    let tz = prootrules::tz_name_for(inp.rootfs.join("usr/share/zoneinfo/Asia/Shanghai").is_file());
-    let env = ops::proot_env_entries(tz);
-    let mut args = prootrules::base_args(&inp.proot_bin_raw, &inp.rootfs_raw, &inp.home_raw);
-    // guest 的 /dev 是宿主 /dev 的 passthrough，Android 上不存在 /dev/shm；
-    // 在 rootfs 私有盘上建 1777 后备目录并以更长前缀 bind 覆盖，供 POSIX 共享内存与 Python 多进程使用。
-    match dev_shm_backing(&inp.rootfs) {
-        Ok(shm) => {
-            args.push("-b".to_string());
-            args.push(format!("{}:/dev/shm", shm.to_string_lossy()));
-        }
-        Err(e) => events.push(Event::Log(format!(
-            "/dev/shm 准备失败（Python 多进程/共享内存可能不可用）：{e}"
-        ))),
-    }
-    match guest_identity::prepare_binds(&inp.rootfs) {
-        Ok((identity, binds)) => {
-            args.extend(binds);
-            events.push(Event::Log(format!(
-                "guest 身份已就绪：hostname={} / MemTotal={} kB",
-                identity.hostname, identity.mem_budget_kb
-            )));
-        }
-        Err(e) => events.push(Event::Log(format!(
-            "guest 身份文件准备失败（uname/hostname/meminfo 可能回落宿主视图）：{e}"
-        ))),
-    }
-    let shared = prootrules::shared_storage_allowed(inp.storage_granted, inp.ws_shared);
-    if shared {
-        args.extend(prootrules::shared_storage_bind_args());
-        let link = inp.home.join("工作区");
-        if let Some(p) = link.parent() {
-            let _ = fs::create_dir_all(p);
-        }
-        let target = prootrules::guest_symlink_target_for(&inp.ws_host_raw);
-        let cur = fs::read_link(&link)
-            .ok()
-            .map(|p| p.to_string_lossy().to_string());
-        if cur.as_deref() != Some(target.as_str()) {
-            let _ = fs::remove_file(&link);
-            #[cfg(unix)]
-            {
-                if let Err(e) = std::os::unix::fs::symlink(&target, &link) {
-                    events.push(Event::Log(format!("工作区软链刷新失败（忽略）：{e}")));
-                }
-            }
-        }
-    }
-    events.push(Event::Log(format!(
-        "工作区: /workspace <- {}{}",
-        inp.ws_host_raw,
-        if inp.ws_shared {
-            "（共享存储，卸载保留）"
-        } else {
-            "（仅私有，随卸载删除）"
-        }
-    )));
-    args.extend(prootrules::workspace_bind_arg(&inp.ws_host_raw));
-
-    let _ = fs::create_dir_all(inp.rootfs.join("opt/zhengdao"));
-    args.extend(prootrules::store_root_bind_arg(
-        &inp.store_root_raw,
-        &inp.guest_root_raw,
-    ));
-
-    if shared {
-        for (kind, rel) in SHARED_CACHE_BINDINGS {
-            match bind_shared_cache(inp, kind, rel, &mut events) {
-                Ok(pub_path) => {
-                    args.push("-b".to_string());
-                    args.push(format!("{pub_path}:/root/{rel}"));
-                }
-                Err(e) => events.push(Event::Log(format!(
-                    "缓存挂载失败({kind} → /root/{rel})：{e}（该缓存留在私有 home）"
-                ))),
-            }
-        }
-    }
-
-    let mem_mb = prootrules::parse_mem_limit_mb(inp.mem_limit_raw.as_deref());
-    let mem_prefix = prootrules::mem_limit_prefix(mem_mb);
-    events.push(Event::Log(
-        "会话由 zd_session 宿主托管（guest 直接跑 /bin/bash -l）".to_string(),
-    ));
-    args.extend(prootrules::guest_command_args(&mem_prefix));
-    if mem_mb > 0 {
-        events.push(Event::Log(format!(
-            "guest 内存上限: {mem_mb}MB (ulimit -v)"
-        )));
-    }
-
+/// guest 环境准备第二段：/tmp 校验/清理（失败 = Err，调用方终止启动）+
+/// 启动横幅脚本与一次性提示（`tmp/.zhengdao-banner-pending`，含 install-notice.txt 消费）。
+fn guest_env_finalize(inp: &GuestEnvInput, events: &mut Vec<Event>) -> Result<(), String> {
     // guest /tmp 校验/清理：失败必须阻断启动
     match tmpmanager::ensure_and_clean_rootfs_tmp(
         &inp.rootfs,
@@ -1265,21 +1324,13 @@ fn run_prepare(inp: &Input) -> Outcome {
             events.push(Event::Log(
                 "guest /tmp 校验/清理失败，终止启动".to_string(),
             ));
-            return Outcome {
-                cmd: String::new(),
-                args: Vec::new(),
-                env: Vec::new(),
-                is_fallback: false,
-                events,
-                fatal: Some(Fatal {
-                    kind: "tmp",
-                    message: "guest /tmp 校验/清理失败".to_string(),
-                }),
-            };
+            return Err("guest /tmp 校验/清理失败".to_string());
         }
     }
 
     // 启动横幅（写不进去不阻断启动）
+    let profile_dir = inp.rootfs.join("etc/profile.d");
+    let can_profile_dir = profile_dir.is_dir() || fs::create_dir_all(&profile_dir).is_ok();
     if can_profile_dir {
         let want_banner = ops::proot_startup_script("banner", None).unwrap_or_default();
         let _ = write_exact(&profile_dir.join("zz-banner.sh"), &want_banner);
@@ -1304,15 +1355,38 @@ fn run_prepare(inp: &Input) -> Outcome {
     let pending =
         ops::proot_startup_script("banner_text", Some(notice.as_str())).unwrap_or_default();
     let _ = fs::write(inp.rootfs.join("tmp/.zhengdao-banner-pending"), pending);
+    Ok(())
+}
 
-    Outcome {
-        cmd: inp.proot_bin_raw.clone(),
-        args,
-        env,
-        is_fallback: false,
-        events,
-        fatal: None,
+/// 虚席路径的 guest 环境准备入口（`runtime.guest_env_prepare`）：
+/// 输入 `rootfs`/`home`/`ws_host`（十六进制行格式，同 `runtime.prepare_launch`），
+/// 成功返回事件序列化文本（`event.log=`/`event.resolve=`/`event.issue=`，编码同 Outcome）；
+/// /tmp 清理失败返回 Err（调用方 fail-closed）。
+fn guest_env_prepare(payload: &str) -> Result<String, String> {
+    let mut rootfs: Option<String> = None;
+    let mut home: Option<String> = None;
+    let mut ws_host: Option<String> = None;
+    for line in payload.split('\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let (k, v) = line.split_once('=').ok_or_else(|| format!("非法输入行: {line}"))?;
+        match k {
+            "rootfs" => rootfs = Some(decode_hex(v)?),
+            "home" => home = Some(decode_hex(v)?),
+            "ws_host" => ws_host = Some(decode_hex(v)?),
+            other => return Err(format!("未知输入字段: {other}")),
+        }
     }
+    let inp = GuestEnvInput {
+        rootfs: PathBuf::from(rootfs.ok_or("缺少输入字段 rootfs")?),
+        home: PathBuf::from(home.ok_or("缺少输入字段 home")?),
+        ws_host: PathBuf::from(ws_host.ok_or("缺少输入字段 ws_host")?),
+    };
+    let mut events: Vec<Event> = Vec::new();
+    guest_env_scripts_ensure(&inp, &mut events);
+    guest_env_finalize(&inp, &mut events)?;
+    Ok(serialize_events(&events))
 }
 
 pub fn prepare_launch(payload: &str) -> Result<String, String> {
@@ -1352,6 +1426,7 @@ pub fn dispatch(
 ) -> Option<Result<String, String>> {
     Some(match op {
         "runtime.prepare_launch" => prepare_launch(a.unwrap_or("")),
+        "runtime.guest_env_prepare" => guest_env_prepare(a.unwrap_or("")),
         "runtime.install_begin" => Ok(if install_begin() { "1" } else { "0" }.to_string()),
         "runtime.install_end" => {
             install_end();
@@ -1416,6 +1491,40 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn guest_env_prepare_writes_scripts_banner_and_dns() {
+        let base = std::env::temp_dir().join(format!("zd_guest_env_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let rootfs = base.join("rootfs");
+        let home = base.join("home");
+        let ws = base.join("ws");
+        fs::create_dir_all(&rootfs).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&ws).unwrap();
+        fs::create_dir_all(rootfs.join("etc/skel")).unwrap();
+        fs::write(rootfs.join("etc/skel/.profile"), "# skel\n").unwrap();
+        let payload = format!(
+            "rootfs={}\nhome={}\nws_host={}\n",
+            hex(rootfs.to_str().unwrap()),
+            hex(home.to_str().unwrap()),
+            hex(ws.to_str().unwrap())
+        );
+        let out = guest_env_prepare(&payload).expect("guest_env_prepare 应成功");
+        assert!(out.contains("event.log="), "应回执日志事件：{out}");
+        assert!(rootfs.join("etc/profile.d/zz-colors.sh").is_file());
+        assert!(rootfs.join("etc/profile.d/zz-osc133.sh").is_file());
+        assert!(rootfs.join("etc/profile.d/zz-banner.sh").is_file());
+        assert!(rootfs.join("etc/profile.d/zz-npm-registry.sh").is_file());
+        assert!(rootfs.join("usr/local/bin/zdcap").is_file());
+        assert!(rootfs.join("tmp/.zhengdao-banner-pending").is_file());
+        assert!(rootfs.join("etc/resolv.conf").is_file());
+        assert!(home.join(".profile").is_file());
+        // 幂等：再跑一次不应失败
+        let out2 = guest_env_prepare(&payload).expect("二次执行应成功");
+        assert!(out2.contains("event.log="));
+        let _ = fs::remove_dir_all(&base);
+    }
+
     fn legacy_cleanup_matches_kotlin_behavior() {
         let root = std::env::temp_dir().join(format!("zd-stage2-legacy-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);

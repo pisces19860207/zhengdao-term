@@ -8,6 +8,7 @@ import androidx.core.content.edit
 import com.example.zhengdao.core.AppPrefs
 import com.example.zhengdao.core.RunLog
 import com.example.zhengdao.core.ZhengdaoDirs
+import com.example.zhengdao.rust.CoreNative
 import com.example.zhengdao.zd.terminal.SemanticCommandTracker
 import com.example.zhengdao.zd.terminal.SessionHostNative
 import com.example.zhengdao.zd.terminal.TerminalCommandTimeline
@@ -204,6 +205,30 @@ object SessionManager {
         return ProotLauncher.LaunchPlan("", emptyArray(), emptyArray(), isFallback = !ready)
     }
 
+
+    /**
+     * 虚席路径的 guest 环境准备：调用 Rust `runtime.guest_env_prepare`（与 proot 路径的
+     * `runtime.prepare_launch` 共用同一套自愈/脚本注入/`/tmp` 清理实现），回执事件写运行日志。
+     * 返回 false = Rust op 不可用或返回错误（调用方 fail-closed）。
+     */
+    private fun prepareGuestEnvForVseat(context: Context): Boolean {
+        val files = context.filesDir
+        val payload = "rootfs=" + RuntimeLaunchCodec.hex(File(files, "rootfs").absolutePath) +
+            "\nhome=" + RuntimeLaunchCodec.hex(File(files, "home").absolutePath) +
+            "\nws_host=" + RuntimeLaunchCodec.hex(Workspace.hostDir(context).absolutePath)
+        val raw = CoreNative.op("runtime.guest_env_prepare", payload)
+        if (raw == null) {
+            RunLog.log("虚席：runtime.guest_env_prepare 不可用或失败（fail-closed）")
+            return false
+        }
+        for (line in raw.lineSequence()) {
+            if (line.startsWith("event.log=")) {
+                RunLog.log(RuntimeLaunchCodec.unhex(line.removePrefix("event.log=")))
+            }
+        }
+        return true
+    }
+
     private fun startVseat(context: Context): Pair<Long, SessionHostNative.Spawned> {
         val label = if (VseatCutover.QA_SWITCH) "QA" else "生产"
         val files = context.filesDir
@@ -261,6 +286,13 @@ object SessionManager {
             val label = if (VseatCutover.QA_SWITCH) "QA" else "生产"
             val vseatPlan = plan ?: buildVseatLaunchPlan(context)
             VseatCutover.requireRootfsReady(!vseatPlan.isFallback, label)
+            // 虚席路径补齐 proot 路径同款的 guest 环境准备（DNS/时区自愈、profile.d 脚本注入、
+            // /tmp 清理、启动横幅提示等；v0.2.8 的虚席路径漏做这一步导致新装环境缺彩色提示符/
+            // 命令时间线/启动提示）。与 configureVseatPlan 同在主线程（同为一次性的文件 IO 成本级），
+            // 失败 fail-closed 不起会话、不回退。
+            if (!prepareGuestEnvForVseat(context)) {
+                throw IllegalStateException("$label：guest 环境准备失败（无回退，详情见运行日志）")
+            }
             p = ProotLauncher.LaunchPlan("", emptyArray(), emptyArray(), isFallback = false)
             created = startVseat(context)
         } else {

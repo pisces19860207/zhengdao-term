@@ -198,7 +198,9 @@ internal fun AgentCardsContent() {
                         val archive = File(File(home, ".zhengdao/downloads").apply { mkdirs() }, fileName)
                         mainHandler.post { logText += "下载 $url\n" }
                         withContext(Dispatchers.IO) {
-                            RootfsDownloader.download(listOf(url), archive, onProgress = { done, total ->
+                            // Agent 直链同样走镜像候选链（ghfast/gh-proxy…）：Hermes 1.1.3 起包体 535MB，
+                        // 直连 GitHub 在国内网络会慢到像卡死；多源/分片/续传都在 Rust 下载内核里。
+                        RootfsDownloader.download(RootfsDownloader.withMirrorFallback(url), archive, onProgress = { done, total ->
                                 val pct = if (total > 0) (done * 100 / total).toInt() else -1
                                 mainHandler.post {
                                     statusLine = if (pct >= 0) "下载 ${agent.name} $pct%" else "下载 ${agent.name}…"
