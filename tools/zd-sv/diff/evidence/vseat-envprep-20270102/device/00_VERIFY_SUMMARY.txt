@@ -16,3 +16,10 @@
   下载 URL 为 hermes-v1.1.3-linux-arm64 资产（GitHub Release digest 与清单 sha256 一致）。
 - 过程：第三方浮窗 com.phoenix.read 临时 force-stop（未改系统设置）；guest 仅只读命令无残留；
   设备保留该修复构建。
+
+- 最终构建（合并上游安全批次 fefe38e 后重编）：APK 11,308,xxx B / `5f83a6cadfd286f3aaf98cdedf44e585b8536d37d1e1319afa750a1f2acedaaa`
+  （`adb install -r` Success @ 11:36；包内 `libzd_jni.so` 9,735,344 / `8af738c4…`，源码指纹 `1684319f…3036` 与源码树一致）。
+  冷启动虚席会话：启动提示横幅 `[提示] 不要执行 apt upgrade…` 再次确认在位（19_final_banner.png；
+  用户自己的浮窗视频应用在前台运行，未再干预）。
+- 备注：上游 fefe38e 提交的二进制内嵌指纹 `42c0d6a7…531e` 与其自身源码树指纹 `1684319f…3036` 不一致
+  （其构建树未与提交源码对齐）；本提交以与本树一致的重建替换并修正 PROVENANCE 登记。
