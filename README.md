@@ -1,19 +1,21 @@
 # 证道终端（Zhengdao Terminal）
 
-装在手机上的 Linux 终端与 Agent 工作环境：真 PTY、Debian rootfs、自研 Rust 内核，以及原生 Compose 的终端、管家、ACP 会话与工作台。**免 root、免第三方终端套件、免 Shizuku，不用连电脑。**
+装在手机上的 Linux 终端与 Agent 工作环境：Debian rootfs、自研 Rust 内核（虚径 guest 引擎 + 虚席会话宿主），以及原生 Compose 的终端、管家、ACP 会话与工作台。**免 root、免第三方终端套件、免 Shizuku，不用连电脑。**
 
 它从 [证道](https://github.com/pisces19860207/zhengdao) 拆出，是一个独立 App：不依赖抱朴，也不由抱朴接管。
 
-> **当前状态（2027-01-02）**
+> **当前状态（2027-01-02）**：最新发布版为 **v0.2.8**（versionCode 29）；`main` 上会话引擎已彻底切到自研 Rust 虚径（`zd_sv` + `libzd_sv_launch.so`）+ 虚席（`zd_vseat`），proot 与内核 PTY 已删除不再打包，未发版的修复与加固将随下一版本发布。近期变更**自上而下大致由新到旧**，历史条目保留当时的口径（产物状态以最新条为准）。
+>
+> - **主题色彩查询闭环（2027-01-02，未发版，main）**：`zd_vt` 补齐 `OSC 4;<idx>;?` 与 `OSC 10/11/12;?` 颜色查询响应（此前被静默丢弃，neovim 0.10+ 自动明暗检测、fzf/zsh 主题脚本会退化到猜测），按 xterm `rgb:` 口径回当前色；会话环境加 `COLORFGBG=15;0` 兜底；新增真彩 SGR/OSC 字节在行规程 raw/canonical 下的透传回归测试。详见 [`docs/FEATURE-LEDGER.md`](docs/FEATURE-LEDGER.md) §6.69。
+> - **虚径/虚席健壮化批次（2027-01-02，未发版，main）**：共享座位页锁记录 owner 并支持持锁进程死亡后强拆恢复（Android phantom process killer 场景）；exec 清理兄弟线程的 SIGSYS 改带 SI_QUEUE+魔数可识别，超时后迟到信号不落入 guest 处置；exec 锁 5s 总超时；流控/EOF 序号单事务递增防并发丢事件；`AT_RANDOM` 缺失改 `getrandom` fail-closed；BPF 指令槽/跳转偏移越界检查等 8 项。详见 [`docs/FEATURE-LEDGER.md`](docs/FEATURE-LEDGER.md) §6.67。
 >
 > - **会话引擎与 proot 彻底切割（2027-01-02，未发版，main）**：proot 与内核 PTY 停止维护，终端会话与一次性 guest 执行全部只保留 Rust 虚径（`zd_sv` + `zd_sv_launch`）与虚席（`zd_vseat`）。ACP 原生会话、ACP terminal、管家软件面板一次性命令与 Agent AppImage 解包统一改走 `GuestExec`（`guestExec*` JNI）+ `zd_vpath_launch::plan_launch` + `libzd_sv_launch.so`；删除 `libzd_proot.so`、`ProotBinaries.kt`、`ProotExec.kt`/`ProotExecNative.kt`、`prootexec_api.rs`（改名 `guestexec_api.rs`，JNI 桥 84 项），CI 移除 proot 单测/矩阵/集成 job，`rust/proot` 冻结为源码档案不再构建；所有构建变体一律虚席，旧引擎回退 fail-closed。重编生产/QA `libzd_jni.so` 并同步 PROVENANCE，新增门禁禁止任何 APK 再打包 `libzd_proot.so` 与旧 PTY 导出；详见 [`docs/FEATURE-LEDGER.md`](docs/FEATURE-LEDGER.md) §6.65/§6.66。
->
+> - **`main` 未发版修复（2027-01-02，第二批）**：虚席路径起会话前补齐与 proot 路径同一套 guest 环境准备（DNS/时区自愈、`/etc/profile.d/` 脚本注入、`/tmp` 清理、启动提示横幅）——修正 v0.2.8 虚席会话缺启动提示横幅、纯新装环境缺彩色提示符/命令时间线（OSC 133）的回归；Agent 安装卡 direct 直链下载改走镜像候选链（多源/分片/续传在 Rust 下载内核），修正 Hermes 1.1.3（535MB）直连 GitHub 下载极慢的问题。后续同一提交链完成 runtime/rootfs overlay 与 ACP cwd 加固（`011ebe2`）。详见提交记录与 [`PROVENANCE.md`](PROVENANCE.md) 条目 63。
 > - **安全审计修复批次（2027-01-02，未发版，main）**：关闭 OSC 52 剪贴板自动读取（`?` 查询忽略）与静默写入（改为用户确认弹窗）；粘贴改由 Rust `paste_payload`/`nativePreparePaste` 按当前 pane 做换行归一与 bracketed paste 包裹后后台分块定向写入；`zd_sv` 与 `proot` fake-root 补 `getgroups(2)` 虚拟化（只返回 gid 0）；虚席 `try_feed_input`/`apply_winsize` 改用 `pidfd_open`+`starttime` 复核+`pidfd_send_signal` 消除 check→kill TOCTOU；`ed25519::verify` 严格拒绝小阶点 A/R 与非规范 `S>=L` 并补 B17① 负例。重编生产/QA `libzd_jni.so`、`libzd_proot.so`、`libzd_sv_launch.so` 并同步 PROVENANCE；云主机 host 单测与安全门禁全过，Kotlin/Gradle 与真机未在云主机跑、由 CI/后续复核。详见 [`docs/ZD-SECURITY-FIXES-20270102.md`](docs/ZD-SECURITY-FIXES-20270102.md)。
 >
+> - **`main` 未发版修复（2027-01-02）**：Rust 虚席引擎在 fake-root 下 trap `uname(2)` 并把 `nodename` 改写为 `ZD_GUEST_HOSTNAME`（`zhengdao`），修正 v0.2.8 生产默认路径终端提示符显示 `root@localhost` 的已知偏差（v0.2.7 的 proot 路径为 `root@zhengdao`）；已重编 `libzd_sv_launch.so`/`libzd_jni.so` 并同步 PROVENANCE，版本号未改，随下一版本发布，详见 [`docs/ZD-VSEAT-HOSTNAME-FIX-20270102.md`](docs/ZD-VSEAT-HOSTNAME-FIX-20270102.md)。
 > - **0.2.8 两个新件加固收口（2027-01-02，未发版）**：`zd_sv`/`zd_vseat` 生产库在云主机（rustc 1.101.0 + NDK r27c，基于 hostname 修复 `a9926a3`）重编——构建脚本加 `--remap-path-prefix` 清理构建机路径（旧库 `guoli` 308 / `rustup` 38 / `C:\` 308 处残留，新库 0），`libzd_jni.so`/`libzd_proot.so` 以 `[profile.release] strip = "symbols"` 去掉 `.symtab`（14,225,224→9,696,352 B、785,960→555,176 B，`libzd_sv_launch.so` 197,360→210,720 B），五个 crate 的 release 加 `overflow-checks = true`；`zd_vseat::suite` 5,003 行探针套件改 `suite` feature（默认关，`zd_vseat_host` 带 `required-features`）不再随生产/QA `libzd_jni.so` 编译（旧库符号表已无 suite 符号，属编译期收口）；BTI/PAC-RET 经评估不做（stable 无 `-Z branch-protection`，预编译 std 无 GNU property）；`unix.rs` 两处 check→kill TOCTOU 残余只登记（同日安全批次已改用 pidfd 修复，见 [`docs/ZD-SECURITY-FIXES-20270102.md`](docs/ZD-SECURITY-FIXES-20270102.md)）。详见 [`docs/ZD-HARDENING-20270102.md`](docs/ZD-HARDENING-20270102.md)。
 > - **`v0.2.8` 正式切换默认引擎**：release 版会话默认走 Rust 虚席（`VSEAT_PROD=true`、`ENGINE_VSEAT`，内嵌 no_std 静态启动器 `libzd_sv_launch.so`，包内不含 `libzd_sv.so`/C oracle），旧的 proot + 内核 PTY 路径仅保留为显式回退常量，不再作为默认；rootfs 未就绪时明确 fail-closed 拒绝回退系统 shell。E4 A/B v5 经作者外独立复审候选级 PASS（E4 v4 的 FAIL 判定保留不改判），本版按 0.2.8/29 release-delta 验收发布；打包在包内的 `libzd_proot.so` 保留但默认不经由它启动。其余功能与 `v0.2.7` 一致。
-> - **`main` 未发版修复（2027-01-02）**：Rust 虚席引擎在 fake-root 下 trap `uname(2)` 并把 `nodename` 改写为 `ZD_GUEST_HOSTNAME`（`zhengdao`），修正 v0.2.8 生产默认路径终端提示符显示 `root@localhost` 的已知偏差（v0.2.7 的 proot 路径为 `root@zhengdao`）；已重编 `libzd_sv_launch.so`/`libzd_jni.so` 并同步 PROVENANCE，版本号未改，随下一版本发布，详见 [`docs/ZD-VSEAT-HOSTNAME-FIX-20270102.md`](docs/ZD-VSEAT-HOSTNAME-FIX-20270102.md)。
-> - **`main` 未发版修复（2027-01-02，第二批）**：虚席路径起会话前补齐与 proot 路径同一套 guest 环境准备（DNS/时区自愈、`/etc/profile.d/` 脚本注入、`/tmp` 清理、启动提示横幅）——修正 v0.2.8 虚席会话缺启动提示横幅、纯新装环境缺彩色提示符/命令时间线（OSC 133）的回归；Agent 安装卡 direct 直链下载改走镜像候选链（多源/分片/续传在 Rust 下载内核），修正 Hermes 1.1.3（535MB）直连 GitHub 下载极慢的问题。详见提交记录与 [`PROVENANCE.md`](PROVENANCE.md) 条目 63。
 > - **安装与许可**：支持 Obtainium / ObtainX 跟进 GitHub Releases 与自建 F-Droid 源（含签名指纹）；第一方源码为纯「保留所有权利」，官方安装包另给个人非商业使用许可（源码许可不放宽）。`v0.2.5` 的快捷键、可信本地包校验与链接安全修复全部保留。
 > - **自研为主的技术栈**：Kotlin / Compose 负责界面与 Android 平台接入，Rust 负责终端仿真、虚径 guest 引擎与启动规划、虚席会话宿主、能力探测、rootfs/运行时、网络与业务核心（`rust/scene3d` 冻结保留）；经 `rust/zdjni` 的单一 JNI 桥进入 App。proot 与内核 PTY（`zd_pty`/`zd_session`）均已冻结不编入，APK 不再包含 `libzd_proot.so`；管理侧一次性 guest 执行（ACP/软件面板/AppImage 解包）统一走虚径启动器。生产路径不再保留 Kotlin 备用实现，原生核心不可用时明确失败（fail-closed）。
 > - **历史原型与契约（2026-12-28 → 2027-01-01，已收编为生产引擎）**：`zd_sv`（证道·虚径）最初是本地 `proto/zd-sv` 分支的 App 域进程内系统调用/路径与 ELF exec 虚拟化原型（七轮复核、热路径 v2、契约收口 WP-1–4，权威短契约 [`docs/ZD-SV-CONTRACT.md`](docs/ZD-SV-CONTRACT.md) 冻结于代码基线 `0d101b5`，本地 tag `accept/20261228/zd-sv-contract`）；2026-12-31 起按 [`docs/ZD-SV-VSEAT-RUSTIFICATION-20261231.md`](docs/ZD-SV-VSEAT-RUSTIFICATION-20261231.md) 逐族 Rust 化，现为第一方生产 crate `rust/zd_sv` / `rust/zd_vseat` / `rust/zd_sv_launch`（v0.2.8 起 release 生产默认引擎，见 [`PROVENANCE.md`](PROVENANCE.md) §2/§4）。历史性能基线与口径（同域对照、非安全沙箱、宿主内核视图项与 `/proc` 白名单等限制）见 [`docs/ZD-SV-PERF-BASELINE-2026-12-28.md`](docs/ZD-SV-PERF-BASELINE-2026-12-28.md)、[`docs/ZD-SV-APP-DOMAIN-OLD-BACKEND-2026-12-28.md`](docs/ZD-SV-APP-DOMAIN-OLD-BACKEND-2026-12-28.md)、[`docs/ZD-SV-PROTOTYPE.md`](docs/ZD-SV-PROTOTYPE.md) 与 [`docs/ZD-SV-ROADMAP.md`](docs/ZD-SV-ROADMAP.md)。
@@ -89,7 +91,8 @@ Compose UI / Android 平台接入（Kotlin）
                  │
            rust/zdjni（统一 JNI 桥）
                  │
-  Rust：core / vt / pty / session / probe / scene3d / zd_sv / zd_vseat / zd_sv_launch
+  Rust：core / vt / probe / scene3d / zd_sv / zd_vseat / zd_sv_launch（编入产物）
+  冻结档案：pty / session / proot（不再编入 APK）
 ```
 
 ### Rust 核心（`rust/`）
