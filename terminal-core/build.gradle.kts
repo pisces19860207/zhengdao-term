@@ -47,7 +47,7 @@ android {
     }
 
     buildFeatures {
-        // 编译期开关：VSEAT_QA 仅 QA 变体为 true；VSEAT_PROD 仅生产 release 为 true。
+        // 编译期开关：VSEAT_QA 仅 QA 变体为 true；VSEAT_PROD 在 debug/release 均为 true。
         // 统一由 VseatCutover.ENABLED 决定生产/QA 是否走 Rust 虚席默认，避免散落判断。
         buildConfig = true
     }
@@ -55,12 +55,13 @@ android {
     buildTypes {
         getByName("debug") {
             buildConfigField("boolean", "VSEAT_QA", "false")
-            buildConfigField("boolean", "VSEAT_PROD", "false")
+            // 2027-01-02：proot + 内核 PTY 会话引擎切离后，debug 也强制走虚席。
+            buildConfigField("boolean", "VSEAT_PROD", "true")
         }
         getByName("release") {
             buildConfigField("boolean", "VSEAT_QA", "false")
-            // M6c：生产 release 默认使用 Rust vseat（ENGINE_VSEAT），仅本分支候选；
-            // 合入 main/正式切默认仍需用户批准，ENGINE_LEGACY 保留为显式回退值。
+            // v0.2.8 起 release 默认虚席；proot + 内核 PTY 回退路径已切离（仅保留管理侧一次性
+            // prootExec 直至 ACP/软件面板迁移完成）。
             buildConfigField("boolean", "VSEAT_PROD", "true")
         }
         create("vseatqa") {

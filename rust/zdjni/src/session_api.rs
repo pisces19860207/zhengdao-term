@@ -1,14 +1,11 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 //! 自研会话宿主 JNI 层（`com.example.zhengdao.zdjni.ZdJni.sessionHost*`）。
 //!
-//! 所有句柄经 [`HandleTable`] 管理，ID 单调不复用。默认后端始终是生产
-//! `zd_session::SessionHost`（proot + 内核 PTY）；只有显式调用新增的
-//! `sessionHostConfigureVseat` + `sessionHostSetEngine(1)` 后，新建句柄才路由到
-//! 默认关闭的虚席 host 候选适配层。删除句柄时先摘表再从共享槽位取走后端并立即
+//! 所有句柄经 [`HandleTable`] 管理，ID 单调不复用。会话宿主只走 Rust 虚席
+//! （`zd_vseat` / `zd_sv`）；proot 会话引擎与内核 PTY（`zd_session` / `zd_pty`）
+//! 已从生产 libzd_jni.so 切离。删除句柄时先摘表再从共享槽位取走后端并立即
 //! 析构，即使读/等待线程仍持有句柄槽位引用，也会立刻关闭 guest 进程。
 
-#[cfg(feature = "legacy-pty")]
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -20,16 +17,10 @@ use crate::error::ZdError;
 use crate::handles::HandleTable;
 use crate::jni_support::{guard, read_string_array, req_string, throw_runtime};
 use crate::vseat_backend::{self, TakeResult, VseatHost, VseatTransport};
-#[cfg(feature = "legacy-pty")]
-use zd_session::buffer::OutputQueue;
-#[cfg(feature = "legacy-pty")]
-use zd_session::host::{ExitCell, LaunchSpec, SessionHost};
 
 type VseatSession = zd_vseat::unix::Session;
 
 enum HostBackend {
-    #[cfg(feature = "legacy-pty")]
-    Legacy(SessionHost),
     Vseat(VseatHost<VseatSession>),
 }
 
@@ -76,7 +67,7 @@ fn set_errno_result(env: &mut JNIEnv, result: Result<jlong, ZdError>, fallback: 
     }
 }
 
-/// 显式选择会话宿主后端：0=生产 SessionHost（默认），1=虚席候选（需先配置传输参数）。
+/// 显式选择会话宿主后端：仅接受 1（虚席）；0（旧 proot + 内核 PTY）恒拒绝。
 #[no_mangle]
 pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostSetEngine(
     mut env: JNIEnv,
@@ -97,7 +88,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostSetEngin
     }
 }
 
-/// 查询当前会话宿主后端：0=生产 SessionHost，1=虚席候选。
+/// 查询当前会话宿主后端：恒为 1（虚席）。
 #[no_mangle]
 pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostEngine(
     _env: JNIEnv,
@@ -107,7 +98,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostEngine(
 }
 
 /// 配置虚席候选传输参数（仅由虚径 P0-3 启动规划库/受控候选入口调用）。
-/// 配置本身不会切换默认引擎；默认仍为生产 SessionHost。`vseat-qa` 构建禁用
+/// 配置本身不会切换默认引擎；默认即虚席。`vseat-qa` 构建禁用
 /// 手工传输参数，防止 QA 绕过 `plan_launch` 走测试 launcher。
 #[no_mangle]
 pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostConfigureVseat(
@@ -306,69 +297,28 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostCreate(
         let cwd_s = req_string(&mut env, &cwd, "cwd")?;
         let args_v = read_string_array(&mut env, args)?;
         let env_v = read_string_array(&mut env, env_vars)?;
-        #[cfg(feature = "legacy-pty")]
-        let spec = LaunchSpec {
-            cmd: cmd_s,
-            cwd: cwd_s,
-            args: args_v,
-            env: env_v,
-            cell_width,
-            cell_height,
-        };
-        #[cfg(not(feature = "legacy-pty"))]
-        {
-            // vseat-qa: old launch fields are still accepted for JNI signature
-            // compatibility but must not be used for spawning.
-            let _ = (&cmd_s, &cwd_s, &args_v, &env_v);
-        }
+        // 旧启动字段仍保留在 JNI 签名中兼容调用方，但只允许走已配置的虚席计划。
+        let _ = (&cmd_s, &cwd_s, &args_v, &env_v);
         let engine = vseat_backend::engine_mode();
-        #[cfg(feature = "legacy-pty")]
-        let create_legacy = engine == vseat_backend::ENGINE_LEGACY;
-        #[cfg(not(feature = "legacy-pty"))]
-        let create_legacy = false;
-        if create_legacy {
-            #[cfg(feature = "legacy-pty")]
-            {
-                let (host, spawned) = SessionHost::new(spec, columns as u16, rows as u16)
-                    .map_err(|e| ZdError::internal(e.to_string()))?;
-                let backend = HostBackend::Legacy(host);
-                write_int_pair(&mut env, &info, spawned.pid, spawned.pane_id as i32)?;
-                let handle = hosts().insert(Arc::new(Mutex::new(Some(backend))));
-                return Ok(handle as jlong);
-            }
+        if engine != vseat_backend::ENGINE_VSEAT {
+            return Err(ZdError::internal(format!(
+                "会话宿主引擎状态非法 mode={engine}"
+            )));
         }
-        if engine == vseat_backend::ENGINE_VSEAT {
-            let config = if vseat_backend::current_plan().is_some() {
-                vseat_backend::plan_session_config()
-                    .map_err(|e| ZdError::invalid_arg(format!("虚席启动参数适配失败: {e}")))?
-            } else {
-                #[cfg(feature = "legacy-pty")]
-                {
-                    let transport = vseat_backend::current_transport()
-                        .ok_or_else(|| ZdError::internal("vseat transport is not configured"))?;
-                    vseat_backend::session_config_from_launch(&transport, &spec)
-                        .map_err(|e| ZdError::invalid_arg(format!("虚席启动参数适配失败: {e}")))?
-                }
-                #[cfg(not(feature = "legacy-pty"))]
-                {
-                    return Err(ZdError::internal(
-                        "vseat plan is not configured in vseat-qa build",
-                    ));
-                }
-            };
-            let (backend, pid, pane_id) = {
-                let (host, spawned) =
-                    VseatHost::new(config, rows as u16, columns as u16, cell_width, cell_height)
-                        .map_err(|e| vseat_error("create", e))?;
-                (HostBackend::Vseat(host), spawned.pid, spawned.pane_id.raw())
-            };
-            write_int_pair(&mut env, &info, pid, pane_id as i32)?;
-            let handle = hosts().insert(Arc::new(Mutex::new(Some(backend))));
-            return Ok(handle as jlong);
+        if vseat_backend::current_plan().is_none() {
+            return Err(ZdError::internal("vseat plan is not configured"));
         }
-        Err(ZdError::internal(format!(
-            "会话宿主引擎状态非法 mode={engine}"
-        )))
+        let config = vseat_backend::plan_session_config()
+            .map_err(|e| ZdError::invalid_arg(format!("虚席启动参数适配失败: {e}")))?;
+        let (backend, pid, pane_id) = {
+            let (host, spawned) =
+                VseatHost::new(config, rows as u16, columns as u16, cell_width, cell_height)
+                    .map_err(|e| vseat_error("create", e))?;
+            (HostBackend::Vseat(host), spawned.pid, spawned.pane_id.raw())
+        };
+        write_int_pair(&mut env, &info, pid, pane_id as i32)?;
+        let handle = hosts().insert(Arc::new(Mutex::new(Some(backend))));
+        Ok(handle as jlong)
     });
     set_errno_result(&mut env, result, 0)
 }
@@ -388,13 +338,6 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostSplit(
                 .as_mut()
                 .ok_or_else(|| ZdError::invalid_handle(handle))?;
             match backend {
-                #[cfg(feature = "legacy-pty")]
-                HostBackend::Legacy(host) => {
-                    let spawned = host
-                        .split_pane()
-                        .map_err(|e| ZdError::internal(e.to_string()))?;
-                    (spawned.pid, spawned.pane_id)
-                }
                 HostBackend::Vseat(host) => {
                     let spawned = host.split_pane().map_err(|e| vseat_error("split", e))?;
                     (spawned.pid, spawned.pane_id.raw())
@@ -420,11 +363,6 @@ fn close_session_pane(handle: jlong, pane: u32) -> Result<(), ZdError> {
         .as_mut()
         .ok_or_else(|| ZdError::invalid_handle(handle))?;
     match backend {
-        #[cfg(feature = "legacy-pty")]
-        HostBackend::Legacy(host) => {
-            host.close_pane(pane)
-                .map_err(|e| ZdError::internal(e.to_string()))?;
-        }
         HostBackend::Vseat(host) => {
             host.close_pane(pane)
                 .map_err(|e| vseat_error("close_pane", e))?;
@@ -468,8 +406,6 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostFocus(
             .as_mut()
             .ok_or_else(|| ZdError::invalid_handle(handle))?;
         let ok = match backend {
-            #[cfg(feature = "legacy-pty")]
-            HostBackend::Legacy(host) => host.focus_pane(pane),
             HostBackend::Vseat(host) => host.focus_pane(pane),
         };
         Ok(ok)
@@ -507,10 +443,6 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostResize(
             .as_mut()
             .ok_or_else(|| ZdError::invalid_handle(handle))?;
         let count = match backend {
-            #[cfg(feature = "legacy-pty")]
-            HostBackend::Legacy(host) => host
-                .resize_with_cells(columns as u16, rows as u16, cell_width, cell_height)
-                .len(),
             HostBackend::Vseat(host) => host
                 .resize_with_cells(columns as u16, rows as u16, cell_width, cell_height)
                 .map_err(|e| vseat_error("resize", e))?
@@ -527,66 +459,29 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostResize(
     }
 }
 
-enum WriteStep {
-    #[cfg(feature = "legacy-pty")]
-    Legacy(OwnedFd),
-    Done(jint),
-}
-
 /// Shared write dispatcher for the JNI entry point and Rust tests.
 ///
-/// Legacy: duplicate the pane write fd under the host lock, then perform the
-/// original blocking fd write outside the lock (unchanged).
-///
-/// Vseat: while holding the host lock only run the bounded line-discipline
-/// step and append guest stdin bytes to the per-pane bounded input queue; an
-/// independent writer thread drains that queue with `MSG_DONTWAIT`. The return
-/// value is the number of input bytes actually accepted into the queue:
-/// `0` means queue-full backpressure (caller may retry), a value smaller than
-/// `bytes.len()` means partial acceptance of that prefix. The lock is never
-/// held across a master socket write, so a non-reading guest cannot block
-/// destroy, output/exit polling or later JNI calls.
+/// 持宿主锁时只执行有界行规程步骤并把 guest stdin 字节追加到每 pane 有界输入
+/// 队列；独立 writer 线程用 `MSG_DONTWAIT` 排空队列。返回入队接受的字节数：
+/// `0` 表示队列满背压（调用方可重试），小于 `bytes.len()` 表示前缀部分接受。
+/// 锁不会跨 master socket 写入持有，因此不读输入的 guest 无法卡住 destroy、
+/// 输出/退出轮询或后续 JNI 调用。
 fn write_session_bytes(handle: jlong, pane_id: jint, bytes: &[u8]) -> Result<jint, ZdError> {
     if bytes.is_empty() {
         return Ok(0);
     }
     let pane = pane_id.max(0) as u32;
     let shared = lookup_host(handle)?;
-    let step = {
-        let mut guard = lock_shared(&shared);
-        let backend = guard
-            .as_mut()
-            .ok_or_else(|| ZdError::invalid_handle(handle))?;
-        match backend {
-            #[cfg(feature = "legacy-pty")]
-            HostBackend::Legacy(host) => {
-                let dup_fd = host
-                    .dup_write_fd(pane)
-                    .map_err(|e| ZdError::io(e.to_string()))?;
-                if dup_fd < 0 {
-                    return Err(ZdError::io(format!("非法写 fd={dup_fd}")));
-                }
-                // SAFETY: dup_write_fd 返回的是本次调用新复制的有效 fd 所有权。
-                let owned = unsafe { OwnedFd::from_raw_fd(dup_fd) };
-                WriteStep::Legacy(owned)
-            }
-            HostBackend::Vseat(host) => {
-                let accepted = host
-                    .write_input(pane, bytes)
-                    .map_err(|e| vseat_error("write", e))?;
-                WriteStep::Done(accepted as jint)
-            }
-        }
+    let mut guard = lock_shared(&shared);
+    let backend = guard
+        .as_mut()
+        .ok_or_else(|| ZdError::invalid_handle(handle))?;
+    let accepted = match backend {
+        HostBackend::Vseat(host) => host
+            .write_input(pane, bytes)
+            .map_err(|e| vseat_error("write", e))?,
     };
-    match step {
-        WriteStep::Done(n) => Ok(n),
-        #[cfg(feature = "legacy-pty")]
-        WriteStep::Legacy(owned) => {
-            let written = zd_session::host::write_to_fd(owned.as_raw_fd(), bytes)
-                .map_err(|e| ZdError::io(e.to_string()))?;
-            Ok(written as jint)
-        }
-    }
+    Ok(accepted as jint)
 }
 
 #[no_mangle]
@@ -653,10 +548,6 @@ fn poll_vseat_output(
                 .as_mut()
                 .ok_or_else(|| ZdError::invalid_handle(handle))?;
             match backend {
-                #[cfg(feature = "legacy-pty")]
-                HostBackend::Legacy(_) => {
-                    return Err(ZdError::internal("会话宿主后端在读取期间发生变化"));
-                }
                 HostBackend::Vseat(host) => host
                     .poll_output(pane, want)
                     .map_err(|e| vseat_error("read", e))?,
@@ -703,32 +594,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostRead(
         let want = max_bytes.min(arr_len) as usize;
         let pane = pane_id.max(0) as u32;
         let shared = lookup_host(handle)?;
-        enum Source {
-            #[cfg(feature = "legacy-pty")]
-            Legacy(Arc<OutputQueue>),
-            Vseat,
-        }
-        let source = {
-            let guard = lock_shared(&shared);
-            match guard.as_ref() {
-                None => return Ok(-2),
-                #[cfg(feature = "legacy-pty")]
-                Some(HostBackend::Legacy(host)) => match host.output_queue(pane) {
-                    Some(queue) => Source::Legacy(queue),
-                    None => return Ok(-2),
-                },
-                Some(HostBackend::Vseat(_)) => Source::Vseat,
-            }
-        };
-        let outcome = match source {
-            #[cfg(feature = "legacy-pty")]
-            Source::Legacy(queue) => match queue.take(want, timeout_ms) {
-                zd_session::buffer::TakeResult::Data(bytes) => TakeResult::Data(bytes),
-                zd_session::buffer::TakeResult::Timeout => TakeResult::Timeout,
-                zd_session::buffer::TakeResult::Eof => TakeResult::Eof,
-            },
-            Source::Vseat => poll_vseat_output(&shared, handle, pane, want, timeout_ms)?,
-        };
+        let outcome = poll_vseat_output(&shared, handle, pane, want, timeout_ms)?;
         match outcome {
             TakeResult::Data(bytes) => {
                 let raw: Vec<i8> = bytes.iter().map(|&b| b as i8).collect();
@@ -764,32 +630,11 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostWait(
         Err(_) => return i32::MIN as jint,
     };
     let pane = pane_id.max(0) as u32;
-    #[cfg(feature = "legacy-pty")]
-    {
-        let legacy_cell: Result<Option<Arc<ExitCell>>, ()> = {
-            let mut guard = lock_shared(&shared);
-            match guard.as_mut() {
-                None => Err(()),
-                Some(HostBackend::Legacy(host)) => match host.exit_cell(pane) {
-                    Some(cell) => Ok(Some(cell)),
-                    None => Err(()),
-                },
-                Some(HostBackend::Vseat(_)) => Ok(None),
-            }
-        };
-        match legacy_cell {
-            Err(()) => return i32::MIN as jint,
-            Ok(Some(cell)) => return cell.wait() as jint,
-            Ok(None) => {}
-        }
-    }
     loop {
         let outcome = {
             let mut guard = lock_shared(&shared);
             match guard.as_mut() {
                 None => return i32::MIN as jint,
-                #[cfg(feature = "legacy-pty")]
-                Some(HostBackend::Legacy(_)) => return i32::MIN as jint,
                 Some(HostBackend::Vseat(host)) => host.poll_exit(pane),
             }
         };
@@ -822,13 +667,6 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostRestart(
                 .as_mut()
                 .ok_or_else(|| ZdError::invalid_handle(handle))?;
             match backend {
-                #[cfg(feature = "legacy-pty")]
-                HostBackend::Legacy(host) => {
-                    let spawned = host
-                        .restart_pane(pane, &cmd_s, &args_v)
-                        .map_err(|e| ZdError::internal(e.to_string()))?;
-                    (spawned.pid, spawned.pane_id)
-                }
                 HostBackend::Vseat(host) => {
                     let spawned = host
                         .restart_pane(pane, &cmd_s, &args_v)
@@ -862,8 +700,6 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostActivePa
             .as_mut()
             .ok_or_else(|| ZdError::invalid_handle(handle))?;
         let active = match backend {
-            #[cfg(feature = "legacy-pty")]
-            HostBackend::Legacy(host) => host.active_pane() as i32,
             HostBackend::Vseat(host) => host.active_pane().map(|id| id as i32).unwrap_or(-1),
         };
         Ok(active as jint)
@@ -885,8 +721,6 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostPid(
             .as_mut()
             .ok_or_else(|| ZdError::invalid_handle(handle))?;
         let pid = match backend {
-            #[cfg(feature = "legacy-pty")]
-            HostBackend::Legacy(host) => host.pane_pid(pane_id.max(0) as u32),
             HostBackend::Vseat(host) => host.pane_pid(pane_id.max(0) as u32),
         };
         Ok(pid.unwrap_or(-1) as jint)
@@ -918,7 +752,7 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_sessionHostDestroy(
     let _ = guard(|| -> Result<(), ZdError> { destroy_session_handle(handle) });
 }
 
-#[cfg(all(test, target_os = "android", feature = "legacy-pty"))]
+#[cfg(all(test, target_os = "android"))]
 mod tests {
     use super::*;
     use std::fs;
@@ -1024,7 +858,6 @@ mod tests {
             let mut guard = lock_shared(&shared);
             match guard.as_mut().expect("test backend") {
                 HostBackend::Vseat(host) => f(host),
-                HostBackend::Legacy(_) => panic!("test expects vseat backend"),
             }
         }
 
@@ -1198,100 +1031,6 @@ mod tests {
             );
         }
         stats
-    }
-
-    #[test]
-    fn legacy_backend_write_destroy_regression() {
-        let spec = LaunchSpec {
-            cmd: "/system/bin/sh".to_string(),
-            cwd: "/data/local/tmp".to_string(),
-            args: vec![
-                "sh".to_string(),
-                "-c".to_string(),
-                "printf 'LREADY\\n'; while IFS= read -r line; do printf 'L:%s\\n' \"$line\"; done"
-                    .to_string(),
-            ],
-            env: Vec::new(),
-            cell_width: 9,
-            cell_height: 18,
-        };
-        let (host, spawned) = SessionHost::new(spec, 80, 24).expect("spawn legacy SessionHost");
-        let pid = spawned.pid;
-        let handle = hosts().insert(Arc::new(Mutex::new(Some(HostBackend::Legacy(host)))));
-        struct HandleCleanup(jlong);
-        impl Drop for HandleCleanup {
-            fn drop(&mut self) {
-                let _ = destroy_session_handle(self.0);
-            }
-        }
-        let _cleanup = HandleCleanup(handle);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut output = Vec::new();
-        loop {
-            let queue = {
-                let shared = lookup_host(handle).expect("legacy handle");
-                let guard = lock_shared(&shared);
-                match guard.as_ref().expect("legacy backend") {
-                    HostBackend::Legacy(host) => host.output_queue(1).expect("legacy queue"),
-                    HostBackend::Vseat(_) => panic!("legacy test got vseat backend"),
-                }
-            };
-            match queue.take(4096, 100) {
-                TakeResult::Data(bytes) => output.extend_from_slice(&bytes),
-                TakeResult::Timeout => {}
-                TakeResult::Eof => {}
-            }
-            if output.windows(b"LREADY".len()).any(|w| w == b"LREADY") {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "legacy guest did not emit LREADY: {:?}",
-                String::from_utf8_lossy(&output)
-            );
-        }
-        let started = Instant::now();
-        let written = write_session_bytes(handle, 1, b"ping\n").expect("legacy write");
-        let write_elapsed = started.elapsed();
-        assert_eq!(written, 5);
-        assert!(write_elapsed <= PREDECLARED_WRITE_CALL_BOUND);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let mut output = Vec::new();
-        loop {
-            let queue = {
-                let shared = lookup_host(handle).expect("legacy handle");
-                let guard = lock_shared(&shared);
-                match guard.as_ref().expect("legacy backend") {
-                    HostBackend::Legacy(host) => host.output_queue(1).expect("legacy queue"),
-                    HostBackend::Vseat(_) => panic!("legacy test got vseat backend"),
-                }
-            };
-            match queue.take(4096, 100) {
-                TakeResult::Data(bytes) => output.extend_from_slice(&bytes),
-                TakeResult::Timeout => {}
-                TakeResult::Eof => {}
-            }
-            if output.windows(b"L:ping".len()).any(|w| w == b"L:ping") {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "legacy guest did not echo L:ping: {:?}",
-                String::from_utf8_lossy(&output)
-            );
-        }
-        let started = Instant::now();
-        destroy_session_handle(handle).expect("legacy destroy");
-        let destroy_elapsed = started.elapsed();
-        assert!(destroy_elapsed <= PREDECLARED_DESTROY_BOUND);
-        assert!(wait_pid_gone(pid, Duration::from_secs(1)));
-        assert!(write_session_bytes(handle, 1, b"after").is_err());
-        println!(
-            "LEGACY_OK write_ms={} destroy_ms={} pid={}",
-            write_elapsed.as_millis(),
-            destroy_elapsed.as_millis(),
-            pid
-        );
     }
 
     #[test]

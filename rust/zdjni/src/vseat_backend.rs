@@ -1,9 +1,9 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
-//! 虚席 host 生产等价适配层（候选，默认关闭）。
+//! 虚席 host 生产适配层（唯一会话宿主后端）。
 //!
-//! 本模块复用第一方 `zd_vseat` crate（原 tools/zd-sv/vseat-host，收编后不改其行为），把主 pane + split pane
-//! 的 seat/行规程/输出队列/重启/关闭语义适配成与 `zd_session::SessionHost` 同形的
-//! 后端；JNI 层通过显式引擎选择开关决定走旧 SessionHost（默认）还是本候选。
+//! 本模块复用第一方 `zd_vseat` crate（原 tools/zd-sv/vseat-host，收编后不改其行为），
+//! 把主 pane + split pane 的 seat/行规程/输出队列/重启/关闭语义适配到 JNI 层。
+//! proot 会话引擎与内核 PTY（`zd_session` / `zd_pty`）已切离，默认且只允许虚席。
 
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -14,8 +14,8 @@ use zd_vseat::panes::{PaneBackend, PaneError, PaneExit, PaneId, PaneManager, Pan
 pub const ENGINE_LEGACY: u8 = 0;
 pub const ENGINE_VSEAT: u8 = 1;
 
-/// 与 `zd_vseat::output::TakeResult` / 旧 `zd_session` 输出队列解耦的
-/// 统一输出读取结果，供 JNI 层在 legacy / vseat / vseat-qa 三种构建下共用。
+/// 与 `zd_vseat::output::TakeResult` 解耦的统一输出读取结果，供 JNI 层在
+/// 生产 / `vseat-qa` 两种构建下共用。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TakeResult {
     Data(Vec<u8>),
@@ -23,7 +23,7 @@ pub enum TakeResult {
     Eof,
 }
 
-/// 与旧 `zd_session::model::PaneGeometry` 字段一致的本地几何快照。
+/// 本地几何快照（字段对齐 JNI `sessionHostResize` 回传数组）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaneGeometry {
     pub pane_id: u32,
@@ -39,10 +39,7 @@ fn convert_take_result(result: zd_vseat::output::TakeResult) -> TakeResult {
     }
 }
 
-#[cfg(feature = "vseat-qa")]
 const DEFAULT_ENGINE_MODE: u8 = ENGINE_VSEAT;
-#[cfg(not(feature = "vseat-qa"))]
-const DEFAULT_ENGINE_MODE: u8 = ENGINE_LEGACY;
 
 static ENGINE_MODE: AtomicU8 = AtomicU8::new(DEFAULT_ENGINE_MODE);
 static TRANSPORT: OnceLock<Mutex<Option<VseatTransport>>> = OnceLock::new();
@@ -119,22 +116,11 @@ pub fn engine_mode() -> u8 {
     ENGINE_MODE.load(Ordering::SeqCst)
 }
 
-/// 切换后端引擎。生产构建默认恒为 `ENGINE_LEGACY`；`vseat-qa` 构建取消
-/// legacy 引擎（编译期强制虚席），任何回退 legacy 的请求都 fail-closed。
+/// 切换后端引擎。所有构建默认且仅允许 `ENGINE_VSEAT`；请求回退旧
+/// proot + 内核 PTY 引擎恒 fail-closed。
 pub fn set_engine_mode(mode: i32) -> Result<(), String> {
     match mode {
-        0 => {
-            #[cfg(feature = "vseat-qa")]
-            {
-                let _ = ENGINE_LEGACY;
-                return Err("legacy engine is disabled in vseat-qa build".to_string());
-            }
-            #[cfg(not(feature = "vseat-qa"))]
-            {
-                ENGINE_MODE.store(ENGINE_LEGACY, Ordering::SeqCst);
-                Ok(())
-            }
-        }
+        0 => Err("legacy proot + kernel PTY engine has been removed".to_string()),
         1 => {
             if !cfg!(unix) {
                 return Err("vseat backend is only available on unix targets".to_string());
@@ -206,7 +192,8 @@ pub fn current_transport() -> Option<VseatTransport> {
         .and_then(|slot| slot.lock().unwrap_or_else(|p| p.into_inner()).clone())
 }
 
-/// 解析生产 LaunchSpec 的环境变量数组（`KEY=VALUE`）并拒绝覆盖虚席传输保留键。
+/// 解析环境变量数组（`KEY=VALUE`）并拒绝覆盖虚席传输保留键（仅单测使用）。
+#[cfg(test)]
 pub fn parse_extra_env(env: &[String]) -> Result<Vec<(String, String)>, String> {
     const RESERVED: &[&str] = &[
         "LD_PRELOAD",
@@ -232,40 +219,6 @@ pub fn parse_extra_env(env: &[String]) -> Result<Vec<(String, String)>, String> 
         out.push((key.to_string(), value.to_string()));
     }
     Ok(out)
-}
-
-#[cfg(all(unix, feature = "legacy-pty"))]
-pub fn session_config_from_launch(
-    transport: &VseatTransport,
-    spec: &zd_session::host::LaunchSpec,
-) -> Result<zd_vseat::unix::SessionConfig, String> {
-    transport.validate()?;
-    if spec.cmd.is_empty() {
-        return Err("launch cmd must not be empty".to_string());
-    }
-    if spec.cmd.contains('\0') || spec.args.iter().any(|a| a.contains('\0')) {
-        return Err("launch cmd/args contains NUL".to_string());
-    }
-    let extra_env = parse_extra_env(&spec.env)?;
-    let cwd = if spec.cwd.is_empty() {
-        "/".to_string()
-    } else {
-        spec.cwd.clone()
-    };
-    Ok(zd_vseat::unix::SessionConfig {
-        launcher: transport.launcher.clone(),
-        preload: transport.preload.clone(),
-        root: transport.root.clone(),
-        binds: transport.binds.clone(),
-        host_root: transport.host_root.clone().unwrap_or_default(),
-        seat_file: transport.seat_file.clone(),
-        guest_path: spec.cmd.clone(),
-        guest_args: spec.args.clone(),
-        extra_env,
-        cwd,
-        cell_width: spec.cell_width,
-        cell_height: spec.cell_height,
-    })
 }
 
 /// 将虚径 P0-3 `LaunchPlan` 映射为虚席 `SessionConfig`。
@@ -702,68 +655,29 @@ mod tests {
     }
 
     #[test]
-    fn engine_gate_default_is_legacy_and_validates_before_enable() {
+    fn engine_gate_defaults_to_vseat_and_rejects_legacy() {
         let _guard = ENGINE_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         assert_eq!(ENGINE_LEGACY, 0);
-        assert_eq!(engine_mode(), ENGINE_LEGACY);
+        assert_eq!(ENGINE_VSEAT, 1);
+        assert_eq!(engine_mode(), ENGINE_VSEAT);
         assert!(set_engine_mode(99).is_err());
-        assert_eq!(engine_mode(), ENGINE_LEGACY);
-        // 未配置传输参数时拒绝切到虚席（非 Unix 平台也恒拒绝）。
-        assert!(set_engine_mode(1).is_err());
-        assert_eq!(engine_mode(), ENGINE_LEGACY);
+        assert_eq!(engine_mode(), ENGINE_VSEAT);
+        assert!(set_engine_mode(ENGINE_LEGACY as i32).is_err());
+        assert_eq!(engine_mode(), ENGINE_VSEAT);
+        // 未配置传输参数时切到虚席也拒绝（非 Unix 平台恒拒绝）。
+        assert!(set_engine_mode(ENGINE_VSEAT as i32).is_err());
+        assert_eq!(engine_mode(), ENGINE_VSEAT);
         #[cfg(unix)]
         {
             configure_transport(
                 VseatTransport::new("/l", "/p.so", "/root", "/a:/b", None, "/seat").unwrap(),
             )
             .unwrap();
-            assert!(set_engine_mode(1).is_ok());
+            assert!(set_engine_mode(ENGINE_VSEAT as i32).is_ok());
             assert_eq!(engine_mode(), ENGINE_VSEAT);
-            assert!(set_engine_mode(0).is_ok());
-            assert_eq!(engine_mode(), ENGINE_LEGACY);
+            assert!(set_engine_mode(ENGINE_LEGACY as i32).is_err());
+            assert_eq!(engine_mode(), ENGINE_VSEAT);
         }
-    }
-
-    #[cfg(all(unix, feature = "legacy-pty"))]
-    #[test]
-    fn session_config_from_launch_maps_fields_and_rejects_reserved_env() {
-        let transport = VseatTransport::new(
-            "/l",
-            "/p.so",
-            "/root",
-            "/a:/b",
-            Some("/host".into()),
-            "/seat",
-        )
-        .unwrap();
-        let spec = zd_session::host::LaunchSpec {
-            cmd: "/bin/sh".to_string(),
-            cwd: "/tmp".to_string(),
-            args: vec!["-c".to_string(), "true".to_string()],
-            env: vec!["FOO=bar".to_string(), "HOME=/root".to_string()],
-            cell_width: 9,
-            cell_height: 18,
-        };
-        let cfg = session_config_from_launch(&transport, &spec).expect("config");
-        assert_eq!(cfg.launcher, "/l");
-        assert_eq!(cfg.preload, "/p.so");
-        assert_eq!(cfg.root, "/root");
-        assert_eq!(cfg.binds, "/a:/b");
-        assert_eq!(cfg.host_root, "/host");
-        assert_eq!(cfg.seat_file, "/seat");
-        assert_eq!(cfg.guest_path, "/bin/sh");
-        assert_eq!(cfg.guest_args, vec!["-c", "true"]);
-        assert_eq!(
-            cfg.extra_env,
-            vec![
-                ("FOO".to_string(), "bar".to_string()),
-                ("HOME".to_string(), "/root".to_string())
-            ]
-        );
-
-        let mut bad = spec.clone();
-        bad.env.push("LD_PRELOAD=/evil.so".to_string());
-        assert!(session_config_from_launch(&transport, &bad).is_err());
     }
 
     #[test]

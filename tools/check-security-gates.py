@@ -278,6 +278,22 @@ if "libzd_jni.so" in actual_so:
             "libzd_jni.so 源码指纹失配",
             f"当前 Rust 源码={jni_digest}，入库产物内嵌={[x.decode() for x in found]}（请用 NDK r27 重编并同步 PROVENANCE）",
         )
+    # 2027-01-02 会话引擎切割：生产库也不得再导出内核 PTY（5 个旧 JNI 符号）。
+    for forbidden in (
+        b"Java_com_example_zhengdao_zdjni_ZdJni_createSubprocess",
+        b"Java_com_example_zhengdao_zdjni_ZdJni_setPtyWindowSize",
+        b"Java_com_example_zhengdao_zdjni_ZdJni_setPtyUTF8Mode",
+        b"Java_com_example_zhengdao_zdjni_ZdJni_waitFor",
+        b"Java_com_example_zhengdao_zdjni_ZdJni_close",
+    ):
+        if forbidden in jni_data:
+            err("生产 libzd_jni.so 含已切除的旧 PTY 符号", forbidden.decode("ascii"))
+    for required in (
+        b"Java_com_example_zhengdao_zdjni_ZdJni_sessionHostConfigureVseatPlan",
+        b"Java_com_example_zhengdao_zdjni_ZdJni_sessionHostCreate",
+    ):
+        if required not in jni_data:
+            err("生产 libzd_jni.so 缺虚席宿主必需符号", required.decode("ascii"))
 
 # QA 变体原生库零 PTY/零 proot 门禁：同源码指纹、含 plan 接口、无 pty/prootExec 导出。
 qa_jni_path = "native-core/src/vseatqa/jniLibs/arm64-v8a/libzd_jni.so"

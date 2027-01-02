@@ -66,11 +66,6 @@ nativeCopyColors	(J[I)V	external fun nativeCopyColors(handle: Long, out: IntArra
 nativeSetDefaultPalette	(J[I)V	external fun nativeSetDefaultPalette(handle: Long, palette: IntArray)	rust/zdjni/src/term_api.rs	term：终端仿真引擎
 nativeResetColorIndex	(JI)V	external fun nativeResetColorIndex(handle: Long, index: Int)	rust/zdjni/src/term_api.rs	term：终端仿真引擎
 nativeSetColorIndex	(JII)V	external fun nativeSetColorIndex(handle: Long, index: Int, color: Int)	rust/zdjni/src/term_api.rs	term：终端仿真引擎
-createSubprocess	(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;[IIIII)I	external fun createSubprocess(cmd: String, cwd: String, args: Array<String>?, envVars: Array<String>?, processId: IntArray, rows: Int, columns: Int, cellWidth: Int, cellHeight: Int): Int	rust/zdjni/src/pty_api.rs	pty
-setPtyWindowSize	(IIIII)V	external fun setPtyWindowSize(fd: Int, rows: Int, cols: Int, cellWidth: Int, cellHeight: Int)	rust/zdjni/src/pty_api.rs	pty
-setPtyUTF8Mode	(I)V	external fun setPtyUTF8Mode(fd: Int)	rust/zdjni/src/pty_api.rs	pty
-waitFor	(I)I	external fun waitFor(processId: Int): Int	rust/zdjni/src/pty_api.rs	pty
-close	(I)V	external fun close(fileDescriptor: Int)	rust/zdjni/src/pty_api.rs	pty
 sessionHostCreate	(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;IIII[I)J	external fun sessionHostCreate(cmd: String, cwd: String, args: Array<String>?, envVars: Array<String>?, rows: Int, columns: Int, cellWidth: Int, cellHeight: Int, info: IntArray): Long	rust/zdjni/src/session_api.rs	session host（自研会话宿主）
 sessionHostSplit	(J[I)I	external fun sessionHostSplit(handle: Long, info: IntArray): Int	rust/zdjni/src/session_api.rs	session host（自研会话宿主）
 sessionHostClosePane	(JI)I	external fun sessionHostClosePane(handle: Long, paneId: Int): Int	rust/zdjni/src/session_api.rs	session host（自研会话宿主）

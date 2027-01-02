@@ -5,33 +5,28 @@ import android.annotation.SuppressLint
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
-import android.os.ParcelFileDescriptor
-import android.system.ErrnoException
-import android.system.Os
-import android.system.OsConstants
 import java.io.File
-import java.io.FileDescriptor
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import com.example.zhengdao.zd.compose.TerminalCommandLine
 
 /**
- * 一条终端会话：连接自研 Rust PTY（`ZdPtyJni`）、Rust 仿真器（`TerminalEmulator`）与 UI 回调。
+ * 一条终端会话：连接 Rust 虚席宿主（`SessionHostNative` / `zd_vseat` + `zd_sv`）、
+ * Rust 仿真器（`TerminalEmulator`）与 UI 回调。
  *
- * 生命周期全部在 Android 主线程推进（[initializeEmulator] / [updateSize] / 收尾回调），
- * 后台仅有三个短生命周期线程：读 PTY、写 PTY、等待子进程退出；它们只通过
- * [ByteQueue] 与主线程交换数据，再经 Handler 投递状态消息。
+ * 生命周期全部在 Android 主线程推进（[initializeEmulator] / [updateSize] / 收尾回调）。
+ * 内核 PTY（`zd_pty`）与 proot 会话引擎已切离；会话必须绑定虚席宿主 pane，后台仅有
+ * 三个短生命周期线程：读宿主、写宿主、等待宿主 pane 退出；它们只通过 [ByteQueue]
+ * 与主线程交换数据，再经 Handler 投递状态消息。
  *
  * pid 哨兵：0 表示尚未启动，-1 表示已结束，正数才是运行中的子进程。
  */
 class TerminalSession(
-    private val shellPath: String,
-    private val cwd: String,
-    private val launchArgs: Array<String>,
-    private val launchEnv: Array<String>,
+    @Suppress("unused") private val shellPath: String,
+    @Suppress("unused") private val cwd: String,
+    @Suppress("unused") private val launchArgs: Array<String>,
+    @Suppress("unused") private val launchEnv: Array<String>,
     private val transcriptRows: Int?,
     private var client: TerminalSessionClient?,
     private val hostBinding: HostBinding? = null,
@@ -40,8 +35,8 @@ class TerminalSession(
     /**
      * 绑定到自研 Rust 会话宿主（`SessionHostNative`）的一个 pane。
      *
-     * 绑定时子进程已由宿主启动：[pid] 是该 pane 的 proot 子进程；读写与退出等待都经宿主
-     * 的 `sessionHostRead/Write/Wait`，不再走旧 `ZdPtyJni` 的直接 PTY fd 路径。
+     * 绑定时子进程已由虚席宿主启动：[pid] 是该 pane 的 guest 子进程；读写与退出等待都经宿主
+     * 的 `sessionHostRead/Write/Wait`。
      * [onViewport] 把该 pane 视图算出的行列/像素回传给 [SessionManager]，
      * 由后者合并成宿主总尺寸（分屏时上下两块共同决定）。
      */
@@ -79,8 +74,6 @@ class TerminalSession(
     @Volatile
     private var shellPid = 0
     private var shellExitStatus = 0
-    private var terminalFd = 0
-    private var terminalFdDup: ParcelFileDescriptor? = null
 
     /** 启动失败原因（成功时为 null）。 */
     @Volatile
@@ -143,13 +136,7 @@ class TerminalSession(
             }
             return
         }
-        if (VseatCutover.ENABLED) {
-            throw IllegalStateException("生产默认/QA 虚席构建禁用旧内核 PTY 路径，会话必须绑定虚席宿主")
-        }
-        if (isRunning && terminalFd > 0) {
-            ZdPtyJni.setPtyWindowSize(terminalFd, rows, columns, cellWidthPixels, cellHeightPixels)
-        }
-        emulator.resize(columns, rows, cellWidthPixels, cellHeightPixels)
+        throw IllegalStateException("内核 PTY 已切离，会话必须绑定虚席宿主")
     }
 
     private fun checkMainThread() {
@@ -159,7 +146,7 @@ class TerminalSession(
         }
     }
 
-    /** 创建仿真器并启动 shell 子进程、PTY 读写线程与退出等待线程。 */
+    /** 创建仿真器并接入虚席宿主 pane 的读写与退出等待线程。 */
     fun initializeEmulator(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {
         checkMainThread()
         if (resourcesCleaned) {
@@ -176,94 +163,19 @@ class TerminalSession(
             emulatorRef = createdEmulator
 
             val binding = hostBinding
-            if (binding != null) {
-                // 子进程已由虚席/会话宿主启动：这里只接管输出/输入/退出，不再 spawn。
-                if (binding.pid <= 0) throw IOException("host pane ${binding.paneId} has invalid pid=${binding.pid}")
-                shellPid = binding.pid
-                spawnedPid = binding.pid
-                client?.setTerminalShellPid(this, spawnedPid)
-                startHostReaderThread(binding)
-                startHostWriterThread(binding)
-                startHostWaiterThread(binding)
-                binding.onViewport(columns, rows, cellWidthPixels, cellHeightPixels)
-                return
-            }
-            if (VseatCutover.ENABLED) {
-                throw IllegalStateException("生产默认/QA 虚席构建禁止旧内核 PTY 子进程路径（hostBinding 为空）")
-            }
-
-            val pidHolder = IntArray(1)
-            val fd = ZdPtyJni.createSubprocess(
-                shellPath, cwd, launchArgs, launchEnv, pidHolder,
-                rows, columns, cellWidthPixels, cellHeightPixels,
-            )
-            if (fd < 0) throw IOException("createSubprocess returned fd=$fd")
-            terminalFd = fd
-            spawnedPid = pidHolder[0]
-            if (spawnedPid <= 0) throw IOException("createSubprocess returned pid=$spawnedPid")
-
-            shellPid = spawnedPid
+                ?: throw IllegalStateException("内核 PTY 已切离，会话必须绑定虚席宿主（hostBinding 为空）")
+            // 子进程已由虚席宿主启动：这里只接管输出/输入/退出，不再 spawn。
+            if (binding.pid <= 0) throw IOException("host pane ${binding.paneId} has invalid pid=${binding.pid}")
+            shellPid = binding.pid
+            spawnedPid = binding.pid
             client?.setTerminalShellPid(this, spawnedPid)
-
-            val dup = duplicateTerminalFd(fd, client)
-                ?: throw IOException("Failed to duplicate terminal file descriptor")
-            terminalFdDup = dup
-            val descriptor: FileDescriptor = dup.fileDescriptor
-
-            startReaderThread(spawnedPid, descriptor)
-            startWriterThread(spawnedPid, descriptor)
-            startWaiterThread(spawnedPid)
+            startHostReaderThread(binding)
+            startHostWriterThread(binding)
+            startHostWaiterThread(binding)
+            binding.onViewport(columns, rows, cellWidthPixels, cellHeightPixels)
         } catch (e: Exception) {
             rollbackStartup(createdEmulator, spawnedPid, e)
         }
-    }
-
-    private fun startReaderThread(pid: Int, descriptor: FileDescriptor) {
-        object : Thread("ZdTermReader[$pid]") {
-            override fun run() {
-                try {
-                    val input = FileInputStream(descriptor)
-                    val buffer = ByteArray(4096)
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count == -1) break
-                        if (!ptyToSession.write(buffer, 0, count)) break
-                        mainHandler.sendEmptyMessage(MSG_NEW_INPUT)
-                    }
-                } catch (_: Exception) {
-                    // 子进程退出或 fd 被关闭导致的读失败：走正常 EOF 收尾。
-                } finally {
-                    mainHandler.sendEmptyMessage(MSG_INPUT_EOF)
-                }
-            }
-        }.start()
-    }
-
-    private fun startWriterThread(pid: Int, descriptor: FileDescriptor) {
-        object : Thread("ZdTermWriter[$pid]") {
-            override fun run() {
-                val buffer = ByteArray(4096)
-                try {
-                    val output = FileOutputStream(descriptor)
-                    while (true) {
-                        val count = sessionToPty.read(buffer, true)
-                        if (count == -1) return
-                        output.write(buffer, 0, count)
-                    }
-                } catch (_: IOException) {
-                    // 对端关闭后写失败：线程自然结束。
-                }
-            }
-        }.start()
-    }
-
-    private fun startWaiterThread(pid: Int) {
-        object : Thread("ZdTermWaiter[$pid]") {
-            override fun run() {
-                val exitCode = ZdPtyJni.waitFor(pid)
-                mainHandler.sendMessage(mainHandler.obtainMessage(MSG_PROCESS_EXITED, exitCode))
-            }
-        }.start()
     }
 
     private fun startHostReaderThread(binding: HostBinding) {
@@ -329,40 +241,12 @@ class TerminalSession(
         }.start()
     }
 
-    private fun duplicateTerminalFd(fd: Int, callback: TerminalSessionClient?): ParcelFileDescriptor? {
-        return try {
-            // fromFd 会 dup 出新描述符，关闭副本不会误关原始 fd。
-            ParcelFileDescriptor.fromFd(fd)
-        } catch (e: IOException) {
-            Logger.logStackTraceWithMessage(callback, LOG_TAG, "Error duplicating FileDescriptor", e)
-            null
-        }
-    }
-
-    /** 启动失败回滚：终止子进程、关闭资源、销毁仿真器并通知客户端。 */
+    /** 启动失败回滚：释放本端队列、销毁仿真器并通知客户端；虚席 pane 由宿主回收。 */
+    @Suppress("UNUSED_PARAMETER")
     internal fun rollbackStartup(createdEmulator: TerminalEmulator?, pid: Int, cause: Exception) {
         startupError = cause.message ?: cause.javaClass.simpleName
         Logger.logStackTraceWithMessage(client, LOG_TAG, "Failed to initialize terminal session", cause)
         mainHandler.removeCallbacksAndMessages(null)
-        if (pid > 0 && (!VseatCutover.ENABLED || hostBinding == null)) {
-            try {
-                Os.kill(pid, OsConstants.SIGKILL)
-            } catch (_: ErrnoException) {
-                // 子进程可能已自行退出。
-            }
-            if (!VseatCutover.ENABLED) {
-                Thread({
-                    try {
-                        ZdPtyJni.waitFor(pid)
-                    } catch (_: Throwable) {
-                        // 已回收或 JNI 不可用。
-                    }
-                }, "ZdTermReaper[$pid]").apply {
-                    isDaemon = true
-                    start()
-                }
-            }
-        }
         cleanupResources(-1)
         createdEmulator?.close()
         emulatorRef = null
@@ -397,17 +281,9 @@ class TerminalSession(
         notifyScreenUpdate()
     }
 
-    /** 结束运行中的 shell（SIGKILL）；尚未启动或已结束时为空操作。 */
+    /** 结束运行中的 shell；虚席 pane 由 SessionHostNative.destroy/closePane 按进程组回收。 */
     fun finishIfRunning() {
-        if (!isRunning) return
-        // 宿主托管的 pane 由 SessionHostNative.destroy/closePane 按进程组回收，这里不能再按 pid 单杀。
-        if (hostBinding != null) return
-        if (VseatCutover.ENABLED) return
-        try {
-            Os.kill(shellPid, OsConstants.SIGKILL)
-        } catch (e: ErrnoException) {
-            Logger.logWarn(client, LOG_TAG, "Failed sending SIGKILL: ${e.message}")
-        }
+        if (!isRunning || hostBinding != null) return
     }
 
     internal fun cleanupResources(exitStatus: Int) {
@@ -419,17 +295,6 @@ class TerminalSession(
         }
         sessionToPty.close()
         ptyToSession.close()
-        terminalFdDup?.let {
-            try {
-                it.close()
-            } catch (_: IOException) {
-                // 关闭路径忽略副本关闭失败，下面仍会关闭原始 fd。
-            }
-        }
-        terminalFdDup = null
-        val fd = terminalFd
-        terminalFd = 0
-        if (fd > 0 && !VseatCutover.ENABLED) ZdPtyJni.close(fd)
     }
 
     /** 测试可观察的输出旁路；生产路径恒为 null，不影响仿真器写入。 */

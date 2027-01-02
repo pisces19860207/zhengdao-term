@@ -13,19 +13,16 @@ crate-type = ["rlib", "cdylib"]
 sha2 = "0.10"
 
 [features]
-default = ["legacy-pty"]
-# 生产默认：保留 proot + 内核 PTY 旧会话宿主（SessionHost）。
-legacy-pty = ["dep:zd_pty", "dep:zd_session"]
-# QA 专用：编译期去除旧内核 PTY / zd_session / prootExec，只保留虚径+虚席。
+default = []
+# QA 变体：编译期去除 prootExec JNI 导出；会话宿主全部走虚径+虚席。
+# 生产构建同样不再依赖 zd_pty / zd_session（内核 PTY 与 proot 会话引擎已切离）。
 vseat-qa = []
 
 [dependencies]
 zhengdao_core = { path = "../core" }
 zhengdao_scene3d = { path = "../scene3d" }
 zd_vt = { path = "../vt" }
-zd_pty = { path = "../pty", optional = true }
 zd_probe = { path = "../probe" }
-zd_session = { path = "../session", optional = true }
 zd_vseat = { path = "../zd_vseat" }
 zd_vpath_launch = { path = "../../tools/zd-sv/vpath-launch" }
 

@@ -128,11 +128,6 @@ object ZdJni {
     external fun nativeSetDefaultPalette(handle: Long, palette: IntArray)
     external fun nativeResetColorIndex(handle: Long, index: Int)
     external fun nativeSetColorIndex(handle: Long, index: Int, color: Int)
-    external fun createSubprocess(cmd: String, cwd: String, args: Array<String>?, envVars: Array<String>?, processId: IntArray, rows: Int, columns: Int, cellWidth: Int, cellHeight: Int): Int
-    external fun setPtyWindowSize(fd: Int, rows: Int, cols: Int, cellWidth: Int, cellHeight: Int)
-    external fun setPtyUTF8Mode(fd: Int)
-    external fun waitFor(processId: Int): Int
-    external fun close(fileDescriptor: Int)
     external fun sessionHostCreate(cmd: String, cwd: String, args: Array<String>?, envVars: Array<String>?, rows: Int, columns: Int, cellWidth: Int, cellHeight: Int, info: IntArray): Long
     external fun sessionHostSplit(handle: Long, info: IntArray): Int
     external fun sessionHostClosePane(handle: Long, paneId: Int): Int

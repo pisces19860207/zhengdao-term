@@ -7,9 +7,10 @@ import org.junit.Test
 
 class SessionHostNativeVseatGateTest {
     @Test
-    fun defaultEngineIsLegacyAndVseatGateFailsClosedWithoutNative() {
-        assertEquals(SessionHostNative.ENGINE_LEGACY, SessionHostNative.engine())
+    fun defaultEngineIsVseatAndLegacyCanNoLongerBeSelectedWithoutNative() {
+        assertEquals(SessionHostNative.ENGINE_VSEAT, SessionHostNative.engine())
         assertFalse(SessionHostNative.setEngine(SessionHostNative.ENGINE_VSEAT))
+        assertFalse(SessionHostNative.setEngine(SessionHostNative.ENGINE_LEGACY))
         assertFalse(
             SessionHostNative.configureVseat(
                 launcher = "/data/app/libzd_sv_launch.so",
@@ -20,6 +21,6 @@ class SessionHostNativeVseatGateTest {
                 seatFile = "/data/seat.bin",
             ),
         )
-        assertEquals(SessionHostNative.ENGINE_LEGACY, SessionHostNative.engine())
+        assertEquals(SessionHostNative.ENGINE_VSEAT, SessionHostNative.engine())
     }
 }

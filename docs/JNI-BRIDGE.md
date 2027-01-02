@@ -5,7 +5,7 @@
 描述符表与本文件；CI 通过 `tools/jni_bridge_manifest.py --check` 防止两侧漂移。
 JNI 本身保留（Android 上 Rust↔Kotlin 唯一稳定进程内通道），不引入 UniFFI。
 
-共 89 项：
+共 84 项：
 
 | 方法 | JVM 描述符 | Rust 文件 | 说明 |
 | --- | --- | --- | --- |
@@ -75,11 +75,6 @@ JNI 本身保留（Android 上 Rust↔Kotlin 唯一稳定进程内通道），�
 | `nativeSetDefaultPalette` | `(J[I)V` | `rust/zdjni/src/term_api.rs` | term：终端仿真引擎 |
 | `nativeResetColorIndex` | `(JI)V` | `rust/zdjni/src/term_api.rs` | term：终端仿真引擎 |
 | `nativeSetColorIndex` | `(JII)V` | `rust/zdjni/src/term_api.rs` | term：终端仿真引擎 |
-| `createSubprocess` | `(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;[IIIII)I` | `rust/zdjni/src/pty_api.rs` | pty |
-| `setPtyWindowSize` | `(IIIII)V` | `rust/zdjni/src/pty_api.rs` | pty |
-| `setPtyUTF8Mode` | `(I)V` | `rust/zdjni/src/pty_api.rs` | pty |
-| `waitFor` | `(I)I` | `rust/zdjni/src/pty_api.rs` | pty |
-| `close` | `(I)V` | `rust/zdjni/src/pty_api.rs` | pty |
 | `sessionHostCreate` | `(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;IIII[I)J` | `rust/zdjni/src/session_api.rs` | session host（自研会话宿主） |
 | `sessionHostSplit` | `(J[I)I` | `rust/zdjni/src/session_api.rs` | session host（自研会话宿主） |
 | `sessionHostClosePane` | `(JI)I` | `rust/zdjni/src/session_api.rs` | session host（自研会话宿主） |

@@ -2,7 +2,7 @@
 //!
 //! 证道统一 JNI 桥（`zd_jni` → `libzd_jni.so`）。Kotlin 侧只有一个 `ZdJni` 对象
 //! 负责 `System.loadLibrary("zd_jni")` 与全部 `external` 声明；原 `CoreNative` /
-//! `ZdTermNative` / `ZdPtyJni` / `ZdCapabilities` / `WcWidth` 只保留薄转发。
+//! `ZdTermNative` / `ZdCapabilities` / `WcWidth` 只保留薄转发。
 //!
 //! 分层：
 //! - [`error`]：统一 `ZdError` / `ErrorCode` 与 JSON 错误封壳；
@@ -35,10 +35,8 @@ mod core_api;
 mod jni_support;
 #[cfg(target_os = "android")]
 mod probe_api;
-#[cfg(all(target_os = "android", feature = "legacy-pty"))]
+#[cfg(all(target_os = "android", not(feature = "vseat-qa")))]
 mod prootexec_api;
-#[cfg(all(target_os = "android", feature = "legacy-pty"))]
-mod pty_api;
 #[cfg(target_os = "android")]
 mod scene_api;
 #[cfg(target_os = "android")]

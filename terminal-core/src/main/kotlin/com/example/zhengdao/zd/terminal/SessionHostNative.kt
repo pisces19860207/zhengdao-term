@@ -4,7 +4,8 @@ package com.example.zhengdao.zd.terminal
 import com.example.zhengdao.zdjni.ZdJni
 
 /**
- * 自研 Rust 会话宿主（`zd_session` + `rust/zdjni/src/session_api.rs`）的 Kotlin 薄包装。
+ * 自研 Rust 虚席会话宿主（`zd_vseat` + `zd_sv`，经 `rust/zdjni/src/session_api.rs`）的 Kotlin 薄包装。
+ * proot 会话引擎与内核 PTY（`zd_session` / `zd_pty`）已切离，宿主后端恒为虚席。
  *
  * 设计：
  * - 句柄由 Kotlin 持有，所有操作经 [ZdJni.sessionHost*] 进入 Rust；JVM 单测环境不可用时返回 null/false；
@@ -24,9 +25,9 @@ object SessionHostNative {
     data class Spawned(val paneId: Int, val pid: Int)
 
     /**
-     * 配置虚席候选传输参数（仅由虚径 P0-3 启动规划库/受控候选入口调用）。
-     * 本调用不会切换引擎；生产 release/QA 入口统一经 [VseatCutover] 决策并显式切到
-     * [ENGINE_VSEAT]，[ENGINE_LEGACY] 保留为显式回退值而非生产默认。
+     * 配置虚席传输参数（仅由受控测试/候选入口调用）。
+     * 本调用不会切换引擎；生产入口统一经 [VseatCutover] 与 `configureVseatPlan` 显式规划，
+     * [ENGINE_LEGACY] 回退请求恒被 Rust 侧 fail-closed 拒绝。
      */
     fun configureVseat(
         launcher: String,
@@ -72,16 +73,16 @@ object SessionHostNative {
         }.getOrDefault(false)
     }
 
-    /** 显式选择后端引擎：0=legacy 显式回退（SessionHost），1=生产默认/QA 虚席（需已配置传输参数）。 */
+    /** 显式选择后端引擎：仅 1=虚席（需已配置传输参数/计划）；0（旧 proot+内核 PTY）恒被拒绝。 */
     fun setEngine(engine: Int): Boolean {
         if (!ZdJni.available) return false
         return runCatching { ZdJni.sessionHostSetEngine(engine) == 0 }.getOrDefault(false)
     }
 
-    /** 查询当前后端引擎；JNI 不可用时按默认生产引擎返回。 */
+    /** 查询当前后端引擎；JNI 不可用时按唯一生产引擎（虚席）返回。 */
     fun engine(): Int {
-        if (!ZdJni.available) return ENGINE_LEGACY
-        return runCatching { ZdJni.sessionHostEngine() }.getOrDefault(ENGINE_LEGACY)
+        if (!ZdJni.available) return ENGINE_VSEAT
+        return runCatching { ZdJni.sessionHostEngine() }.getOrDefault(ENGINE_VSEAT)
     }
 
     /** 创建宿主并启动主 pane；失败返回 null。 */

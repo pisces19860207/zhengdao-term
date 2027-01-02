@@ -1586,8 +1586,6 @@ version = "0.1.0"
 dependencies = [
  "sha2",
  "zd_probe",
- "zd_pty",
- "zd_session",
  "zd_vpath_launch",
  "zd_vseat",
  "zd_vt",
@@ -1600,21 +1598,6 @@ name = "zd_probe"
 version = "0.1.0"
 dependencies = [
  "libc",
-]
-
-[[package]]
-name = "zd_pty"
-version = "0.1.0"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "zd_session"
-version = "0.1.0"
-dependencies = [
- "libc",
- "zd_pty",
 ]
 
 [[package]]
