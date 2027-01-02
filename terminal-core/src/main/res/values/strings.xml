@@ -19,7 +19,7 @@
 
     <!-- ── Hermes 依赖体检（HermesEnv）── -->
     <string name="hermes_not_installed">未安装 Hermes，跳过</string>
-    <string name="hermes_record_host_path">依赖环境记录写的是宿主路径（proot 里看不见），可一键修正（盘上有可用的代）</string>
+    <string name="hermes_record_host_path">依赖环境记录写的是宿主路径（虚径里看不见），可一键修正（盘上有可用的代）</string>
     <string name="hermes_record_broken">依赖环境记录指向不存在的目录，可一键修正（盘上有可用的代）</string>
     <string name="hermes_record_lost">依赖环境已丢失，需在终端重建（点「修复」会在终端里跑，过程可见）</string>
     <string name="hermes_no_record">尚未登记依赖环境（安装可能没跑完），需在终端重建</string>

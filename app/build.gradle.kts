@@ -23,8 +23,8 @@ android {
         minSdk = 36
         targetSdk = 36
         // 新仓从 0.1.0 起，**不跟主仓 2.2.x 混**（两个 App 的版本号各走各的）。
-        versionCode = 30
-        versionName = "0.2.9"
+        versionCode = 31
+        versionName = "0.2.10"
 
         // README 写的是「只提供 arm64 单架构包」，这条与实物一致：交付 APK 的原生 .so
         // 全在 lib/arm64-v8a/ 一个目录下；虚径启动器 libzd_sv_launch.so 沿用同一 ABI 口径。

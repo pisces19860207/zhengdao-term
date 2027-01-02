@@ -575,7 +575,7 @@ private fun EnvironmentTab(
         ZdCard {
             ZdSectionHeader(
                 title = "环境体检",
-                subtitle = "发行版、proot 引擎与权限状态一眼看清",
+                subtitle = "发行版、虚径/虚席引擎与权限状态一眼看清",
             )
             InfoLine("发行版", snapshot.distro ?: "未安装")
             InfoLine("时间", snapshot.installedAt ?: "—")

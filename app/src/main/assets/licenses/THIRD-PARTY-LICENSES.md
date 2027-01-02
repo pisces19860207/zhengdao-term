@@ -6,8 +6,8 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 
 > **当前状态（2027-01-02）**：终端内核已在仓内 —— 下表 §2 是**构建期依赖**，
 > §3 是**在仓的第三方源码**，§4 是**在仓的第三方二进制**，§5 是**资源**，§6 是**不在仓但随分发物**。
-> 全部条目都是现在的事实，没有「将来会有」。终端仿真、PTY、proot、虚席引擎与启动规划、
-> Compose 视图层与 `zd/terminal/` 模型/会话代码均为第一方原创，仓内已无 Termux 衍生源码或二进制。
+> 全部条目都是现在的事实，没有「将来会有」。终端仿真、虚径 guest 引擎（`zd_sv` + `libzd_sv_launch.so`）、
+> 虚席会话宿主（`zd_vseat`）与启动规划、Compose 视图层与 `zd/terminal/` 模型/会话代码均为第一方原创，仓内已无 Termux 衍生源码或二进制。
 
 ## 1. 一句话结论
 
@@ -17,10 +17,10 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 - **Unicode License V3（Unicode Data Files）**：`rust/vt` 的显示宽度区间表由 UCD 15.1.0 生成；
   随包附带版权与许可声明 `licenses/UNICODE-LICENSE.txt`。
 - **P3/P4（2026-12-17）起不再分发任何 GPL/LGPL 或预编译第三方原生二进制**：原 Termux proot 四件套
-  （GPL-2.0/LGPL-3.0/BSD-3）改为自研 `libzd_proot.so`；zstd-jni（BSD-2/BSD-3）已删除，zstd 改由自研 Rust 核心
+  （GPL-2.0/LGPL-3.0/BSD-3）改为自研 `libzd_proot.so`（自研 proot 引擎与内核 PTY 已于 2027-01-02 冻结并切离，v0.2.9 起不再打包）；zstd-jni（BSD-2/BSD-3）已删除，zstd 改由自研 Rust 核心
   （`rust/core`，纯 Rust `ruzstd` 解码，不再静态链接 C libzstd）。
   **2026-12-18**：`zd/terminal/` 下最后一批 Kotlin 模型/辅助类也已完成第一方重写，仓内不再有 Termux 衍生源码。
-  **2027-01-02（v0.2.8 起）**：生产默认引擎为第一方 Rust 虚席——`libzd_sv_launch.so`（静态内嵌 `zd_sv` 引擎）+ `zd_vseat` host，仍无任何第三方原生组件。
+  **2027-01-02（v0.2.8 起默认，v0.2.9 起唯一）**：生产引擎为第一方 Rust 虚径 `libzd_sv_launch.so`（静态内嵌 `zd_sv` 引擎）+ 虚席 `zd_vseat` host，仍无任何第三方原生组件；APK 已不含 `libzd_proot.so`。
   APK 中唯一随依赖带入的原生 `.so` 是 AndroidX `graphics-path`（Apache-2.0），另 `rust/core` 的
   `sha2` crate 可启用其仓库内 `sha2-asm` 汇编优化（同样属 Rust crate 依赖，非外部预编译二进制）。
 
@@ -34,7 +34,7 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 | `rustls`（TLS 1.2/1.3 协议栈，crate 直接依赖） | Apache-2.0 OR ISC OR MIT | 静态编入 `libzd_jni.so`（P5 第 24 项自研 HTTP 客户端，替代 OkHttp 的 TLS） | 保留版权与许可声明 | `Apache-2.0.txt`；crate 内 LICENSE-APACHE/ISC/MIT |
 | `rustls-platform-verifier`（Android 系统证书库校验，crate 直接依赖） | MIT OR Apache-2.0 | 静态编入 `libzd_jni.so`；经 `init_with_env` 复用 Android 系统 TrustManager。Android 侧桥接类 `org.rustls.platformverifier.{CertificateVerifier,VerificationResult}` 因上游 AAR 0.1.1 在 Android 17 重复 PKIX 校链误报 Revoked，改为本仓第一方薄实现（只调系统 `X509TrustManagerExtensions`，不随包引入上游 AAR） | 保留版权与许可声明 | `Apache-2.0.txt`；crate 内 LICENSE-MIT/APACHE |
 | `ring`（rustls 的密码学原语，传递依赖） | ISC 风格（另含 OpenSSL/BSD 风格声明） | 静态编入 `libzd_jni.so`（仅由 rustls 使用） | 保留版权与许可声明 | crate 内 `LICENSE`；`Apache-2.0.txt` 覆盖其中 Apache 部分 |
-| Rust crates（`ruzstd` / `tar` / `flate2` / `sha2`(+`sha2-asm`) / `jni` / `libc` / `wgpu` 等，版本锁定见各 `rust/*/Cargo.lock`） | MIT / Apache-2.0 | 静态编入自研 `libzd_jni.so` / `libzd_proot.so` | 保留版权与许可声明；不链接旧 `zstd` C 库 | 仓内 `LICENSE` / `THIRD-PARTY-LICENSES.md` 登记；分发文本见 `Apache-2.0.txt` |
+| Rust crates（`ruzstd` / `tar` / `flate2` / `sha2`(+`sha2-asm`) / `jni` / `libc` / `wgpu` 等，版本锁定见各 `rust/*/Cargo.lock`） | MIT / Apache-2.0 | 静态编入自研 `libzd_jni.so` / `libzd_sv_launch.so` | 保留版权与许可声明；不链接旧 `zstd` C 库 | 仓内 `LICENSE` / `THIRD-PARTY-LICENSES.md` 登记；分发文本见 `Apache-2.0.txt` |
 
 > ~~Apache Commons Compress / Lang3~~ 已于 2026-12 从 `terminal-core` 依赖移除（rootfs 解包与安装落盘改由 Rust 核心完成），不再编译进 APK。
 
@@ -45,7 +45,7 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 | 组件 | 许可 | 用法 | 义务 | 正文 |
 |---|---|---|---|---|
 | ~~Termux `terminal-emulator` Kotlin 改写残留~~（2026-12-18 移除） | Apache-2.0 | 原 `zd/terminal/` 下 `KeyHandler` / `WcWidth` / `ByteQueue` / `TerminalSession` / `TerminalColors` / `TerminalColorScheme` / `TextStyle` 已全部删除或重写为第一方实现（`WcWidth` 区间表同步自第一方 `rust/vt` 的 UCD 15.1.0 数据）；旧视图层/选区层此前已删除 | 不再包含该源码，无分发义务 | — |
-| ~~Termux 伪终端 JNI native 半边~~（2026-12-17 移除） | Apache-2.0 | 原 `termux.c` → `libtermux.so` 已删除，改由自研 `rust/pty`（经 `libzd_jni.so` 统一导出）替换 | 不再包含该源码，无分发义务 | — |
+| ~~Termux 伪终端 JNI native 半边~~（2026-12-17 移除） | Apache-2.0 | 原 `termux.c` → `libtermux.so` 已删除；其后自研 `rust/pty` 亦于 2027-01-02 冻结留档、不再编入 APK | 不再包含该源码，无分发义务 | — |
 | ~~Termux `terminal-emulator` 的 Rust 移植~~（2026-12-17 移除） | Apache-2.0 | 原 `rust/term/**`（crate `zd_term`）已删除，终端仿真核心改为按公开规格独立实现的第一方 `rust/vt`（crate `zd_vt`） | 不再包含该源码，无分发义务 | — |
 | Unicode Character Database 15.1.0 数据（显示宽度区间表，`rust/vt/src/wcwidth_tables.rs`） | Unicode License V3（Unicode Data Files） | 源码内生成常量表，编译进 `libzd_jni.so` | 保留版权与许可声明；随包附带 `UNICODE-LICENSE.txt` | `UNICODE-LICENSE.txt` |
 
@@ -57,8 +57,8 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 `libandroid-shmem.so`，GPL-2.0-or-later / LGPL-3.0-or-later / BSD-3-Clause）已整体删除；P4 起
 `libzstd-jni-1.5.6-4.so`（BSD-2-Clause + BSD-3-Clause）也已移除，zstd 解压统一走自研 Rust 核心
 （`rust/core` 的纯 Rust `ruzstd`）。`terminal-core/src/main/jniLibs/arm64-v8a/` 现为自研 Rust 产物
-（`libzd_proot.so` 与 `libzd_sv_launch.so`——v0.2.8 起 release 生产默认引擎的静态内嵌引擎启动器）；`native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so` 为统一 JNI 桥（静态编入
-`rust/core` / `rust/vt` / `rust/pty` / `rust/probe` / `rust/session` / `rust/scene3d` / `rust/zd_vseat`
+（`libzd_sv_launch.so`——第一方 Rust 虚径引擎的静态内嵌启动器；`libzd_proot.so` 已于 v0.2.9 切离并删除）；`native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so` 为统一 JNI 桥（静态编入
+`rust/core` / `rust/vt` / `rust/probe` / `rust/scene3d` / `rust/zd_vseat`
 与第一方启动规划库 `tools/zd-sv/vpath-launch`），均属第一方，见 `PROVENANCE.md` §4；
 `*/src/vseatqa/jniLibs/` 为 QA 变体第一方产物（`libzd_jni.so`、`libzd_sv.so` 档案/测试夹具、
 `libzd_sv_launch.so`）。

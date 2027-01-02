@@ -11,7 +11,7 @@
 
     <!-- ── Hermes dependency health (HermesEnv) ── -->
     <string name="hermes_not_installed">Hermes not installed — skipped</string>
-    <string name="hermes_record_host_path">The dependency record points to host paths (invisible inside proot) — one tap to fix (a usable generation is on disk)</string>
+    <string name="hermes_record_host_path">The dependency record points to host paths (invisible inside the guest) — one tap to fix (a usable generation is on disk)</string>
     <string name="hermes_record_broken">The dependency record points to a missing directory — one tap to fix (a usable generation is on disk)</string>
     <string name="hermes_record_lost">The dependency environment is lost and must be rebuilt in the terminal (tap \"Repair\" — it runs in the terminal, visible)</string>
     <string name="hermes_no_record">No dependency environment recorded yet (installation may not have finished) — rebuild in the terminal</string>

@@ -7,6 +7,8 @@
 > `rust/vt` 后，新增 Unicode Data Files 许可正文。本目录现保留 Apache-2.0 正文、
 > Unicode License V3 正文与 NOTICE 汇总；原 OkHttp 内置 Public Suffix List 的
 > `MPL-2.0.txt` 已随 P5 第 24 项（去 OkHttp/Okio）删除。
+> **2027-01-02（v0.2.9 起）**：自研 `libzd_proot.so` 与内核 PTY 已冻结并切离 APK，不再随包；
+> 当前随包自研原生库为 `libzd_jni.so` 与 `libzd_sv_launch.so`。
 >
 > **这个目录是什么**：本仓**随分发物提供**的第三方许可证正文。凡是聚合进本 App 的组件，
 > 其许可证要求的**文本副本**放在这里，逐份可核（Apache-2.0 第 4(a) 条、GPL/LGPL 第 3 条、

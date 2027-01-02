@@ -14,9 +14,9 @@ Copyright (C) 2026 xinxiaoduoduo (owner of the zhengdao / zhengdao-term project)
 
   · app/**（Kotlin / Compose 源码、资源、Manifest、Gradle 脚本；第三方字体与许可文本除外）
   · terminal-core/**、core/**、native-core/**（Kotlin / 资源、JNI 桥，以及第一方预编
-    libzd_jni.so / libzd_proot.so）
-  · rust/**（zd_vt、zd_pty、zd_probe、zd_proot、zhengdao_core、zd_jni、
-    zhengdao_scene3d、session 等第一方 crate 与构建脚本）
+    libzd_jni.so / libzd_sv_launch.so）
+  · rust/**（zd_vt、zd_sv、zd_vseat、zd_probe、zhengdao_core、zd_jni、
+    zhengdao_scene3d 等第一方 crate 与构建脚本；已冻结留档的旧引擎源码同样适用）
   · tools/**、fixtures/**、rootfs/**、docs/**、.github/**、assets/** 中的第一方图标与资源
   · 仓库根与本仓自身的配置、构建脚本、README、LICENSE、CLA.md、
     THIRD-PARTY-LICENSES.md、PROVENANCE.md、licenses/ 中的说明文字，以及由本项目制作
@@ -72,8 +72,9 @@ PROVENANCE.md，许可证正文见 licenses/）：
     增量补丁基线）
 
 本仓不包含任何第三方终端衍生源码或第三方预编译原生库；旧第三方原生组件（原 proot
-四件套与 zstd-jni）已于 P3/P4 退役删除，现 proot 引擎、PTY、终端仿真、会话宿主与
-rootfs 解包/落盘均为本仓自研 Rust 实现。
+四件套与 zstd-jni）已于 P3/P4 退役删除。自研 proot 引擎与内核 PTY 也已于 2027-01-02
+冻结并切离，不再编入 APK；现终端仿真、虚径 guest 引擎（zd_sv + libzd_sv_launch.so）、
+虚席会话宿主（zd_vseat）与 rootfs 解包/落盘均为本仓自研 Rust 实现。
 
 ------------------------------------------------------------------------
 五、说明

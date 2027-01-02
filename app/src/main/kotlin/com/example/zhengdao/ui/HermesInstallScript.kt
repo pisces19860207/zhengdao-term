@@ -38,7 +38,7 @@ internal object HermesInstallScript {
      * 纯 ASCII，避免在别人的脚本里引入编码差异。
      */
     const val GATEWAY_WARN_TAIL =
-        "|| log_warn \"gateway service not installable here (no systemd inside proot); " +
+        "|| log_warn \"gateway service not installable here (no systemd inside the guest); " +
             "start it by hand if you need it: hermes gateway run\""
 
     enum class Outcome {

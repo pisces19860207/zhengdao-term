@@ -137,7 +137,7 @@ object HermesEnv {
     private fun hermesFallback(id: Int, vararg args: Any): String {
         val zh = mapOf(
             R.string.hermes_not_installed to "未安装 Hermes，跳过",
-            R.string.hermes_record_host_path to "依赖环境记录写的是宿主路径（proot 里看不见），可一键修正（盘上有可用的代）",
+            R.string.hermes_record_host_path to "依赖环境记录写的是宿主路径（虚径里看不见），可一键修正（盘上有可用的代）",
             R.string.hermes_record_broken to "依赖环境记录指向不存在的目录，可一键修正（盘上有可用的代）",
             R.string.hermes_record_lost to "依赖环境已丢失，需在终端重建（点「修复」会在终端里跑，过程可见）",
             R.string.hermes_no_record to "尚未登记依赖环境（安装可能没跑完），需在终端重建",
