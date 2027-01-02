@@ -1519,9 +1519,9 @@ mod tests {
         assert!(rootfs.join("tmp/.zhengdao-banner-pending").is_file());
         assert!(rootfs.join("etc/resolv.conf").is_file());
         assert!(home.join(".profile").is_file());
-        // 幂等：再跑一次不应失败
+        // 幂等：再跑一次不应失败；无写动作时不再产生日志事件，但 resolve 标记仍在
         let out2 = guest_env_prepare(&payload).expect("二次执行应成功");
-        assert!(out2.contains("event.log="));
+        assert!(out2.contains("event.resolve="), "二次执行应仍有事件回执：{out2}");
         let _ = fs::remove_dir_all(&base);
     }
 
