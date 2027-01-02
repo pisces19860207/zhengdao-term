@@ -18,6 +18,11 @@ case "$VERSION" in
     EXPECTED_SHA="${HERMES_APPIMAGE_SHA256:-4e8ac297420be73df7463d3df73a1fba2ae810f1b98c08a14b122da3bc64ac89}"
     DEFAULT_OFFSET="${HERMES_SQUASHFS_OFFSET:-936456}"
     ;;
+  1.1.3)
+    DEFAULT_URL="https://hermes-assets.nousresearch.com/releases/tag/rc.1-v${VERSION}/HermesBundled-${VERSION}-linux-arm64.AppImage"
+    EXPECTED_SHA="${HERMES_APPIMAGE_SHA256:-d7fb35b9fbf02a7db248c822bd820400aaf55d25f7b35d1d07188e430e9292a8}"
+    DEFAULT_OFFSET="${HERMES_SQUASHFS_OFFSET:-936456}"
+    ;;
   *)
     DEFAULT_URL="${HERMES_APPIMAGE_URL:-https://hermes-assets.nousresearch.com/releases/tag/rc.1-v${VERSION}/HermesBundled-${VERSION}-linux-arm64.AppImage}"
     EXPECTED_SHA="${HERMES_APPIMAGE_SHA256:-}"
