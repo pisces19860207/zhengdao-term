@@ -356,14 +356,36 @@ ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc=size=64x64:rate=1 -frame
   || { annot "[断言失败] ffmpeg 编解码冒烟失败（剔除 GPU 栈后 ffmpeg 不可用）"; exit 1; }
 if dpkg --audit | grep -q .; then annot "[断言失败] dpkg --audit 有输出（依赖图破了）："; dpkg --audit; exit 1; fi
 apt-get check >/dev/null 2>&1 || { annot "[断言失败] apt-get check 失败（dpkg 依赖图破了）"; exit 1; }
-for TOOL in node python3 git rg busybox sqlite3 curl zstd uv jq unzip \
+for TOOL in node npm npx python3 git rg busybox sqlite3 curl zstd uv infocmp jq unzip \
             gcc g++ make pkg-config file zip bzip2 tree rsync ssh dig nc ping nano; do
   command -v "$TOOL" >/dev/null 2>&1 || { annot "[断言失败] $TOOL 未安装"; exit 1; }
 done
 python3 -m pip --version >/dev/null 2>&1 || { annot "[断言失败] python3-pip 未安装"; exit 1; }
-python3 -m venv --help >/dev/null 2>&1 || { annot "[断言失败] python3-venv 未安装"; exit 1; }
+npm --version >/dev/null 2>&1 || { annot "[断言失败] npm 不可用"; exit 1; }
+npx --version >/dev/null 2>&1 || { annot "[断言失败] npx 不可用"; exit 1; }
+infocmp xterm-256color >/dev/null 2>&1 || { annot "[断言失败] terminfo 缺 xterm-256color"; exit 1; }
+# 不能只验 `venv --help`：旧包有 venv 模块但缺 ensurepip，help 能过、实建却拿不到 pip。
+VENV_SMOKE="$(mktemp -d /tmp/zd-venv-smoke.XXXXXX)"
+if ! VENV_OUT="$(python3 -m venv "$VENV_SMOKE" 2>&1)"; then
+  rm -rf "$VENV_SMOKE"; annot "[断言失败] python3 -m venv 实建失败：$VENV_OUT"; exit 1
+fi
+if ! "$VENV_SMOKE/bin/python" -m pip --version >/dev/null 2>&1; then
+  rm -rf "$VENV_SMOKE"; annot "[断言失败] 新建 venv 内没有 pip（ensurepip/pip wheel 缺失）"; exit 1
+fi
+"$VENV_SMOKE/bin/python" -c 'import sys; raise SystemExit(0 if sys.prefix != sys.base_prefix else 1)' \
+  || { rm -rf "$VENV_SMOKE"; annot "[断言失败] venv 解释器未隔离（sys.prefix == sys.base_prefix）"; exit 1; }
+rm -rf "$VENV_SMOKE"
 python3-config --includes >/dev/null 2>&1 || { annot "[断言失败] python3-dev 未安装"; exit 1; }
 pkg-config --exists openssl libffi zlib || { annot "[断言失败] C 头文件/libssl-dev/libffi-dev/zlib1g-dev 不齐"; exit 1; }
+# T30 overlay 冲突门禁：路径清单与 rust/core/src/rootfs_overlay.rs 单一真源保持一致；
+# 若 Debian 包开始自带这些路径，必须改走 dpkg-divert，不能直接覆盖。
+for OVERLAY_PATH in /etc/apt/apt.conf.d/99zhengdao /usr/sbin/policy-rc.d /etc/dpkg/dpkg.cfg.d/zz-zhengdao; do
+  if dpkg-query -S "$OVERLAY_PATH" >/dev/null 2>&1; then
+    annot "[断言失败] T30 overlay 路径被已装包占用：$OVERLAY_PATH"
+    dpkg-query -S "$OVERLAY_PATH" || true
+    exit 1
+  fi
+done
 printf 'int main(void){return 0;}\n' | gcc -x c - -o /tmp/zd-gcc-smoke \
   && /tmp/zd-gcc-smoke \
   || { annot "[断言失败] gcc 编译/运行冒烟失败"; exit 1; }

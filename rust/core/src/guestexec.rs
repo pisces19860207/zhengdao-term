@@ -14,11 +14,13 @@ pub const MAX_ARGS: usize = 64;
 pub const MAX_ARG_BYTES: usize = 4096;
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 pub const MIN_TIMEOUT_MS: u64 = 500;
-pub const MAX_TIMEOUT_MS: u64 = 300_000;
+// 安装/更新大包在弱网下可能超过 5 分钟；放宽到 15 分钟，避免迟到超时打断 dpkg 留半配置。
+pub const MAX_TIMEOUT_MS: u64 = 900_000;
 
 /// 管理面板允许直接执行的 guest 命令白名单（绝对路径，逐字节匹配）。
 pub const ALLOWED_PROGRAMS: &[&str] = &[
     "/usr/bin/dpkg-query",
+    "/usr/bin/dpkg",
     "/usr/bin/apt-get",
     "/usr/bin/apt-cache",
     "/bin/echo",
@@ -90,6 +92,14 @@ fn validate_program_args(program: &str, args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
+        "/usr/bin/dpkg" => {
+            // 只允许中断/超时后的未完成配置恢复入口；其它 dpkg 子命令一律拒绝。
+            if args.len() == 2 && args[0] == "--configure" && args[1] == "-a" {
+                Ok(())
+            } else {
+                Err("dpkg 仅允许 --configure -a".to_string())
+            }
+        }
         "/usr/bin/apt-cache" => {
             if args.first().map(String::as_str) != Some("search") {
                 return Err("apt-cache 仅允许 search".to_string());
@@ -155,7 +165,7 @@ fn validate_program_args(program: &str, args: &[String]) -> Result<(), String> {
 }
 
 pub fn needs_apt_lock(program: &str) -> bool {
-    program == "/usr/bin/apt-get"
+    program == "/usr/bin/apt-get" || program == "/usr/bin/dpkg"
 }
 
 pub struct ExecPlan {
@@ -777,7 +787,11 @@ mod tests {
         let again = AptLease::acquire().unwrap();
         drop(again);
         assert!(needs_apt_lock("/usr/bin/apt-get"));
+        assert!(needs_apt_lock("/usr/bin/dpkg"));
         assert!(!needs_apt_lock("/usr/bin/dpkg-query"));
+        assert!(validate_guest_argv(&[s("/usr/bin/dpkg"), s("--configure"), s("-a")]).is_ok());
+        assert!(validate_guest_argv(&[s("/usr/bin/dpkg"), s("--configure")]).is_err());
+        assert!(validate_guest_argv(&[s("/usr/bin/dpkg"), s("-i"), s("/tmp/x.deb")]).is_err());
     }
     #[cfg(unix)]
     mod spawn_faults {

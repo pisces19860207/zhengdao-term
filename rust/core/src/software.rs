@@ -242,10 +242,14 @@ fn validate_pkg_name(pkg: &str) -> Result<(), String> {
 }
 
 /// 生成管理面板可执行的 guest argv（每行一个参数；第一行是绝对路径程序）。
-/// action: install / uninstall / update / update_lists / search
+/// action: install / uninstall / update / update_lists / search / repair
 pub fn plan_action(rootfs: &Path, action: &str, arg: &str) -> Result<Vec<String>, String> {
     let s = |x: &str| x.to_string();
     match action {
+        // 中断/超时后的 dpkg 未完成配置恢复；由 guestexec 白名单限定唯一参数形态。
+        "repair" => Ok(vec![
+            s("/usr/bin/dpkg"), s("--configure"), s("-a"),
+        ]),
         // PRoot 下 apt 无法把沙箱用户切到 _apt（setgroups 失败），显式指定 root 沙箱用户。
         // 该参数由 guestexec 校验白名单，拒绝其它任何 -o 配置注入。
         "update_lists" => Ok(vec![
@@ -395,5 +399,7 @@ Package: nodejs\nStatus: deinstall ok config-files\nPriority: optional\nSection:
         assert!(plan_action(&root, "uninstall", "ripgrep").is_ok());
         assert!(plan_action(&root, "install", "--option").is_err());
         assert!(plan_action(&root, "install", "a;rm").is_err());
+        let repair = plan_action(&root, "repair", "").unwrap();
+        assert_eq!(repair, ["/usr/bin/dpkg", "--configure", "-a"]);
     }
 }

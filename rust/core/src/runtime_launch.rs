@@ -1083,6 +1083,25 @@ struct GuestEnvInput {
 /// `~/.profile`/hermes 软链与 uv 包装/profile.d（cursor/npm/local-bin/colors/osc133）/
 /// `/usr/local/bin`（zzclean/zd/zdcap）/uv 系统配置/git 加速。全部尽力而为（失败只记事件）。
 fn guest_env_scripts_ensure(inp: &GuestEnvInput, events: &mut Vec<Event>) {
+    // T30：Debian 13 适配层（apt/dpkg/policy-rc.d）校验与自愈
+    events.push(Event::Resolve("selfheal-rootfs-overlay".to_string()));
+    match crate::rootfs_overlay::apply(&inp.rootfs) {
+        Ok(o) if o.applicable && !o.changed.is_empty() => events.push(Event::Log(format!(
+            "rootfs 适配层已重放/自愈：{}",
+            o.changed.join("、")
+        ))),
+        Ok(_) => {}
+        Err(e) => events.push(Event::Report {
+            id: "selfheal-rootfs-overlay".to_string(),
+            title: "rootfs 适配层没能写入".to_string(),
+            detail: format!(
+                "apt/dpkg 适配配置写入失败: {e}；apt 安装可能出现沙箱/交互/服务启动问题。"
+            ),
+            action_label: Some("去修复".to_string()),
+            action_id: Some("repair-env".to_string()),
+        }),
+    }
+
     // DNS 自愈（与 EnvSelfHeal.ensureDnsFiles 同语义）
     events.push(Event::Resolve("selfheal-dns".to_string()));
     match ops::ensure_dns_files(
@@ -1132,18 +1151,20 @@ fn guest_env_scripts_ensure(inp: &GuestEnvInput, events: &mut Vec<Event>) {
         Err(e) => events.push(Event::Log(format!("清理旧会话管理器残留失败：{e}"))),
     }
 
-    // 工作区 .ignore
-    let ignore = inp.ws_host.join(".ignore");
-    if !ignore.is_file() {
-        let body = "node_modules/\ndist/\nbuild/\n.git/\n*.log\n";
-        match fs::write(&ignore, body) {
-            Ok(()) => events.push(Event::Log(
-                "工作区 .ignore 已生成（跳过 node_modules/ 等大目录）".to_string(),
-            )),
-            Err(e) => events.push(Event::Log(format!(
-                "工作区 .ignore 生成失败: {e}（路径 {}）",
-                inp.ws_host.display()
-            ))),
+    // 工作区 .ignore（ACP/GuestExec 入口可能没有工作区路径，空路径跳过）
+    if !inp.ws_host.as_os_str().is_empty() {
+        let ignore = inp.ws_host.join(".ignore");
+        if !ignore.is_file() {
+            let body = "node_modules/\ndist/\nbuild/\n.git/\n*.log\n";
+            match fs::write(&ignore, body) {
+                Ok(()) => events.push(Event::Log(
+                    "工作区 .ignore 已生成（跳过 node_modules/ 等大目录）".to_string(),
+                )),
+                Err(e) => events.push(Event::Log(format!(
+                    "工作区 .ignore 生成失败: {e}（路径 {}）",
+                    inp.ws_host.display()
+                ))),
+            }
         }
     }
 
@@ -1172,6 +1193,25 @@ fn guest_env_scripts_ensure(inp: &GuestEnvInput, events: &mut Vec<Event>) {
             {
                 let _ = std::os::unix::fs::symlink(&target, &link);
             }
+        }
+    }
+
+    // ~/.inputrc：交互 bash 的 bracketed paste（按 VT 能力由 App 的 Emulator::paste 包裹）
+    let inputrc = inp.home.join(".inputrc");
+    if !inputrc.is_file() {
+        let body = if inp.rootfs.join("etc/inputrc").is_file() {
+            "$include /etc/inputrc\nset enable-bracketed-paste on\n"
+        } else {
+            "set enable-bracketed-paste on\n"
+        };
+        match fs::write(&inputrc, body) {
+            Ok(()) => events.push(Event::Log(
+                "~/.inputrc 已生成（启用 bracketed paste）".to_string(),
+            )),
+            Err(e) => events.push(Event::Log(format!(
+                "~/.inputrc 生成失败: {e}（{}）",
+                inputrc.display()
+            ))),
         }
     }
 
@@ -1244,6 +1284,10 @@ fn guest_env_scripts_ensure(inp: &GuestEnvInput, events: &mut Vec<Event>) {
             let _ = fs::write(&f, format!("{want_npm}\n"));
         }
 
+        // 非登录 shell / ACP / GuestExec 不读 /etc/profile.d：
+        // 把默认 npm 镜像落到 ~/.npmrc，已有自定义 registry 行则尊重用户配置不覆盖。
+        ensure_home_npmrc(&inp.home, events);
+
         let want_path =
             ops::proot_startup_script("local_bin_path", None).unwrap_or_default();
         match write_exact(&profile_dir.join("zz-local-bin-path.sh"), &want_path) {
@@ -1293,7 +1337,51 @@ fn guest_env_scripts_ensure(inp: &GuestEnvInput, events: &mut Vec<Event>) {
         }
         Err(e) => events.push(Event::Log(format!("git 加速配置失败：{e}"))),
     }
+}
 
+const NPM_MIRROR_REGISTRY: &str = "https://registry.npmmirror.com";
+
+fn npmrc_has_registry(text: &str) -> bool {
+    text.lines().any(|line| {
+        let s = line.trim();
+        if s.is_empty() || s.starts_with('#') || s.starts_with(';') {
+            return false;
+        }
+        matches!(s.split_once('='), Some((k, _)) if k.trim() == "registry")
+    })
+}
+
+/// 保证 ~/.npmrc 有默认 registry（幂等；已有 registry 配置时不覆盖、不重写）。
+fn ensure_home_npmrc(home: &Path, events: &mut Vec<Event>) {
+    let path = home.join(".npmrc");
+    let existing = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            events.push(Event::Log(format!(
+                "读取 ~/.npmrc 失败：{e}（{}）",
+                path.display()
+            )));
+            return;
+        }
+    };
+    if npmrc_has_registry(&existing) {
+        return;
+    }
+    let mut body = existing;
+    if !body.is_empty() && !body.ends_with('\n') {
+        body.push('\n');
+    }
+    body.push_str(&format!("registry={NPM_MIRROR_REGISTRY}\n"));
+    match fs::create_dir_all(home).and_then(|_| fs::write(&path, body)) {
+        Ok(()) => events.push(Event::Log(format!(
+            "npm 镜像已写入 ~/.npmrc（registry={NPM_MIRROR_REGISTRY}，非登录 shell/ACP 同样生效）"
+        ))),
+        Err(e) => events.push(Event::Log(format!(
+            "写入 ~/.npmrc 失败：{e}（{}）",
+            path.display()
+        ))),
+    }
 }
 
 /// guest 环境准备第二段：/tmp 校验/清理（失败 = Err，调用方终止启动）+
@@ -1387,6 +1475,18 @@ fn guest_env_prepare(payload: &str) -> Result<String, String> {
     guest_env_scripts_ensure(&inp, &mut events);
     guest_env_finalize(&inp, &mut events)?;
     Ok(serialize_events(&events))
+}
+
+/// ACP / GuestExec 等非终端入口共用的 guest 环境脚本自愈入口。
+/// 只做脚本/DNS/uv/npmrc/overlay 等幂等准备；不清理 /tmp、不消费启动横幅（避免打断已运行会话）。
+pub fn ensure_guest_env_scripts(rootfs: &str, home: &str, ws_host: &str) {
+    let inp = GuestEnvInput {
+        rootfs: PathBuf::from(rootfs),
+        home: PathBuf::from(home),
+        ws_host: PathBuf::from(ws_host),
+    };
+    let mut events: Vec<Event> = Vec::new();
+    guest_env_scripts_ensure(&inp, &mut events);
 }
 
 pub fn prepare_launch(payload: &str) -> Result<String, String> {
@@ -1519,9 +1619,56 @@ mod tests {
         assert!(rootfs.join("tmp/.zhengdao-banner-pending").is_file());
         assert!(rootfs.join("etc/resolv.conf").is_file());
         assert!(home.join(".profile").is_file());
+        assert!(fs::read_to_string(home.join(".inputrc"))
+            .unwrap()
+            .contains("set enable-bracketed-paste on"));
+        let npmrc = fs::read_to_string(home.join(".npmrc")).unwrap();
+        assert!(npmrc.contains("registry=https://registry.npmmirror.com"), "{npmrc}");
         // 幂等：再跑一次不应失败；无写动作时不再产生日志事件，但 resolve 标记仍在
         let out2 = guest_env_prepare(&payload).expect("二次执行应成功");
         assert!(out2.contains("event.resolve="), "二次执行应仍有事件回执：{out2}");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn shared_env_entry_replays_overlay_and_keeps_custom_npmrc() {
+        let base = std::env::temp_dir().join(format!(
+            "zd_guest_env_shared_{}_{}",
+            std::process::id(),
+            now_secs()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let rootfs = base.join("rootfs");
+        let home = base.join("home");
+        fs::create_dir_all(rootfs.join("etc")).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        fs::write(rootfs.join("etc/debian_version"), "13.8\n").unwrap();
+        let stray_ignore_existed = Path::new(".ignore").exists();
+        // 空工作区：ACP/GuestExec 入口可能不传工作区，不能把 .ignore 写到宿主相对路径。
+        ensure_guest_env_scripts(
+            rootfs.to_str().unwrap(),
+            home.to_str().unwrap(),
+            "",
+        );
+        for f in crate::rootfs_overlay::OVERLAY_FILES {
+            assert!(rootfs.join(f.guest_path).is_file(), "{}", f.guest_path);
+        }
+        assert!(fs::read_to_string(home.join(".npmrc"))
+            .unwrap()
+            .contains("registry=https://registry.npmmirror.com"));
+        assert_eq!(Path::new(".ignore").exists(), stray_ignore_existed);
+
+        // 已有自定义 registry 时保持不动
+        fs::write(home.join(".npmrc"), "registry=https://registry.example.com/\n").unwrap();
+        ensure_guest_env_scripts(
+            rootfs.to_str().unwrap(),
+            home.to_str().unwrap(),
+            "",
+        );
+        assert_eq!(
+            fs::read_to_string(home.join(".npmrc")).unwrap(),
+            "registry=https://registry.example.com/\n"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 

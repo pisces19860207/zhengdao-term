@@ -95,6 +95,9 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_guestExecStart(
             timeout_ms,
         )
             .map_err(ZdError::invalid_arg)?;
+        // 与终端/ACP 共用 guest 环境自愈（DNS/uv/npmrc/overlay/profile.d），
+        // 管理面板与软件页非登录执行也能拿到一致的镜像与工具链配置。
+        zhengdao_core::runtime_launch::ensure_guest_env_scripts(&rootfs_s, &home_s, &workspace_s);
         let lease = if needs_apt_lock(&argv_v[0]) {
             Some(AptLease::acquire().map_err(ZdError::invalid_arg)?)
         } else {

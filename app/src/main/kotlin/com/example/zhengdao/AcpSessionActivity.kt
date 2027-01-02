@@ -813,6 +813,8 @@ private fun AcpSessionView(
     val listState = rememberLazyListState()
 
     val wsHost = remember { runCatching { Workspace.hostDir(context) }.getOrNull() }
+    // ACP 会话默认落在已挂载的 /workspace；没有工作区时退回 /root。
+    val acpCwd = if (wsHost != null) "/workspace" else "/root"
     val storeRoot = remember { runCatching { ZhengdaoDirs.root(context) }.getOrNull() }
     val sharedAllowed = remember {
         runCatching {
@@ -926,7 +928,7 @@ private fun AcpSessionView(
                 rootfs = rootfs,
                 home = home,
                 appId = appId,
-                cwd = "/root",
+                cwd = acpCwd,
                 workspaceHost = wsHost?.absolutePath,
                 storeRoot = storeRoot?.absolutePath,
                 sharedStorage = sharedAllowed,
@@ -975,7 +977,7 @@ private fun AcpSessionView(
                             showLogin = true
                             loginNotice = loginGuideFor(appId)
                         }
-                        if (!AcpNative.newSession(h)) {
+                        if (!AcpNative.newSession(h, acpCwd)) {
                             fatal = "发送 session/new 失败。"
                             status = "创建会话失败"
                         }
@@ -1126,7 +1128,7 @@ private fun AcpSessionView(
                         persistLogin(method, "", oauth = oauthOpened, auth = true, deviceCode = savedDeviceCode)
                         status = if (ready) "会话已就绪" else "认证成功，正在创建会话…"
                         if (!ready) {
-                            if (!AcpNative.newSession(h)) {
+                            if (!AcpNative.newSession(h, acpCwd)) {
                                 fatal = "认证成功但发送 session/new 失败。"
                                 status = "创建会话失败"
                             }

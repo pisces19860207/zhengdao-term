@@ -174,8 +174,17 @@ internal fun AgentCardsContent() {
                         val argv = SoftwareNative.plan(rootfs, action, pkg)
                             ?: error("无法生成 apt 命令（$action $pkg）")
                         mainHandler.post { logText += "$ ${argv.joinToString(" ")}\n" }
-                        val res = GuestExec.run(context, argv, 300_000L) { out ->
+                        val res = GuestExec.run(context, argv, 900_000L) { out ->
                             mainHandler.post { logText = (logText + out).takeLast(12_000) }
+                        }
+                        if (res.timedOut) {
+                            mainHandler.post { logText = (logText + "\n[恢复] 安装超时，尝试 dpkg --configure -a…\n").takeLast(12_000) }
+                            val recovered = SoftwareNative.recoverDpkgAfterTimeout(context, rootfs) { chunk ->
+                                mainHandler.post { logText = (logText + chunk).takeLast(12_000) }
+                            }
+                            mainHandler.post {
+                                logText = (logText + if (recovered) "[恢复] dpkg --configure -a 完成\n" else "[恢复] dpkg --configure -a 失败，可在终端手动执行\n").takeLast(12_000)
+                            }
                         }
                         if (!res.ok) {
                             error(res.error ?: "apt 执行失败（退出码 ${res.code}${if (res.timedOut) "，超时" else ""}）")
@@ -283,8 +292,17 @@ internal fun AgentCardsContent() {
                     val argv = SoftwareNative.plan(rootfs, "uninstall", agent.aptPackage)
                         ?: error("无法生成 apt 卸载命令")
                     mainHandler.post { logText += "$ ${argv.joinToString(" ")}\n" }
-                    val res = GuestExec.run(context, argv, 300_000L) { out ->
+                    val res = GuestExec.run(context, argv, 900_000L) { out ->
                         mainHandler.post { logText = (logText + out).takeLast(12_000) }
+                    }
+                    if (res.timedOut) {
+                        mainHandler.post { logText = (logText + "\n[恢复] 卸载超时，尝试 dpkg --configure -a…\n").takeLast(12_000) }
+                        val recovered = SoftwareNative.recoverDpkgAfterTimeout(context, rootfs) { chunk ->
+                            mainHandler.post { logText = (logText + chunk).takeLast(12_000) }
+                        }
+                        mainHandler.post {
+                            logText = (logText + if (recovered) "[恢复] dpkg --configure -a 完成\n" else "[恢复] dpkg --configure -a 失败，可在终端手动执行\n").takeLast(12_000)
+                        }
                     }
                     if (!res.ok) error(res.error ?: "apt 卸载失败（退出码 ${res.code}）")
                     if (clearConfig) {

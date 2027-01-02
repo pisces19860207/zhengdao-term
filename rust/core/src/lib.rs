@@ -39,6 +39,7 @@ pub mod prootrules;
 pub mod providerstore;
 pub mod pure;
 pub mod rootfscache;
+pub mod rootfs_overlay;
 pub mod rules;
 pub mod runtime_archive;
 pub mod runtime_delta;

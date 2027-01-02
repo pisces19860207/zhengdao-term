@@ -183,15 +183,21 @@ fn resolve_guest_program(rootfs: &Path, home: &Path, agent: &AcpAgent) -> String
 }
 
 fn valid_cwd(cwd: &str) -> bool {
-    if !cwd.starts_with("/root") || cwd.len() > 256 {
+    if cwd.len() > 256 || cwd.contains("//") {
         return false;
     }
-    if cwd != "/root" && !cwd.starts_with("/root/") {
+    let in_root = cwd == "/root" || cwd.starts_with("/root/");
+    let in_workspace = cwd == "/workspace" || cwd.starts_with("/workspace/");
+    if !in_root && !in_workspace {
         return false;
     }
     cwd.bytes().all(|b| {
         b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-')
     }) && !cwd.split('/').any(|part| part == "..")
+}
+
+fn cwd_needs_workspace(cwd: &str) -> bool {
+    cwd == "/workspace" || cwd.starts_with("/workspace/")
 }
 
 #[derive(Debug, Clone)]
@@ -267,7 +273,11 @@ pub fn build_acp_plan_ex(
         }
     }
     if !valid_cwd(cwd) {
-        return Err("ACP 工作目录只允许 /root 及其子目录".into());
+        return Err("ACP 工作目录只允许 /root 或已挂载的 /workspace 及其子目录".into());
+    }
+    let workspace = binds.workspace_host.as_deref().map(str::trim).unwrap_or("");
+    if cwd_needs_workspace(cwd) && workspace.is_empty() {
+        return Err("ACP 工作目录 /workspace 需要先挂载工作区".into());
     }
     let rootfs_path = Path::new(rootfs);
     let home_path = Path::new(home);
@@ -295,7 +305,6 @@ pub fn build_acp_plan_ex(
             env.push((env_name.to_string(), key));
         }
     }
-    let workspace = binds.workspace_host.as_deref().map(str::trim).unwrap_or("");
     let store_root = binds.store_root.as_deref().map(str::trim).unwrap_or("");
     let plan = crate::vseat_exec::plan_vseat(
         launcher_bin,
@@ -2107,6 +2116,9 @@ pub fn dispatch(
                 let _ = fs::create_dir_all(rootfs_path.join("sdcard"));
                 let _ = fs::create_dir_all(rootfs_path.join("storage/emulated/0"));
             }
+            // 与终端入口共用 guest 环境自愈（DNS/uv/npmrc/overlay/profile.d），
+            // 非登录 ACP 进程同样能拿到内网镜像与工具链默认配置。
+            crate::runtime_launch::ensure_guest_env_scripts(rootfs, home, ws_host);
             let env = GuestEnv::new(
                 rootfs,
                 home,
@@ -2159,9 +2171,12 @@ pub fn dispatch(
             let handle = parse_handle(a)?;
             let cwd = b.unwrap_or("/root");
             if !valid_cwd(cwd) {
-                return Err("ACP 工作目录只允许 /root 及其子目录".into());
+                return Err("ACP 工作目录只允许 /root 或已挂载的 /workspace 及其子目录".into());
             }
             with_conn(handle, |conn| {
+                if cwd_needs_workspace(cwd) && conn.env.workspace.is_none() {
+                    return Err("ACP 工作目录 /workspace 需要先挂载工作区".into());
+                }
                 let params = format!(
                     "{{\"cwd\":\"{}\",\"mcpServers\":[]}}",
                     json_escape(cwd)
@@ -2573,6 +2588,15 @@ mod tests {
             assert!(build_acp_plan(&launcher, &rootfs, &home, "codebuddy", "/root/../etc").is_err());
             assert!(build_acp_plan(&launcher, &rootfs, &home, "/bin/sh", "/root").is_err());
             assert!(build_acp_plan("", &rootfs, &home, "kimi", "/root").is_err());
+            // /workspace 必须已挂载；挂载后允许作为会话 cwd，越界/重复斜杠仍拒绝
+            assert!(build_acp_plan(&launcher, &rootfs, &home, "codebuddy", "/workspace").is_err());
+            assert!(build_acp_plan_ex(&launcher, &rootfs, &home, "codex-acp", "/workspace", &binds).is_ok());
+            assert!(build_acp_plan_ex(&launcher, &rootfs, &home, "codex-acp", "/workspace/sub", &binds).is_ok());
+            assert!(build_acp_plan_ex(&launcher, &rootfs, &home, "codex-acp", "/workspace/../etc", &binds).is_err());
+            assert!(build_acp_plan_ex(&launcher, &rootfs, &home, "codex-acp", "/root//etc", &binds).is_err());
+            let ws_plan = build_acp_plan_ex(&launcher, &rootfs, &home, "codex-acp", "/workspace", &binds).unwrap();
+            assert!(ws_plan.cwd.starts_with(rootfs.as_str()), "{}", ws_plan.cwd);
+            assert!(ws_plan.cwd.ends_with("/workspace"), "{}", ws_plan.cwd);
             let _ = fs::remove_dir_all(&base);
         }
     }

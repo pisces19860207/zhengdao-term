@@ -608,7 +608,7 @@ private fun SoftwareTab() {
         reload()
     }
 
-    fun startAction(label: String, action: String, arg: String, timeoutMs: Long = 180_000L) {
+    fun startAction(label: String, action: String, arg: String, timeoutMs: Long = 900_000L) {
         if (busy) return
         val argv = SoftwareNative.plan(rootfs, action, arg)
         if (argv == null) {
@@ -644,13 +644,24 @@ private fun SoftwareTab() {
                     }
                 },
             )
+            var recoveredNote = ""
+            if (res.timedOut && action != "search") {
+                val sentinel = "\n[恢复] 操作超时，尝试 dpkg --configure -a…\n"
+                synchronized(sb) { sb.append(sentinel) }
+                mainHandler.post { logText = synchronized(sb) { sb.toString() }.takeLast(20_000) }
+                val recovered = SoftwareNative.recoverDpkgAfterTimeout(context, rootfs) { chunk ->
+                    synchronized(sb) { sb.append(chunk) }
+                }
+                recoveredNote = if (recovered) "（已自动执行 dpkg --configure -a 恢复）" else "（dpkg --configure -a 恢复失败，可在终端手动执行）"
+                synchronized(sb) { sb.append("\n[恢复] $recoveredNote\n") }
+            }
             val out = synchronized(sb) { sb.toString() }
             logText = out.takeLast(20_000)
             busy = false
             statusOk = res.ok
             statusMsg = when {
-                res.error != null -> "$label 失败：${res.error}"
-                res.timedOut -> "$label 超时"
+                res.error != null -> "$label 失败：${res.error}${if (res.timedOut) recoveredNote else ""}"
+                res.timedOut -> "$label 超时$recoveredNote"
                 res.cancelled -> "$label 已取消"
                 res.code != 0 -> "$label 失败（退出码 ${res.code}）"
                 else -> "$label 完成"
@@ -757,7 +768,7 @@ private fun SoftwareTab() {
             ZdCompactButton(
                 text = "刷新索引",
                 enabled = !busy,
-                onClick = { startAction("刷新软件源索引", "update_lists", "", 180_000L) },
+                onClick = { startAction("刷新软件源索引", "update_lists", "", 300_000L) },
                 small = true,
                 height = 32.dp,
             )

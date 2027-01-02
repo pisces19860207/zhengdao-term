@@ -1,6 +1,7 @@
 // 独立开发声明：本文件为本项目原创，不含对第三方源码的拷贝。
 package com.example.zhengdao.terminal
 
+import android.content.Context
 import com.example.zhengdao.rust.CoreNative
 import java.io.File
 
@@ -39,6 +40,17 @@ object SoftwareNative {
         val raw = CoreNative.op("software.plan", rootfs.absolutePath, action, arg, null) ?: return null
         val argv = raw.split('\n').filter { it.isNotEmpty() }
         return argv.takeIf { it.isNotEmpty() }
+    }
+
+    /** apt 超时/被中断后自动尝试 `dpkg --configure -a`，避免留下半配置包。 */
+    suspend fun recoverDpkgAfterTimeout(
+        context: Context,
+        rootfs: File,
+        timeoutMs: Long = 300_000L,
+        onOutput: (String) -> Unit = {},
+    ): Boolean {
+        val argv = plan(rootfs, "repair") ?: return false
+        return GuestExec.run(context, argv, timeoutMs, onOutput).ok
     }
 
     private fun parseRow(line: String): Pkg? {

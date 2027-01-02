@@ -138,6 +138,9 @@ pub fn write_marker_file(
     installed_at: Option<&str>,
     archive_sha256: Option<&str>,
 ) -> Result<Option<String>, InstallError> {
+    // T30：安装/增量升级在写完成标记前重放 Debian 13 适配层；失败则不落标记、不切换。
+    crate::rootfs_overlay::apply(tmp_dir)
+        .map_err(|e| InstallError::Message(format!("应用 rootfs 适配层失败：{e}")))?;
     let marker_sha = trimmed(archive_sha256).map(|s| s.to_string());
     write_marker(tmp_dir, distro, env, installed_at, marker_sha.as_deref()).map_err(|e| {
         InstallError::Message(format!(
