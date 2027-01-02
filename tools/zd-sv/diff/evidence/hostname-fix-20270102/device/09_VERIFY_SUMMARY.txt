@@ -1,0 +1,40 @@
+hostname 修复 · 真机补验结果（2027-01-02 10:00–10:05，设备 AD3J023824001723）
+
+1. 基线与安装
+   - 装机前状态：官方 v0.2.8 release（versionCode 29 / 0.2.8，`firstInstallTime=2027-01-02 00:24:27`，
+     `lastUpdateTime=2027-01-02 00:27:41`，设备 base.apk SHA-256 `21ece653fc6e1b9612825a28d54f750637e2537d20454610ed308a85f51672c5`）。
+   - `adb install -r` hostname 修复开发构建（`app/build/outputs/apk/release/app-release.apk`，
+     12,000,895 B / `05b332b9b4a2f5a9413109f0a883c0d4857b1cfcfd3b599109c37a67b2529b84`，版本仍 29/0.2.8、
+     同签名 `b93169f2…c86ec2`）→ `Success`（02_install 由 dumpsys 记录）；
+     装后 `versionCode=29/0.2.8`、`lastUpdateTime=2027-01-02 10:00:41`、
+     **`firstInstallTime` 保持 `2027-01-02 00:24:27`**（数据/rootfs 保留）、
+     设备 base.apk SHA 变为 `05b332b9…9b84`（dumpsys 输出见 02_install_state.txt）。
+
+2. UI 与提示符
+   - 冷启动 App：主界面显示「版本 0.2.8」，三步全部就绪（03_main_ui.png/03_main_ui.xml）。
+   - 点「打开终端」（656,1563）→ 终端页标题 `证道 - Debian 13.8`，
+     **提示符为 `root@zhengdao:~#`**（不再是 0.2.8 发布版的 `root@localhost`）
+     （04_terminal_prompt.png）。
+
+3. guest 内校验（截图为证，命令回显逐字可读）
+   - 第一批（05_guest_checks.png）：
+     `uname -n` → `zhengdao`；`hostname` → `zhengdao`；
+     `printenv HOSTNAME` → 空（bash 的 HOSTNAME 为 shell 变量不导出，属正常，链路在此截断）。
+   - 第二批（06_guest_checks2.png）：
+     `echo $HOSTNAME` → `zhengdao`；`cat /etc/hostname` → `zhengdao`；
+     `id` → `uid=0(root) gid=0(root) groups=0(root),1077,3003,…`（fake-root 身份正常）；
+     `cat /etc/debian_version` → `13.8`（Debian 13.8 rootfs 正常）；
+     `cat /proc/sys/kernel/hostname` → `cat: /proc/sys/kernel/hostname: No such file or directory`
+     （按既有 `/proc` 白名单隐藏，**不是宿主 `localhost`**），末尾 `RC=1` 为该 cat 的预期返回码。
+   - 结论：guest 视角 hostname 三处（uname/gethostname、/etc/hostname、bash $HOSTNAME）全部为
+     `zhengdao`，与 0.2.7 proot 路径一致；`/proc/sys/kernel/hostname` 维持隐藏契约。
+
+4. 宿主进程与引擎链（07_host_ps.txt）
+   - `ps -A`：`com.example.zhengdao.term`（4533）→ 子进程 `libzd_sv_launch.so`（5280）；
+     全设备 `ps -A | grep -c proot` = 0（无 proot 进程）；默认引擎为静态内嵌 Rust 虚席链。
+
+5. 环境说明
+   - 截屏中底部第三方浮窗视频（com.phoenix.read）保持原样未操作；未改任何系统设置。
+   - guest 内仅执行只读命令，无临时文件残留；终端会话按用户当前使用状态保留（未 force-stop）。
+   - 设备最终状态：hostname 修复构建（05b332b9…9b84，同版本 29/0.2.8 同签名）保留在设备；
+     rootfs/用户数据未动（firstInstallTime 不变）。

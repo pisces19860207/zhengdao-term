@@ -8,3 +8,8 @@
 - 01:48:18 – 02:03:38：每 10s 轮询一次 `adb devices`，共 90+ 次全部为空（15+ 分钟持续离线）。
 - 结论：**真机验证 NOT_RUN**（设备物理离线）。代码、重建产物、host 单测、静态门禁、release APK 构建均已完成于本机；未取得真机提示符 `root@zhengdao` 证据前不宣称真机已验。
 - 02:04:30：`device-lock.ps1 -Release` 释放设备锁（未对设备做任何安装/改动；释放后状态 `FREE`）。
+- 09:59:56：设备恢复在线（重新连接）；`device-lock.ps1 -Acquire` 成功，按报告 §6 补做真机复验：
+  - 10:00:41 `adb install -r` hostname 修复构建（12,000,895 B / `05b332b9…9b84`，29/0.2.8 同签名）→ `Success`；`firstInstallTime` 保持 `00:24:27`（数据/rootfs 保留），设备 base.apk SHA=`05b332b9…9b84`（02_install_state.txt）。
+  - 10:01–10:04 UI 补验：主界面「版本 0.2.8」→ 打开终端 → 提示符 `root@zhengdao:~#`（04_terminal_prompt.png）；guest `uname -n`/`hostname`/`echo $HOSTNAME`/`cat /etc/hostname` 均为 `zhengdao`，`id` fake-root 正常，Debian 13.8，`cat /proc/sys/kernel/hostname` 按白名单隐藏（非 localhost）（05/06 png、09_VERIFY_SUMMARY.txt）。
+  - 宿主 `ps -A`：app 4533 → 子进程 5280 `libzd_sv_launch.so`，全机无 proot 进程（07_host_ps.txt）。
+  - 设备最终保留该修复构建；guest 只读命令无残留；复验完成后按流程释放 device-lock。

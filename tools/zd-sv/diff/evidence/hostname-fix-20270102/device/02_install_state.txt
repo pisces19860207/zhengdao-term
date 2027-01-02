@@ -1,0 +1,11 @@
+== 安装后包状态（10:00:41） ==
+    versionCode=29 minSdk=36 targetSdk=36
+    versionName=0.2.8
+    lastUpdateTime=2027-01-02 10:00:41
+      firstInstallTime=2027-01-02 00:24:27
+      firstInstallTime=2027-01-02 00:24:27
+      firstInstallTime=2027-01-02 00:24:27
+apk=/data/app/~~UuTHe40DIkrqApz8fYMCBw==/com.example.zhengdao.term-SICg3yUGwJ5laat1db0tcQ==/base.apk
+05b332b9b4a2f5a9413109f0a883c0d4857b1cfcfd3b599109c37a67b2529b84  /data/app/~~UuTHe40DIkrqApz8fYMCBw==/com.example.zhengdao.term-SICg3yUGwJ5laat1db0tcQ==/base.apk
+== 安装记录 ==
+install -r app-release.apk (12,000,895 B / 05b332b9b4a2f5a9413109f0a883c0d4857b1cfcfd3b599109c37a67b2529b84) -> Success @ 10:00:41
