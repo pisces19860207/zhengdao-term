@@ -109,7 +109,9 @@ class LegacyPtyRemovedGateTest {
 
     @Test
     fun `门禁_zdjni 已移除内核 PTY 依赖与 legacy-pty 特性`() {
+        // TOML 注释里可记录“已切离 zd_pty / zd_session”的说明，门禁只看有效配置行。
         val cargo = File(repoRoot(), "rust/zdjni/Cargo.toml").readText()
+            .lines().filterNot { it.trimStart().startsWith("#") }.joinToString("\n")
         assertFalse("Cargo.toml 不应再含 legacy-pty", cargo.contains("legacy-pty"))
         assertFalse("Cargo.toml 不应再依赖 zd_pty", cargo.contains("zd_pty"))
         assertFalse("Cargo.toml 不应再依赖 zd_session", cargo.contains("zd_session"))
