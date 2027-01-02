@@ -1885,7 +1885,8 @@ mod tests {
             assert_eq!(mode & 0o7777, 0o1777);
         }
         let env = test_values(&raw, "env");
-        assert_eq!(env.len(), 14);
+        assert_eq!(env.len(), 15);
+        assert!(env.contains(&"COLORFGBG=15;0".to_string()));
         assert!(env.contains(&format!(
             "ZD_GUEST_HOSTNAME={}",
             guest_identity::GUEST_HOSTNAME
