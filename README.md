@@ -4,8 +4,9 @@
 
 它从 [证道](https://github.com/pisces19860207/zhengdao) 拆出，是一个独立 App：不依赖抱朴，也不由抱朴接管。
 
-> **当前状态（2027-01-02）**：最新发布版为 **v0.2.8**（versionCode 29）；`main` 上会话引擎已彻底切到自研 Rust 虚径（`zd_sv` + `libzd_sv_launch.so`）+ 虚席（`zd_vseat`），proot 与内核 PTY 已删除不再打包，未发版的修复与加固将随下一版本发布。近期变更**自上而下大致由新到旧**，历史条目保留当时的口径（产物状态以最新条为准）。
+> **当前状态（2027-01-02）**：最新发布版为 **v0.2.9**（versionCode 30）。会话引擎已彻底切到自研 Rust 虚径（`zd_sv` + `libzd_sv_launch.so`）+ 虚席（`zd_vseat`），proot 与内核 PTY 已删除不再打包。近期变更**自上而下大致由新到旧**，历史条目保留当时的口径（产物状态以最新条为准）。
 >
+> - **`v0.2.9` 修复与加固（2027-01-02）**：彻底切除 proot 与内核 PTY（APK 只保留虚径启动器 `libzd_sv_launch.so` 与虚席，所有一次性 guest 执行走 `GuestExec`）；修复 v0.2.8 的提示符 hostname 与虚席环境准备回归（补齐启动横幅与彩色提示符）；安全审计修复（OSC 52 剪贴板写入改为确认弹窗并关闭 `?` 查询、粘贴走 Rust 统一处理、getgroups 虚拟化、pidfd 防 TOCTOU、Ed25519 严格验签）；主题支持 OSC 4/10/11/12 颜色查询与 COLORFGBG 兜底；Claude Code 改走官方签名 apt 渠道；含虚径/虚席健壮化、rootfs overlay 与 ACP cwd 等加固。
 > - **主题色彩查询闭环（2027-01-02，未发版，main）**：`zd_vt` 补齐 `OSC 4;<idx>;?` 与 `OSC 10/11/12;?` 颜色查询响应（此前被静默丢弃，neovim 0.10+ 自动明暗检测、fzf/zsh 主题脚本会退化到猜测），按 xterm `rgb:` 口径回当前色；会话环境加 `COLORFGBG=15;0` 兜底；新增真彩 SGR/OSC 字节在行规程 raw/canonical 下的透传回归测试。详见 [`docs/FEATURE-LEDGER.md`](docs/FEATURE-LEDGER.md) §6.69。
 > - **虚径/虚席健壮化批次（2027-01-02，未发版，main）**：共享座位页锁记录 owner 并支持持锁进程死亡后强拆恢复（Android phantom process killer 场景）；exec 清理兄弟线程的 SIGSYS 改带 SI_QUEUE+魔数可识别，超时后迟到信号不落入 guest 处置；exec 锁 5s 总超时；流控/EOF 序号单事务递增防并发丢事件；`AT_RANDOM` 缺失改 `getrandom` fail-closed；BPF 指令槽/跳转偏移越界检查等 8 项。详见 [`docs/FEATURE-LEDGER.md`](docs/FEATURE-LEDGER.md) §6.67。
 >
