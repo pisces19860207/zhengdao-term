@@ -603,6 +603,35 @@ mod tests {
     }
 
     #[test]
+    fn escape_sequences_pass_through_untouched() {
+        // G3 色彩链路回归：真彩 SGR / OSC 字节在行规程里不得变形或丢弃（App 主题
+        // 依赖 guest 原样输出的转义序列）。
+        let payload = "\x1b[38;2;255;128;0m█\x1b[0m\x1b]11;rgb:1/2/3\x07";
+        let mut raw = Termios::default_linux_tty();
+        raw.lflag &= !(ICANON | ECHO | ISIG | IEXTEN);
+        let mut ld = LineDiscipline::new();
+        let out = ld.process(payload.as_bytes(), &raw);
+        assert_eq!(out.guest_bytes, payload.as_bytes());
+        assert!(out.signals.is_empty());
+        assert!(out.echo.is_empty());
+
+        // canonical：含 ESC 的整行在换行后原样交付。
+        let t = Termios::default_linux_tty();
+        let mut ld = LineDiscipline::new();
+        let a = ld.process("\x1b[38;2;1;2;3mhi".as_bytes(), &t);
+        assert!(a.guest_bytes.is_empty());
+        let b = ld.process(b"\n", &t);
+        assert_eq!(b.guest_bytes, "\x1b[38;2;1;2;3mhi\n".as_bytes());
+
+        // 输出方向（OPOST/ONLCR）：只加 \r，不动 ESC 字节本身。
+        let mut post = OutputPost::new();
+        assert_eq!(
+            post.translate("\x1b[31mred\x1b[0m\n".as_bytes(), &t),
+            "\x1b[31mred\x1b[0m\r\n".as_bytes()
+        );
+    }
+
+    #[test]
     fn iutf8_vkill_echo_counts_codepoints_and_default_flow_flags_off() {
         let t = Termios::default_linux_tty();
         assert_eq!(t.iflag & (IXON | IXOFF), 0);

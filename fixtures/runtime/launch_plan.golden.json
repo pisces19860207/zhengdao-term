@@ -19,6 +19,7 @@
       "HOME=/root",
       "TERM=xterm-256color",
       "COLORTERM=truecolor",
+      "COLORFGBG=15;0",
       "LANG=C.UTF-8",
       "TZ=Asia/Shanghai",
       "UV_LINK_MODE=copy",
@@ -35,6 +36,7 @@
       "HOME=/root",
       "TERM=xterm-256color",
       "COLORTERM=truecolor",
+      "COLORFGBG=15;0",
       "LANG=C.UTF-8",
       "TZ=CST-8",
       "UV_LINK_MODE=copy",
@@ -52,6 +54,7 @@
       "TMPDIR=/data/user/0/com.example.zhengdao.term/cache",
       "TERM=xterm-256color",
       "COLORTERM=truecolor",
+      "COLORFGBG=15;0",
       "LANG=C.UTF-8"
     ]
   },

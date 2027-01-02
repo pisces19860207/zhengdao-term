@@ -793,6 +793,45 @@ fn osc_title_notifies_only_on_change() {
 }
 
 #[test]
+fn osc_color_queries_respond_with_current_rgb() {
+    let mut h = Harness::new(4, 1);
+    let mut pal = [0i32; style::NUM_INDEXED_COLORS];
+    for (i, v) in pal.iter_mut().enumerate() {
+        *v = 0xFF000000u32 as i32 | (i as i32) * 0x010101;
+    }
+    h.emu.apply_palette(&pal);
+    h.feed("\x1b]4;3;rgb:01/02/03\x07");
+    h.feed("\x1b]10;#aabbcc\x07");
+    h.feed("\x1b]11;#112233\x07");
+    h.feed("\x1b]12;#445566\x07");
+    let _ = h.take_written_str();
+
+    // OSC 4;<idx>;?：回当前调色板色（8bit → 16bit ×0x101）。
+    h.feed("\x1b]4;3;?\x07");
+    assert_eq!(h.take_written_str(), "\x1b]4;3;rgb:0101/0202/0303\x07");
+    // 一次查询多个：每项一条响应。
+    h.feed("\x1b]4;1;?;2;?\x07");
+    assert_eq!(
+        h.take_written_str(),
+        "\x1b]4;1;rgb:0101/0101/0101\x07\x1b]4;2;rgb:0202/0202/0202\x07"
+    );
+    // OSC 10/11/12;?：回前景/背景/光标色。
+    h.feed("\x1b]10;?\x07");
+    assert_eq!(h.take_written_str(), "\x1b]10;rgb:aaaa/bbbb/cccc\x07");
+    h.feed("\x1b]11;?\x1b\\");
+    assert_eq!(h.take_written_str(), "\x1b]11;rgb:1111/2222/3333\x07");
+    h.feed("\x1b]12;?\x07");
+    assert_eq!(h.take_written_str(), "\x1b]12;rgb:4444/5555/6666\x07");
+    // 非法索引不响应；查询不触发 colors_changed（不改色）。
+    let cc = h.cap.lock().unwrap().colors_changed;
+    h.feed("\x1b]4;999;?\x07");
+    assert_eq!(h.take_written_str(), "");
+    h.feed("\x1b]4;abc;?\x07");
+    assert_eq!(h.take_written_str(), "");
+    assert_eq!(h.cap.lock().unwrap().colors_changed, cc);
+}
+
+#[test]
 fn osc_palette_changes_and_resets() {
     let mut h = Harness::new(4, 1);
     let mut pal = [0i32; style::NUM_INDEXED_COLORS];

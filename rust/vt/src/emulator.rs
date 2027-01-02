@@ -2027,7 +2027,11 @@ impl Emulator {
                     _ => 258,
                 };
                 if let Some(spec) = rest.split(';').next() {
-                    if let Some(color) = colors::parse_x_color(spec) {
+                    if spec.trim() == "?" {
+                        // OSC 10/11/12;? 查询：回当前前景/背景/光标色（xterm rgb:16bit 口径）。
+                        let resp = self.osc_query_color_response(cmd, index);
+                        self.output.write(&resp);
+                    } else if let Some(color) = colors::parse_x_color(spec) {
                         if self.colors.set_index(index, color) {
                             self.output.colors_changed();
                         }
@@ -2098,7 +2102,11 @@ impl Emulator {
             i += 2;
             if let Some(idx) = idx {
                 if idx < 256 {
-                    if let Some(color) = colors::parse_x_color(spec) {
+                    if spec.trim() == "?" {
+                        // OSC 4;<idx>;? 查询：回当前调色板色（xterm rgb:16bit 口径）。
+                        let resp = self.osc_query_color_response(&format!("4;{idx}"), idx);
+                        self.output.write(&resp);
+                    } else if let Some(color) = colors::parse_x_color(spec) {
                         changed |= self.colors.set_index(idx, color);
                     }
                 }
@@ -2107,6 +2115,17 @@ impl Emulator {
         if changed {
             self.output.colors_changed();
         }
+    }
+
+    /// OSC 颜色查询响应：`rgb:RRRR/GGGG/BBBB`（8bit → 16bit 按 xterm 口径 ×0x101），
+    /// BEL 结尾；与 DA/DSR 一样经 `output.write` 写回 guest 侧输入。
+    /// `label` 为响应前缀：OSC 4 传 `4;<idx>`，OSC 10/11/12 传命令号本身。
+    fn osc_query_color_response(&self, label: &str, index: usize) -> Vec<u8> {
+        let c = self.colors.current[index];
+        let r = (((c >> 16) & 0xFF) as u16) * 0x101;
+        let g = (((c >> 8) & 0xFF) as u16) * 0x101;
+        let b = ((c & 0xFF) as u16) * 0x101;
+        format!("\x1b]{label};rgb:{r:04x}/{g:04x}/{b:04x}\x07").into_bytes()
     }
 
     fn osc_hyperlink(&mut self, rest: &str) {

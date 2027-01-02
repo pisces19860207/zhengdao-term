@@ -2232,6 +2232,8 @@ pub(crate) fn proot_env_entries(tz: &str) -> Vec<String> {
         "HOME=/root".to_string(),
         "TERM=xterm-256color".to_string(),
         "COLORTERM=truecolor".to_string(),
+        // App 终端背景恒为深色：15(白字);0(黑底)，供无法走 OSC 查询的程序推断明暗。
+        "COLORFGBG=15;0".to_string(),
         "LANG=C.UTF-8".to_string(),
         format!("TZ={tz}"),
         "UV_LINK_MODE=copy".to_string(),
@@ -2252,6 +2254,7 @@ pub(crate) fn proot_fallback_env(files_dir: &str, cache_dir: &str) -> Vec<String
         format!("TMPDIR={cache_dir}"),
         "TERM=xterm-256color".to_string(),
         "COLORTERM=truecolor".to_string(),
+        "COLORFGBG=15;0".to_string(),
         "LANG=C.UTF-8".to_string(),
     ]
 }
@@ -2642,11 +2645,23 @@ mod tests {
     #[test]
     fn proot_env_has_truecolor() {
         let env = proot_env_entries("Asia/Shanghai");
-        assert_eq!(env.len(), 14);
+        assert_eq!(env.len(), 15);
         assert!(env.contains(&"TERM=xterm-256color".to_string()));
         assert!(env.contains(&"COLORTERM=truecolor".to_string()));
+        // G3 色彩链路回归：明暗背景兜底（App 终端背景恒深色 → 白字黑底）。
+        assert!(env.contains(&"COLORFGBG=15;0".to_string()));
         assert!(env.contains(&"TZ=Asia/Shanghai".to_string()));
         assert!(env.contains(&"ZD_GUEST_HOSTNAME=zhengdao".to_string()));
+    }
+
+    #[test]
+    fn proot_fallback_env_has_truecolor_and_colorfgbg() {
+        let env = proot_fallback_env("/data/files", "/data/cache");
+        assert_eq!(env.len(), 7);
+        assert!(env.contains(&"TERM=xterm-256color".to_string()));
+        assert!(env.contains(&"COLORTERM=truecolor".to_string()));
+        assert!(env.contains(&"COLORFGBG=15;0".to_string()));
+        assert!(env.contains(&"TMPDIR=/data/cache".to_string()));
     }
 
     #[test]
