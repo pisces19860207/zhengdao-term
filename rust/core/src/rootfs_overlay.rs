@@ -179,7 +179,7 @@ fn set_mode(_path: &Path, _mode: u32) -> io::Result<()> {
     Ok(())
 }
 
-fn write_overlay_file(dest: &Path, file: &OverlayFile) -> Result<(), String> {
+fn write_bytes_atomic(dest: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
     let parent = dest
         .parent()
         .ok_or_else(|| format!("overlay 目标没有父目录：{}", dest.display()))?;
@@ -219,7 +219,7 @@ fn write_overlay_file(dest: &Path, file: &OverlayFile) -> Result<(), String> {
             Err(e) => return Err(format!("创建 overlay 临时文件失败：{}（{e}）", tmp.display())),
         };
         let write_res = f
-            .write_all(file.content.as_bytes())
+            .write_all(bytes)
             .and_then(|_| f.sync_all())
             .map_err(|e| format!("写入 overlay 临时文件失败：{}（{e}）", tmp.display()));
         drop(f);
@@ -227,7 +227,7 @@ fn write_overlay_file(dest: &Path, file: &OverlayFile) -> Result<(), String> {
             let _ = fs::remove_file(&tmp);
             return Err(e);
         }
-        if let Err(e) = set_mode(&tmp, file.mode) {
+        if let Err(e) = set_mode(&tmp, mode) {
             let _ = fs::remove_file(&tmp);
             return Err(format!("设置 overlay 权限失败：{}（{e}）", tmp.display()));
         }
@@ -244,6 +244,48 @@ fn write_overlay_file(dest: &Path, file: &OverlayFile) -> Result<(), String> {
         "无法创建 overlay 临时文件：{}（{last_err}）",
         dest.display()
     ))
+}
+
+fn write_overlay_file(dest: &Path, file: &OverlayFile) -> Result<(), String> {
+    write_bytes_atomic(dest, file.content.as_bytes(), file.mode)
+}
+
+/// 供其它受控模块（如 Agent apt 源）使用的安全写入：路径逐段拒绝软链/穿越，
+/// 已是同内容同权限的真实文件时跳过；目标若为软链则原子替换而不是跟随。
+/// 返回是否发生了写入。
+pub(crate) fn write_managed_bytes(
+    rootfs: &Path,
+    guest_path: &str,
+    bytes: &[u8],
+    mode: u32,
+) -> Result<bool, String> {
+    let rel = validate_relative_path(guest_path)?;
+    let parent_rel = rel
+        .parent()
+        .ok_or_else(|| format!("受控文件路径没有父目录：{guest_path}"))?;
+    let parent = ensure_real_parent(rootfs, parent_rel)?;
+    let dest = parent.join(
+        rel.file_name()
+            .ok_or_else(|| format!("受控文件路径没有文件名：{guest_path}"))?,
+    );
+    let clean = match fs::symlink_metadata(&dest) {
+        Ok(md) if md.file_type().is_symlink() => false,
+        Ok(md) if md.is_dir() => {
+            return Err(format!("受控文件目标路径是目录：{}", dest.display()));
+        }
+        Ok(md) if md.is_file() => {
+            mode_matches(&md, mode)
+                && fs::read(&dest).map(|cur| cur == bytes).unwrap_or(false)
+        }
+        Ok(_) => false,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(format!("检查受控文件目标失败：{}（{e}）", dest.display())),
+    };
+    if clean {
+        return Ok(false);
+    }
+    write_bytes_atomic(&dest, bytes, mode)?;
+    Ok(true)
 }
 
 /// 校验并重放 overlay。非 Debian 13 的 rootfs 返回 `applicable=false` 且不改任何文件。

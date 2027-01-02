@@ -122,6 +122,17 @@ object AgentRepository {
     private fun recordVersion(agent: AppState.AgentInfo, existing: AgentStore.Record?, justFinished: Boolean): String {
         val installed = agent.installedVersion?.takeIf { it.isNotBlank() }
         val declared = agent.version?.takeIf { it.isNotBlank() }
+        // apt 渠道的 installedVersion 是 dpkg 真实版本，不能拿来当「清单版本」比对，
+        // 否则 record.version(2.1.x) 永远不等于清单 version(日期) 会一直亮更新按钮。
+        if (agent.channel == "apt") {
+            return when {
+                justFinished && declared != null -> declared
+                existing?.version?.isNotBlank() == true -> existing.version
+                declared != null -> declared
+                installed != null -> installed
+                else -> "installed"
+            }
+        }
         return when {
             installed != null && installed != existing?.version -> installed
             justFinished && declared != null -> declared

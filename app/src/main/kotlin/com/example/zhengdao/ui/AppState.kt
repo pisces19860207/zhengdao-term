@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Build
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
+import com.example.zhengdao.terminal.SoftwareNative
 import java.io.File
 
 /**
@@ -180,9 +181,16 @@ object AppState {
      */
     fun agents(ctx: Context): List<AgentInfo> {
         val rootfsInstalled = rootfsInstalled(ctx)
+        val rootfs = File(ctx.filesDir, "rootfs")
         val factory = factoryAgents(ctx, rootfsInstalled)
         val manifest = AgentManifest.cached(ctx)
 
+        // apt 渠道以 dpkg status 为准（同时拿到真实已装版本）；Rust 不可用时返回 null，
+        // 由下面的文件探测兜底，避免 JVM 单测/极端环境直接失去已安装判定。
+        val aptVersion: (String?) -> String? = { pkg ->
+            pkg?.trim()?.takeIf { rootfsInstalled && it.isNotEmpty() }
+                ?.let { SoftwareNative.installedVersion(rootfs, it) }
+        }
         val detectFor: (String, String) -> Boolean = { _, launchCmd ->
             val cmd = launchCmd.substringBefore(' ').trim()
             rootfsInstalled && cmd.isNotBlank() && firstExisting(
@@ -192,46 +200,49 @@ object AppState {
             )
         }
         val byId = factory.associateBy { it.id }.toMutableMap()
-        // npm 包名解析：manifest 声明优先，其次内置映射（npm 安装路径的版本可探测）。
-        // 2026-12-16：Codex 改用官方 standalone 安装器（~/.local/bin/codex），不再走 npm
-        // （npm 包是旧版本），内置映射里去掉 codex；claude-code 的版本提示保留。
+        // npm 包名仅由清单显式声明；Claude Code 已切到官方 apt 包，不再探测 npm 全局目录。
         val npmFor: (String) -> String? = { id ->
             manifest?.firstOrNull { it.id == id }?.npmPackage
-                ?: mapOf("claude-code" to "@anthropic-ai/claude-code")[id]
         }
         // manifest 卡片合并：按 id 覆盖内置（安装命令免发版更新），未知 id 追加
         manifest?.forEach { m ->
             val known = byId[m.id]
             val pkg = npmFor(m.id)
+            val channel = if (m.channel.isNotBlank()) m.channel else known?.channel ?: "script"
             byId[m.id] = if (known != null) {
+                val aptPkg = m.aptPackage ?: known.aptPackage
+                val aptVer = if (channel == "apt") aptVersion(aptPkg) else null
                 known.copy(
                     name = m.name.ifBlank { known.name },
                     desc = m.desc.ifBlank { known.desc },
                     launchCmd = m.launchCmd.ifBlank { known.launchCmd },
                     installCmd = m.installCmd.ifBlank { known.installCmd },
                     uninstallCmd = m.uninstallCmd ?: known.uninstallCmd,
-                    channel = if (m.channel.isNotBlank()) m.channel else known.channel,
+                    channel = channel,
                     version = m.version ?: known.version,
                     url = m.url ?: known.url,
                     acpCmd = m.acpCmd ?: known.acpCmd,
                     entry = m.entry ?: known.entry,
                     sha256 = m.sha256 ?: known.sha256,
-                    aptPackage = m.aptPackage ?: known.aptPackage,
+                    aptPackage = aptPkg,
                     installDir = m.installDir ?: known.installDir,
                     files = m.files.ifEmpty { known.files },
                     configs = m.configs.ifEmpty { known.configs },
                     npmPackage = pkg ?: known.npmPackage,
-                    installedVersion = pkg?.let { AgentManifest.installedVersion(ctx, it) },
+                    installed = if (channel == "apt") aptVer != null || known.installed else known.installed,
+                    installedVersion = aptVer ?: pkg?.let { AgentManifest.installedVersion(ctx, it) },
                 )
             } else {
+                val aptVer = if (channel == "apt") aptVersion(m.aptPackage) else null
                 AgentInfo(
                     id = m.id, name = m.name, desc = m.desc,
                     launchCmd = m.launchCmd, installCmd = m.installCmd,
-                    installed = detectFor(m.id, m.launchCmd),
+                    installed = if (channel == "apt") aptVer != null || detectFor(m.id, m.launchCmd)
+                    else detectFor(m.id, m.launchCmd),
                     npmPackage = pkg,
-                    installedVersion = pkg?.let { AgentManifest.installedVersion(ctx, it) },
+                    installedVersion = aptVer ?: pkg?.let { AgentManifest.installedVersion(ctx, it) },
                     uninstallCmd = m.uninstallCmd,
-                    channel = m.channel,
+                    channel = channel,
                     version = m.version,
                     url = m.url,
                     acpCmd = m.acpCmd,
@@ -248,9 +259,14 @@ object AppState {
         val order = factory.map { it.id } + (manifest?.map { it.id } ?: emptyList())
             .filter { it !in factory.map { f -> f.id } }
         return order.mapNotNull { byId[it] }.map { a ->
-            if (a.installedVersion == null && a.npmPackage == null) {
-                val pkg = npmFor(a.id)
-                a.copy(npmPackage = pkg, installedVersion = pkg?.let { AgentManifest.installedVersion(ctx, it) })
+            if (a.installedVersion == null) {
+                if (a.channel == "apt") {
+                    val v = aptVersion(a.aptPackage)
+                    if (v != null) a.copy(installed = true, installedVersion = v) else a
+                } else if (a.npmPackage == null) {
+                    val pkg = npmFor(a.id)
+                    a.copy(npmPackage = pkg, installedVersion = pkg?.let { AgentManifest.installedVersion(ctx, it) })
+                } else a
             } else a
         }
     }
@@ -260,17 +276,28 @@ object AppState {
             AgentInfo(
                 id = "claude-code",
                 name = "Claude Code",
-                // 142 批：描述说人话——使用门槛写在明处（设计文档 §10）
-                desc = "Anthropic 官方编程助手，官方账号登录即用",
+                // 2027-01-02：官方已提供签名 apt 仓库，改走 Debian 官方 .deb 包；
+                // 仍兼容旧脚本安装路径用于迁移识别（更新/卸载时清理旧脚本入口）。
+                desc = "Anthropic 官方编程助手，官方 apt 包安装，官方账号登录即用",
                 launchCmd = "claude",
-                installCmd = "curl -fsSL https://claude.ai/install.sh | bash",
-                channel = "script",
-                entry = "/root/.local/bin/claude",
-                files = listOf("/root/.local/bin/claude"),
+                installCmd = null,
+                channel = "apt",
+                version = "2027.01.02",
+                aptPackage = "claude-code",
+                entry = "/usr/bin/claude",
+                files = emptyList(),
                 configs = listOf("/root/.claude"),
-                installed = rootfsInstalled && firstExisting(
-                    ctx, listOf("home/.local/bin/claude", "rootfs/usr/local/bin/claude")
-                ),
+                installed = rootfsInstalled && (
+                    SoftwareNative.installedVersion(File(ctx.filesDir, "rootfs"), "claude-code") != null ||
+                        firstExisting(
+                            ctx,
+                            listOf(
+                                "home/.local/bin/claude",
+                                "rootfs/usr/local/bin/claude",
+                                "rootfs/usr/bin/claude",
+                            )
+                        )
+                    ),
             ),
             AgentInfo(
                 id = "hermes",

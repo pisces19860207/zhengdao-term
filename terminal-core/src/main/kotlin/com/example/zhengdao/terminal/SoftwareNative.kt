@@ -42,6 +42,44 @@ object SoftwareNative {
         return argv.takeIf { it.isNotEmpty() }
     }
 
+    /**
+     * 查询 dpkg status 中已安装包的版本；未安装返回 null。
+     * Rust 不可用时也返回 null（fail-closed，调用方回退文件探测）。
+     */
+    fun installedVersion(rootfs: File, pkg: String): String? =
+        CoreNative.op("software.installed_version", rootfs.absolutePath, pkg, null, null)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+
+    /**
+     * 为登记的第三方官方 apt Agent 准备签名密钥与软件源（当前仅 claude-code）。
+     * 下载/OpenPGP 指纹校验/受控落盘全在 Rust；失败原样上抛，不静默降级。
+     * 返回是否实际写入或修复了源文件。
+     */
+    fun ensureAptRepo(rootfs: File, pkg: String): Boolean {
+        val res = CoreNative.opResult(
+            "software.ensure_apt_repo",
+            rootfs.absolutePath,
+            pkg,
+            CoreNative.DYNAMIC_PROXY,
+            null,
+        )
+        if (!res.ok) throw IllegalStateException(res.error ?: "准备 apt 官方软件源失败")
+        return res.value == "1"
+    }
+
+    /** 卸载后移除本应用写入的官方 apt 源与 keyring（不碰其它 apt 源）。 */
+    fun removeAptRepo(rootfs: File, pkg: String) {
+        val res = CoreNative.opResult(
+            "software.remove_apt_repo",
+            rootfs.absolutePath,
+            pkg,
+            null,
+            null,
+        )
+        if (!res.ok) throw IllegalStateException(res.error ?: "移除 apt 官方软件源失败")
+    }
+
     /** apt 超时/被中断后自动尝试 `dpkg --configure -a`，避免留下半配置包。 */
     suspend fun recoverDpkgAfterTimeout(
         context: Context,

@@ -1454,3 +1454,23 @@ Compose UI / Android 壳（Kotlin）
 - **G3 色彩链路回归测试**：`rust/vt` OSC 查询单测（见 G1）；`rust/zd_vseat/src/ldisc.rs` 新增 `escape_sequences_pass_through_untouched`（真彩 SGR/OSC 字节在 raw 与 canonical 行规程下原样透传、OPOST 只加 \r 不动 ESC；`zd_vseat` 47 passed）。
 - **产物重编**（Windows rustc 1.99.0-gnu + NDK r27.2.12479018，16KB 页对齐，`--remap-path-prefix` 清理构建路径）：生产 `libzd_jni.so` 9,677,024 B / `1bc2d402…3564`、QA 9,634,768 B / `9a56a785…913d`（源码指纹 `zd-jni-source:1d9652e0…b739`），PROVENANCE §4 两行同步；`libzd_sv.so` / `libzd_sv_launch.so` 未动（zd_sv/zd_sv_launch 本次无改动）。
 - **验证**：本机 `zd_vt` 99 passed、`zd_vseat` 47 passed；`check-security-gates.py`、`check-unsafe.py`（605 处）、`check-purity-and-deps.py`、`jni_bridge_manifest.py --check` 全过。本机 Windows 因 host 工具链缺 `as.exe`（windows-sys 导入库需 dlltool）无法跑 `rust/core` 测试——G2 的 golden 比对与 ops 断言由 CI（ubuntu）`cargo test` 定论。真机未跑（OSC 查询响应的 guest 侧行为待真机验收）。versionCode/versionName 未改、未打 tag、未发版。
+
+### 6.70 Agent 页 Claude Code 切官方签名 apt 包渠道（2027-01-02，rebase 基线 `3efaf73`）
+
+- **合并说明**：上游 `572740c` 已占用 `§6.69`（主题色彩查询闭环），本批顺延为 `§6.70`；rebase 期间上游又提交 `45e24c2`（修正 `runtime_launch` 环境数断言并重编），本批回基到 `45e24c2` 后重新编译产物，并顺延回基到 `3efaf73`（仅 README 状态区文档改动）；冲突仅 `PROVENANCE.md` 与两个 `libzd_jni.so`。最终 diff 不含 `rust/core/src/runtime_launch.rs`（采用上游修正版）。
+- **需求**：用户确认三个 Agent 中只有 Claude Code 有官方 `.deb` 分发后，要求把 Agent 页 Claude Code 从官方 curl 安装脚本改为官方签名 apt / `.deb` 包安装与卸载。
+- **Rust（`rust/core`）**：
+  - 新增 `aptrepo.rs`：固定登记表仅允许 `claude-code`；`ensure_agent_repo(rootfs, pkg, proxy)` 从 `https://downloads.claude.ai/keys/claude-code.asc` 下载官方签名密钥（经 `zdhttp::fetch_bytes`），内置指纹 `31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE`，成功后才写入受控 keyring `etc/apt/keyrings/claude-code.asc` 与 `etc/apt/sources.list.d/claude-code.list`（`deb [signed-by=...] https://downloads.claude.ai/claude-code/apt/stable stable main`，0644）；已有密钥指纹匹配时跳过下载。`remove_agent_repo` 只删这两个受控文件，缺失忽略、遇目录拒绝、遇软链不跟随。内置纯 std OpenPGP ASCII armor + CRC24 + 首公钥包 v4 指纹（SHA-1）校验。
+  - `rootfs_overlay.rs` 新增 `write_managed_bytes`（同内容同权限跳过、父目录逐段拒软链、原子替换软链目标、目标为目录报错）；`software.rs` 新增 `installed_version`（读 dpkg status）、`software.installed_version`/`software.ensure_apt_repo`/`software.remove_apt_repo` 调度；`agents.rs` 对 `channel=="apt"` 且 `aptPackage` 非法的条目剔除；`ed25519.rs` 真实清单验签回归锁同步新签名。
+  - 单测覆盖离线测试公钥的 armor/CRC24/v4 指纹、已有匹配 key 跳过、移除 source/key、目录/未知包拒绝、清单清洗、dpkg 版本读取；最终树 `rust/core` 342 passed + 3 ignored + 集成 5 passed，`rust/vt` 99 passed、`rust/zd_vseat` 57 passed、`rust/zdjni` 25 passed。
+- **清单**：`rootfs/agents.json` Claude 条目改 `channel=apt`、`aptPackage=claude-code`、`version=2027.01.02`、`entry=/usr/bin/claude`、`files=[]`，移除 `installCmd`；`rootfs/agents.json.sig` 用发布侧 Ed25519 密钥重签并通过 `sign-agents-manifest.py --verify`（正文 SHA-256 `54683669…844f0`）。
+- **Kotlin**：
+  - `SoftwareNative` 新增 `installedVersion`/`ensureAptRepo`/`removeAptRepo` 薄桥。
+  - `AppState.agents` 合并签名清单与出厂 Claude 时查询 dpkg 版本；删除 `claude-code → @anthropic-ai/claude-code` npm 隐式映射；出厂 Claude 配置改为 apt 渠道并兼容旧脚本安装路径识别。
+  - `AgentCardsScreen` apt 分支：先 `SoftwareNative.ensureAptRepo` 准备官方源，再 `SoftwareNative.plan(rootfs, "update_lists")` + `GuestExec.run(..., 300_000)`，失败显式报错不降级到 curl；已装则 `update`，未装或旧脚本迁移走 `install`；超时复用 `recoverDpkgAfterTimeout`；成功后以 `installedVersion != null` 校验并清理旧脚本 home 路径；卸载仅对 dpkg 已装包执行 `apt purge`，随后 `removeAptRepo` 并清理旧脚本。
+  - `AgentManifest` 缓存键升为 `verified_body_v2`/`verified_at_v2`，强制重拉签名清单，避免旧缓存 script 渠道覆盖出厂 apt 配置；`AgentRepository.recordVersion` 对 apt 渠道按清单版本记账，避免 dpkg 真实版本（如 `2.1.x`）导致更新按钮常亮。
+  - `AgentCardWiringGateTest` 新增 Claude 官方 apt 渠道静态门禁；`AgentInstaller.SCRIPT_URLS` 保留 Claude 脚本映射仅用于旧缓存清单回退。
+- **产物与门禁**：
+  - 云主机 rustc 1.101.0 + NDK r27c 在 rebase 后最终树（`45e24c2` 之上）重编：生产 `libzd_jni.so` 9,709,424 B / SHA-256 `f53cf69beac6528635d6f8ccc5c96d6f4aa2dfbcf1abb4365bd37b5982e61ecc`；QA `vseatqa/libzd_jni.so` 9,668,368 B / SHA-256 `6fe90855bcbe42121dec01d1d561b9e4857191e9e3e5f111a33c5cd7fdfae417`；两者源码指纹 `zd-jni-source:b2c1616074b8f4b777d810b17bfa09d565dbcd4315d68423b9d9b5714c42b76a`，4 个 `PT_LOAD` 均 `p_align=0x4000`；`PROVENANCE.md` §4 同步，`libzd_sv_launch.so` 未改。
+  - 验证：`check-security-gates.py`、`check-unsafe.py`、`check-purity-and-deps.py`、`jni_bridge_manifest.py --check`、`zd-sv/check-declarations.sh`、`check_jni_signatures.py`、`git diff --check` 通过；Kotlin 编译/单测由 CI 验证（云主机无 Android SDK）。
+- **边界与未验**：云主机访问 `https://downloads.claude.ai/keys/claude-code.asc` 返回 503 上游超时，无法在云主机实测真实官方密钥下载、真实 apt 仓库解析/安装与 arm64 包内容；现有检测以 dpkg status 为准，`entry=/usr/bin/claude` 为官方文档假设，待可联网环境/真机验；未重建/签发 rootfs（A9 留账）；未改 `versionCode`/`versionName`、未打 tag/发 Release。

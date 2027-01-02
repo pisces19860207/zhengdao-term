@@ -62,6 +62,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.file.Files
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -170,10 +171,43 @@ internal fun AgentCardsContent() {
                     "apt" -> {
                         val pkg = agent.aptPackage?.takeIf { it.isNotBlank() }
                             ?: error("清单缺少 aptPackage")
-                        val action = if (isUpdate) "update" else "install"
+                        // 第三方官方源（如 Claude Code 的 Anthropic apt 仓）先由 Rust 下载密钥、
+                        // 校验 OpenPGP 指纹并写入受控 keyring/source，失败直接上抛不降级。
+                        withContext(Dispatchers.IO) {
+                            val changed = SoftwareNative.ensureAptRepo(rootfs, pkg)
+                            if (changed) {
+                                mainHandler.post {
+                                    logText = (logText + "[apt] 已写入 $pkg 官方签名源与密钥\n").takeLast(12_000)
+                                }
+                            }
+                        }
+                        // 先刷新软件包索引：rootfs 镜像默认不带完整 apt lists，且新源必须 update 才可见。
+                        val updateLists = SoftwareNative.plan(rootfs, "update_lists")
+                            ?: error("无法生成 apt 更新软件源命令")
+                        mainHandler.post {
+                            statusLine = "正在刷新软件源…"
+                            logText = (logText + "$ ${updateLists.joinToString(" ")}\n").takeLast(12_000)
+                        }
+                        val updateRes = GuestExec.run(context, updateLists, 300_000L) { out ->
+                            mainHandler.post { logText = (logText + out).takeLast(12_000) }
+                        }
+                        if (!updateRes.ok) {
+                            error(
+                                updateRes.error ?: "apt-get update 失败（退出码 ${updateRes.code}" +
+                                    "${if (updateRes.timedOut) "，超时" else ""}）"
+                            )
+                        }
+                        mainHandler.post {
+                            statusLine = (if (isUpdate) "正在更新 " else "正在安装 ") + agent.name + "…"
+                        }
+                        // 旧版脚本安装没有 dpkg 记录：此时「更新」应是首次 apt 安装，不是 --only-upgrade。
+                        val pkgInstalled = withContext(Dispatchers.IO) {
+                            SoftwareNative.installedVersion(rootfs, pkg) != null
+                        }
+                        val action = if (isUpdate && pkgInstalled) "update" else "install"
                         val argv = SoftwareNative.plan(rootfs, action, pkg)
                             ?: error("无法生成 apt 命令（$action $pkg）")
-                        mainHandler.post { logText += "$ ${argv.joinToString(" ")}\n" }
+                        mainHandler.post { logText = (logText + "$ ${argv.joinToString(" ")}\n").takeLast(12_000) }
                         val res = GuestExec.run(context, argv, 900_000L) { out ->
                             mainHandler.post { logText = (logText + out).takeLast(12_000) }
                         }
@@ -189,12 +223,22 @@ internal fun AgentCardsContent() {
                         if (!res.ok) {
                             error(res.error ?: "apt 执行失败（退出码 ${res.code}${if (res.timedOut) "，超时" else ""}）")
                         }
+                        val installedVer = withContext(Dispatchers.IO) {
+                            SoftwareNative.installedVersion(rootfs, pkg)
+                        } ?: error("apt 已退出 0，但 dpkg 未发现 $pkg（安装未生效）")
+                        if (agent.id == "claude-code") {
+                            val cleaned = withContext(Dispatchers.IO) { cleanupLegacyClaudeScript(home) }
+                            if (cleaned.isNotBlank()) {
+                                mainHandler.post { logText = (logText + cleaned + "\n").takeLast(12_000) }
+                            }
+                        }
                         val cmdName = agent.launchCmd.substringBefore(' ').trim().substringAfterLast('/')
                         val rec = AgentStore.Record(
                             channel = "apt",
-                            version = agent.version ?: "installed",
+                            version = agent.version ?: installedVer,
                             entry = agent.entry ?: "/usr/bin/$cmdName",
-                            files = agent.files,
+                            // apt 包的文件归 dpkg 管理；卸载只由 apt purge 负责，不交给 AgentStore 删。
+                            files = emptyList(),
                             configs = agent.configs,
                         )
                         if (!AgentStore.put(home, agent.id, rec)) error("写入安装记录失败")
@@ -289,22 +333,40 @@ internal fun AgentCardsContent() {
         scope.launch {
             try {
                 if (agent.channel == "apt" && !agent.aptPackage.isNullOrBlank()) {
-                    val argv = SoftwareNative.plan(rootfs, "uninstall", agent.aptPackage)
-                        ?: error("无法生成 apt 卸载命令")
-                    mainHandler.post { logText += "$ ${argv.joinToString(" ")}\n" }
-                    val res = GuestExec.run(context, argv, 900_000L) { out ->
-                        mainHandler.post { logText = (logText + out).takeLast(12_000) }
+                    val pkg = agent.aptPackage
+                    val pkgInstalled = withContext(Dispatchers.IO) {
+                        SoftwareNative.installedVersion(rootfs, pkg) != null
                     }
-                    if (res.timedOut) {
-                        mainHandler.post { logText = (logText + "\n[恢复] 卸载超时，尝试 dpkg --configure -a…\n").takeLast(12_000) }
-                        val recovered = SoftwareNative.recoverDpkgAfterTimeout(context, rootfs) { chunk ->
-                            mainHandler.post { logText = (logText + chunk).takeLast(12_000) }
+                    if (pkgInstalled) {
+                        val argv = SoftwareNative.plan(rootfs, "uninstall", pkg)
+                            ?: error("无法生成 apt 卸载命令")
+                        mainHandler.post { logText += "$ ${argv.joinToString(" ")}\n" }
+                        val res = GuestExec.run(context, argv, 900_000L) { out ->
+                            mainHandler.post { logText = (logText + out).takeLast(12_000) }
                         }
+                        if (res.timedOut) {
+                            mainHandler.post { logText = (logText + "\n[恢复] 卸载超时，尝试 dpkg --configure -a…\n").takeLast(12_000) }
+                            val recovered = SoftwareNative.recoverDpkgAfterTimeout(context, rootfs) { chunk ->
+                                mainHandler.post { logText = (logText + chunk).takeLast(12_000) }
+                            }
+                            mainHandler.post {
+                                logText = (logText + if (recovered) "[恢复] dpkg --configure -a 完成\n" else "[恢复] dpkg --configure -a 失败，可在终端手动执行\n").takeLast(12_000)
+                            }
+                        }
+                        if (!res.ok) error(res.error ?: "apt 卸载失败（退出码 ${res.code}）")
+                    } else {
                         mainHandler.post {
-                            logText = (logText + if (recovered) "[恢复] dpkg --configure -a 完成\n" else "[恢复] dpkg --configure -a 失败，可在终端手动执行\n").takeLast(12_000)
+                            logText = (logText + "dpkg 中未发现 $pkg（可能是旧脚本安装），跳过 apt 卸载\n").takeLast(12_000)
                         }
                     }
-                    if (!res.ok) error(res.error ?: "apt 卸载失败（退出码 ${res.code}）")
+                    // 卸载成功后移除本应用写入的官方源/密钥，避免之后每次 apt update 都被第三方源拖累。
+                    withContext(Dispatchers.IO) { SoftwareNative.removeAptRepo(rootfs, pkg) }
+                    if (agent.id == "claude-code") {
+                        val cleaned = withContext(Dispatchers.IO) { cleanupLegacyClaudeScript(home) }
+                        if (cleaned.isNotBlank()) {
+                            mainHandler.post { logText = (logText + cleaned + "\n").takeLast(12_000) }
+                        }
+                    }
                     if (clearConfig) {
                         withContext(Dispatchers.IO) { AgentStore.uninstall(home, rootfs, agent.id, true) }
                             ?: error("按清单清理配置失败")
@@ -450,7 +512,12 @@ internal fun AgentCardsContent() {
                 } else {
                     "该 Agent 没有登记额外配置目录，仅删除程序文件。"
                 }
-                Text("将按 installed.json 清单删除已安装文件。$cfgHint")
+                val lead = if (target.channel == "apt" && !target.aptPackage.isNullOrBlank()) {
+                    "将用 apt 卸载软件包 ${target.aptPackage} 并移除本应用写入的官方软件源。"
+                } else {
+                    "将按 installed.json 清单删除已安装文件。"
+                }
+                Text(lead + cfgHint)
             },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -485,6 +552,34 @@ internal fun AgentCardsContent() {
             },
         )
     }
+}
+
+/**
+ * 迁移清理：旧版官方脚本把入口与版本二进制放在 /root/.local/bin/claude 与
+ * /root/.local/share/claude；切到 apt 后清掉它们，避免 PATH 抢先旧二进制或重复占盘。
+ * 只动这两个固定位置，不碰 ~/.claude 配置；软链不跟随删除。
+ */
+private fun cleanupLegacyClaudeScript(home: File): String {
+    val cleaned = ArrayList<String>()
+    val entry = File(home, ".local/bin/claude")
+    if (runCatching { Files.deleteIfExists(entry.toPath()) }.getOrDefault(false)) {
+        cleaned += "/root/.local/bin/claude"
+    }
+    val data = File(home, ".local/share/claude")
+    val path = data.toPath()
+    when {
+        Files.isSymbolicLink(path) -> {
+            if (runCatching { Files.deleteIfExists(path) }.getOrDefault(false)) {
+                cleaned += "/root/.local/share/claude（旧链接）"
+            }
+        }
+        Files.isDirectory(path, java.nio.file.LinkOption.NOFOLLOW_LINKS) -> {
+            if (runCatching { data.deleteRecursively() }.getOrDefault(false)) {
+                cleaned += "/root/.local/share/claude"
+            }
+        }
+    }
+    return if (cleaned.isEmpty()) "" else "已清理旧版 Claude 脚本安装：${cleaned.joinToString("、")}"
 }
 
 @Composable

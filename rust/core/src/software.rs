@@ -241,6 +241,23 @@ fn validate_pkg_name(pkg: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 查询已安装 apt 包的 dpkg 版本；未安装返回空串（与调用失败区分）。
+pub fn installed_version(rootfs: &Path, pkg: &str) -> Result<String, String> {
+    let pkg = pkg.trim();
+    validate_pkg_name(pkg)?;
+    let status_path = rootfs.join("var/lib/dpkg/status");
+    let status = fs::read_to_string(&status_path).map_err(|e| format!("读取 dpkg 状态失败: {e}"))?;
+    let key = base_key(pkg);
+    let packages = parse_dpkg_status(&status);
+    if let Some(p) = packages.iter().find(|p| p.name == pkg) {
+        return Ok(p.version.clone());
+    }
+    if let Some(p) = packages.iter().find(|p| base_key(&p.name) == key) {
+        return Ok(p.version.clone());
+    }
+    Ok(String::new())
+}
+
 /// 生成管理面板可执行的 guest argv（每行一个参数；第一行是绝对路径程序）。
 /// action: install / uninstall / update / update_lists / search / repair
 pub fn plan_action(rootfs: &Path, action: &str, arg: &str) -> Result<Vec<String>, String> {
@@ -343,6 +360,21 @@ pub fn dispatch(
             }
             Ok(argv.join("\n"))
         })()),
+        "software.installed_version" => Some((|| {
+            let rootfs = a.filter(|s| !s.is_empty()).ok_or("rootfs 为空")?;
+            let pkg = b.filter(|s| !s.is_empty()).ok_or("软件包为空")?;
+            installed_version(Path::new(rootfs), pkg)
+        })()),
+        "software.ensure_apt_repo" => Some((|| {
+            let rootfs = a.filter(|s| !s.is_empty()).ok_or("rootfs 为空")?;
+            let pkg = b.filter(|s| !s.is_empty()).ok_or("软件包为空")?;
+            crate::aptrepo::ensure_agent_repo(Path::new(rootfs), pkg, c.filter(|s| !s.is_empty()))
+        })()),
+        "software.remove_apt_repo" => Some((|| {
+            let rootfs = a.filter(|s| !s.is_empty()).ok_or("rootfs 为空")?;
+            let pkg = b.filter(|s| !s.is_empty()).ok_or("软件包为空")?;
+            crate::aptrepo::remove_agent_repo(Path::new(rootfs), pkg)
+        })()),
         _ => None,
     }
 }
@@ -401,5 +433,17 @@ Package: nodejs\nStatus: deinstall ok config-files\nPriority: optional\nSection:
         assert!(plan_action(&root, "install", "a;rm").is_err());
         let repair = plan_action(&root, "repair", "").unwrap();
         assert_eq!(repair, ["/usr/bin/dpkg", "--configure", "-a"]);
+    }
+
+    #[test]
+    fn installed_version_reads_only_installed_packages() {
+        let root = tmp("ver");
+        fs::write(root.join("var/lib/dpkg/status"), STATUS).unwrap();
+        assert_eq!(installed_version(&root, "ripgrep").unwrap(), "14.1.1");
+        assert_eq!(installed_version(&root, "claude-code").unwrap(), "");
+        assert_eq!(installed_version(&root, "nodejs").unwrap(), "");
+        assert!(installed_version(&root, "--help").is_err());
+        #[cfg(not(windows))]
+    let _ = fs::remove_dir_all(&root);
     }
 }

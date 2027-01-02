@@ -20,6 +20,7 @@ pub mod acpfs;
 #[cfg(target_os = "android")]
 pub mod android_jni;
 pub mod acpsession;
+pub mod aptrepo;
 pub mod acpterm;
 pub mod dirsize;
 pub mod docx;

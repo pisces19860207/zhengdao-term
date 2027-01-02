@@ -212,6 +212,9 @@ pub fn parse_manifest(text: &str) -> Result<String, String> {
         let acp = if acp_raw.trim().is_empty() { None } else { Some(acp_raw.as_str()) };
         let apt_raw = jstr(obj_get(item, "aptPackage"));
         let apt = if safe_apt(&apt_raw) { Some(apt_raw.as_str()) } else { None };
+        if channel == "apt" && apt.is_none() {
+            continue;
+        }
         let dir_raw = jstr(obj_get(item, "installDir"));
         let dir_trim = dir_raw.trim_end_matches('/');
         let install_dir = if dir_trim.starts_with("/root/") && !dir_trim.contains("..") {
@@ -429,7 +432,7 @@ mod tests {
 
     #[test]
     fn channel_defaults_to_script_and_apt_allows_missing_install() {
-        let text = r#"{"agents":[{"id":"one","name":"One","channel":"weird","installCmd":"x"},{"id":"apt1","name":"Apt","channel":"apt","aptPackage":"jq"}]}"#;
+        let text = r#"{"agents":[{"id":"one","name":"One","channel":"weird","installCmd":"x"},{"id":"apt1","name":"Apt","channel":"apt","aptPackage":"jq"},{"id":"apt-bad","name":"Bad","channel":"apt"}]}"#;
         let out = parse_manifest(text).unwrap();
         let v = parse_json(&out, "out").unwrap();
         let arr = match v { J::Arr(a) => a, _ => panic!() };
@@ -437,6 +440,7 @@ mod tests {
         assert_eq!(jstr(obj_get(&arr[0], "channel")), "script");
         assert_eq!(jstr(obj_get(&arr[1], "channel")), "apt");
         assert_eq!(jstr(obj_get(&arr[1], "aptPackage")), "jq");
+        assert_eq!(jstr(obj_get(&arr[1], "installCmd")), "");
     }
 
     #[test]

@@ -21,8 +21,10 @@ object AgentManifest {
 
     private const val TAG = "AgentManifest"
     private const val PREFS = "zhengdao-agents-manifest"
-    private const val KEY_BODY = "verified_body"
-    private const val KEY_TIME = "verified_at"
+    // 2027-01-02：Claude Code 切官方 apt 渠道；旧缓存里的 script 渠道会继续覆盖出厂版，
+    // 故换缓存键强制升级后重新拉取新签名清单（拉取失败则回退出厂版 apt 配置）。
+    private const val KEY_BODY = "verified_body_v2"
+    private const val KEY_TIME = "verified_at_v2"
     private const val TTL_MS = 6 * 60 * 60 * 1000L
 
     /**

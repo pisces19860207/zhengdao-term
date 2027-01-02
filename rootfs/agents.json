@@ -5,14 +5,14 @@
     {
       "id": "claude-code",
       "name": "Claude Code",
-      "desc": "Anthropic 官方编程助手，官方账号登录即用",
-      "channel": "script",
-      "version": "2026.12.19",
+      "desc": "Anthropic 官方编程助手，官方 apt 包安装，官方账号登录即用",
+      "channel": "apt",
+      "version": "2027.01.02",
       "launchCmd": "claude",
       "acpCmd": "claude-code-acp",
-      "installCmd": "curl -fsSL https://claude.ai/install.sh | bash",
-      "entry": "/root/.local/bin/claude",
-      "files": ["/root/.local/bin/claude"],
+      "aptPackage": "claude-code",
+      "entry": "/usr/bin/claude",
+      "files": [],
       "configs": ["/root/.claude"]
     },
     {

@@ -86,6 +86,24 @@ class AgentCardWiringGateTest {
     }
 
     @Test
+    fun `Claude Code 走官方 apt 包而不是 curl 脚本`() {
+        val appState = read("src/main/kotlin/com/example/zhengdao/ui/AppState.kt")
+        assertTrue("出厂 Claude Code 必须走 apt 渠道", appState.contains("aptPackage = \"claude-code\""))
+        assertFalse("出厂 Claude Code 不应再内置 claude.ai 安装脚本", appState.contains("https://claude.ai/install.sh"))
+        val manifest = listOf(File("rootfs/agents.json"), File("../rootfs/agents.json"))
+            .firstOrNull { it.isFile }?.readText() ?: error("找不到 rootfs/agents.json")
+        assertTrue("签名清单 Claude Code 必须走 apt 渠道", manifest.contains("\"channel\": \"apt\""))
+        assertTrue("签名清单 Claude Code 必须声明 aptPackage", manifest.contains("\"aptPackage\": \"claude-code\""))
+        assertFalse("签名清单不应再含 claude.ai 安装脚本", manifest.contains("https://claude.ai/install.sh"))
+        val screen = read("src/main/kotlin/com/example/zhengdao/term/AgentCardsScreen.kt")
+        assertTrue("apt 安装前必须准备官方签名源", screen.contains("SoftwareNative.ensureAptRepo("))
+        assertTrue("apt 卸载后必须移除本应用写入的官方源", screen.contains("SoftwareNative.removeAptRepo("))
+        assertTrue("apt 安装/更新前必须刷新软件源", screen.contains("SoftwareNative.plan(rootfs, \"update_lists\")"))
+        val sw = read("src/main/kotlin/com/example/zhengdao/terminal/SoftwareNative.kt")
+        assertTrue("SoftwareNative 必须桥接 Rust 官方源操作", sw.contains("software.ensure_apt_repo"))
+    }
+
+    @Test
     fun `安装失败提示指向终端首页的安装卡`() {
         val installer = read("src/main/kotlin/com/example/zhengdao/ui/AgentInstaller.kt")
         assertTrue(
