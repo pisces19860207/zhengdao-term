@@ -81,6 +81,7 @@ pub const NR_GETDENTS64: i64 = 61;
 pub const NR_GETEGID: i64 = 177;
 pub const NR_GETEUID: i64 = 175;
 pub const NR_GETGID: i64 = 176;
+pub const NR_GETGROUPS: i64 = 158;
 pub const NR_GETPEERNAME: i64 = 205;
 pub const NR_GETPID: i64 = 172;
 pub const NR_GETRESGID: i64 = 150;

@@ -14,10 +14,9 @@
 //! 256 位算术 `[u64; 4]`（模 p = 2^255 - 19 的域运算 + 子群阶 L 的约减）。
 //! 常量构造、公式与 RFC 8032 逐项对应，行为与之前 `BigUint` 版逐位一致。
 //!
-//! 已知边界：采用 RFC 8032 §5.1.7 允许的**朴素判定式**（S·B == R + h·A），不做小阶点拒绝
-//! —— 全零公钥/签名（阶为 4 的小阶点）会判通过；本项目公钥固化在 APK 内、攻击者只能控制
-//! R/S 而无法指定 A，故该路径不可达。语义与 Kotlin 版保持逐位一致，回归锁见本文件单测
-//! 与 ERRATA E-051。
+//! 严格判定：S·B == R + h·A，且 `S < L`（拒绝非规范 S）、公钥 A 与签名 R 均拒绝小阶点
+//! （[8]A / [8]R 为无穷远点，覆盖全零与单位元等退化输入），点编码拒绝非规范 y >= p。
+//! 回归锁见本文件单测与 ERRATA E-051。
 
 use crate::hexcodec;
 use sha2::{Digest, Sha512};
@@ -396,6 +395,16 @@ fn scalar_bytes_le(v: &U256) -> [u8; 32] {
     out
 }
 
+/// 小阶点判定：[8]P == 无穷远点。对 Ed25519 的余因子 8，三倍点即可覆盖
+/// 阶为 1/2/4/8 的所有退化点（全零公钥/签名、单位元等），用于严格验签拒绝。
+fn is_small_order(point: &Point) -> bool {
+    let mut q = *point;
+    for _ in 0..3 {
+        q = pt_add(&q, &q);
+    }
+    pt_equal(&q, &Point::identity())
+}
+
 /// 投影坐标相等判定（X1·Z2 == X2·Z1 且 Y1·Z2 == Y2·Z1）。
 fn pt_equal(a: &Point, b: &Point) -> bool {
     mul_mod(&a.x, &b.z) == mul_mod(&b.x, &a.z)
@@ -453,7 +462,8 @@ fn decode_point(bytes: &[u8]) -> Option<Point> {
 /// 验签：`pub_key` 32 字节、`sig` 64 字节（R‖S）、`msg` 任意长度。
 ///
 /// 判定式：S·B == R + h·A，其中 h = SHA512(R‖A‖M) mod L。
-/// 任何参数非法或验签不过都返回 `false`——**绝不 panic 跨 FFI**（规范 #1）。
+/// 拒绝非规范 S（>= L）与小阶点 A/R；任何参数非法或验签不过都返回 `false`——
+/// **绝不 panic 跨 FFI**（规范 #1）。
 pub fn verify(pub_key: &[u8], sig: &[u8], msg: &[u8]) -> bool {
     if pub_key.len() != 32 || sig.len() != 64 {
         return false;
@@ -466,10 +476,16 @@ pub fn verify(pub_key: &[u8], sig: &[u8], msg: &[u8]) -> bool {
         Some(v) => v,
         None => return false,
     };
+    if is_small_order(&a) {
+        return false;
+    }
     let r = match decode_point(&sig[..32]) {
         Some(v) => v,
         None => return false,
     };
+    if is_small_order(&r) {
+        return false;
+    }
     let s = match le_to_uint(&sig[32..]) {
         Some(v) => v,
         None => return false,
@@ -563,8 +579,6 @@ mod tests {
         }
     }
 
-    /// 已知边界（与 Kotlin 版逐位一致）：全零公钥/签名解出来的都是阶为 4 的小阶点，
-    /// RFC 8032 §5.1.7 允许的朴素判定式（S·B == R + h·A）在这个退化输入上会**通过**。
     #[test]
     fn sub_mod_任意大数不下溢panic() {
         let one = super::U256::from_u64(1);
@@ -575,8 +589,51 @@ mod tests {
     }
 
     #[test]
-    fn 全零退化输入_朴素判定式通过_已知边界() {
-        assert!(verify(&[0u8; 32], &[0u8; 64], b"x"));
+    fn 小阶点退化输入_严格验签拒绝() {
+        // 全零公钥/签名：A、R 都是阶 4 小阶点，朴素判定式会通过，严格验签必须拒绝。
+        assert!(!verify(&[0u8; 32], &[0u8; 64], b"x"));
+        // 单位元点（y=1, x=0）作为公钥/R，同样是小阶点。
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        let mut sig = [0u8; 64];
+        sig[..32].copy_from_slice(&identity);
+        assert!(!verify(&identity, &sig, b"x"));
+    }
+
+    #[test]
+    fn 非规范s与边界长度_一律拒绝() {
+        let pub_key = h2b("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        let sig = h2b(
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155\
+             5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+        );
+        assert!(verify(&pub_key, &sig, b""));
+        // S + L：与合法 S 同余、但超出 L，属于非规范标量编码，必须拒绝。
+        let non_canonical_s = h2b(
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155\
+             4c8c7872aa064e049dbb3013fbf29380d25bf5f0595bbe24655141438e7a101b",
+        );
+        assert!(!verify(&pub_key, &non_canonical_s, b""));
+        // S == L 边界同样拒绝。
+        let s_eq_l = h2b(
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155\
+             edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010",
+        );
+        assert!(!verify(&pub_key, &s_eq_l, b""));
+        // 截断/超长签名与公钥、非规范 y>=p 点编码均拒绝且不 panic。
+        for len in [0usize, 1, 31, 32, 33, 63, 65, 128] {
+            assert!(!verify(&pub_key, &vec![0u8; len], b""));
+            assert!(!verify(&vec![0u8; len], &sig, b""));
+        }
+        let non_canonical_pub = h2b("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f");
+        assert!(!verify(&non_canonical_pub, &sig, b""));
+        // R/S 任一比特翻转都必须失败。
+        let mut bad_r = sig.clone();
+        bad_r[0] ^= 1;
+        assert!(!verify(&pub_key, &bad_r, b""));
+        let mut bad_s = sig.clone();
+        bad_s[32] ^= 1;
+        assert!(!verify(&pub_key, &bad_s, b""));
     }
 
     /// 真实出厂清单（rootfs/agents.json + 发布侧 Ed25519 签名）回归锁：

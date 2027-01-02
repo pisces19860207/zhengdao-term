@@ -511,16 +511,23 @@ impl Emulator {
         self.parser = Some(parser);
     }
 
-    /// 把宿主粘贴的文本写入子进程（换行统一为 CR；括号粘贴模式下加 200~ / 201~ 包裹）。
-    pub fn paste(&mut self, text: &str) {
+    /// 按当前终端模式准备粘贴载荷：换行统一为 CR；括号粘贴模式下外包 200~ / 201~。
+    ///
+    /// 供宿主分块写入线程先取载荷、再异步写回串口，避免把大段粘贴阻塞在 UI 线程，
+    /// 同时与 `paste()` 共用同一份换行/括号粘贴语义（不把原始多选题/换行直接灌给 PTY）。
+    pub fn paste_payload(&self, text: &str) -> String {
         let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
         if self.bracketed_paste {
-            self.output.write(b"\x1b[200~");
-            self.output.write(normalized.as_bytes());
-            self.output.write(b"\x1b[201~");
+            format!("\x1b[200~{}\x1b[201~", normalized)
         } else {
-            self.output.write(normalized.as_bytes());
+            normalized
         }
+    }
+
+    /// 把宿主粘贴的文本写入子进程（换行统一为 CR；括号粘贴模式下加 200~ / 201~ 包裹）。
+    pub fn paste(&mut self, text: &str) {
+        let payload = self.paste_payload(text);
+        self.output.write(payload.as_bytes());
     }
 
     /// 向子进程上报鼠标事件。`mouse_button` 与视图层常量一致：
@@ -2123,7 +2130,8 @@ impl Emulator {
             None => return,
         };
         if payload == "?" {
-            self.output.paste_from_clipboard();
+            // 安全加固：禁止前台 guest 通过 OSC 52 `?` 主动读取宿主剪贴板。
+            // 读剪贴板只能由用户显式交互（长按/菜单/快捷键）触发，guest 发来的请求直接忽略。
             return;
         }
         let bytes = payload.as_bytes();

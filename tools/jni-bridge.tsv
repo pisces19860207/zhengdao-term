@@ -32,6 +32,7 @@ nativeAppend	(J[BI)V	external fun nativeAppend(handle: Long, buffer: ByteArray, 
 nativeResize	(JIIII)V	external fun nativeResize(handle: Long, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int)	rust/zdjni/src/term_api.rs	term：终端仿真引擎
 nativeReset	(J)V	external fun nativeReset(handle: Long)	rust/zdjni/src/term_api.rs	term：终端仿真引擎
 nativePaste	(JLjava/lang/String;)V	external fun nativePaste(handle: Long, text: String)	rust/zdjni/src/term_api.rs	term：终端仿真引擎
+nativePreparePaste	(JLjava/lang/String;)Ljava/lang/String;	external fun nativePreparePaste(handle: Long, text: String): String?	rust/zdjni/src/term_api.rs	term：终端仿真引擎
 nativeSendMouseEvent	(JIIIZ)V	external fun nativeSendMouseEvent(handle: Long, mouseButton: Int, column: Int, row: Int, pressed: Boolean)	rust/zdjni/src/term_api.rs	term：终端仿真引擎
 nativeUpdateClient	(JLjava/lang/Object;)V	external fun nativeUpdateClient(handle: Long, client: Any?)	rust/zdjni/src/term_api.rs	term：终端仿真引擎
 nativeSetCursorStyle	(JI)V	external fun nativeSetCursorStyle(handle: Long, style: Int)	rust/zdjni/src/term_api.rs	term：终端仿真引擎

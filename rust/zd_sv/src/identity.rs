@@ -62,6 +62,30 @@ pub fn fixup_stat_result(nr: i64, ret: i64, guest_ptr: u64) -> i64 {
     ret
 }
 
+/// fake-root 下虚拟补充组列表：只含 gid 0（与 getgid/egid 全零一致），
+/// 不把宿主真实补充组列表透传给 guest。
+pub const FAKE_GROUPS_COUNT: i64 = 1;
+
+/// fake-root getgroups(2)：size == 0 返回组数；size > 0 写入 guest 指针并返回组数；
+/// 负 size → EINVAL，空/不可写 list → EFAULT。
+pub fn getgroups_guest(size: u64, listp: u64) -> i64 {
+    let n = size as u32 as i32;
+    if n < 0 {
+        return -(abi::EINVAL as i64);
+    }
+    if n == 0 {
+        return FAKE_GROUPS_COUNT;
+    }
+    if listp == 0 {
+        return -(abi::EFAULT as i64);
+    }
+    let gid = 0u32;
+    if userptr::user_write(listp as usize, &gid.to_le_bytes()) != 0 {
+        return -(abi::EFAULT as i64);
+    }
+    FAKE_GROUPS_COUNT
+}
+
 /// C `identity_validate_setgroups`（zd_sv.c:4951）。
 pub fn validate_setgroups(size: u64, listp: u64) -> i64 {
     // Production zd_proot -0 treats a well-formed setgroups call as success.
@@ -278,6 +302,15 @@ pub fn fstat_guest(fd: i32, ustat: u64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn getgroups_guest_bounds() {
+        // 查询组数（size=0）：返回 1（仅 gid 0）；负 size → EINVAL；空/越界 list → EFAULT。
+        assert_eq!(getgroups_guest(0, 0), FAKE_GROUPS_COUNT);
+        assert_eq!(getgroups_guest(0xFFFF_FFFF, 0), -(abi::EINVAL as i64));
+        assert_eq!(getgroups_guest(1, 0), -(abi::EFAULT as i64));
+        assert_eq!(getgroups_guest(2, 0), -(abi::EFAULT as i64));
+    }
 
     #[test]
     fn validate_setgroups_bounds() {

@@ -480,6 +480,23 @@ pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativePaste(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativePreparePaste(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    text: JString,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let text_str = env.get_string(&text).map(String::from).ok()?;
+        with_handle(handle, |h| h.emulator.paste_payload(&text_str))
+    }));
+    match result {
+        Ok(Some(payload)) => jstring_from(&mut env, &payload),
+        _ => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_example_zhengdao_zdjni_ZdJni_nativeSendMouseEvent(
     _env: JNIEnv,
     _class: JClass,

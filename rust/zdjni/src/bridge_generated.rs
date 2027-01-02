@@ -34,6 +34,7 @@ pub const BRIDGE_EXPORTS: &[(&str, &str, &str, &str)] = &[
     ("nativeResize", "(JIIII)V", "rust/zdjni/src/term_api.rs", "term：终端仿真引擎"),
     ("nativeReset", "(J)V", "rust/zdjni/src/term_api.rs", "term：终端仿真引擎"),
     ("nativePaste", "(JLjava/lang/String;)V", "rust/zdjni/src/term_api.rs", "term：终端仿真引擎"),
+    ("nativePreparePaste", "(JLjava/lang/String;)Ljava/lang/String;", "rust/zdjni/src/term_api.rs", "term：终端仿真引擎"),
     ("nativeSendMouseEvent", "(JIIIZ)V", "rust/zdjni/src/term_api.rs", "term：终端仿真引擎"),
     ("nativeUpdateClient", "(JLjava/lang/Object;)V", "rust/zdjni/src/term_api.rs", "term：终端仿真引擎"),
     ("nativeSetCursorStyle", "(JI)V", "rust/zdjni/src/term_api.rs", "term：终端仿真引擎"),

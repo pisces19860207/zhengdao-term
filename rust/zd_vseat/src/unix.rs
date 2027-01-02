@@ -53,6 +53,7 @@ const WNOWAIT: c_int = 0x0100_0000;
 
 mod ffi {
     use super::{c_char, c_int, c_void, PollFd, SigInfo};
+    use std::ffi::c_long;
     extern "C" {
         #[link_name = "memfd_create"]
         pub fn memfd_create(name: *const c_char, flags: u32) -> c_int;
@@ -78,6 +79,8 @@ mod ffi {
         pub fn recv(fd: c_int, buf: *mut c_void, len: usize, flags: c_int) -> isize;
         pub fn send(fd: c_int, buf: *const c_void, len: usize, flags: c_int) -> isize;
         pub fn signal(signum: c_int, handler: usize) -> usize;
+        pub fn close(fd: c_int) -> c_int;
+        pub fn syscall(num: c_long, ...) -> c_long;
         pub fn _exit(status: c_int) -> !;
     }
 }
@@ -663,17 +666,30 @@ fn proc_has_session_pgrp(pgid: i32, session: i32) -> bool {
 struct ProcEntry {
     pid: i32,
     pgrp: i32,
+    sid: i32,
     state: u8,
+    start_time: u64,
 }
 
-fn parse_proc_stat_state_pgrp_sid(text: &str) -> Option<(u8, i32, i32)> {
+/// 解析 `/proc/<pid>/stat` 中定位与防 pid 复用所需字段：
+/// state(3)、pgrp(5)、session(6)、starttime(22)。字段序号按 proc_pid_stat(5)；
+/// 进程名含 `)` 时从最后一个 `)` 之后切分，与既有 pgid/sid 解析一致。
+fn parse_proc_stat_entry(text: &str) -> Option<ProcEntry> {
     let close = text.rfind(')')?;
     let mut parts = text[close + 1..].split_whitespace();
     let state = parts.next()?.bytes().next()?;
     let _ppid = parts.next()?;
     let pgrp = parts.next()?.parse::<i32>().ok()?;
     let sid = parts.next()?.parse::<i32>().ok()?;
-    Some((state, pgrp, sid))
+    // 后面还有 tty_nr..itrealvalue 共 15 项，starttime 位于 `)` 后第 20 个字段（下标 19）。
+    let start_time = parts.nth(15)?.parse::<u64>().ok()?;
+    Some(ProcEntry {
+        pid: 0,
+        pgrp,
+        sid,
+        state,
+        start_time,
+    })
 }
 
 fn session_members(session: i32, host_pid: i32) -> Vec<ProcEntry> {
@@ -700,9 +716,10 @@ fn session_members(session: i32, host_pid: i32) -> Vec<ProcEntry> {
             Ok(t) => t,
             Err(_) => continue,
         };
-        if let Some((state, pgrp, sid)) = parse_proc_stat_state_pgrp_sid(&text) {
-            if sid == session {
-                out.push(ProcEntry { pid, pgrp, state });
+        if let Some(mut entry) = parse_proc_stat_entry(&text) {
+            if entry.sid == session {
+                entry.pid = pid;
+                out.push(entry);
             }
         }
     }
@@ -1209,6 +1226,108 @@ impl Session {
         Ok(())
     }
 
+    /// 向归属于 guest session 的目标进程组发信号：逐成员 pidfd_open →
+    /// 复核 starttime/pgrp/sid（防 pid 复用）→ pidfd_send_signal，消除
+    /// `/proc` 归属检查与 `kill(-pgid)` 之间的 TOCTOU（目标被换成宿主/别的
+    /// 会话进程组时不会误杀）。内核不支持 pidfd_open（ENOSYS）时才退回旧路径。
+    fn signal_guest_pgid(&self, pgid: i32, sig: i32) -> Result<(), i32> {
+        const SYS_PIDFD_SEND_SIGNAL: std::ffi::c_long = 424;
+        const SYS_PIDFD_OPEN: std::ffi::c_long = 434;
+        if pgid <= 1 {
+            return Err(-3); // -ESRCH
+        }
+        let targets: Vec<ProcEntry> = session_members(self.guest_pid, self.host_pid)
+            .into_iter()
+            .filter(|m| m.pgrp == pgid)
+            .collect();
+        if targets.is_empty() {
+            return Err(-1); // -EPERM
+        }
+        if targets
+            .iter()
+            .all(|m| m.state == b'Z' || m.state == b'X')
+        {
+            // 与旧 kill(-pgid, sig) 对仅剩僵尸成员的组返回成功保持兼容。
+            return Ok(());
+        }
+        let mut sent = false;
+        let mut last_err = -3i32; // -ESRCH
+        let mut need_fallback = false;
+        for m in &targets {
+            if m.state == b'Z' || m.state == b'X' {
+                continue;
+            }
+            // SAFETY: 传入 pid/0 两个标量参数；pidfd_open 不接触用户指针。
+            let fd = unsafe {
+                ffi::syscall(SYS_PIDFD_OPEN, m.pid as std::ffi::c_long, 0 as std::ffi::c_long)
+            } as c_int;
+            if fd < 0 {
+                let errno = io::Error::last_os_error().raw_os_error().unwrap_or(5);
+                if errno == 38 {
+                    // ENOSYS：极旧内核无 pidfd_open，退回旧检查+kill 路径。
+                    need_fallback = true;
+                    break;
+                }
+                if errno == 3 {
+                    // ESRCH：成员在枚举后已退出，继续尝试同组其它成员。
+                    continue;
+                }
+                last_err = -errno;
+                continue;
+            }
+            let recheck = std::fs::read_to_string(format!("/proc/{}/stat", m.pid))
+                .ok()
+                .and_then(|text| parse_proc_stat_entry(&text));
+            let valid = matches!(
+                recheck,
+                Some(now)
+                    if now.start_time == m.start_time
+                        && now.pgrp == pgid
+                        && now.sid == self.guest_pid
+                        && now.state != b'Z'
+                        && now.state != b'X'
+            );
+            if valid {
+                // SAFETY: fd 是本函数刚打开的 pidfd；info 为 NULL、flags=0 合法。
+                let rc = unsafe {
+                    ffi::syscall(
+                        SYS_PIDFD_SEND_SIGNAL,
+                        fd as std::ffi::c_long,
+                        sig as std::ffi::c_long,
+                        null_mut::<c_void>(),
+                        0 as std::ffi::c_long,
+                    )
+                } as c_int;
+                if rc == 0 {
+                    sent = true;
+                } else {
+                    let errno = io::Error::last_os_error().raw_os_error().unwrap_or(5);
+                    if errno != 3 {
+                        last_err = -errno;
+                    }
+                }
+            }
+            // SAFETY: fd 有效且只在本函数内持有。
+            unsafe {
+                ffi::close(fd);
+            }
+        }
+        if need_fallback {
+            self.check_guest_signal_target(pgid)?;
+            // SAFETY: pgid 已通过 guest session 归属检查；回退路径只用于无 pidfd 的旧内核。
+            let rc = unsafe { ffi::kill(-pgid, sig) };
+            if rc < 0 {
+                return Err(-(io::Error::last_os_error().raw_os_error().unwrap_or(5)));
+            }
+            return Ok(());
+        }
+        if sent {
+            Ok(())
+        } else {
+            Err(last_err)
+        }
+    }
+
     fn ensure_input_writer(&mut self) -> Result<(), i32> {
         if self.writer.is_some() {
             return Ok(());
@@ -1300,12 +1419,7 @@ impl Session {
         }
         for sig in out.signals {
             let fresh = self.seat.read_state()?.fg_pgid;
-            self.check_guest_signal_target(fresh)?;
-            // SAFETY: kill takes plain ints; fresh is the validated fg pgid.
-            let rc = unsafe { ffi::kill(-fresh, sig) };
-            if rc < 0 {
-                return Err(-(io::Error::last_os_error().raw_os_error().unwrap_or(5)));
-            }
+            self.signal_guest_pgid(fresh, sig)?;
         }
         Ok(take)
     }
@@ -1436,17 +1550,11 @@ impl Session {
                     return Err(rc);
                 }
             };
-            if let Err(rc) = self.check_guest_signal_target(fresh) {
-                // Defensive rollback if fg_pgid changed between precheck and
-                // write; keep fail-closed and preserve the old geometry.
+            if let Err(rc) = self.signal_guest_pgid(fresh, SIGWINCH) {
+                // Defensive rollback if fg_pgid is no longer a valid guest
+                // target; keep fail-closed and preserve the old geometry.
                 let _ = self.seat.write_winsize(&st.winsize);
                 return Err(rc);
-            }
-            // SAFETY: kill takes plain ints; fresh is the validated fg pgid.
-            let rc = unsafe { ffi::kill(-fresh, SIGWINCH) };
-            if rc < 0 {
-                let _ = self.seat.write_winsize(&st.winsize);
-                return Err(-(io::Error::last_os_error().raw_os_error().unwrap_or(5)));
             }
         }
         Ok(())
@@ -2240,6 +2348,54 @@ mod tests {
         assert_eq!(m.focused(), Some(main));
         m.shutdown();
         assert!(wait_proc_gone(info.pid), "restarted leader must be reaped");
+    }
+
+    #[test]
+    fn parse_proc_stat_entry_extracts_state_pgrp_sid_starttime() {
+        let line = "1234 (sh) S 1200 1300 1301 34816 1300 4194304 1 0 0 0 1 2 0 0 20 0 1 0 987654321 12345 67890";
+        let e = parse_proc_stat_entry(line).expect("parse stat");
+        assert_eq!(e.state, b'S');
+        assert_eq!(e.pgrp, 1300);
+        assert_eq!(e.sid, 1301);
+        assert_eq!(e.start_time, 987654321);
+        // 进程名里带 ")" 仍按最后一个 ")" 切分。
+        let weird = "77 (a)b) R 1 77 77 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 42 0 0";
+        let w = parse_proc_stat_entry(weird).expect("parse weird comm");
+        assert_eq!((w.state, w.pgrp, w.sid, w.start_time), (b'R', 77, 77, 42));
+    }
+
+    #[test]
+    fn pidfd_signal_rejects_foreign_pgid_and_accepts_guest_pgid() {
+        let shell = if cfg!(target_os = "android") {
+            "/system/bin/sh"
+        } else {
+            "/bin/sh"
+        };
+        let cfg = SessionConfig {
+            launcher: shell.to_string(),
+            preload: String::new(),
+            root: String::new(),
+            binds: String::new(),
+            host_root: String::new(),
+            seat_file: format!("/tmp/zd_vseat_pidfd_{}.bin", std::process::id()),
+            guest_path: "-c".to_string(),
+            guest_args: vec!["sleep 30".to_string()],
+            extra_env: Vec::new(),
+            cwd: "/".to_string(),
+            cell_width: 0,
+            cell_height: 0,
+        };
+        let mut session = Session::spawn(&cfg, false).expect("spawn session");
+        let mut canary = spawn_test_canary().expect("spawn canary");
+        let cpid = canary.id() as i32;
+        // 给宿主侧的 canary 设成前景组也不得被当成 guest 成员发信号。
+        assert_eq!(session.signal_guest_pgid(cpid, 0), Err(-1));
+        assert!(canary.is_alive(), "foreign canary must not receive guest signal");
+        // 0 号信号只做存在/权限检查，验证 guest 组走 pidfd 路径成功。
+        assert_eq!(session.signal_guest_pgid(session.guest_pid, 0), Ok(()));
+        assert_eq!(test_kill(cpid, 9), 0);
+        let _ = canary.wait();
+        session.shutdown();
     }
 
     #[test]

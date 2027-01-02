@@ -37,6 +37,8 @@ internal object ZdTermNative {
 
     fun nativePaste(handle: Long, text: String) = ZdJni.nativePaste(handle, text)
 
+    fun nativePreparePaste(handle: Long, text: String): String? = ZdJni.nativePreparePaste(handle, text)
+
     fun nativeSendMouseEvent(handle: Long, mouseButton: Int, column: Int, row: Int, pressed: Boolean) =
         ZdJni.nativeSendMouseEvent(handle, mouseButton, column, row, pressed)
 

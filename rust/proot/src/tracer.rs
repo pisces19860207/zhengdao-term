@@ -105,6 +105,7 @@ const NR_GETRESUID: i64 = 148;
 const NR_SETRESGID: i64 = 149;
 const NR_GETRESGID: i64 = 150;
 const NR_SETGROUPS: i64 = 159;
+const NR_GETGROUPS: i64 = 158;
 const NR_UNAME: i64 = 160;
 const NR_SETHOSTNAME: i64 = 161;
 const NR_SETDOMAINNAME: i64 = 162;
@@ -1919,6 +1920,16 @@ impl Tracer {
                 }
                 return;
             }
+            NR_GETGROUPS => {
+                if fake {
+                    let size = regs.regs[0];
+                    let listp = regs.regs[1];
+                    let need_write = (size as u32 as i32) > 0 && listp != 0;
+                    let wrote = !need_write || vm_write(tid, listp, &[0u8; 4]);
+                    override_ret(tid, st, &mut regs, fake_getgroups_reply(size, listp, wrote));
+                }
+                return;
+            }
             NR_GETRESUID | NR_GETRESGID => {
                 if fake {
                     for i in 0..3 {
@@ -2900,6 +2911,21 @@ fn read_argv(pid: i32, argv_addr: u64) -> Result<Vec<Vec<u8>>, i32> {
     Err(E2BIG)
 }
 
+/// 伪 root getgroups(2) 语义：只虚拟出 gid 0 一个补充组。
+/// size==0 查询组数返回 1；负 size → EINVAL；空 list/写回失败 → EFAULT；成功返回 1。
+fn fake_getgroups_reply(size: u64, listp: u64, wrote: bool) -> i64 {
+    let n = size as u32 as i32;
+    if n < 0 {
+        -(EINVAL as i64)
+    } else if n == 0 {
+        1
+    } else if listp == 0 || !wrote {
+        -(EFAULT as i64)
+    } else {
+        1
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3158,6 +3184,16 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty(), "失败/成功路径不得遗留临时文件: {leftovers:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fake_root_getgroups_matches_zero_gid_contract() {
+        assert_eq!(fake_getgroups_reply(0, 0, false), 1);
+        assert_eq!(fake_getgroups_reply(0xFFFF_FFFF, 0, false), -(libc::EINVAL as i64));
+        assert_eq!(fake_getgroups_reply(1, 0, false), -(libc::EFAULT as i64));
+        assert_eq!(fake_getgroups_reply(1, 0x1000, false), -(libc::EFAULT as i64));
+        assert_eq!(fake_getgroups_reply(1, 0x1000, true), 1);
+        assert_eq!(fake_getgroups_reply(4, 0x1000, true), 1);
     }
 
     #[test]

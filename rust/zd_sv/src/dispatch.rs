@@ -240,6 +240,11 @@ pub fn handle_syscall(uc: usize, r: usize, nr: i64, jumped: &mut i32) {
             sys::regs_set(r, 0, v as u64);
             return;
         }
+        if nr == m::NR_GETGROUPS {
+            let v = identity::getgroups_guest(sys::regs_get(r, 0), sys::regs_get(r, 1));
+            sys::regs_set(r, 0, v as u64);
+            return;
+        }
         if nr == m::NR_CAPSET {
             let v = identity::validate_capset(sys::regs_get(r, 0), sys::regs_get(r, 1));
             sys::regs_set(r, 0, v as u64);

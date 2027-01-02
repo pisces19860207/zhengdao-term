@@ -38,7 +38,7 @@
 
 ### 1.4 已知残余（④，只登记不改）
 
-- `rust/zd_vseat/src/unix.rs:1301-1305`（`try_feed_input`：`check_guest_signal_target` → `ffi::kill(-fresh, sig)`）与 `:1439-1450`（`apply_winsize` 同型）为 check→kill TOCTOU 残余（需 guest 侧恰好让目标 pid 退出并复用同号进程，低风险；reaper 侧仍由 leader zombie + `waitid(WNOWAIT)` 兜底）。
+- `rust/zd_vseat/src/unix.rs:1301-1305`（`try_feed_input`：`check_guest_signal_target` → `ffi::kill(-fresh, sig)`）与 `:1439-1450`（`apply_winsize` 同型）为 check→kill TOCTOU 残余（需 guest 侧恰好让目标 pid 退出并复用同号进程，低风险；reaper 侧仍由 leader zombie + `waitid(WNOWAIT)` 兜底）。 **后续（2027-01-02 安全批次）**：两处已改用 `Session::signal_guest_pgid`（枚举 guest session 目标 pgrp + `pidfd_open` + `starttime` 复核 + `pidfd_send_signal`），仅内核无 `pidfd_open`（ENOSYS）时回退旧路径；见 [`docs/ZD-SECURITY-FIXES-20270102.md`](ZD-SECURITY-FIXES-20270102.md) §1.4。
 
 ### 1.5 收口：`zd_vseat::suite` 移出生产库
 

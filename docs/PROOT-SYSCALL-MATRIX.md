@@ -59,6 +59,7 @@ CI 实际执行：ubuntu x86_64 跑 `path`/`scratch`/`policy` 的宿主单测；
 | `getresuid` | 148 | 伪 root 下三个输出指针都写 0 | `PASS(getresuid)` |
 | `setresgid` | 149 | 伪 root 下模拟成功 | `PASS(setresgid)` |
 | `getresgid` | 150 | 伪 root 下三个输出指针都写 0 | `PASS(getresgid)` |
+| `getgroups` | 158 | 伪 root 下只虚拟返回 gid 0（size=0 返回组数 1；size>0 写 guest 列表并返回 1；负 size→EINVAL，空/越界 list→EFAULT），不泄露宿主补充组 | `unit(tracer.rs::fake_root_getgroups_matches_zero_gid_contract)` |
 | `setgroups` | 159 | 伪 root 下模拟成功 | `PASS(setgroups)` |
 | `uname` | 160 | 伪 root 下退出成功时把 `struct utsname.nodename`（偏移 65、长 65）写为 guest 主机名（`ZD_GUEST_HOSTNAME`，默认 `zhengdao`）；`release/version/machine` 保留真实内核值 | `PASS(uname_nodename)` |
 | `sethostname` | 161 | 伪 root 下模拟成功，不修改宿主 UTS；`/proc/sys/kernel/hostname` 由只读 bind 文件保持同源 | `PASS(sethostname)` |

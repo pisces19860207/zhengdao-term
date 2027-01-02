@@ -324,6 +324,9 @@ object SessionManager {
         return if (activePaneId != 1 && sec != null) sec else session
     }
 
+    /** 当前活动 pane 的会话（主 pane 或聚焦的副 pane）；供粘贴显式定向写入同一会话。 */
+    fun activeSession(): TerminalSession? = activeSessionLocked()
+
     fun write(text: String) {
         val s = activeSessionLocked() ?: return
         val bytes = text.toByteArray(Charsets.UTF_8)
@@ -565,7 +568,8 @@ object SessionManager {
             onCopyText?.invoke(text)
         }
         override fun onPasteTextFromClipboard(session: TerminalSession?) {
-            onPasteRequest?.invoke()
+            // 安全加固：guest 程序不得通过终端控制序列触发宿主自动读剪贴板并灌入 stdin。
+            // 用户主动粘贴走 UI 按钮/菜单/快捷键（doPaste），不再由终端回调自动触发。
         }
         override fun onBell(session: TerminalSession) {}
         override fun onColorsChanged(session: TerminalSession) {}

@@ -165,17 +165,22 @@ class ComposeTerminalActivity : ComponentActivity() {
         }
     }
     private val copyTextCallback: (String) -> Unit = { text ->
+        // 安全加固：OSC 52 写剪贴板必须经用户确认，不能由 guest 静默覆盖系统剪贴板。
         mainHandler.post {
             if (isDestroyed || text.isEmpty()) return@post
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("zhengdao-term", text))
-            TerminalCopyHistory.add(this, text)
-            Toast.makeText(
-                this,
-                resources.getQuantityString(R.plurals.term_copied_chars, text.length, text.length),
-                Toast.LENGTH_SHORT,
-            ).show()
+            pendingClipboardWrite.value = text
         }
+    }
+
+    private fun commitClipboardWrite(text: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("zhengdao-term", text))
+        TerminalCopyHistory.add(this, text)
+        Toast.makeText(
+            this,
+            resources.getQuantityString(R.plurals.term_copied_chars, text.length, text.length),
+            Toast.LENGTH_SHORT,
+        ).show()
     }
     private val pasteRequestCallback: () -> Unit = {
         mainHandler.post { if (!isDestroyed && !isFinishing) doPaste() }
@@ -253,6 +258,7 @@ class ComposeTerminalActivity : ComponentActivity() {
     private val installing = AtomicBoolean(false)
     private val trustedLinkHosts = mutableSetOf<String>()
     private val pendingLinkConfirm = mutableStateOf<String?>(null)
+    private val pendingClipboardWrite = mutableStateOf<String?>(null)
     private val netWatch = NetWatch()
     private var netProbeScheduled = false
     private val netProbeRunnable = Runnable {
@@ -388,6 +394,16 @@ class ComposeTerminalActivity : ComponentActivity() {
                         url = url,
                         onConfirm = ::confirmPendingLink,
                         onDismiss = { pendingLinkConfirm.value = null },
+                    )
+                }
+                pendingClipboardWrite.value?.let { text ->
+                    ClipboardWriteConfirmDialog(
+                        text = text,
+                        onConfirm = {
+                            pendingClipboardWrite.value = null
+                            commitClipboardWrite(text)
+                        },
+                        onDismiss = { pendingClipboardWrite.value = null },
                     )
                 }
             }
@@ -668,14 +684,24 @@ class ComposeTerminalActivity : ComponentActivity() {
         return result.accumulatedScale
     }
 
-    /** 粘贴：大段文本走后台单线程通道分块写入，避免主线程被 pty 背压卡死。 */
+    /** 粘贴：按当前活动 pane 的终端模式准备载荷后，走后台单线程通道分块写入，避免主线程被 pty 背压卡死。 */
     private fun doPaste() {
         val text = state.readClipboardText()
         if (text.isEmpty()) {
             Toast.makeText(this, getString(R.string.term_clipboard_empty), Toast.LENGTH_SHORT).show()
             return
         }
-        if (SessionManager.session?.isRunning != true) {
+        val target = SessionManager.activeSession()
+        if (target == null || !target.isRunning) {
+            Toast.makeText(this, getString(R.string.term_session_not_ready), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val targetState = when {
+            target === SessionManager.session -> state
+            else -> splitState.value?.takeIf { it.session === target }
+        }
+        val payload = targetState?.emulator?.preparePaste(text)
+        if (payload == null) {
             Toast.makeText(this, getString(R.string.term_session_not_ready), Toast.LENGTH_SHORT).show()
             return
         }
@@ -685,16 +711,19 @@ class ComposeTerminalActivity : ComponentActivity() {
             Toast.LENGTH_SHORT,
         ).show()
         pasteWriter.submit(
-            text = text,
-            isSessionAlive = { SessionManager.session?.isRunning == true },
-            writeChunk = { SessionManager.write(it) },
+            text = payload,
+            isSessionAlive = { target.isRunning },
+            writeChunk = { chunk ->
+                val bytes = chunk.toByteArray(Charsets.UTF_8)
+                target.write(bytes, 0, bytes.size)
+            },
         ) { result ->
             runOnUiThread {
                 result
                     .onSuccess {
                         Toast.makeText(
                             this,
-                            resources.getQuantityString(R.plurals.term_pasted, it, it),
+                            resources.getQuantityString(R.plurals.term_pasted, text.length, text.length),
                             Toast.LENGTH_SHORT,
                         ).show()
                     }

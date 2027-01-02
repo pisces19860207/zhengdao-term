@@ -94,6 +94,7 @@ object ZdJni {
     external fun nativeResize(handle: Long, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int)
     external fun nativeReset(handle: Long)
     external fun nativePaste(handle: Long, text: String)
+    external fun nativePreparePaste(handle: Long, text: String): String?
     external fun nativeSendMouseEvent(handle: Long, mouseButton: Int, column: Int, row: Int, pressed: Boolean)
     external fun nativeUpdateClient(handle: Long, client: Any?)
     external fun nativeSetCursorStyle(handle: Long, style: Int)

@@ -214,6 +214,16 @@ class TerminalEmulator(
         ZdTermNative.nativePaste(getNativeHandle(), text)
     }
 
+    /**
+     * 在 Rust 侧按当前 bracketed-paste 状态与换行规范准备粘贴载荷，供宿主在后台分块写入。
+     * 返回 null 表示 native 句柄不可用（调用方应报错而不是退回原始写入）。
+     */
+    fun preparePaste(text: String?): String? {
+        requireMainThread()
+        if (text == null) return null
+        return ZdTermNative.nativePreparePaste(getNativeHandle(), text)
+    }
+
     override fun toString(): String = "TerminalEmulator[size=${mColumns}x${mRows}]"
 
     companion object {

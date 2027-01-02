@@ -450,6 +450,24 @@ mod tests {
     }
 
     #[test]
+    fn verify_manifest_fail_closed_on_tamper_and_bad_inputs() {
+        // 用 runtime_rootfs 的测试向量验证 verify_manifest 的 fail-closed 行为：
+        // 验签通过才 Ok；正文/签名/公钥任一被改动或格式非法都返回 Err。
+        const TEST_PUB_B64: &str = "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=";
+        const TEST_BODY: &str = r#"{"schema":2,"distro":"debian-13.8"}"#;
+        const TEST_SIG_B64: &str = "FUpLit0OA78u2nd9j7GKFGnQWcZ9s/B7HxPP3L5bm/VBMs8QzGMKwzGtaE/ugIb7PzylTvREILUCF5lMTskeDg==";
+        // 上述签名覆盖的是 runtime_rootfs 的 13.8 测试索引正文，这里先构造同一正文片段。
+        let real_body = r#"{"schema":2,"distro":"debian-13.8","version":"13.8","env":"64e5e26d4fbe48f3","url":"https://example.invalid/full.tar.zst","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":123456}"#;
+        assert!(verify_manifest(TEST_PUB_B64, real_body, TEST_SIG_B64).is_ok());
+        assert!(verify_manifest(TEST_PUB_B64, &format!("{real_body} "), TEST_SIG_B64).is_err());
+        assert!(verify_manifest(TEST_PUB_B64, TEST_BODY, TEST_SIG_B64).is_err());
+        assert!(verify_manifest(TEST_PUB_B64, real_body, "not-base64").is_err());
+        assert!(verify_manifest("AAAA", real_body, TEST_SIG_B64).is_err());
+        assert!(verify_manifest("not-base64", real_body, TEST_SIG_B64).is_err());
+        assert!(verify_manifest(TEST_PUB_B64, real_body, "").is_err());
+    }
+
+    #[test]
     fn base64_helper_matches_std_payload() {
         assert_eq!(decode_b64("aGVsbG8=").unwrap(), b"hello");
         assert_eq!(decode_b64("aGVs\nbG8").unwrap(), b"hello");

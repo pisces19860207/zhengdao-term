@@ -5,7 +5,7 @@
 描述符表与本文件；CI 通过 `tools/jni_bridge_manifest.py --check` 防止两侧漂移。
 JNI 本身保留（Android 上 Rust↔Kotlin 唯一稳定进程内通道），不引入 UniFFI。
 
-共 88 项：
+共 89 项：
 
 | 方法 | JVM 描述符 | Rust 文件 | 说明 |
 | --- | --- | --- | --- |
@@ -41,6 +41,7 @@ JNI 本身保留（Android 上 Rust↔Kotlin 唯一稳定进程内通道），�
 | `nativeResize` | `(JIIII)V` | `rust/zdjni/src/term_api.rs` | term：终端仿真引擎 |
 | `nativeReset` | `(J)V` | `rust/zdjni/src/term_api.rs` | term：终端仿真引擎 |
 | `nativePaste` | `(JLjava/lang/String;)V` | `rust/zdjni/src/term_api.rs` | term：终端仿真引擎 |
+| `nativePreparePaste` | `(JLjava/lang/String;)Ljava/lang/String;` | `rust/zdjni/src/term_api.rs` | term：终端仿真引擎 |
 | `nativeSendMouseEvent` | `(JIIIZ)V` | `rust/zdjni/src/term_api.rs` | term：终端仿真引擎 |
 | `nativeUpdateClient` | `(JLjava/lang/Object;)V` | `rust/zdjni/src/term_api.rs` | term：终端仿真引擎 |
 | `nativeSetCursorStyle` | `(JI)V` | `rust/zdjni/src/term_api.rs` | term：终端仿真引擎 |

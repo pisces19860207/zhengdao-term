@@ -841,8 +841,9 @@ fn osc_52_clipboard_copy_and_paste_query() {
     let mut h = Harness::new(4, 1);
     h.feed("\x1b]52;c;aGVsbG8=\x07");
     assert_eq!(h.cap.lock().unwrap().clipboard, vec!["hello".to_string()]);
+    // 安全加固：OSC 52 读取查询（`?`）不得触发宿主剪贴板读取/自动粘贴。
     h.feed("\x1b]52;c;?\x07");
-    assert_eq!(h.cap.lock().unwrap().paste_requests, 1);
+    assert_eq!(h.cap.lock().unwrap().paste_requests, 0);
     // 非法 Base64 / 空载荷忽略
     h.feed("\x1b]52;c;!!!\x07");
     h.feed("\x1b]52;c;\x07");
@@ -851,6 +852,19 @@ fn osc_52_clipboard_copy_and_paste_query() {
     let big = format!("\x1b]52;c;{}\x07", "A".repeat(100_000));
     h.feed(&big);
     assert_eq!(h.cap.lock().unwrap().clipboard.len(), 1);
+}
+
+#[test]
+fn paste_payload_normalizes_newlines_and_wraps_when_bracketed() {
+    let mut h = Harness::new(4, 1);
+    assert_eq!(h.emu.paste_payload("a\r\nb\nc"), "a\rb\rc");
+    h.feed("\x1b[?2004h");
+    assert_eq!(
+        h.emu.paste_payload("a\r\nb\nc"),
+        "\x1b[200~a\rb\rc\x1b[201~"
+    );
+    h.emu.paste("x\ny");
+    assert_eq!(h.take_written_str(), "\x1b[200~x\ry\x1b[201~");
 }
 
 #[test]
