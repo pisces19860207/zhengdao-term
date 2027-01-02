@@ -13,3 +13,4 @@
   - 10:01–10:04 UI 补验：主界面「版本 0.2.8」→ 打开终端 → 提示符 `root@zhengdao:~#`（04_terminal_prompt.png）；guest `uname -n`/`hostname`/`echo $HOSTNAME`/`cat /etc/hostname` 均为 `zhengdao`，`id` fake-root 正常，Debian 13.8，`cat /proc/sys/kernel/hostname` 按白名单隐藏（非 localhost）（05/06 png、09_VERIFY_SUMMARY.txt）。
   - 宿主 `ps -A`：app 4533 → 子进程 5280 `libzd_sv_launch.so`，全机无 proot 进程（07_host_ps.txt）。
   - 设备最终保留该修复构建；guest 只读命令无残留；复验完成后按流程释放 device-lock。
+- 10:13：复验与 CI（run 53233649997，40e2c16）完成后收尾：设备锁释放采用直接删除 `.device-lease` 文件（与脚本"设备离线释放"同路径），**未执行 `-Release` 的 `pm clear`**，避免清空 `com.example.zhengdao.term` 的应用数据/rootfs；设备保持在线、应用与数据原样。
