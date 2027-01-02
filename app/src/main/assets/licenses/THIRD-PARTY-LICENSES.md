@@ -4,10 +4,10 @@
 README 的「许可与第三方」一节指向这里；来源与改动登记见 [`PROVENANCE.md`](PROVENANCE.md)，
 正文见 [`licenses/`](licenses/)，第一方许可见 [`LICENSE`](LICENSE)（随 APK 为 `assets/licenses/LICENSE.txt`），外部贡献规则见 [`CLA.md`](CLA.md)。
 
-> **当前状态（2026-12-18）**：终端内核已在仓内 —— 下表 §2 是**构建期依赖**，
+> **当前状态（2027-01-02）**：终端内核已在仓内 —— 下表 §2 是**构建期依赖**，
 > §3 是**在仓的第三方源码**，§4 是**在仓的第三方二进制**，§5 是**资源**，§6 是**不在仓但随分发物**。
-> 全部条目都是现在的事实，没有「将来会有」。终端仿真、PTY、proot、Compose 视图层与
-> `zd/terminal/` 模型/会话代码均为第一方原创，仓内已无 Termux 衍生源码或二进制。
+> 全部条目都是现在的事实，没有「将来会有」。终端仿真、PTY、proot、虚席引擎与启动规划、
+> Compose 视图层与 `zd/terminal/` 模型/会话代码均为第一方原创，仓内已无 Termux 衍生源码或二进制。
 
 ## 1. 一句话结论
 
@@ -20,6 +20,7 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
   （GPL-2.0/LGPL-3.0/BSD-3）改为自研 `libzd_proot.so`；zstd-jni（BSD-2/BSD-3）已删除，zstd 改由自研 Rust 核心
   （`rust/core`，纯 Rust `ruzstd` 解码，不再静态链接 C libzstd）。
   **2026-12-18**：`zd/terminal/` 下最后一批 Kotlin 模型/辅助类也已完成第一方重写，仓内不再有 Termux 衍生源码。
+  **2027-01-02（v0.2.8 起）**：生产默认引擎为第一方 Rust 虚席——`libzd_sv_launch.so`（静态内嵌 `zd_sv` 引擎）+ `zd_vseat` host，仍无任何第三方原生组件。
   APK 中唯一随依赖带入的原生 `.so` 是 AndroidX `graphics-path`（Apache-2.0），另 `rust/core` 的
   `sha2` crate 可启用其仓库内 `sha2-asm` 汇编优化（同样属 Rust crate 依赖，非外部预编译二进制）。
 
@@ -55,9 +56,12 @@ README 的「许可与第三方」一节指向这里；来源与改动登记见 
 **无**（第三方预编译二进制为零，目录内仅第一方自研产物）。P3 起原 Termux proot 四件套（`libproot.so` / `libproot-loader.so`、`libtalloc.so`、
 `libandroid-shmem.so`，GPL-2.0-or-later / LGPL-3.0-or-later / BSD-3-Clause）已整体删除；P4 起
 `libzstd-jni-1.5.6-4.so`（BSD-2-Clause + BSD-3-Clause）也已移除，zstd 解压统一走自研 Rust 核心
-（`rust/core` 的纯 Rust `ruzstd`）。`terminal-core/src/main/jniLibs/arm64-v8a/` 现只剩自研 Rust 产物
-（`libzd_proot.so`）；`native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so` 为统一 JNI 桥（静态编入
-`rust/core` / `rust/vt` / `rust/pty` / `rust/probe`），均属第一方，见 `PROVENANCE.md` §4。
+（`rust/core` 的纯 Rust `ruzstd`）。`terminal-core/src/main/jniLibs/arm64-v8a/` 现为自研 Rust 产物
+（`libzd_proot.so` 与 `libzd_sv_launch.so`——v0.2.8 起 release 生产默认引擎的静态内嵌引擎启动器）；`native-core/src/main/jniLibs/arm64-v8a/libzd_jni.so` 为统一 JNI 桥（静态编入
+`rust/core` / `rust/vt` / `rust/pty` / `rust/probe` / `rust/session` / `rust/scene3d` / `rust/zd_vseat`
+与第一方启动规划库 `tools/zd-sv/vpath-launch`），均属第一方，见 `PROVENANCE.md` §4；
+`*/src/vseatqa/jniLibs/` 为 QA 变体第一方产物（`libzd_jni.so`、`libzd_sv.so` 档案/测试夹具、
+`libzd_sv_launch.so`）。
 APK 内另有 AndroidX 传递依赖带入的 `libandroidx.graphics.path.so`（Apache-2.0，见 §2），非本仓预编。
 
 ## 5. 在仓的第三方资源
